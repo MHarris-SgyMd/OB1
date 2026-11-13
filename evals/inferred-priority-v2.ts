@@ -1,0 +1,166 @@
+/**
+ * inferred-priority-v2.ts — the rules of SMD-4226 PR 2's measurement: does prompt v2 (server-portable/priority-infer.ts,
+ * SMD-4226 PR 1) agree with what the operator reads in the same text, on a fresh draw?
+ *
+ * SMD-3670 PR 2 measured prompt v1 under the registration in inferred-priority.ts, and failed. This is the second
+ * registration. It changes the frame, the conventions and the draw, adds a pilot round before the pin, and keeps
+ * SMD-3670's score, verdict and bar: those live in inferred-priority.ts's registered section, which that file's own
+ * hash pins, so neither registration can move under the other unseen. The part of this file from "The registration"
+ * to "End of the registered section" is hashed (registrationHashV2) and pinned in eval-inferred-priority.ts.
+ *
+ * The maintainer's choices (2026-11-13, on SMD-4226):
+ *   - the frame is stable's captures read by write path, less every text already read (SMD-3670's 120 frozen items,
+ *     which PR 1's guards were tuned on, and its 60-item probe) and every pilot item; long texts stay in;
+ *   - a due call counts as read on any day the label lists, as before, with the figure bounded at 2 days beside it;
+ *   - a pilot of 10 items, both raters, gated at κ ≥ 0.6 on each half before the full sheet;
+ *   - 60 calls and 60 others; the bar unchanged.
+ * Stable holds no personal notes, so this measures the inference on agent prose alone (SMD-4226, Work 4).
+ */
+
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dueCategory, kappa, levelCategory, registeredSection, type Call, type Label } from "./inferred-priority.ts";
+
+// ── The registration ──────────────────────────────────────────────────────────
+
+/**
+ * The population: every thought capture wrote that nothing supersedes, one JSON line each. Capture's extraction tags
+ * every row it writes, with its topics or with `metadata_extraction_failed`; a row upserted by an importer under an
+ * agent-classified key (db/ingest-records.ts) carries neither, so the frame is the write path, not the key's kind
+ * (SMD-3670's frame took 20 such rows). A capture made with extraction switched off would be left out too; stable's
+ * is on. The run reads this, less SEEN.
+ */
+export const CAPTURES_SQL_V2 = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content)::text
+  FROM thoughts t
+ WHERE t.metadata->>'actor_kind' = 'agent'
+   AND (t.metadata ? 'topics' OR t.metadata ? 'metadata_extraction_failed')
+   AND NOT EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes = t.id)
+ ORDER BY t.id`;
+
+/**
+ * The texts already read before this registration, left out of the frame: the ids of SMD-3670's fixture
+ * (fixtures/inferred-priority.json, the 120 PR 1's guards were tuned on) and of its probe
+ * (fixtures/inferred-priority-seen.json, 60 read unlabelled), sorted and joined by newlines, sha256's first 16 digits.
+ */
+export const SEEN_DIGEST = "2f1be5475d703cc4";
+
+/**
+ * The pilot: before the pin, each round draws PILOT.calls of the calls and PILOT.others of the rest from the run,
+ * less SEEN and every earlier round's items, by the seed and the round's number. Both raters label it blind. The
+ * full sheet waits for a round that passes pilotGate under the conventions as they then stand; a round that fails is
+ * followed by amended conventions and a fresh round. Every pilot item is left out of the main draw.
+ */
+export const PILOT = { calls: 5, others: 5, seed: "smd-4226-pr2-pilot", kappaMin: 0.6 } as const;
+
+/**
+ * Every pilot round's items, sorted and joined by newlines, sha256's first 16 digits: set at the pin from
+ * fixtures/inferred-priority-v2-pilot.json, so the main draw's frame is fixed with the registration. Null before.
+ */
+export const PILOT_DIGEST: string | null = null;
+
+/** The draw: this many of each stratum from the run, less SEEN and the pilot's items, by a hash of the seed and the id. */
+export const DRAW_V2 = { calls: 60, others: 60, seed: "smd-4226-pr2" } as const;
+
+/**
+ * A due call is also scored against a label that lists at most this many days, with no bar: SMD-3670 counted 5 of its
+ * 8 due matches on lists of 2 to 11 days, where any day was likely to match.
+ */
+export const DUE_LIST_BOUND = 2;
+
+/**
+ * The conventions both raters label by, printed at the head of the sheet. SMD-3670's, with three amendments its raters
+ * split on or its probe showed: a ticket's own record (convention 2, where level κ fell to 0.173), a finding's
+ * severity (3), and floors, windows and past days (7).
+ */
+export const CONVENTIONS_V2: readonly string[] = [
+  "LEVEL is how much the text says its own work matters, in its writer's voice: one of none (it says the work does not matter), low, medium, high, urgent, critical; or - when the text states no level.",
+  "A label quoted beside a ticket, an item or a source (\"next: SMD-2627 (Medium)\", \"High priority on the board\") is a citation, not a stated level: the item carries its own. But a text that IS one ticket's own record (an export of that ticket: its key and title, then its fields) states its own \"Priority:\" field as its level; a label it quotes for another ticket is still a citation.",
+  "Text that discusses priority as a subject (a scale, a rule, a weight, an eval's gold) states no level by doing so. Nor does a finding's severity (a review's P1, a \"high-severity\" bug): it is the finding's, not how much the text's own work matters.",
+  "Emphasis of a need (\"this must land before the release\", \"blocking\") is a level only where it says how much the work matters: urgent or critical words, \"important\", \"no rush\", \"low priority\". A deadline alone is not a level.",
+  "DUE is the last day the text sets for work it asks to be done, as YYYY-MM-DD; or - when it sets none. \"by Friday\" is that Friday; \"before Friday\" is the day before it; a time of day is dropped to its day.",
+  "A relative day counts from the capture day shown (UTC), the day the inference counts from: \"tomorrow\" on a text captured Tuesday is Wednesday, whatever day the text's events happened.",
+  "Not deadlines: a lease, claim, cache or token expiry; a date something happened or was measured; a release or event date the text does not ask work to meet; a date inside quoted material; the earliest day something can happen (\"not before Monday\", \"can't start until the 3rd\", \"at the earliest\"); a window to watch or soak; a day before the capture day.",
+  "A text that states several levels or deadlines (for different work) lists each, comma-separated: a call matching any one of them counts as read.",
+];
+
+/** The conventions' digest, as a pilot round records it: sha256 over them joined by newlines, its first 16 digits. */
+export const conventionsDigest = (c: readonly string[] = CONVENTIONS_V2): string => digest16(c.join("\n"));
+
+/** sha256's first 16 hex digits. */
+export const digest16 = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 16);
+
+/** The digest of a set of ids: sorted, joined by newlines. */
+export const idsDigest = (ids: Iterable<string>): string => digest16([...new Set(ids)].sort().join("\n"));
+
+/**
+ * Whether a pilot round lets the full sheet go out: Cohen's κ between the raters on each half, on the categories
+ * SMD-3670's report reads (a label's lowest level after the ceiling, or none; whether it states a due day at all),
+ * each at least PILOT.kappaMin. κ is undefined only when both raters put every item in one and the same category,
+ * which is full agreement, and passes.
+ */
+export function pilotGate(gold: readonly Label[], second: readonly Label[]): { level: number | null; due: number | null; passes: boolean } {
+  const level = kappa(gold.map(levelCategory), second.map(levelCategory)), due = kappa(gold.map(dueCategory), second.map(dueCategory));
+  const holds = (k: number | null) => k === null || k >= PILOT.kappaMin;
+  return { level, due, passes: holds(level) && holds(due) };
+}
+
+/** Whether a call's due day is one the rater read, on a label listing at most DUE_LIST_BOUND days. Reported, no bar. */
+export const dueReadBounded = (c: Call, l: Label): boolean => c.due !== null && l.dues.length <= DUE_LIST_BOUND && l.dues.includes(c.due);
+
+// ── End of the registered section ────────────────────────────────────────────
+
+let sectionCache: string | null = null;
+/** This registration's hash: the first 16 hex digits of sha256 over this file's registered section, verbatim. */
+export function registrationHashV2(text?: string): string {
+  const section = text === undefined ? (sectionCache ??= registeredSection(readFileSync(fileURLToPath(import.meta.url), "utf8"))) : registeredSection(text);
+  return createHash("sha256").update(section).digest("hex").slice(0, 16);
+}
+
+/**
+ * The pilot's committed record: each round's items by stratum, both raters' labels, the conventions' digest it ran
+ * under (as 16 numbers: check-consistency 9 takes no other string), both κ and whether it passed. Ids and numbers only.
+ */
+export type PilotFixture = {
+  generated: string;
+  note: string;
+  rounds: {
+    round: number;
+    conventions: number[];
+    strata: { call: string[]; other: string[] };
+    items: Record<string, { gold: Label; second: Label }>;
+    kappa_level: number | null;
+    kappa_due: number | null;
+    passes: boolean;
+  }[];
+};
+
+/** A hash's 16 hex digits as numbers, and back. */
+export const toDigits = (hash: string): number[] => [...hash].map((c) => parseInt(c, 16));
+export const fromDigits = (d: readonly number[]): string => d.map((x) => x.toString(16)).join("");
+
+/** Every item any pilot round drew. */
+export const pilotIds = (p: PilotFixture | null): string[] => (p ? p.rounds.flatMap((r) => [...r.strata.call, ...r.strata.other]) : []);
+
+/**
+ * What is wrong with a pilot record: rounds out of order, an item drawn twice or in two strata, a label missing, or a
+ * round whose recorded κ or gate is not what its labels give.
+ */
+export function pilotProblems(p: PilotFixture): string[] {
+  const problems: string[] = [], seen = new Set<string>();
+  p.rounds.forEach((r, i) => {
+    const where = `round ${r.round}`;
+    if (r.round !== i + 1) problems.push(`${where} is listed ${i + 1}th`);
+    const ids = [...r.strata.call, ...r.strata.other];
+    for (const id of ids) {
+      if (seen.has(id)) problems.push(`${where}: ${id.slice(0, 8)} drawn twice`);
+      seen.add(id);
+    }
+    if (ids.length !== Object.keys(r.items).length || ids.some((id) => !(id in r.items))) problems.push(`${where}: its items are not its strata's`);
+    const labelled = ids.filter((id) => id in r.items);
+    if (labelled.length === 0) { problems.push(`${where}: no item`); return; }
+    const g = pilotGate(labelled.map((id) => r.items[id].gold), labelled.map((id) => r.items[id].second));
+    if (g.level !== r.kappa_level || g.due !== r.kappa_due || g.passes !== r.passes) problems.push(`${where}: its recorded κ or gate is not what its labels give`);
+  });
+  return problems;
+}

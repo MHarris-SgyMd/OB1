@@ -5057,6 +5057,44 @@ The labels were returned as a list and written into a copy of the sheet by scrip
 `fixtures/inferred-priority.json` records the run's calls, both raters' labels, the population's counts and the
 registration's hash.
 
+### The second registration: prompt v2 on a fresh draw (SMD-4226 PR 2)
+
+`--measure smd-4226` drives a second registration, `inferred-priority-v2.ts`, hashed as the first is and pinned as
+`REGISTERED_V2` in the runner. It carries SMD-3670's lessons. Its score, verdict and bar are SMD-3670's, read from
+the first file's pinned section. The maintainer's choices are from 2026-11-13.
+
+```bash
+D=~/.cache/ob1-4226-pr2
+bun eval-inferred-priority.ts --measure smd-4226 --print-sql   # → $D/texts.jsonl, pulled once
+bun eval-inferred-priority.ts --measure smd-4226 --run $D/run.jsonl --texts $D/texts.jsonl   # one request at a time: --shard refused
+bun eval-inferred-priority.ts --measure smd-4226 --pilot $D/run.jsonl --round 1 --sheet $D/pilot-1.md --texts $D/texts.jsonl
+bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze $D/run.jsonl <gold> <second> --round 1 --note "…"   # κ, the gate, the splits
+# once a round passes under the conventions as they stand: the pin (PILOT_DIGEST, REGISTERED_V2), then --draw, label, --freeze
+```
+
+* **The frame is the write path.** It takes agent-kind rows that capture's extraction tagged, with `topics` or
+  `metadata_extraction_failed`, so the importer's rows are left out. It also leaves out 173 texts already read:
+  SMD-3670's 120 frozen items, which PR 1's guards were tuned on, and its 60-item probe
+  (`fixtures/inferred-priority-seen.json`), 7 of them in both. Their digest is registered. Long texts stay in. Stable
+  holds no personal notes, so this measures agent prose alone.
+* **One request at a time.** The local 7B is not bit-stable when it answers several requests at once (SMD-4226 PR 1).
+  Run lines record their shard, and this measurement refuses any line not run as `0/1`.
+* **A pilot gates the pin.**
+  - Each round is 5 calls and 5 others, by the round's own seed, less every earlier round's items. Both raters label it.
+  - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6. Both raters reading one category throughout is full
+    agreement, and passes.
+  - A failed round is followed by amended conventions and a fresh round.
+  - `fixtures/inferred-priority-v2-pilot.json` records each round's labels, κ, gate and conventions digest.
+  - The self-check refuses a pin unless the last round passed under the current conventions, with its items
+    registered. Every pilot item is left out of the main draw.
+* **Conventions v2** add three things to SMD-3670's:
+  - a text that *is* one ticket's own record states its "Priority:" field as its level (where κ fell to 0.173);
+  - a finding's severity is no level;
+  - floors, windows to watch and days before the capture are no deadlines.
+* **Due lists:** the bar reads a due call against any listed day, as before. The report adds the figure on labels
+  listing at most 2 days, with no bar.
+* **The draw:** 60 calls and 60 others, by its own seed.
+
 ## The query-log replay loop — measuring against real use (SMD-1295)
 
 Every number above is measured on the same 441 Linear issues, where the baseline

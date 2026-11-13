@@ -205,14 +205,18 @@ const ITEM_HEAD = /^=== item (\d{3}) · ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const TEXT_MARK = "--- text ---";
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+/** Which measurement a sheet or reply file is for: its title, and the conventions printed at its head. SMD-3670's by default. */
+export type SheetFor = { title: string; conventions: readonly string[] };
+export const SHEET_3670: SheetFor = { title: "SMD-3670 PR 2", conventions: CONVENTIONS };
+
 /** The labelling sheet: the conventions, then each item's head, its capture day, two blank answers and its text. Never the model's call. */
-export function renderSheet(items: readonly { id: string; at: Date; text: string }[]): string {
+export function renderSheet(items: readonly { id: string; at: Date; text: string }[], sheetFor: SheetFor = SHEET_3670): string {
   const head = [
-    "# SMD-3670 PR 2: the labelling sheet",
+    `# ${sheetFor.title}: the labelling sheet`,
     "",
     "Fill in `level:` and `due:` for every item. Leave nothing blank: write - for none stated.",
     "",
-    ...CONVENTIONS.map((c, i) => `${i + 1}. ${c}`),
+    ...sheetFor.conventions.map((c, i) => `${i + 1}. ${c}`),
     "",
   ];
   const body = items.map((it, i) => [
@@ -296,9 +300,9 @@ const ANSWER_LINE = /^(\d{3}) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
  * The reply file drawn beside a sheet: one line per item, in the sheet's order, `NNN <id> | level | due`, its answers
  * blank. A rater fills it in instead of the sheet, so no one copies answers between the two by hand.
  */
-export function renderAnswers(ids: readonly string[]): string {
+export function renderAnswers(ids: readonly string[], title: string = SHEET_3670.title): string {
   return [
-    "# SMD-3670 PR 2 replies: fill in each line's level and due, as the sheet's item with that number says.",
+    `# ${title} replies: fill in each line's level and due, as the sheet's item with that number says.`,
     `# level: - or ${Object.keys(LEVEL_WORDS).join("/")}; due: - or YYYY-MM-DD; several comma-separated. Leave nothing blank.`,
     ...ids.map((id, i) => `${String(i + 1).padStart(3, "0")} ${id} |  | `),
     "",
@@ -348,15 +352,15 @@ export type Fixture = {
 /** A writer's name as a fixture key: check 9 takes a key of letters, digits and underscores. */
 export const writerKey = (w: string): string => w.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(?=\d)/, "w_") || "unknown";
 
-/** The fixture of a labelled sample. */
-export function toFixture(items: readonly Item[], meta: { generated: string; note: string; promptVersion: number; population: { calls: number; others: number } }): Fixture {
+/** The fixture of a labelled sample, under this file's registration unless `meta.registration` names another's hash (SMD-4226's). */
+export function toFixture(items: readonly Item[], meta: { generated: string; note: string; promptVersion: number; population: { calls: number; others: number }; registration?: string }): Fixture {
   const writers: Record<string, string[]> = {};
   for (const i of items) (writers[writerKey(i.writer)] ??= []).push(i.id);
   return {
     generated: meta.generated,
     note: meta.note,
     prompt_version: meta.promptVersion,
-    registration: registrationDigits(),
+    registration: registrationDigits(meta.registration),
     population: meta.population,
     strata: { call: items.filter((i) => i.stratum === "call").map((i) => i.id), other: items.filter((i) => i.stratum === "other").map((i) => i.id) },
     writers,
@@ -393,12 +397,12 @@ export function fromFixture(f: Fixture): { items: Item[]; problems: string[] } {
 
 // ── The registration's hash ───────────────────────────────────────────────────
 
-/** The registered section of a copy of this file's text, CRLF read as LF. */
+/** The registered section of a copy of a rules file's text (this one's, or inferred-priority-v2.ts's), CRLF read as LF. */
 export function registeredSection(text: string): string {
   const src = text.replace(/\r\n/g, "\n");
   // At a line's start, so the markers this function names inside its own quotes are not them.
   const from = src.indexOf("\n// ── The registration ─"), to = src.indexOf("\n// ── End of the registered section ─");
-  if (from < 0 || to < from) throw new Error("inferred-priority.ts: the registered section's markers are missing");
+  if (from < 0 || to < from) throw new Error("the rules file's registered section markers are missing");
   return src.slice(from, to);
 }
 

@@ -613,8 +613,10 @@ jobs:
       # population and the draw), a day counted from the capture, the draw's
       # strata, the blind sheet read back, each half's precision and the
       # verdict at the bar's edges, the raters' κ, and the committed fixture's
-      # shape (ids and numbers only). No database, no model; the run reads the
-      # dogfood brain by hand.
+      # shape (ids and numbers only). SMD-4226 PR 2's second registration
+      # too: its frame and seen ids, the pilot's κ gate before its pin, one
+      # request at a time, and its fixture once frozen. No database, no
+      # model; the run reads the dogfood brain by hand.
       - name: Inferred priority eval rules
         working-directory: evals
         run: bun eval-inferred-priority.ts --self-check
