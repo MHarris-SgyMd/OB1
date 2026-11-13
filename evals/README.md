@@ -5070,8 +5070,9 @@ podman exec open-brain-postgres-1 psql -U postgres -d openbrain -At -c "$($E --p
 $E --run $D/run.jsonl --texts $D/texts.jsonl   # one request at a time: --shard refused; resumes; --prune to drop stale lines
 $E --pilot $D/run.jsonl --round 1 --sheet $D/pilot-1.md --texts $D/texts.jsonl   # records round 1 as drawn: commit it
 $E --pilot-freeze $D/run.jsonl <gold> <second> --round 1 --note "…"   # κ, the gate, the splits: commit the record again
-# Once a round passes under the conventions as they stand, the pin: --pin-values prints PILOT_DIGEST and PINNED_RUN
-# for inferred-priority-v2.ts and the REGISTERED_V2 they make. Then --draw, label, --freeze (once), and the report.
+# Once a round passes under the conventions as they stand, the pin: --pin-values prints the PILOT_DIGEST and
+# PINNED_RUN lines to paste over the two that read null in inferred-priority-v2.ts, and the REGISTERED_V2 line they
+# make for the runner. Then --draw, label, --freeze (once), and the report.
 $E --pin-values $D/run.jsonl
 ```
 
@@ -5085,23 +5086,27 @@ $E --pin-values $D/run.jsonl
   draft of this one, can't stand in. Run lines record a digest of each text, so a thought edited in place since the
   run is refused too. `--run` never rewrites its file quietly. A line whose text changed or whose id left the
   population is refused until `--prune` drops it (the file before is kept beside it) and runs it again, and lines of
-  another source or model are refused outright. After the pin, `--run` is refused: the pinned run is final.
+  another source or model, or of the other measurement, are refused outright (run lines name their measurement).
+  Once pilot round 1 is drawn, `--run` is refused: the run is bound to the pilot, and later the pin.
 * **One request at a time.** The local 7B is not bit-stable when it answers several requests at once (SMD-4226 PR 1).
   Run lines record their shard, and this measurement refuses any line not run as `0/1`. That shows only the runner's
   own requests: another client of the same model server, such as a brain's capture, isn't seen. The verdict scores the
   frozen run's calls, whatever the server did, so this affects only whether a second run would read the same.
-* **This tree's inference.** Every step after the run refuses run lines made by another draft of `priority-infer.ts`,
-  and the fixture records the source it measured, and its note the model. The report gives a verdict only for that
-  source, at both pins: its own and SMD-3670's, whose draw, score, verdict and bar it borrows. Every step after the run
-  checks SMD-3670's pin too. Any edit to `priority-infer.ts`, comments included, makes the verdict gate nothing.
-* **The pinned run.** The pin also names the run, its source and model (`PINNED_RUN`: the model string includes the
-  reasoning setting), inside the registered section.
-  After it, every step reads only that run, the pilot's rounds must have been drawn from it, and `--freeze` writes the
-  fixture once. So the guards or the model can't be tuned on the labelled sample, run again and re-frozen.
+* **One run, bound.** Before any round is drawn, the steps read only a run made by this tree's `priority-infer.ts`.
+  From pilot round 1 on, they read only the run that round was drawn from, by its digest over every line's id, call
+  and text, whatever the tree's inference becomes. The pin names that run inside the registered section
+  (`PINNED_RUN`: its source, its model with the reasoning setting, and its digest), and `--freeze` writes the fixture
+  once. So neither the guards nor the model, nor a second run of the same two, can be tuned or chosen on the labelled
+  sample. The fixture records the source and its note the model.
+* **The verdict.** It gates only while the tree's `priority-infer.ts` is the pinned run's source, and only at both
+  pins: its own and SMD-3670's, whose draw, score, verdict and bar it borrows (every step checks SMD-3670's pin too).
+  Any edit to `priority-infer.ts` after the run, comments included, leaves the measurement standing and makes its
+  verdict gate nothing: merging a main that edits it mid-measurement costs the verdict, not the measurement.
 * **A pilot gates the pin.**
   - Each round is 5 calls and 5 others, by its number alone, less every earlier round's items and their successors.
-    `--pilot` records it as drawn, with its run's source and model, and that record is committed before anyone labels
-    it. So every round drawn stays in the history, and the conventions' wording can't choose the items.
+    `--pilot` records it as drawn, with its run's source, model and digest, and that record is committed before anyone
+    labels it. So every round drawn stays in the history, and the conventions' wording can't choose the items. The
+    same command, for the open round, prints its sheet again from the record.
   - The sheet and its reply file name, in their head, the conventions' digest they printed. `--pilot-freeze` and the
     main `--freeze` refuse a file naming another or none, so labels are recorded under the conventions their raters
     read. Both also refuse one file named for both raters.
@@ -5110,8 +5115,9 @@ $E --pin-values $D/run.jsonl
   - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6, compared in integers, so a κ of exactly 0.6 passes and
     the order of the items moves nothing. Both raters reading one category throughout is full agreement, and passes.
   - A failed or abandoned round is followed by amended conventions, never by a fresh round under conventions that
-    failed or were abandoned in any earlier round. On 10 items κ is noisy enough that re-drawing could find a pass by chance (the maintainer,
-    2026-11-13). The digest tells only that the text moved: whether an amendment is substantive is for review to read.
+    failed or were abandoned in any earlier round. On 10 items κ is noisy enough that re-drawing could find a pass by
+    chance (the maintainer, 2026-11-13). The digest tells only that the text moved: whether an amendment is
+    substantive is for review to read.
   - `fixtures/inferred-priority-v2-pilot.json` records each round's labels, κ, gate and conventions digest.
   - The self-check refuses a pin unless the last round passed under the current conventions, with its items
     registered. Every pilot item is left out of the main draw.
@@ -5121,8 +5127,9 @@ $E --pin-values $D/run.jsonl
   - floors, windows to watch and days before the capture are no deadlines.
 * **Due lists:** the bar reads a due call against any listed day, as before. Beside it, with no bar, the report counts
   the due calls matching a label of at most 2 days, over every due call: a match on a longer list counts as none.
-* **The draw:** 60 calls and 60 others, by a seed that takes the pilot's digest, so the 120 can't be read off the run
-  while the conventions are still being amended.
+* **The draw:** 60 calls and 60 others, by a fixed seed. Once the run is bound, anyone holding it can compute the 120,
+  as they can each pilot round's 10: what keeps the labels honest is that both raters label blind, and that the
+  conventions' amendments are in the history for review to read (review pass 5 withdrew a seed that claimed more).
 
 ## The query-log replay loop — measuring against real use (SMD-1295)
 

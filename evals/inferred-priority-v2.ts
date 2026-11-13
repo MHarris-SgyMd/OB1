@@ -88,21 +88,25 @@ export const pilotSeed = (round: number): string => `${PILOT.seed}:${round}`;
 export const PILOT_DIGEST: string | null = null;
 
 /**
- * The run the measurement reads: the inference source (the runner's inferHash) and the model (`model@base t=… r=…`,
- * the reasoning setting included) its lines were made with, set at the pin from the run file the pilot was drawn from. Every step after the pin reads
- * only that run, the fixture records its source, and the verdict gates only there, so neither the guards nor the
- * model can be tuned on the labelled sample and re-frozen (review pass 3). Null before.
+ * The run the measurement reads, set at the pin from the run file the pilot was drawn from: its inference source (the
+ * runner's inferHash), its model (`model@base t=… r=…`, the reasoning setting included), and its digest (runDigest:
+ * every line's id, call and text). Every step after the pin reads only that run, by its digest, so neither the guards
+ * nor the model, nor a second run of the same two, can be tuned or chosen on the labelled sample (review passes 3, 5).
+ * The fixture records the source, and the verdict gates only while the tree's inference is that source. Null before.
  */
-export const PINNED_RUN: { source: string; model: string } | null = null;
+export const PINNED_RUN: { source: string; model: string; digest: string } | null = null;
+
+/**
+ * A run file's digest: each line's id, call (level, due, by rule) and text digest, sorted by id, joined by newlines,
+ * sha256's first 16 digits. Two runs that read any text differently, or read different texts, differ.
+ */
+export const runDigest = (lines: readonly { id: string; call: Call; text_digest?: string }[]): string =>
+  digest16([...lines].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((l) => `${l.id}\t${l.call.level}\t${l.call.due}\t${l.call.byRule}\t${l.text_digest ?? "-"}`).join("\n"));
 
 /** The draw: this many of each stratum from the run, less SEEN and the pilot's items, by a hash of the seed and the id. */
 export const DRAW_V2 = { calls: 60, others: 60, seed: "smd-4226-pr2" } as const;
 
-/**
- * The main draw's seed takes PILOT_DIGEST, so the 120 can't be read off the run while the conventions are still being
- * amended: each amendment needs a fresh pilot round, which moves the digest and the draw (review pass 4).
- */
-export const mainDraw = (pilotDigest: string | null): { calls: number; others: number; seed: string } => ({ ...DRAW_V2, seed: `${DRAW_V2.seed}:${pilotDigest ?? "unpinned"}` });
 
 /**
  * The report also counts the due calls that match a label listing at most this many days, over every due call, with
@@ -199,6 +203,8 @@ export type PilotRound = {
   infer_source?: number[];
   /** The digest of that run's model string (16 numbers), checked at the pin against PINNED_RUN. */
   infer_model?: number[];
+  /** That run's runDigest (16 numbers): every round is drawn from one run, the one the pin names. */
+  run_digest?: number[];
   items?: Record<string, { gold: Label; second: Label }>;
   kappa_level?: number | null;
   kappa_due?: number | null;
@@ -244,6 +250,7 @@ export function pilotProblems(p: PilotFixture): string[] {
       if (seen.has(id)) problems.push(`${where}: ${id.slice(0, 8)} drawn twice`);
       seen.add(id);
     }
+    if (i > 0 && (r.run_digest ?? []).join() !== (p.rounds[0].run_digest ?? []).join()) problems.push(`${where}: drawn from another run than round 1's`);
     const c = r.conventions.join();
     const before = p.rounds.slice(0, i).find((b) => b.conventions.join() === c && (!frozen(b) || b.passes === false));
     if (before) problems.push(`${where}: drawn under the conventions round ${before.round} ${frozen(before) ? "failed" : "was abandoned"} under`);
