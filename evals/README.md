@@ -5115,8 +5115,8 @@ $E --pin-values $D/run.jsonl
     main `--freeze` refuse a file naming another or none, so labels are recorded under the conventions their raters
     read. Both also refuse one file named for both raters.
   - Drawing, printing a sheet and freezing are refused while the pilot record holds a change not yet committed. The
-    main `--freeze` is refused if its fixture exists or was ever committed. A round drawn and
-    left unfrozen when the conventions are amended is abandoned: its items stay out, and its conventions are barred.
+    main `--freeze` is refused if its fixture exists or was ever committed. A round drawn and left unfrozen when the
+    conventions are amended is abandoned: its items stay out, and its conventions are barred.
   - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6, compared in integers, so a κ of exactly 0.6 passes and
     the order of the items moves nothing. Both raters reading one category throughout is full agreement, and passes.
   - A failed or abandoned round is followed by amended conventions, never by a fresh round under conventions that

@@ -1,6 +1,7 @@
 /**
- * inferred-priority-v2.ts — the rules of SMD-4226 PR 2's measurement: does prompt v2 (server-portable/priority-infer.ts,
- * SMD-4226 PR 1) agree with what the operator reads in the same text, on a fresh draw?
+ * inferred-priority-v2.ts — the rules of SMD-4226 PR 2's measurement: does prompt v2
+ * (server-portable/priority-infer.ts, SMD-4226 PR 1) agree with what the operator reads in the same text, on a
+ * fresh draw?
  *
  * SMD-3670 PR 2 measured prompt v1 under the registration in inferred-priority.ts, and failed. This is the second
  * registration. It changes the frame, the conventions and the draw, adds a pilot round before the pin, and keeps
@@ -52,7 +53,7 @@ export const FRAME_MARK = `capture-path:${digest16(CAPTURES_SQL_FORM)}`;
 export const CAPTURES_SQL_V2 = CAPTURES_SQL_FORM.replace("{FRAME}", FRAME_MARK);
 
 /**
- * The texts already read before this registration, left out of the frame: the ids of SMD-3670's fixture
+ * The texts already read before this registration (SEEN), left out of the frame: the ids of SMD-3670's fixture
  * (fixtures/inferred-priority.json, the 120 PR 1's guards were tuned on) and of its probe
  * (fixtures/inferred-priority-seen.json, 60 read unlabelled), sorted and joined by newlines, sha256's first 16 digits.
  * A row that supersedes one of them, at any remove, is left out too (seenOrAfter): a session summary's later
@@ -70,7 +71,7 @@ export const seenOrAfter = (t: { id: string; ancestors?: readonly string[] }, se
  * conventions' wording chooses the items). The draw is recorded, and its sheet printed only once that record is
  * committed, so nobody sees a round's items before its draw is in the history (review passes 4 and 6). Labels are the
  * raters' own until the freeze, and κ can be computed from them at any time, so no code stops a rater revising them
- * before it; the second rater labels blind, apart. Both raters label it blind, from a sheet that names the
+ * before it. The second rater labels apart, and both label a round blind, from a sheet that names the
  * conventions' digest it printed; it is frozen under that digest alone. A drawn round left unlabelled when the
  * conventions are amended is abandoned, and its items stay out of every later draw. The full sheet waits for a round
  * that passes pilotGate under the conventions as they then stand. A round that fails or is abandoned is followed by
@@ -108,7 +109,6 @@ export const runDigest = (lines: readonly { id: string; call: Call; text_digest?
 
 /** The draw: this many of each stratum from the run, less SEEN and the pilot's items, by a hash of the seed and the id. */
 export const DRAW_V2 = { calls: 60, others: 60, seed: "smd-4226-pr2" } as const;
-
 
 /**
  * The report also counts the due calls that match a label listing at most this many days, over every due call, with
@@ -189,13 +189,13 @@ let sectionCache: string | null = null;
 /** This registration's hash: the first 16 hex digits of sha256 over this file's registered section, verbatim. */
 export function registrationHashV2(text?: string): string {
   const section = text === undefined ? (sectionCache ??= registeredSection(readFileSync(fileURLToPath(import.meta.url), "utf8"))) : registeredSection(text);
-  return createHash("sha256").update(section).digest("hex").slice(0, 16);
+  return digest16(section);
 }
 
 /**
  * One pilot round as recorded: drawn (its items by stratum, the conventions' digest it was drawn under, as 16 numbers:
- * check-consistency 9 takes no other string, and its run's source and model digest), then once frozen its raters'
- * labels, both κ and the gate. Ids and numbers only.
+ * check-consistency 9 takes no other string, and its run's source, model digest and run digest), then once frozen
+ * its raters' labels, both κ and the gate. Ids and numbers only.
  */
 export type PilotRound = {
   round: number;
@@ -237,9 +237,9 @@ export const fromDigits = (d: readonly number[]): string => d.map((x) => x.toStr
 export const pilotIds = (p: PilotFixture | null): string[] => (p ? p.rounds.flatMap((r) => [...r.strata.call, ...r.strata.other]) : []);
 
 /**
- * What is wrong with a pilot record: rounds out of order, an item drawn twice, no item, a frozen round whose labels are
- * not its strata's or whose recorded κ or gate is not what its labels give, or a round drawn under conventions an
- * earlier round failed or was abandoned under.
+ * What is wrong with a pilot record: rounds out of order, an item drawn twice, no item, a round drawn from another run
+ * than round 1's, a frozen round whose labels are not its strata's or whose recorded κ or gate is not what its labels
+ * give, or a round drawn under conventions an earlier round failed or was abandoned under.
  */
 export function pilotProblems(p: PilotFixture): string[] {
   const problems: string[] = [], seen = new Set<string>();
