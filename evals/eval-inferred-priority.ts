@@ -54,8 +54,9 @@
  *
  *   bun eval-inferred-priority.ts --measure smd-4226 --pilot <run.jsonl> --round <n> --sheet <sheet.md> --texts <texts.jsonl>
  *       Draws pilot round n (5 calls and 5 others, by n alone, less every earlier round's items) as a sheet and a reply
- *       file, and records it as drawn in fixtures/inferred-priority-v2-pilot.json: commit that before anyone labels.
- *       For the open round, it prints the sheet again from the record.
+ *       file, and records it as drawn in fixtures/inferred-priority-v2-pilot.json. Commit that, then run the same
+ *       command again: only then does it print the sheet and its reply file (and again later, keeping a filled reply
+ *       file).
  *
  *   bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze <run.jsonl> <gold> <second> --round <n> --note "<who, when>"
  *       Records round n's labels, both κ and the gate, and names each item the raters split on: commit it again. A
@@ -210,10 +211,11 @@ export function runLineOf(t: Text, got: Inferred | null, ms: number, model: stri
 }
 
 /**
- * A run's lines checked: no id twice, one prompt version (this one), one model where recorded, and the whole population
- * when given. With `oneAtATime`, every line must say it was run as the only shard (`0/1`).
+ * A run's lines checked: no id twice, one prompt version (`version`: the tree's, or SMD-4226's registered v2), one model
+ * where recorded, and the whole population when given. With `oneAtATime`, every line must say it was run as the only
+ * shard (`0/1`), carry its text's digest and name SMD-4226.
  */
-export function checkRunLines(lines: readonly RunLine[], population: readonly { id: string; text?: string }[] | null, oneAtATime = false): string[] {
+export function checkRunLines(lines: readonly RunLine[], population: readonly { id: string; text?: string }[] | null, oneAtATime = false, version: number = INFER_PROMPT_VERSION): string[] {
   const problems: string[] = [];
   if (oneAtATime) {
     const parallel = lines.filter((l) => l.shard !== "0/1");
@@ -231,14 +233,14 @@ export function checkRunLines(lines: readonly RunLine[], population: readonly { 
   const seen = new Set<string>(), twice = lines.filter((l) => seen.size === seen.add(l.id).size);
   if (twice.length) problems.push(`the run holds ${twice.length} ids twice (${twice[0].id.slice(0, 8)} first): shards started apart from each other overlap`);
   const versions = new Set(lines.map((l) => l.prompt_version));
-  if (versions.size !== 1 || !versions.has(INFER_PROMPT_VERSION)) problems.push(`the run holds prompt versions ${[...versions].join(", ")}, not ${INFER_PROMPT_VERSION} alone`);
+  if (versions.size !== 1 || !versions.has(version)) problems.push(`the run holds prompt versions ${[...versions].join(", ")}, not ${version} alone`);
   const models = new Set(lines.map((l) => l.model ?? "unrecorded"));
   if (models.size > 1) problems.push(`the run mixes models: ${[...models].join("; ")}`);
   const sources = new Set(lines.map((l) => l.infer_hash ?? "unrecorded"));
   if (sources.size > 1) problems.push(`the run mixes the inference's source: ${[...sources].join("; ")} (a prompt or rule edited mid-run)`);
   if (population) {
     const have = new Set(lines.map((l) => l.id)), missing = population.filter((t) => !have.has(t.id));
-    if (missing.length) problems.push(`the run lacks ${missing.length} of the population's ${population.length} texts: finish it with --run first`);
+    if (missing.length) problems.push(`the run lacks ${missing.length} of the population's ${population.length} texts: finish it with --run first, or (once SMD-4226's run is bound) give the texts file it was made from`);
     const members = new Set(population.map((t) => t.id)), gone = lines.filter((l) => !members.has(l.id));
     if (gone.length) problems.push(`the run holds ${gone.length} ids the population no longer does (${gone[0].id.slice(0, 8)} first): a thought superseded or removed since the run`);
   }
@@ -503,23 +505,28 @@ async function run(out: string, m: Measure): Promise<void> {
 // ── --draw ────────────────────────────────────────────────────────────────────
 
 /** The run's lines, refused on any of checkRunLines's problems; with `source`, also when made by another draft of the inference. */
-function runLines(path: string, population: readonly { id: string; text?: string }[] | null, oneAtATime = false, source?: string): RunLine[] {
+function runLines(path: string, population: readonly { id: string; text?: string }[] | null, oneAtATime = false, source?: string, version: number = INFER_PROMPT_VERSION): RunLine[] {
   const lines = readJsonl<RunLine>(path);
-  const problems = [...checkRunLines(lines, population, oneAtATime), ...(source === undefined ? [] : sourceProblems(lines, source))];
+  const problems = [...checkRunLines(lines, population, oneAtATime, version), ...(source === undefined ? [] : sourceProblems(lines, source))];
   if (problems.length) throw new Error(problems.join("\n"));
   return lines;
 }
 
-/** A run made by another draft of the inference than `source` (this tree's): its calls are not this code's, so SMD-4226 draws and freezes nothing from it (review pass 1). */
+/** A run made by another draft of the inference than `source` (this tree's): before its run is bound, SMD-4226 reads nothing from it (review pass 1). */
 export function sourceProblems(lines: readonly RunLine[], source: string): string[] {
   const other = lines.find((l) => l.infer_hash !== source);
   return other ? [`the run was made by inference source ${other.infer_hash ?? "unrecorded"}, not this tree's ${source}: run it again`] : [];
 }
 
-/** The run lines a measure's step reads: SMD-4226's must be unsharded and this tree's inference. */
+/**
+ * The run lines a measure's step reads. SMD-4226's are unsharded, of prompt v2 and its own measurement; before any pilot
+ * round they must be this tree's inference, from round 1 on the run that round was drawn from, and after the pin the
+ * pinned run (review pass 5).
+ */
 function measuredLines(m: Measure, path: string, population: readonly { id: string; text?: string }[] | null, pilotRecord: PilotFixture | null = readPilot()): RunLine[] {
   const bound = m.key === "smd-4226" && (m.registered !== null || (pilotRecord?.rounds.length ?? 0) > 0);
-  const lines = runLines(outsideRepo(path, "the run file"), population, m.oneAtATime, m.key === "smd-4226" && !bound ? inferHash() : undefined);
+  const lines = runLines(outsideRepo(path, "the run file"), population, m.oneAtATime, m.key === "smd-4226" && !bound ? inferHash() : undefined,
+    m.key === "smd-4226" ? MEASURED_PROMPT_VERSION_V2 : INFER_PROMPT_VERSION);
   const problems = m.key !== "smd-4226" ? [] : m.registered !== null ? pinnedRunProblems(lines, PINNED_RUN) : bound ? boundRunProblems(lines, pilotRecord!) : [];
   if (problems.length) throw new Error(problems.join("\n"));
   return lines;
@@ -594,9 +601,10 @@ async function draw(runPath: string, sheetPath: string, answersPath: string, m: 
   writeSheet(out, replies, sheet, picked, m.sheet, population, short);
 }
 
-function writeSheet(out: string, replies: string, sheet: string, picked: readonly { id: string }[], sheetFor: SheetFor, population: readonly Text[], short: string[]): void {
+function writeSheet(out: string, replies: string, sheet: string, picked: readonly { id: string }[], sheetFor: SheetFor, population: readonly Text[], short: string[], keepReplies = false): void {
   writeFileSync(out, sheet, { mode: 0o600 });
-  writeFileSync(replies, renderAnswers(picked.map((p) => p.id), sheetFor.title, sheetFor.stamp), { mode: 0o600 });
+  if (keepReplies && existsSync(replies)) console.log(`kept ${replies} as it is`);
+  else writeFileSync(replies, renderAnswers(picked.map((p) => p.id), sheetFor.title, sheetFor.stamp), { mode: 0o600 });
   console.log(`drew ${picked.length}${short.length ? ` (short: ${short.join("; ")})` : ""} → ${out}, replies → ${replies}`);
   const byId = new Map(population.map((t) => [t.id, t.text]));
   for (const l of sizeLines(picked.map((p) => byId.get(p.id)!))) console.log(l);
@@ -652,14 +660,17 @@ export function drawnRound(round: number, picked: readonly { id: string; stratum
 async function pilot(runPath: string, round: number, sheetPath: string, answersPath: string): Promise<void> {
   const out = outsideRepo(sheetPath, "the sheet"), replies = outsideRepo(answersPath, "the reply file");
   const p = readPilot(), last = p?.rounds.at(-1);
-  // The open round's sheet again (a lost or unwritten sheet), from its recorded draw: the record is left as it is.
+  // The open round's sheet, from its recorded draw, once that record is committed: nobody sees a round's items before
+  // its draw is in the history (review pass 6). The record is left as it is; a filled reply file is never overwritten.
   if (REGISTERED_V2 === null && last && !frozen(last) && last.round === round && fromDigits(last.conventions) === conventionsDigest()) {
+    const refusedSheet = borrowedProblem() ?? uncommittedProblem(pilotStatus());
+    if (refusedSheet) throw new Error(refusedSheet);
     const population = await texts(M4226);
     const lines = measuredLines(M4226, runPath, population, p);
     const { sheet, picked, short } = pilotSheet(lines, population, round, new Set(pilotIds({ ...p!, rounds: p!.rounds.slice(0, -1) })));
     if (!sameDraw(last, picked)) throw new Error(`the run's draw for round ${round} is not the one recorded when it was drawn`);
-    writeSheet(out, replies, sheet, picked, pilotSheetFor(round), population, short);
-    console.log(`round ${round}'s sheet printed again; its record is unchanged`);
+    writeSheet(out, replies, sheet, picked, pilotSheetFor(round), population, short, true);
+    console.log(`round ${round}'s sheet printed from its committed record`);
     return;
   }
   const refused = borrowedProblem() ?? nextRound(p, round, conventionsDigest(), REGISTERED_V2) ?? uncommittedProblem(pilotStatus());
@@ -669,14 +680,20 @@ async function pilot(runPath: string, round: number, sheetPath: string, answersP
   const calls = lines.filter((l) => isCall(l.call)).length;
   console.log(`population ${lines.length}: ${calls} calls, ${lines.length - calls} others, by writer:`);
   for (const l of makeupLines(lines)) console.log(l);
-  const { sheet, picked, short } = pilotSheet(lines, population, round, new Set(pilotIds(p)));
+  const { picked } = pilotSheet(lines, population, round, new Set(pilotIds(p)));
   const next: PilotFixture = {
     generated: new Date().toISOString(), note: p?.note ?? "SMD-4226 PR 2's pilot rounds, each recorded when drawn and again when frozen.",
     rounds: [...(p?.rounds ?? []), drawnRound(round, picked, conventionsDigest(), lines[0]?.infer_hash, lines[0]?.model, runDigest(lines))],
   };
   writeFileSync(PILOT_FIXTURE, JSON.stringify(next, null, 2) + "\n");
-  writeSheet(out, replies, sheet, picked, pilotSheetFor(round), population, short);
-  console.log(`recorded round ${round} as drawn in ${relative(REPO, PILOT_FIXTURE)}: commit it before anyone labels the sheet`);
+  console.log(`recorded round ${round} as drawn in ${relative(REPO, PILOT_FIXTURE)} (${picked.length} items): commit it, then run this command again for the sheet`);
+}
+
+/** Whether any commit reachable from HEAD ever held a file at `path`. */
+function everCommitted(path: string): boolean {
+  const r = Bun.spawnSync(["git", "log", "--format=%H", "-1", "--", path], { cwd: REPO });
+  if (r.exitCode !== 0) throw new Error(`git log of ${relative(REPO, path)} failed: ${r.stderr.toString().trim()}`);
+  return r.stdout.toString().trim() !== "";
 }
 
 /** `git status --porcelain` of the pilot record: what the working tree holds that its last commit doesn't. */
@@ -687,8 +704,8 @@ function pilotStatus(): string {
 }
 
 /**
- * A pilot record the working tree changed since its last commit: each round is committed when drawn and again when
- * frozen, before the next step, so no round drawn can be dropped from the history (review passes 3 and 4). Null when clean.
+ * A pilot record the working tree changed since its last commit: each round is committed when drawn, before its sheet
+ * is printed, and again when frozen, before the next step (review passes 3, 4 and 6). Null when clean.
  */
 export const uncommittedProblem = (porcelain: string): string | null =>
   porcelain.trim() === "" ? null : "the pilot record holds a change not yet committed: commit fixtures/inferred-priority-v2-pilot.json first";
@@ -812,7 +829,8 @@ export const pinnedRunLine = (pinned: { source: string; model: string; digest: s
 
 function freeze(runPath: string, goldPath: string, secondPath: string, note: string, m: Measure): void {
   refuseUnpinned(m, "labels are frozen");
-  if (m.key === "smd-4226" && existsSync(m.fixture)) throw new Error(`${relative(REPO, m.fixture)} is already frozen: a measurement is frozen once (review pass 3)`);
+  if (m.key === "smd-4226" && (existsSync(m.fixture) || everCommitted(m.fixture)))
+    throw new Error(`${relative(REPO, m.fixture)} is already frozen, or was once committed: a measurement is frozen once (review passes 3, 6)`);
   // SMD-4226's main sheet is held as its pilot is: two files, each naming the registered conventions (review pass 2).
   if (m.key === "smd-4226") checkRaterFiles(goldPath, secondPath, conventionsDigest());
   const lines = measuredLines(m, runPath, null);
@@ -828,7 +846,7 @@ function freeze(runPath: string, goldPath: string, secondPath: string, note: str
   const calls = frame.filter((l) => isCall(l.call)).length;
   const fixture = toFixture(items, {
     generated: new Date().toISOString(), note: m.key === "smd-4226" ? `${note} (run by ${lines[0]?.model ?? "an unrecorded model"})` : note,
-    promptVersion: INFER_PROMPT_VERSION, population: { calls, others: frame.length - calls }, registration: m.registered!,
+    promptVersion: lines[0]?.prompt_version ?? INFER_PROMPT_VERSION, population: { calls, others: frame.length - calls }, registration: m.registered!,
     ...(m.key === "smd-4226" ? { inferSource: lines[0]?.infer_hash } : {}),
   });
   writeFileSync(m.fixture, JSON.stringify(fixture, null, 2) + "\n");
@@ -1275,6 +1293,8 @@ function selfCheck(): void {
   assert(checkRunLines([sl(1, "0/1"), sl(2, "0/1")], null, true).length === 0, "an unsharded run is taken one request at a time");
   assert(checkRunLines([sl(1, "0/1"), sl(2, "1/3")], null, true).some((p) => /1 lines were not run one request at a time \(shard 1\/3 first\)/.test(p)), "a sharded line is refused");
   assert(checkRunLines([sl(1)], null, true).some((p) => /shard unrecorded/.test(p)) && checkRunLines([sl(1, "1/3")], null).length === 0, "an unrecorded shard is refused one at a time, and a shard is no fault otherwise");
+  assert(checkRunLines([sl(1, "0/1")], null, true, INFER_PROMPT_VERSION).length === 0 && checkRunLines([{ ...sl(1, "0/1"), prompt_version: 9 }], null, true, 9).length === 0
+      && checkRunLines([sl(1, "0/1")], null, true, 9).some((p) => /not 9 alone/.test(p)), "a run is checked against the prompt version asked for");
   assert(checkRunLines([{ ...sl(1, "0/1"), text_digest: undefined }], null, true).some((p) => /1 lines record no text digest/.test(p)) && checkRunLines([rl(1)], null).length === 0,
     "one at a time, a line with no text digest is refused; SMD-3670's lines carry none");
   const popText = [{ id: id(1), text: "text 1" }, { id: id(2), text: "text 2, edited since" }];
@@ -1332,6 +1352,13 @@ function selfCheck(): void {
     const boundTo = (lines: typeof draftLines): PilotFixture => ({ generated: "g", note: "n", rounds: [drawnRound(1, [{ id: id(1601), stratum: "call" }], conventionsDigest(), "draft0000000", "m", runDigest(lines))] });
     assert(linesOrRefusal(boundTo(draftLines)) === 2 && /the run pilot round 1 was drawn from/.test(String(linesOrRefusal(boundTo(draftLines.slice(1))))),
       "once a round is drawn, the steps read the run it was drawn from, whatever the tree's inference, and no other");
+    const v3 = draftLines.map((l) => ({ ...l, prompt_version: MEASURED_PROMPT_VERSION_V2 + 1 }));
+    const v3File = join(runDir, "run-v3.jsonl");
+    writeFileSync(v3File, v3.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    let v3Refusal = "";
+    try { measuredLines(unpinned, v3File, null, boundTo(v3)); } catch (e) { v3Refusal = String(e); }
+    rmSync(v3File, { force: true });
+    assert(/the run holds prompt versions 3, not 2 alone/.test(v3Refusal), "SMD-4226 reads only a run of prompt v2, its registration's, whatever the tree's version");
     assert(/made by inference source draft0000000, not this tree's/.test(refusedRun) && (() => { try { return measuredLines(M3670, runFile, null).length; } catch { return -1; } })() === 2,
       "SMD-4226's steps refuse a run made by another draft of the inference; SMD-3670's read it");
   } finally {
@@ -1575,6 +1602,7 @@ if (import.meta.main) {
     pilotFreeze(r, roundOf(), g, s, flag("note")!);
   } else if (flag("pin-values")) {
     if (m.key !== "smd-4226") throw new Error("--measure smd-4226 --pin-values <run.jsonl>");
+    if (borrowedProblem()) throw new Error(borrowedProblem()!);
     const lines = measuredLines(M4226, flag("pin-values")!, null);
     const v = pinValues(readFileSync(join(HERE, "inferred-priority-v2.ts"), "utf8"), readPilot(), lines, conventionsDigest());
     if (v.problems.length) throw new Error(v.problems.join("\n"));

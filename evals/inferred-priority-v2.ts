@@ -67,8 +67,10 @@ export const seenOrAfter = (t: { id: string; ancestors?: readonly string[] }, se
 /**
  * The pilot: before the pin, each round draws PILOT.calls of the calls and PILOT.others of the rest from the run,
  * less SEEN and every earlier round's items, by pilotSeed (the round's number alone, so neither the operator nor the
- * conventions' wording chooses the items). The draw is recorded, and committed, before anyone labels it, so every
- * round drawn stays in the history (review pass 4). Both raters label it blind, from a sheet that names the
+ * conventions' wording chooses the items). The draw is recorded, and its sheet printed only once that record is
+ * committed, so nobody sees a round's items before its draw is in the history (review passes 4 and 6). Labels are the
+ * raters' own until the freeze, and κ can be computed from them at any time, so no code stops a rater revising them
+ * before it; the second rater labels blind, apart. Both raters label it blind, from a sheet that names the
  * conventions' digest it printed; it is frozen under that digest alone. A drawn round left unlabelled when the
  * conventions are amended is abandoned, and its items stay out of every later draw. The full sheet waits for a round
  * that passes pilotGate under the conventions as they then stand. A round that fails or is abandoned is followed by

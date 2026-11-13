@@ -5068,7 +5068,8 @@ D=~/.cache/ob1-4226-pr2; E="bun eval-inferred-priority.ts --measure smd-4226"
 # The texts, pulled once: the SQL's rows, not the SQL (an empty population is refused).
 podman exec open-brain-postgres-1 psql -U postgres -d openbrain -At -c "$($E --print-sql)" > $D/texts.jsonl
 $E --run $D/run.jsonl --texts $D/texts.jsonl   # one request at a time: --shard refused; resumes; --prune to drop stale lines
-$E --pilot $D/run.jsonl --round 1 --sheet $D/pilot-1.md --texts $D/texts.jsonl   # records round 1 as drawn: commit it
+$E --pilot $D/run.jsonl --round 1 --sheet $D/pilot-1.md --texts $D/texts.jsonl   # records round 1 as drawn: commit it,
+# then the same command again prints its sheet and reply file
 $E --pilot-freeze $D/run.jsonl <gold> <second> --round 1 --note "…"   # κ, the gate, the splits: commit the record again
 # Once a round passes under the conventions as they stand, the pin: --pin-values prints the PILOT_DIGEST and
 # PINNED_RUN lines to paste over the two that read null in inferred-priority-v2.ts, and the REGISTERED_V2 line they
@@ -5104,13 +5105,17 @@ $E --pin-values $D/run.jsonl
   verdict gate nothing: merging a main that edits it mid-measurement costs the verdict, not the measurement.
 * **A pilot gates the pin.**
   - Each round is 5 calls and 5 others, by its number alone, less every earlier round's items and their successors.
-    `--pilot` records it as drawn, with its run's source, model and digest, and that record is committed before anyone
-    labels it. So every round drawn stays in the history, and the conventions' wording can't choose the items. The
-    same command, for the open round, prints its sheet again from the record.
+    `--pilot` records it as drawn, with its run's source, model and digest, and prints its sheet only once that record
+    is committed. So nobody sees a round's items before its draw is in the history, and the conventions' wording can't
+    choose them. Run again later, the same command prints the sheet again and keeps a filled reply file.
+  - What the commits can't do: labels are the raters' own until the freeze, and κ can be computed from them at any
+    time, so nothing in code stops a rater revising labels before freezing. The second rater labels blind and apart;
+    the operator's labels stand on the operator's word.
   - The sheet and its reply file name, in their head, the conventions' digest they printed. `--pilot-freeze` and the
     main `--freeze` refuse a file naming another or none, so labels are recorded under the conventions their raters
     read. Both also refuse one file named for both raters.
-  - `--pilot` and `--pilot-freeze` refuse while the pilot record holds a change not yet committed. A round drawn and
+  - Drawing, printing a sheet and freezing are refused while the pilot record holds a change not yet committed. The
+    main `--freeze` is refused if its fixture exists or was ever committed. A round drawn and
     left unfrozen when the conventions are amended is abandoned: its items stay out, and its conventions are barred.
   - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6, compared in integers, so a κ of exactly 0.6 passes and
     the order of the items moves nothing. Both raters reading one category throughout is full agreement, and passes.
