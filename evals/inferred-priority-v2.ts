@@ -36,7 +36,13 @@ export const digest16 = (s: string): string => createHash("sha256").update(s).di
  * texts file pulled with another measurement's SQL, or another draft of this one, is refused rather than run (review
  * passes 1 and 2).
  */
-const CAPTURES_SQL_FORM = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content, 'frame', '{FRAME}')::text
+const CAPTURES_SQL_FORM = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content, 'frame', '{FRAME}',
+       'ancestors', (SELECT coalesce(json_agg(a.id), '[]'::json) FROM (
+         WITH RECURSIVE a(id, depth) AS (
+           SELECT t.supersedes, 1 WHERE t.supersedes IS NOT NULL
+           UNION ALL
+           SELECT p.supersedes, a.depth + 1 FROM a JOIN thoughts p ON p.id = a.id WHERE p.supersedes IS NOT NULL AND a.depth < 1000
+         ) SELECT id FROM a) a))::text
   FROM thoughts t
  WHERE t.metadata->>'actor_kind' = 'agent'
    AND (t.metadata ? 'topics' OR t.metadata ? 'metadata_extraction_failed')
@@ -49,8 +55,14 @@ export const CAPTURES_SQL_V2 = CAPTURES_SQL_FORM.replace("{FRAME}", FRAME_MARK);
  * The texts already read before this registration, left out of the frame: the ids of SMD-3670's fixture
  * (fixtures/inferred-priority.json, the 120 PR 1's guards were tuned on) and of its probe
  * (fixtures/inferred-priority-seen.json, 60 read unlabelled), sorted and joined by newlines, sha256's first 16 digits.
+ * A row that supersedes one of them, at any remove, is left out too (seenOrAfter): a session summary's later
+ * checkpoint repeats its earlier text (review pass 3; on stable, 2026-11-13, one current row).
  */
 export const SEEN_DIGEST = "2f1be5475d703cc4";
+
+/** Whether a population row is a seen text or descends from one through `supersedes`. */
+export const seenOrAfter = (t: { id: string; ancestors?: readonly string[] }, seen: ReadonlySet<string>): boolean =>
+  seen.has(t.id) || (t.ancestors ?? []).some((a) => seen.has(a));
 
 /**
  * The pilot: before the pin, each round draws PILOT.calls of the calls and PILOT.others of the rest from the run,
@@ -72,6 +84,14 @@ export const pilotSeed = (round: number, conventions: string): string => `${PILO
  * fixtures/inferred-priority-v2-pilot.json, so the main draw's frame is fixed with the registration. Null before.
  */
 export const PILOT_DIGEST: string | null = null;
+
+/**
+ * The run the measurement reads: the inference source (the runner's inferHash) and the model (`model@base t=…`) its
+ * lines were made with, set at the pin from the run file the pilot was drawn from. Every step after the pin reads
+ * only that run, the fixture records its source, and the verdict gates only there, so neither the guards nor the
+ * model can be tuned on the labelled sample and re-frozen (review pass 3). Null before.
+ */
+export const PINNED_RUN: { source: string; model: string } | null = null;
 
 /** The draw: this many of each stratum from the run, less SEEN and the pilot's items, by a hash of the seed and the id. */
 export const DRAW_V2 = { calls: 60, others: 60, seed: "smd-4226-pr2" } as const;
@@ -115,16 +135,21 @@ export const idsDigest = (ids: Iterable<string>): string => digest16([...new Set
 export function pilotGate(gold: readonly Label[], second: readonly Label[]): { level: number | null; due: number | null; passes: boolean } {
   const levelOf = (l: Label) => (l.levels.length === 0 ? "-" : String(Math.min(Math.min(...l.levels), CEILING)));
   const dueOf = (l: Label) => (l.dues.length === 0 ? "-" : "due");
-  const kappaOf = (a: readonly string[], b: readonly string[]): number | null => {
+  // κ = (n·A − S) / (n² − S) in integers (A the items agreed on, S the sum over categories of the two raters' counts'
+  // product), so it reads the same in any order of items and the gate compares exactly: in floats a κ of exactly 0.6
+  // could fall below it (review pass 3).
+  const kappaOf = (a: readonly string[], b: readonly string[]): { num: number; den: number } => {
     if (a.length !== b.length || a.length === 0) throw new Error("pilotGate: two ratings of the same, non-empty items");
     const n = a.length, cats = [...new Set([...a, ...b])];
-    const po = a.filter((x, i) => x === b[i]).length / n;
-    const pe = cats.reduce((s, c) => s + (a.filter((x) => x === c).length / n) * (b.filter((x) => x === c).length / n), 0);
-    return pe === 1 ? null : (po - pe) / (1 - pe);
+    const agreed = a.filter((x, i) => x === b[i]).length;
+    const S = cats.reduce((sum, c) => sum + a.filter((x) => x === c).length * b.filter((x) => x === c).length, 0);
+    return { num: n * agreed - S, den: n * n - S };
   };
-  const level = kappaOf(gold.map(levelOf), second.map(levelOf)), due = kappaOf(gold.map(dueOf), second.map(dueOf));
-  const holds = (k: number | null) => k === null || k >= PILOT.kappaMin;
-  return { level, due, passes: holds(level) && holds(due) };
+  const minPerMille = Math.round(PILOT.kappaMin * 1000);
+  const holds = (k: { num: number; den: number }) => k.den === 0 || k.num * 1000 >= minPerMille * k.den;
+  const value = (k: { num: number; den: number }) => (k.den === 0 ? null : k.num / k.den);
+  const lk = kappaOf(gold.map(levelOf), second.map(levelOf)), dk = kappaOf(gold.map(dueOf), second.map(dueOf));
+  return { level: value(lk), due: value(dk), passes: holds(lk) && holds(dk) };
 }
 
 /** Whether a call's due day is one the rater read, on a label listing at most DUE_LIST_BOUND days. Reported, no bar. */
@@ -168,6 +193,8 @@ export type PilotFixture = {
     kappa_level: number | null;
     kappa_due: number | null;
     passes: boolean;
+    /** The inference source of the run the round was drawn from (12 numbers), checked at the pin against PINNED_RUN. */
+    infer_source?: number[];
   }[];
 };
 

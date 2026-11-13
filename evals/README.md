@@ -5069,17 +5069,21 @@ bun eval-inferred-priority.ts --measure smd-4226 --print-sql   # → $D/texts.js
 bun eval-inferred-priority.ts --measure smd-4226 --run $D/run.jsonl --texts $D/texts.jsonl   # one request at a time: --shard refused
 bun eval-inferred-priority.ts --measure smd-4226 --pilot $D/run.jsonl --round 1 --sheet $D/pilot-1.md --texts $D/texts.jsonl
 bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze $D/run.jsonl <gold> <second> --round 1 --note "…"   # κ, the gate, the splits
-# once a round passes under the conventions as they stand: the pin (PILOT_DIGEST, REGISTERED_V2), then --draw, label, --freeze
+# commit each round's record before drawing the next; once one passes under the conventions as they stand, the pin:
+#   PILOT_DIGEST (the pilot's items) and PINNED_RUN (the run's source and model) in inferred-priority-v2.ts, then
+#   REGISTERED_V2 in the runner; then --draw, label, --freeze (once)
 ```
 
 * **The frame is the write path.** It takes agent-kind rows that capture's extraction tagged, with `topics` or
   `metadata_extraction_failed`, so the importer's rows are left out. It also leaves out 173 texts already read:
   SMD-3670's 120 frozen items, which PR 1's guards were tuned on, and its 60-item probe
-  (`fixtures/inferred-priority-seen.json`), 7 of them in both. Their digest is registered. Long texts stay in. Stable
+  (`fixtures/inferred-priority-seen.json`), 7 of them in both. Their digest is registered, and a row superseding one
+  of them, at any remove, is left out too: the SQL lists each row's ancestors. Long texts stay in. Stable
   holds no personal notes, so this measures agent prose alone. Each line the SQL lists carries a frame mark, a digest
   of the SQL's own form, and a texts file without it is refused. So a file pulled with SMD-3670's SQL, or with another
   draft of this one, can't stand in. Run lines record a digest of each text, so a thought edited in place since the
-  run is refused too.
+  run is refused too. `--run` repairs its file rather than dead-ending: it drops a line whose text changed or whose id
+  left the population, and runs it again. It refuses to append to lines of another source or model.
 * **One request at a time.** The local 7B is not bit-stable when it answers several requests at once (SMD-4226 PR 1).
   Run lines record their shard, and this measurement refuses any line not run as `0/1`. That shows only the runner's
   own requests: another client of the same model server, such as a brain's capture, isn't seen. The verdict scores the
@@ -5088,15 +5092,19 @@ bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze $D/run.jsonl <go
   and the fixture records the source it measured, and its note the model. The report gives a verdict only for that
   source, at both pins: its own and SMD-3670's, whose draw, score, verdict and bar it borrows. Every step after the run
   checks SMD-3670's pin too. Any edit to `priority-infer.ts`, comments included, makes the verdict gate nothing.
+* **The pinned run.** The pin also names the run, its source and model (`PINNED_RUN`), inside the registered section.
+  After it, every step reads only that run, the pilot's rounds must have been drawn from it, and `--freeze` writes the
+  fixture once. So the guards or the model can't be tuned on the labelled sample, run again and re-frozen.
 * **A pilot gates the pin.**
   - Each round is 5 calls and 5 others, by the round's own seed, less every earlier round's items. Both raters label it.
+    Its record notes the source of the run it was drawn from.
   - The sheet and its reply file name, in their head, the conventions' digest they printed. `--pilot-freeze` and the
     main `--freeze` refuse a file naming another or none, so labels are recorded under the conventions their raters
     read. Both also refuse one file named for both raters.
   - A round's seed takes the conventions' digest, so a round drawn again under amended conventions takes fresh items.
-    Each round's record should be committed as it is frozen, so a failed round stays on record.
-  - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6. Both raters reading one category throughout is full
-    agreement, and passes.
+    `--pilot` refuses to draw while the pilot record holds a round not yet committed, so a failed round stays on record.
+  - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6, compared in integers, so a κ of exactly 0.6 passes and
+    the order of the items moves nothing. Both raters reading one category throughout is full agreement, and passes.
   - A failed round is followed by amended conventions, never by a fresh round under conventions that failed in any
     earlier round. On 10 items κ is noisy enough that re-drawing could find a pass by chance (the maintainer,
     2026-11-13). The digest tells only that the text moved: whether an amendment is substantive is for review to read.
