@@ -47,16 +47,22 @@
  *
  * SMD-4226 PR 2 measures prompt v2 under a second registration (inferred-priority-v2.ts): `--measure smd-4226` before
  * --print-sql, --run, --draw, --freeze or the report takes its frame (the capture path, less the 173 texts already
- * read), its draw, its conventions and its fixture (fixtures/inferred-priority-v2.json). Its run refuses --shard: one
- * request at a time. Before its pin, a pilot:
+ * read and their successors), its draw, its conventions and its fixture (fixtures/inferred-priority-v2.json). Its run
+ * refuses --shard (one request at a time), refuses an empty population, rewrites its file only with --prune (keeping
+ * the file before), and is refused after the pin. Before its pin, a pilot:
  *
  *   bun eval-inferred-priority.ts --measure smd-4226 --pilot <run.jsonl> --round <n> --sheet <sheet.md> --texts <texts.jsonl>
- *       Draws pilot round n (5 calls and 5 others, less every earlier round's items) as a sheet and a reply file.
+ *       Draws pilot round n (5 calls and 5 others, by n alone, less every earlier round's items) as a sheet and a reply
+ *       file, and records it as drawn in fixtures/inferred-priority-v2-pilot.json: commit that before anyone labels.
  *
  *   bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze <run.jsonl> <gold> <second> --round <n> --note "<who, when>"
- *       Records round n's labels, both κ and the gate in fixtures/inferred-priority-v2-pilot.json, and names each item
- *       the raters split on. A round that fails is followed by amended conventions and round n+1; once one passes under
- *       the conventions as they stand, the pin sets PILOT_DIGEST and PINNED_RUN, then REGISTERED_V2, and only then do --draw and --freeze (once) run.
+ *       Records round n's labels, both κ and the gate, and names each item the raters split on: commit it again. A
+ *       round that fails, or is abandoned by amending the conventions before its freeze, is followed by amended
+ *       conventions and round n+1.
+ *
+ *   bun eval-inferred-priority.ts --measure smd-4226 --pin-values <run.jsonl>
+ *       Once a round passes under the conventions as they stand: the PILOT_DIGEST and PINNED_RUN the pin sets in
+ *       inferred-priority-v2.ts, and the REGISTERED_V2 they make. Only then do --draw and --freeze (once) run.
  */
 
 import { SQL } from "bun";
@@ -75,7 +81,8 @@ import {
 } from "./inferred-priority.ts";
 import {
   CAPTURES_SQL_V2, CONVENTIONS_V2, DRAW_V2, DUE_LIST_BOUND, FRAME_MARK, PILOT, PILOT_DIGEST, SEEN_DIGEST, conventionsDigest, conventionsIn, conventionsStamp, digest16, dueReadBounded,
-  fromDigits, idsDigest, PINNED_RUN, pilotGate, pilotIds, pilotProblems, pilotSeed, registrationHashV2, seenOrAfter, toDigits, type PilotFixture,
+  barredConventions, fromDigits, frozen, idsDigest, mainDraw, PINNED_RUN, pilotGate, pilotIds, pilotProblems, pilotSeed, registrationHashV2, seenOrAfter, toDigits,
+  type PilotFixture, type PilotRound,
 } from "./inferred-priority-v2.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -126,7 +133,7 @@ export const M3670: Measure = {
   fixture: FIXTURE, oneAtATime: false,
 };
 export const M4226: Measure = {
-  key: "smd-4226", sheet: { title: "SMD-4226 PR 2", conventions: CONVENTIONS_V2, stamp: conventionsStamp() }, sql: CAPTURES_SQL_V2, draw: DRAW_V2, registered: REGISTERED_V2,
+  key: "smd-4226", sheet: { title: "SMD-4226 PR 2", conventions: CONVENTIONS_V2, stamp: conventionsStamp() }, sql: CAPTURES_SQL_V2, draw: mainDraw(PILOT_DIGEST), registered: REGISTERED_V2,
   hash: () => registrationHashV2(), fixture: FIXTURE_V2, oneAtATime: true,
 };
 
@@ -159,6 +166,8 @@ type RunLine = {
   shard?: string;
   /** The text the call was made on, digested (absent before SMD-4226 PR 2's review pass 2), so a thought edited in place since is caught. */
   text_digest?: string;
+  /** The ids the thought supersedes, at any remove (SMD-4226's SQL lists them), so a pilot item's successor is left out of the main draw (review pass 4). */
+  ancestors?: string[];
 };
 
 /** The first 12 hex digits of sha256 over priority-infer.ts as it stands: the prompt and every rule that reads its answer. */
@@ -191,6 +200,7 @@ export function runLineOf(t: Text, got: Inferred | null, ms: number, model: stri
     id: t.id, at: t.at, writer: t.writer, call: callOf(forWriter(got, "agent"), at),
     level_phrase: got?.level?.phrase ?? null, due_phrase: got?.due?.phrase ?? null,
     ms, prompt_version: INFER_PROMPT_VERSION, model, infer_hash: source, shard, text_digest: digest16(t.text),
+    ...(t.ancestors ? { ancestors: t.ancestors } : {}),
   };
 }
 
@@ -235,14 +245,14 @@ export function checkRunLines(lines: readonly RunLine[], population: readonly { 
 export function drawSheet(
   lines: readonly RunLine[], population: readonly Text[], m: Measure = M3670, excluded: ReadonlySet<string> = new Set(),
 ): { sheet: string; picked: { id: string; stratum: "call" | "other" }[]; short: string[] } {
-  return sheetOf(lines.filter((l) => !excluded.has(l.id)), population, m.draw, m.sheet);
+  return sheetOf(lines.filter((l) => !seenOrAfter(l, excluded)), population, m.draw, m.sheet);
 }
 
 /** SMD-4226's pilot sheet for a round: PILOT's draw, by the round's own seed, over the run less every earlier round's items. */
 export function pilotSheet(
   lines: readonly RunLine[], population: readonly Text[], round: number, earlier: ReadonlySet<string>,
 ): { sheet: string; picked: { id: string; stratum: "call" | "other" }[]; short: string[] } {
-  return sheetOf(lines.filter((l) => !earlier.has(l.id)), population, pilotDraw(round), pilotSheetFor(round));
+  return sheetOf(lines.filter((l) => !seenOrAfter(l, earlier)), population, pilotDraw(round), pilotSheetFor(round));
 }
 
 function sheetOf(lines: readonly RunLine[], population: readonly Text[], draw: Measure["draw"], sheetFor: SheetFor) {
@@ -358,7 +368,14 @@ async function texts(m: Measure): Promise<Text[]> {
       await sql.close();
     }
   }
-  return frameOf(m, all, excluded);
+  return populationOf(m, all, excluded);
+}
+
+/** A measure's population, refused when empty: a texts file that failed to pull, or holds the SQL rather than its rows (review pass 4). Pure. */
+export function populationOf<T extends { id: string; frame?: string; ancestors?: string[] }>(m: Measure, all: T[], excluded: ReadonlySet<string>): T[] {
+  const population = frameOf(m, all, excluded);
+  if (population.length === 0) throw new Error(`the population is empty (${all.length} lines read): a texts file that failed to pull, or holds the SQL rather than its rows?`);
+  return population;
 }
 
 /** A measure's population from what its SQL listed: the frame checked, less every seen text and its successors. Pure. */
@@ -412,18 +429,27 @@ export function pruneRun(lines: readonly RunLine[], population: readonly { id: s
   return { kept, gone, changed };
 }
 
+/** A run's model, as its lines record it: the metadata model, its endpoint, its temperature and its reasoning setting (review pass 4). */
+export const modelOf = (cfg: { metadataModel: string; chat: { base: string }; metadataTemperature: unknown; metadataReasoning: Record<string, unknown> }): string =>
+  `${cfg.metadataModel}@${cfg.chat.base} t=${cfg.metadataTemperature} r=${JSON.stringify(cfg.metadataReasoning)}`;
+
 async function run(out: string, m: Measure): Promise<void> {
   const path = outsideRepo(out, "the run file");
   if (m.key === "smd-4226" && borrowedProblem()) throw new Error(borrowedProblem()!);
+  if (m.key === "smd-4226" && m.registered !== null) throw new Error("SMD-4226's registration is pinned: its run is final, and --run would change the lines its draw reads (review pass 4)");
   const cfg = resolveEmbedConfig(process.env as EmbedEnv);
-  const model = `${cfg.metadataModel}@${cfg.chat.base} t=${cfg.metadataTemperature}`, source = inferHash();
+  const model = modelOf(cfg), source = inferHash();
   const population = await texts(m);
   let existing = existsSync(path) ? readJsonl<RunLine>(path) : [];
   if (m.oneAtATime && existing.length) {
     const { kept, gone, changed } = pruneRun(existing, population, source, model);
     if (gone || changed) {
+      if (!args.includes("--prune"))
+        throw new Error(`${gone} lines name thoughts this population doesn't hold and ${changed} texts changed since their lines: check the texts file, then --prune to drop them (kept in a backup) and run them again`);
+      const backup = `${path}.before-prune-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      writeFileSync(backup, existing.map((l) => JSON.stringify(l) + "\n").join(""), { mode: 0o600 });
       writeFileSync(path, kept.map((l) => JSON.stringify(l) + "\n").join(""), { mode: 0o600 });
-      console.log(`dropped ${gone} lines the population no longer holds and ${changed} whose text changed, to run again`);
+      console.log(`dropped ${gone} lines the population no longer holds and ${changed} whose text changed, to run again (the file before: ${backup})`);
     }
     existing = kept;
   }
@@ -500,12 +526,15 @@ export function pinnedRunProblems(lines: readonly RunLine[], pinned: { source: s
  * that failed the gate or ran under other conventions than these, or a registered PILOT_DIGEST (`digest`) that is not
  * the record's items. Empty when the pin may be made (with `digest` the record's) or holds.
  */
-export function pinProblems(p: PilotFixture | null, conventions: string, digest: string | null, source: string | null = null): string[] {
+export function pinProblems(p: PilotFixture | null, conventions: string, digest: string | null, pinned: { source: string; model: string } | null = null): string[] {
   if (p === null || p.rounds.length === 0) return ["no pilot round yet: --pilot, label, --pilot-freeze"];
   const problems = pilotProblems(p), last = p.rounds.at(-1)!;
-  if (source !== null) for (const r of p.rounds)
-    if (!r.infer_source || fromDigits(r.infer_source) !== source) problems.push(`pilot round ${r.round} was drawn from a run of source ${r.infer_source ? fromDigits(r.infer_source) : "unrecorded"}, not the pinned ${source}`);
-  if (!last.passes) problems.push(`pilot round ${last.round} failed the gate (κ level ${last.kappa_level}, due ${last.kappa_due}): amend the conventions and pilot round ${last.round + 1}`);
+  if (pinned !== null) for (const r of p.rounds) {
+    if (!r.infer_source || fromDigits(r.infer_source) !== pinned.source) problems.push(`pilot round ${r.round} was drawn from a run of source ${r.infer_source ? fromDigits(r.infer_source) : "unrecorded"}, not the pinned ${pinned.source}`);
+    if (!r.infer_model || fromDigits(r.infer_model) !== digest16(pinned.model)) problems.push(`pilot round ${r.round} was drawn from a run of another model than the pinned ${pinned.model}`);
+  }
+  if (!frozen(last)) problems.push(`pilot round ${last.round} is drawn and not frozen: label it and --pilot-freeze`);
+  else if (!last.passes) problems.push(`pilot round ${last.round} failed the gate (κ level ${last.kappa_level}, due ${last.kappa_due}): amend the conventions and pilot round ${last.round + 1}`);
   if (fromDigits(last.conventions) !== conventions) problems.push(`the conventions changed after pilot round ${last.round}: pilot round ${last.round + 1} under them`);
   if (digest !== idsDigest(pilotIds(p))) problems.push(`PILOT_DIGEST is ${digest}, the pilot's items ${idsDigest(pilotIds(p))}: set it at the pin`);
   return problems;
@@ -523,12 +552,12 @@ function refuseUnpinned(m: Measure, step: string, pinned: { source: string; mode
   if (m.key === "smd-4226") {
     if (pinned === null) throw new Error("PINNED_RUN is not set: the pin names the run it reads");
     if (inferHash() !== pinned.source) throw new Error(`priority-infer.ts is source ${inferHash()}, not the pinned run's ${pinned.source}: the measurement reads only the pinned run`);
-    const problems = pinProblems(pilotRecord, conventionsDigest(), PILOT_DIGEST, pinned.source);
+    const problems = pinProblems(pilotRecord, conventionsDigest(), PILOT_DIGEST, pinned);
     if (problems.length) throw new Error(problems.join("\n"));
   }
 }
 
-/** The ids a measure's main draw leaves out of its run: SMD-4226's pilot items. */
+/** The ids a measure's main draw leaves out of its run, with their successors: SMD-4226's pilot items. */
 const drawExcluded = (m: Measure): Set<string> => new Set(m.key === "smd-4226" ? pilotIds(readPilot()) : []);
 
 async function draw(runPath: string, sheetPath: string, answersPath: string, m: Measure): Promise<void> {
@@ -554,23 +583,48 @@ function writeSheet(out: string, replies: string, sheet: string, picked: readonl
 // ── --pilot, --pilot-freeze (SMD-4226) ────────────────────────────────────────
 
 /**
- * The round a pilot step may take: the next one, while the registration is unpinned, and only under conventions other
- * than the last round's: after a pass, the pin follows; after a failure, amended conventions (the maintainer, 2026-11-13).
+ * Whether a round may be drawn: the next number, while the registration is unpinned, with no round drawn and not yet
+ * frozen under these conventions, and under conventions no round failed or was abandoned under; after a pass under
+ * them, the pin follows (the maintainer, 2026-11-13; review pass 4).
  */
 export function nextRound(p: PilotFixture | null, round: number, conventions: string, registered: string | null): string | null {
   if (registered !== null) return "SMD-4226's registration is pinned: the pilot is over";
   const next = (p?.rounds.length ?? 0) + 1;
   if (round !== next) return `--round ${round}: the next pilot round is ${next}`;
   const last = p?.rounds.at(-1);
-  if (last && last.passes && fromDigits(last.conventions) === conventions) return `pilot round ${last.round} passed under these conventions: pin, then --draw`;
-  const failed = p?.rounds.find((r) => !r.passes && fromDigits(r.conventions) === conventions);
-  if (failed) return `pilot round ${failed.round} failed under these conventions: amend them before round ${next}`;
+  if (last && !frozen(last) && fromDigits(last.conventions) === conventions) return `pilot round ${last.round} is drawn and not frozen: label it, then --pilot-freeze`;
+  if (last && frozen(last) && last.passes && fromDigits(last.conventions) === conventions) return `pilot round ${last.round} passed under these conventions: pin, then --draw`;
+  const barred = barredConventions(p, conventions).get(conventions);
+  if (barred !== undefined) {
+    const was = p!.rounds.find((r) => r.round === barred);
+    return `pilot round ${barred} ${was && frozen(was) ? "failed" : "was abandoned"} under these conventions: amend them before round ${next}`;
+  }
   return null;
 }
 
-/** The pilot draw of a round over a run: PILOT's, by pilotSeed (the round and the conventions), less every earlier round's items. */
-export const pilotDraw = (round: number, conventions: string = conventionsDigest()): Measure["draw"] => ({ calls: PILOT.calls, others: PILOT.others, seed: pilotSeed(round, conventions) });
-const pilotPicked = (lines: readonly RunLine[], round: number, earlier: ReadonlySet<string>) => drawSample(lines.filter((l) => !earlier.has(l.id)), pilotDraw(round));
+/** Whether round `round` may be frozen: the last round drawn, not yet frozen, under these conventions. */
+export function freezeRound(p: PilotFixture | null, round: number, conventions: string, registered: string | null): string | null {
+  if (registered !== null) return "SMD-4226's registration is pinned: the pilot is over";
+  const last = p?.rounds.at(-1);
+  if (!last || last.round !== round) return `--round ${round}: no such round is drawn${last ? ` (the last drawn is ${last.round})` : ""}: --pilot draws it`;
+  if (frozen(last)) return `pilot round ${round} is already frozen`;
+  if (fromDigits(last.conventions) !== conventions) return `the conventions changed after pilot round ${round} was drawn: it is abandoned; draw round ${round + 1} under them`;
+  return null;
+}
+
+/** The pilot draw of a round over a run: PILOT's, by pilotSeed (the round's number), less every earlier round's items and their successors. */
+export const pilotDraw = (round: number): Measure["draw"] => ({ calls: PILOT.calls, others: PILOT.others, seed: pilotSeed(round) });
+const pilotPicked = (lines: readonly RunLine[], round: number, earlier: ReadonlySet<string>) => drawSample(lines.filter((l) => !seenOrAfter(l, earlier)), pilotDraw(round));
+
+/** A drawn round as recorded before anyone labels it: its items, the conventions, and its run's source and model digest. Pure. */
+export function drawnRound(round: number, picked: readonly { id: string; stratum: "call" | "other" }[], conventions: string, source?: string, model?: string): PilotRound {
+  return {
+    round, conventions: toDigits(conventions),
+    strata: { call: picked.filter((x) => x.stratum === "call").map((x) => x.id), other: picked.filter((x) => x.stratum === "other").map((x) => x.id) },
+    ...(source ? { infer_source: toDigits(source) } : {}),
+    ...(model ? { infer_model: toDigits(digest16(model)) } : {}),
+  };
+}
 
 async function pilot(runPath: string, round: number, sheetPath: string, answersPath: string): Promise<void> {
   const out = outsideRepo(sheetPath, "the sheet"), replies = outsideRepo(answersPath, "the reply file");
@@ -582,22 +636,28 @@ async function pilot(runPath: string, round: number, sheetPath: string, answersP
   console.log(`population ${lines.length}: ${calls} calls, ${lines.length - calls} others, by writer:`);
   for (const l of makeupLines(lines)) console.log(l);
   const { sheet, picked, short } = pilotSheet(lines, population, round, new Set(pilotIds(p)));
+  const next: PilotFixture = {
+    generated: new Date().toISOString(), note: p?.note ?? "SMD-4226 PR 2's pilot rounds, each recorded when drawn and again when frozen.",
+    rounds: [...(p?.rounds ?? []), drawnRound(round, picked, conventionsDigest(), lines[0]?.infer_hash, lines[0]?.model)],
+  };
+  writeFileSync(PILOT_FIXTURE, JSON.stringify(next, null, 2) + "\n");
   writeSheet(out, replies, sheet, picked, pilotSheetFor(round), population, short);
+  console.log(`recorded round ${round} as drawn in ${relative(REPO, PILOT_FIXTURE)}: commit it before anyone labels the sheet`);
 }
 
 /** `git status --porcelain` of the pilot record: what the working tree holds that its last commit doesn't. */
 function pilotStatus(): string {
-  const r = Bun.spawnSync(["git", "status", "--porcelain", "--", PILOT_FIXTURE], { cwd: REPO });
+  const r = Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all", "--", PILOT_FIXTURE], { cwd: REPO });
   if (r.exitCode !== 0) throw new Error(`git status of the pilot record failed: ${r.stderr.toString().trim()}`);
   return r.stdout.toString();
 }
 
 /**
- * A pilot record the working tree changed since its last commit: each frozen round is committed before the next is
- * drawn, so a failed round stays on record and can't be dropped and drawn again (review pass 3). Null when clean.
+ * A pilot record the working tree changed since its last commit: each round is committed when drawn and again when
+ * frozen, before the next step, so no round drawn can be dropped from the history (review passes 3 and 4). Null when clean.
  */
 export const uncommittedProblem = (porcelain: string): string | null =>
-  porcelain.trim() === "" ? null : "the pilot record holds a round not yet committed: commit fixtures/inferred-priority-v2-pilot.json before drawing the next";
+  porcelain.trim() === "" ? null : "the pilot record holds a change not yet committed: commit fixtures/inferred-priority-v2-pilot.json first";
 
 /** A pilot round's sheet: v2's conventions, stamped with their digest. */
 export const pilotSheetFor = (round: number): SheetFor => ({ title: `SMD-4226 PR 2 pilot, round ${round}`, conventions: CONVENTIONS_V2, stamp: conventionsStamp() });
@@ -605,25 +665,23 @@ export const pilotSheetFor = (round: number): SheetFor => ({ title: `SMD-4226 PR
 /** A pilot round recorded: its labels, both κ and the gate, under the conventions' digest `conventions`. Pure. */
 export function pilotRound(
   round: number, picked: readonly { id: string; stratum: "call" | "other" }[], gold: ReadonlyMap<string, Label>, second: ReadonlyMap<string, Label>, conventions: string,
-  source?: string,
-): PilotFixture["rounds"][number] {
+  source?: string, model?: string,
+): PilotRound {
   const g = pilotGate(picked.map((x) => gold.get(x.id)!), picked.map((x) => second.get(x.id)!));
   return {
-    round, conventions: toDigits(conventions),
-    strata: { call: picked.filter((x) => x.stratum === "call").map((x) => x.id), other: picked.filter((x) => x.stratum === "other").map((x) => x.id) },
+    ...drawnRound(round, picked, conventions, source, model),
     items: Object.fromEntries(picked.map((x) => [x.id, { gold: gold.get(x.id)!, second: second.get(x.id)! }])),
     kappa_level: g.level, kappa_due: g.due, passes: g.passes,
-    ...(source ? { infer_source: toDigits(source) } : {}),
   };
 }
 
 /** A recorded round's report: both κ against the gate, and each item the raters split on, by number and id (labels only, no text). */
-export function pilotLines(r: PilotFixture["rounds"][number], order: readonly string[]): string[] {
-  const k = (x: number | null) => (x === null ? "— (one category, full agreement)" : x.toFixed(3));
+export function pilotLines(r: PilotRound, order: readonly string[]): string[] {
+  const k = (x: number | null | undefined) => (x === null || x === undefined ? "— (one category, full agreement)" : x.toFixed(3));
   const words = (l: Label) => `${l.levels.length ? l.levels.map((v) => Object.keys(LEVEL_WORDS)[v]).join(",") : "-"} | ${l.dues.length ? l.dues.map((d) => `+${d}`).join(",") : "-"}`;
   const split = order.flatMap((id, i) => {
-    const it = r.items[id];
-    return JSON.stringify(it.gold) !== JSON.stringify(it.second)
+    const it = r.items?.[id];
+    return it && JSON.stringify(it.gold) !== JSON.stringify(it.second)
       ? [`  item ${String(i + 1).padStart(3, "0")} (${id.slice(0, 8)}): gold ${words(it.gold)}; second ${words(it.second)}`]
       : [];
   });
@@ -659,17 +717,24 @@ function checkRaterFiles(goldPath: string, secondPath: string, conventions: stri
   for (const w of warnings) console.error(`warning: ${w}`);
 }
 
+/** Whether the run's draw for a round is the one its record says was drawn: the same items in the same strata. Pure. */
+export const sameDraw = (recorded: PilotRound, picked: readonly { id: string; stratum: "call" | "other" }[]): boolean =>
+  JSON.stringify(recorded.strata) === JSON.stringify(drawnRound(recorded.round, picked, fromDigits(recorded.conventions)).strata);
+
 function pilotFreeze(runPath: string, round: number, goldPath: string, secondPath: string, note: string): void {
-  const p = readPilot(), conventions = conventionsDigest(), refused = borrowedProblem() ?? nextRound(p, round, conventions, REGISTERED_V2);
+  const p = readPilot(), conventions = conventionsDigest();
+  const refused = borrowedProblem() ?? freezeRound(p, round, conventions, REGISTERED_V2) ?? uncommittedProblem(pilotStatus());
   if (refused) throw new Error(refused);
   checkRaterFiles(goldPath, secondPath, conventions);
   const lines = measuredLines(M4226, runPath, null);
-  const { picked } = pilotPicked(lines, round, new Set(pilotIds(p)));
+  const drawn = p!.rounds.at(-1)!;
+  const { picked } = pilotPicked(lines, round, new Set(pilotIds({ ...p!, rounds: p!.rounds.slice(0, -1) })));
+  if (!sameDraw(drawn, picked)) throw new Error(`the run's draw for round ${round} is not the one recorded when it was drawn: the run file changed since`);
   const sheets = labelsOf(lines, picked, goldPath, secondPath);
-  const r = pilotRound(round, picked, sheets[0], sheets[1], conventions, lines[0]?.infer_hash);
-  const next: PilotFixture = { generated: new Date().toISOString(), note: p ? `${p.note}\nround ${round}: ${note}` : `round ${round}: ${note}`, rounds: [...(p?.rounds ?? []), r] };
+  const r = pilotRound(round, picked, sheets[0], sheets[1], conventions, lines[0]?.infer_hash, lines[0]?.model);
+  const next: PilotFixture = { generated: new Date().toISOString(), note: `${p!.note}\nround ${round}: ${note}`, rounds: [...p!.rounds.slice(0, -1), r] };
   writeFileSync(PILOT_FIXTURE, JSON.stringify(next, null, 2) + "\n");
-  console.log(`froze pilot round ${round} → ${relative(REPO, PILOT_FIXTURE)}: commit it before drawing another round`);
+  console.log(`froze pilot round ${round} → ${relative(REPO, PILOT_FIXTURE)}: commit it before the next step`);
   for (const l of pilotLines(r, picked.map((x) => x.id))) console.log(l);
 }
 
@@ -684,6 +749,26 @@ function labelsOf(lines: readonly RunLine[], picked: readonly { id: string }[], 
   });
 }
 
+// ── --pin-values (SMD-4226) ───────────────────────────────────────────────────
+
+/**
+ * The pin's values from the pilot record and the run: PILOT_DIGEST, PINNED_RUN, and the REGISTERED_V2 the rules file
+ * hashes to once both are set in `rulesText`, with what would still refuse the pin. Pure (review pass 4).
+ */
+export function pinValues(rulesText: string, p: PilotFixture | null, first: RunLine | undefined, conventions: string): {
+  pilotDigest: string; pinned: { source: string; model: string } | null; registered: string | null; problems: string[];
+} {
+  const pilotDigest = idsDigest(pilotIds(p));
+  const pinned = first?.infer_hash && first.model ? { source: first.infer_hash, model: first.model } : null;
+  const problems = [...(pinned ? [] : ["the run's first line records no source or model"]), ...pinProblems(p, conventions, pilotDigest, pinned)];
+  const from = "export const PILOT_DIGEST: string | null = null;", fromRun = "export const PINNED_RUN: { source: string; model: string } | null = null;";
+  if (!rulesText.includes(from) || !rulesText.includes(fromRun)) problems.push("inferred-priority-v2.ts no longer holds the unpinned PILOT_DIGEST and PINNED_RUN lines");
+  const registered = problems.length || !pinned ? null : registrationHashV2(rulesText
+    .replace(from, `export const PILOT_DIGEST: string | null = ${JSON.stringify(pilotDigest)};`)
+    .replace(fromRun, `export const PINNED_RUN: { source: string; model: string } | null = { source: ${JSON.stringify(pinned.source)}, model: ${JSON.stringify(pinned.model)} };`));
+  return { pilotDigest, pinned, registered, problems };
+}
+
 // ── --freeze ──────────────────────────────────────────────────────────────────
 
 function freeze(runPath: string, goldPath: string, secondPath: string, note: string, m: Measure): void {
@@ -692,7 +777,7 @@ function freeze(runPath: string, goldPath: string, secondPath: string, note: str
   // SMD-4226's main sheet is held as its pilot is: two files, each naming the registered conventions (review pass 2).
   if (m.key === "smd-4226") checkRaterFiles(goldPath, secondPath, conventionsDigest());
   const lines = measuredLines(m, runPath, null);
-  const excluded = drawExcluded(m), frame = lines.filter((l) => !excluded.has(l.id));
+  const excluded = drawExcluded(m), frame = lines.filter((l) => !seenOrAfter(l, excluded));
   const { picked } = drawSample(frame, m.draw);
   const byId = new Map(lines.map((l) => [l.id, l]));
   const sheets = labelsOf(lines, picked, goldPath, secondPath);
@@ -1140,7 +1225,7 @@ function selfCheck(): void {
   threw = false;
   try { measureOf("smd-9999"); } catch { threw = true; }
   assert(threw, "an unknown measurement is refused");
-  assert(M4226.oneAtATime && !M3670.oneAtATime && M4226.sheet.conventions === CONVENTIONS_V2 && M4226.draw === DRAW_V2 && M4226.fixture !== M3670.fixture, "each measure carries its own conventions, draw and fixture");
+  assert(M4226.oneAtATime && !M3670.oneAtATime && M4226.sheet.conventions === CONVENTIONS_V2 && JSON.stringify(M4226.draw) === JSON.stringify(mainDraw(PILOT_DIGEST)) && M4226.fixture !== M3670.fixture, "each measure carries its own conventions, draw and fixture");
   threw = false;
   try { shardFor(M4226, "0/3"); } catch { threw = true; }
   assert(threw && shardFor(M4226, undefined).join() === "0,1" && shardFor(M4226, "0/1").join() === "0,1" && shardFor(M3670, "1/3").join() === "1,3",
@@ -1156,7 +1241,8 @@ function selfCheck(): void {
   const popText = [{ id: id(1), text: "text 1" }, { id: id(2), text: "text 2, edited since" }];
   assert(checkRunLines([sl(1, "0/1"), sl(2, "0/1")], popText, true).some((p) => /1 texts changed since the run \(10000000 first\)/.test(p))
       && checkRunLines([sl(1, "0/1")], [popText[0]], true).length === 0, "a text edited in place since the run is refused; one unchanged is taken");
-  assert(runLineOf(textAt, null, 5, "m", "h").text_digest === digest16("x"), "a run line records its text's digest");
+  assert(runLineOf(textAt, null, 5, "m", "h").text_digest === digest16("x") && runLineOf({ ...textAt, ancestors: [id(3)] }, null, 5, "m", "h").ancestors?.join() === id(3)
+      && runLineOf(textAt, null, 5, "m", "h").ancestors === undefined, "a run line records its text's digest, and its thought's ancestors when listed");
   assert(borrowedProblem() === null && /SMD-3670's registered section, which SMD-4226 borrows .* is ffff, not the pinned/.test(borrowedProblem("ffff") ?? ""), "SMD-4226's steps check the section they borrow");
 
   // The frame's ancestry, and a run repaired.
@@ -1235,11 +1321,14 @@ function selfCheck(): void {
   assert(pilotProblems(rec([r1, r2])).length === 0 && pinProblems(rec([r1, r2]), conventionsDigest(), digestOf(rec([r1, r2]))).length === 0, "a failed round then a passed one under these conventions allows the pin");
   assert(pinProblems(null, conventionsDigest(), null)[0].startsWith("no pilot round yet"), "no pin before a pilot");
   const srcRound = pilotRound(1, ids10(950).map((x, i) => ({ id: x, stratum: (i < 5 ? "call" : "other") as "call" | "other" })),
-    new Map(ids10(950).map((x) => [x, L([])])), new Map(ids10(950).map((x) => [x, L([])])), conventionsDigest(), "5c0000000000");
-  assert(fromDigits(srcRound.infer_source ?? []) === "5c0000000000" && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), "5c0000000000").length === 0
-      && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), "0e0000000000").some((p) => /drawn from a run of source 5c0000000000, not the pinned 0e0000000000/.test(p))
-      && pinProblems(rec([r2]), conventionsDigest(), digestOf(rec([r2])), "5c0000000000").some((p) => /source unrecorded/.test(p)),
-    "a round records its run's source, and the pin refuses a round drawn from another run");
+    new Map(ids10(950).map((x) => [x, L([])])), new Map(ids10(950).map((x) => [x, L([])])), conventionsDigest(), "5c0000000000", "m@x t=0 r={}");
+  const runOK = { source: "5c0000000000", model: "m@x t=0 r={}" };
+  assert(fromDigits(srcRound.infer_source ?? []) === "5c0000000000" && fromDigits(srcRound.infer_model ?? []) === digest16("m@x t=0 r={}")
+      && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), runOK).length === 0
+      && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), { ...runOK, source: "0e0000000000" }).some((p) => /drawn from a run of source 5c0000000000, not the pinned 0e0000000000/.test(p))
+      && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), { ...runOK, model: "n@x t=0 r={}" }).some((p) => /another model than the pinned n@x/.test(p))
+      && pinProblems(rec([r2]), conventionsDigest(), digestOf(rec([r2])), runOK).some((p) => /source unrecorded/.test(p)),
+    "a round records its run's source and model, and the pin refuses a round drawn from another run");
   assert(pinProblems(rec([r2]), conventionsDigest(), digestOf(rec([r2]))).some((p) => /round 2 is listed 1th/.test(p)), "no pin on an unsound pilot record");
   assert(pinProblems(rec([r2, { ...r1, round: 2 }]), conventionsDigest(), digestOf(rec([r1, r2]))).some((p) => /round 2 failed the gate/.test(p)), "no pin after a failed last round");
   assert(pinProblems(rec([r1, roundOf(2, 600, true, "0".repeat(16))]), conventionsDigest(), digestOf(rec([r1, r2]))).some((p) => /conventions changed after pilot round 2/.test(p)), "no pin when the conventions moved after the passing round");
@@ -1247,19 +1336,20 @@ function selfCheck(): void {
   assert(pilotProblems(rec([r2])).some((p) => /round 2 is listed 1th/.test(p)), "rounds out of order are refused");
   assert(pilotProblems(rec([r1, roundOf(2, 505, true)])).some((p) => /drawn twice/.test(p)), "an item in two rounds is refused");
   assert(pilotProblems(rec([{ ...r1, kappa_level: 0.9 }])).some((p) => /recorded κ or gate/.test(p)) && pilotProblems(rec([{ ...r1, passes: true }])).some((p) => /recorded κ or gate/.test(p)), "a recorded κ or gate its labels don't give is refused");
-  assert(pilotProblems(rec([{ ...r1, items: {} }])).some((p) => /not its strata's/.test(p)), "a round whose labels are not its strata's is refused");
+  const problemsOf = (x: PilotFixture) => { try { return pilotProblems(x); } catch { return ["threw"]; } };
+  assert(problemsOf(rec([{ ...r1, items: {} }])).some((p) => /not its strata's/.test(p)), "a round whose labels are not its strata's is refused");
   assert(nextRound(null, 1, conventionsDigest(), null) === null && String(nextRound(null, 2, conventionsDigest(), null)).includes("next pilot round is 1"), "the first round is 1, and no other");
   assert(nextRound(rec([r1]), 2, conventionsDigest(), null) === null, "after a failed round the next is taken under amended conventions");
   assert(String(nextRound(rec([r1]), 2, before, null)).includes("failed under these conventions: amend them before round 2"), "after a failed round none is taken under the same conventions");
   const unamended = rec([r1, roundOf(2, 600, true, before)]);
-  assert(pilotProblems(unamended).some((p) => /round 2: run under the conventions round 1 failed under/.test(p))
+  assert(pilotProblems(unamended).some((p) => /round 2: drawn under the conventions round 1 failed under/.test(p))
       && pinProblems(unamended, before, digestOf(unamended)).length > 0, "a record whose round follows a failure under the same conventions is refused, and allows no pin");
   assert(String(nextRound(rec([r2]), 2, conventionsDigest(), null)).includes("passed under these conventions") && nextRound(rec([r2]), 2, "0".repeat(16), null) === null,
     "after a passing round only amended conventions open another");
   const c2 = "2".repeat(16), cycled = rec([r1, roundOf(2, 700, false, c2)]);
   assert(String(nextRound(cycled, 3, before, null)).includes("round 1 failed under these conventions") && nextRound(cycled, 3, conventionsDigest(), null) === null,
     "conventions that failed in any earlier round, not only the last, open no round");
-  assert(pilotProblems(rec([r1, roundOf(2, 700, false, c2), roundOf(3, 800, true, before)])).some((p) => /round 3: run under the conventions round 1 failed under/.test(p)),
+  assert(pilotProblems(rec([r1, roundOf(2, 700, false, c2), roundOf(3, 800, true, before)])).some((p) => /round 3: drawn under the conventions round 1 failed under/.test(p)),
     "a record returning to conventions that failed two rounds back is refused");
   assert(String(nextRound(null, 1, conventionsDigest(), "abc")).includes("pinned"), "the pilot closes at the pin");
   const pl = pilotLines(r1, ids10(500));
@@ -1277,6 +1367,42 @@ function selfCheck(): void {
   const goldO = new Map(order.map((x, i) => [x.id, ga[i]])), secondO = new Map(order.map((x, i) => [x.id, sb[i]]));
   assert(pilotProblems({ generated: "g", note: "n", rounds: [pilotRound(1, order, goldO, secondO, conventionsDigest())] }).length === 0,
     "a round frozen in the sheet's order reads sound in its strata's order");
+  // Drawn rounds, abandoned rounds, and the freeze.
+  const pk = (from: number) => ids10(from).map((x, i) => ({ id: x, stratum: (i < 5 ? "call" : "other") as "call" | "other" }));
+  const cur = conventionsDigest(), old = "3".repeat(16);
+  const dr1 = drawnRound(1, pk(1100), cur, "5c0000000000", "m@x t=0 r={}");
+  assert(!frozen(dr1) && dr1.items === undefined && dr1.strata.call.length === 5 && fromDigits(dr1.infer_model ?? []) === digest16("m@x t=0 r={}"), "a drawn round is recorded unlabelled, with its run's source and model digest");
+  assert(pilotProblems(rec([dr1])).length === 0 && pinProblems(rec([dr1]), cur, digestOf(rec([dr1]))).some((p) => /round 1 is drawn and not frozen/.test(p)), "a drawn round is sound, and no pin follows until it is frozen");
+  assert(String(nextRound(rec([dr1]), 2, cur, null)).includes("round 1 is drawn and not frozen") && freezeRound(rec([dr1]), 1, cur, null) === null, "an open round is frozen, not drawn past");
+  assert(String(freezeRound(rec([dr1]), 2, cur, null)).includes("no such round is drawn (the last drawn is 1)"), "only the round last drawn is frozen");
+  const abandonedThenNew = rec([drawnRound(1, pk(1100), old), drawnRound(2, pk(1200), cur)]);
+  assert(String(freezeRound(rec([drawnRound(1, pk(1100), old)]), 1, cur, null)).includes("it is abandoned; draw round 2") && nextRound(rec([drawnRound(1, pk(1100), old)]), 2, cur, null) === null,
+    "a round drawn under conventions amended since is abandoned: the next is drawn, not it frozen");
+  assert(String(nextRound(abandonedThenNew, 3, old, null)).includes("round 1 was abandoned under these conventions") && barredConventions(abandonedThenNew, cur).get(old) === 1 && !barredConventions(abandonedThenNew, cur).has(cur),
+    "an abandoned round's conventions are barred; the open round's are not");
+  assert(pilotProblems(rec([drawnRound(1, pk(1100), old), drawnRound(2, pk(1200), old)])).some((p) => /round 2: drawn under the conventions round 1 was abandoned under/.test(p)), "a record drawing again under abandoned conventions is refused");
+  assert(pilotIds(abandonedThenNew).length === 20, "an abandoned round's items stay out of every later draw");
+  assert(String(freezeRound(rec([r2]), 2, cur, null)).includes("already frozen") && String(freezeRound(null, 1, cur, null)).includes("no such round is drawn") && String(freezeRound(rec([dr1]), 1, cur, "abc")).includes("pinned"),
+    "a frozen round, an undrawn one, or one after the pin is not frozen");
+  assert(sameDraw(dr1, pk(1100)) && !sameDraw(dr1, pk(1101)), "the freeze checks the run's draw is the one recorded when it was drawn");
+  assert(modelOf({ metadataModel: "q", chat: { base: "http://h/v1" }, metadataTemperature: 0, metadataReasoning: { reasoning_effort: "high" } }) === `q@http://h/v1 t=0 r={"reasoning_effort":"high"}`,
+    "a run's model names its reasoning setting too");
+  let empty = "";
+  try { populationOf(M4226, [], new Set()); } catch (e) { empty = String(e); }
+  assert(/the population is empty \(0 lines read\)/.test(empty), "an empty population is refused");
+  const rulesSrc = readFileSync(join(HERE, "inferred-priority-v2.ts"), "utf8");
+  const passRound = pilotRound(1, pk(1300), new Map(ids10(1300).map((x) => [x, L([])])), new Map(ids10(1300).map((x) => [x, L([])])), cur, "5c0000000000", "m@x t=0 r={}");
+  const line1 = { ...rl(1), infer_hash: "5c0000000000", model: "m@x t=0 r={}" };
+  const pv = pinValues(rulesSrc, rec([passRound]), line1, cur);
+  const expected = registrationHashV2(rulesSrc.replace("export const PILOT_DIGEST: string | null = null;", `export const PILOT_DIGEST: string | null = "${pv.pilotDigest}";`)
+    .replace("export const PINNED_RUN: { source: string; model: string } | null = null;", `export const PINNED_RUN: { source: string; model: string } | null = { source: "5c0000000000", model: "m@x t=0 r={}" };`));
+  assert(REGISTERED_V2 !== null || (pv.problems.length === 0 && pv.pilotDigest === digestOf(rec([passRound])) && pv.registered === expected && pv.registered !== registrationHashV2()),
+    "--pin-values gives the pilot digest, the pinned run and the registration they make");
+  assert(pinValues(rulesSrc, rec([passRound]), { ...line1, infer_hash: "0e0000000000" }, cur).problems.some((p) => /not the pinned 0e0000000000/.test(p)),
+    "--pin-values refuses a run other than the one the pilot was drawn from");
+  assert(pinValues(rulesSrc, rec([dr1]), line1, cur).registered === null && pinValues(rulesSrc, rec([passRound]), { ...rl(1) }, cur).problems.some((p) => /records no source or model/.test(p)),
+    "--pin-values gives no registration while the pin would be refused");
+
   // The pilot and main sheets: v2's conventions, the pilot's items left out of the draw, blind.
   const big = Array.from({ length: 300 }, (_, i) => ({ ...rl(i), shard: "0/1", call: i % 3 === 0 ? C(2) : C(null), level_phrase: i % 3 === 0 ? "QQLEVELPHRASE" : null }));
   const bigPop = big.map((r) => ({ id: r.id, at: r.at, writer: "w", text: `text of ${r.id}` }));
@@ -1289,8 +1415,7 @@ function selfCheck(): void {
   assert(s2.picked.length === 2 && !s2.picked.some((x) => s1.picked.some((y) => y.id === x.id)) && s2.short.join() === "calls: 1 of 5,others: 1 of 5",
     "a round over too few left takes what the earlier rounds did not, and says it is short");
   assert(JSON.stringify(pilotSheet(big, bigPop, 2, new Set()).picked) !== JSON.stringify(p1.picked), "each round draws by its own seed");
-  assert(pilotDraw(1, "a".repeat(16)).seed === pilotSeed(1, "a".repeat(16)) && JSON.stringify(drawSample(big, pilotDraw(1, "a".repeat(16))).picked) !== JSON.stringify(drawSample(big, pilotDraw(1, "b".repeat(16))).picked),
-    "a round drawn again under amended conventions takes fresh items");
+  assert(pilotDraw(1).seed === pilotSeed(1) && pilotSeed(1) === "smd-4226-pr2-pilot:1", "a round's seed is its number alone: no wording of the conventions chooses its items");
   assert(p1.sheet.includes("# SMD-4226 PR 2 pilot, round 1: the labelling sheet") && p1.sheet.includes(CONVENTIONS_V2[1]) && !/QQLEVELPHRASE/.test(p1.sheet), "the pilot sheet carries v2's conventions, blind");
   assert(conventionsIn(p1.sheet) === conventionsDigest() && conventionsIn(renderAnswers([id(1)], "t", pilotSheetFor(1).stamp)) === conventionsDigest()
       && conventionsIn(drawSheet(big, bigPop).sheet) === null && !renderAnswers([id(1)]).includes("conventions:"), "SMD-4226's sheets and reply files name their conventions; SMD-3670's are as they were");
@@ -1298,7 +1423,12 @@ function selfCheck(): void {
   const main = drawSheet(big, bigPop, M4226, pilotSet);
   assert(main.picked.length === 120 && !main.picked.some((x) => pilotSet.has(x.id)) && main.sheet.includes("# SMD-4226 PR 2: the labelling sheet") && main.sheet.includes(CONVENTIONS_V2[6]),
     "SMD-4226's draw takes 60 and 60 by its own seed and conventions, leaving the pilot's items out");
-  assert(JSON.stringify(main.picked) === JSON.stringify(drawSample(big.filter((l) => !pilotSet.has(l.id)), DRAW_V2).picked), "the main draw is DRAW_V2's over the run less the pilot");
+  assert(JSON.stringify(main.picked) === JSON.stringify(drawSample(big.filter((l) => !pilotSet.has(l.id)), M4226.draw).picked), "the main draw is SMD-4226's over the run less the pilot");
+  assert(mainDraw("aaaa").seed === "smd-4226-pr2:aaaa" && mainDraw(null).seed === "smd-4226-pr2:unpinned" && mainDraw("aaaa").calls === 60,
+    "the main draw's seed takes the pilot digest, so the 120 can't be read off the run before the pilot is done");
+  const succ = big.map((l, i) => (i === 3 ? { ...l, ancestors: [p1.picked[0].id] } : l));
+  const withSucc = drawSheet(succ, bigPop, M4226, new Set(p1.picked.map((x) => x.id)));
+  assert(!withSucc.picked.some((x) => x.id === succ[3].id), "a pilot item's successor is left out of the main draw");
   assert(conventionsIn(main.sheet) === conventionsDigest(), "SMD-4226's main sheet names its conventions too");
   assert(JSON.stringify(drawSheet(big, bigPop).picked) === JSON.stringify(drawSample(big).picked), "SMD-3670's draw is unchanged");
   assert(renderAnswers([id(1)], "SMD-4226 PR 2").startsWith("# SMD-4226 PR 2 replies") && renderAnswers([id(1)]).startsWith("# SMD-3670 PR 2 replies"), "the reply file names its measurement");
@@ -1385,6 +1515,14 @@ if (import.meta.main) {
     const i = args.indexOf("--pilot-freeze"), [r, g, s] = args.slice(i + 1, i + 4);
     if (m.key !== "smd-4226" || !r || !g || !s || !flag("note")) throw new Error("--measure smd-4226 --pilot-freeze <run.jsonl> <gold> <second> --round <n> --note \"<who labelled, when>\"");
     pilotFreeze(r, roundOf(), g, s, flag("note")!);
+  } else if (flag("pin-values")) {
+    if (m.key !== "smd-4226") throw new Error("--measure smd-4226 --pin-values <run.jsonl>");
+    const lines = measuredLines(M4226, flag("pin-values")!, null);
+    const v = pinValues(readFileSync(join(HERE, "inferred-priority-v2.ts"), "utf8"), readPilot(), lines[0], conventionsDigest());
+    if (v.problems.length) throw new Error(v.problems.join("\n"));
+    console.log(`in inferred-priority-v2.ts:  export const PILOT_DIGEST: string | null = ${JSON.stringify(v.pilotDigest)};`);
+    console.log(`                             export const PINNED_RUN: { source: string; model: string } | null = { source: ${JSON.stringify(v.pinned!.source)}, model: ${JSON.stringify(v.pinned!.model)} };`);
+    console.log(`in eval-inferred-priority.ts: export const REGISTERED_V2: string | null = ${JSON.stringify(v.registered)};`);
   } else if (flag("dev")) {
     const f = JSON.parse(readFileSync(FIXTURE, "utf8")) as Fixture;
     const lines = runLines(outsideRepo(flag("dev")!, "the run file"), Object.keys(f.items).map((id) => ({ id })));

@@ -66,18 +66,20 @@ export const seenOrAfter = (t: { id: string; ancestors?: readonly string[] }, se
 
 /**
  * The pilot: before the pin, each round draws PILOT.calls of the calls and PILOT.others of the rest from the run,
- * less SEEN and every earlier round's items, by pilotSeed: the round's number and the conventions' digest, so a round
- * drawn again under amended conventions takes fresh items. Both raters label it blind, from a sheet that names the
- * conventions' digest it printed; a round is recorded under that digest alone. The full sheet waits for a round that
- * passes pilotGate under the conventions as they then stand. A round that fails is followed by amended conventions, a
- * digest no failed round has had, never a fresh round under conventions that failed, so a pass can't be drawn by
- * chance from noisy 10-item κ (the maintainer, 2026-11-13). Whether an amendment is substantive is the reviewer's to
- * read in the diff: the digest tells only that the text moved. Every pilot item is left out of the main draw.
+ * less SEEN and every earlier round's items, by pilotSeed (the round's number alone, so neither the operator nor the
+ * conventions' wording chooses the items). The draw is recorded, and committed, before anyone labels it, so every
+ * round drawn stays in the history (review pass 4). Both raters label it blind, from a sheet that names the
+ * conventions' digest it printed; it is frozen under that digest alone. A drawn round left unlabelled when the
+ * conventions are amended is abandoned, and its items stay out of every later draw. The full sheet waits for a round
+ * that passes pilotGate under the conventions as they then stand. A round that fails or is abandoned is followed by
+ * amended conventions, a digest no failed or abandoned round has had, so a pass can't be drawn by chance from noisy
+ * 10-item κ (the maintainer, 2026-11-13). Whether an amendment is substantive is the reviewer's to read in the diff:
+ * the digest tells only that the text moved. Every pilot item is left out of the main draw, with its successors.
  */
 export const PILOT = { calls: 5, others: 5, seed: "smd-4226-pr2-pilot", kappaMin: 0.6 } as const;
 
-/** A pilot round's seed: PILOT's, the round's number and the digest of the conventions it is drawn under. */
-export const pilotSeed = (round: number, conventions: string): string => `${PILOT.seed}:${round}:${conventions}`;
+/** A pilot round's seed: PILOT's and the round's number. Every draw takes a new number, an abandoned one included. */
+export const pilotSeed = (round: number): string => `${PILOT.seed}:${round}`;
 
 /**
  * Every pilot round's items, sorted and joined by newlines, sha256's first 16 digits: set at the pin from
@@ -86,8 +88,8 @@ export const pilotSeed = (round: number, conventions: string): string => `${PILO
 export const PILOT_DIGEST: string | null = null;
 
 /**
- * The run the measurement reads: the inference source (the runner's inferHash) and the model (`model@base t=…`) its
- * lines were made with, set at the pin from the run file the pilot was drawn from. Every step after the pin reads
+ * The run the measurement reads: the inference source (the runner's inferHash) and the model (`model@base t=… r=…`,
+ * the reasoning setting included) its lines were made with, set at the pin from the run file the pilot was drawn from. Every step after the pin reads
  * only that run, the fixture records its source, and the verdict gates only there, so neither the guards nor the
  * model can be tuned on the labelled sample and re-frozen (review pass 3). Null before.
  */
@@ -95,6 +97,12 @@ export const PINNED_RUN: { source: string; model: string } | null = null;
 
 /** The draw: this many of each stratum from the run, less SEEN and the pilot's items, by a hash of the seed and the id. */
 export const DRAW_V2 = { calls: 60, others: 60, seed: "smd-4226-pr2" } as const;
+
+/**
+ * The main draw's seed takes PILOT_DIGEST, so the 120 can't be read off the run while the conventions are still being
+ * amended: each amendment needs a fresh pilot round, which moves the digest and the draw (review pass 4).
+ */
+export const mainDraw = (pilotDigest: string | null): { calls: number; others: number; seed: string } => ({ ...DRAW_V2, seed: `${DRAW_V2.seed}:${pilotDigest ?? "unpinned"}` });
 
 /**
  * The report also counts the due calls that match a label listing at most this many days, over every due call, with
@@ -179,24 +187,39 @@ export function registrationHashV2(text?: string): string {
 }
 
 /**
- * The pilot's committed record: each round's items by stratum, both raters' labels, the conventions' digest it ran
- * under (as 16 numbers: check-consistency 9 takes no other string), both κ and whether it passed. Ids and numbers only.
+ * One pilot round as recorded: drawn (its items by stratum, the conventions' digest it was drawn under, as 16 numbers:
+ * check-consistency 9 takes no other string, and its run's source and model digest), then once frozen its raters'
+ * labels, both κ and the gate. Ids and numbers only.
  */
-export type PilotFixture = {
-  generated: string;
-  note: string;
-  rounds: {
-    round: number;
-    conventions: number[];
-    strata: { call: string[]; other: string[] };
-    items: Record<string, { gold: Label; second: Label }>;
-    kappa_level: number | null;
-    kappa_due: number | null;
-    passes: boolean;
-    /** The inference source of the run the round was drawn from (12 numbers), checked at the pin against PINNED_RUN. */
-    infer_source?: number[];
-  }[];
+export type PilotRound = {
+  round: number;
+  conventions: number[];
+  strata: { call: string[]; other: string[] };
+  /** The inference source of the run the round was drawn from (12 numbers), checked at the pin against PINNED_RUN. */
+  infer_source?: number[];
+  /** The digest of that run's model string (16 numbers), checked at the pin against PINNED_RUN. */
+  infer_model?: number[];
+  items?: Record<string, { gold: Label; second: Label }>;
+  kappa_level?: number | null;
+  kappa_due?: number | null;
+  passes?: boolean;
 };
+export type PilotFixture = { generated: string; note: string; rounds: PilotRound[] };
+
+/** Whether a round has been frozen (labelled). */
+export const frozen = (r: PilotRound): boolean => r.items !== undefined;
+/**
+ * The conventions no round may be drawn under again: those of each round that failed, and of each drawn round left
+ * unlabelled (abandoned) other than an open last round under `current`.
+ */
+export function barredConventions(p: PilotFixture | null, current: string): Map<string, number> {
+  const barred = new Map<string, number>();
+  for (const [i, r] of (p?.rounds ?? []).entries()) {
+    const c = fromDigits(r.conventions), last = i === p!.rounds.length - 1;
+    if ((frozen(r) && r.passes === false) || (!frozen(r) && !(last && c === current))) if (!barred.has(c)) barred.set(c, r.round);
+  }
+  return barred;
+}
 
 /** A hash's 16 hex digits as numbers, and back. */
 export const toDigits = (hash: string): number[] => [...hash].map((c) => parseInt(c, 16));
@@ -206,8 +229,9 @@ export const fromDigits = (d: readonly number[]): string => d.map((x) => x.toStr
 export const pilotIds = (p: PilotFixture | null): string[] => (p ? p.rounds.flatMap((r) => [...r.strata.call, ...r.strata.other]) : []);
 
 /**
- * What is wrong with a pilot record: rounds out of order, an item drawn twice or in two strata, a label missing, or a
- * round whose recorded κ or gate is not what its labels give.
+ * What is wrong with a pilot record: rounds out of order, an item drawn twice, no item, a frozen round whose labels are
+ * not its strata's or whose recorded κ or gate is not what its labels give, or a round drawn under conventions an
+ * earlier round failed or was abandoned under.
  */
 export function pilotProblems(p: PilotFixture): string[] {
   const problems: string[] = [], seen = new Set<string>();
@@ -215,17 +239,19 @@ export function pilotProblems(p: PilotFixture): string[] {
     const where = `round ${r.round}`;
     if (r.round !== i + 1) problems.push(`${where} is listed ${i + 1}th`);
     const ids = [...r.strata.call, ...r.strata.other];
+    if (ids.length === 0) problems.push(`${where}: no item`);
     for (const id of ids) {
       if (seen.has(id)) problems.push(`${where}: ${id.slice(0, 8)} drawn twice`);
       seen.add(id);
     }
-    if (ids.length !== Object.keys(r.items).length || ids.some((id) => !(id in r.items))) problems.push(`${where}: its items are not its strata's`);
-    const labelled = ids.filter((id) => id in r.items);
-    if (labelled.length === 0) { problems.push(`${where}: no item`); return; }
-    const g = pilotGate(labelled.map((id) => r.items[id].gold), labelled.map((id) => r.items[id].second));
+    const c = r.conventions.join();
+    const before = p.rounds.slice(0, i).find((b) => b.conventions.join() === c && (!frozen(b) || b.passes === false));
+    if (before) problems.push(`${where}: drawn under the conventions round ${before.round} ${frozen(before) ? "failed" : "was abandoned"} under`);
+    if (!frozen(r) || ids.length === 0) return;
+    const items = r.items!;
+    if (ids.length !== Object.keys(items).length || ids.some((id) => !(id in items))) { problems.push(`${where}: its items are not its strata's`); return; }
+    const g = pilotGate(ids.map((id) => items[id].gold), ids.map((id) => items[id].second));
     if (g.level !== r.kappa_level || g.due !== r.kappa_due || g.passes !== r.passes) problems.push(`${where}: its recorded κ or gate is not what its labels give`);
-    const failed = p.rounds.slice(0, i).find((b) => !b.passes && b.conventions.join() === r.conventions.join());
-    if (failed) problems.push(`${where}: run under the conventions round ${failed.round} failed under`);
   });
   return problems;
 }
