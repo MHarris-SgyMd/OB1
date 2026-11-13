@@ -20,7 +20,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dueCategory, kappa, levelCategory, registeredSection, type Call, type Label } from "./inferred-priority.ts";
+import { CEILING, registeredSection, type Call, type Label } from "./inferred-priority.ts";
 
 // ── The registration ──────────────────────────────────────────────────────────
 
@@ -29,9 +29,11 @@ import { dueCategory, kappa, levelCategory, registeredSection, type Call, type L
  * every row it writes, with its topics or with `metadata_extraction_failed`; a row upserted by an importer under an
  * agent-classified key (db/ingest-records.ts) carries neither, so the frame is the write path, not the key's kind
  * (SMD-3670's frame took 20 such rows). A capture made with extraction switched off would be left out too; stable's
- * is on. The run reads this, less SEEN.
+ * is on. The run reads this, less SEEN. Each line carries `frame: FRAME_MARK`, so a texts file pulled with another
+ * measurement's SQL is refused rather than run (review pass 1).
  */
-export const CAPTURES_SQL_V2 = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content)::text
+export const FRAME_MARK = "capture-path";
+export const CAPTURES_SQL_V2 = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content, 'frame', '${FRAME_MARK}')::text
   FROM thoughts t
  WHERE t.metadata->>'actor_kind' = 'agent'
    AND (t.metadata ? 'topics' OR t.metadata ? 'metadata_extraction_failed')
@@ -47,9 +49,11 @@ export const SEEN_DIGEST = "2f1be5475d703cc4";
 
 /**
  * The pilot: before the pin, each round draws PILOT.calls of the calls and PILOT.others of the rest from the run,
- * less SEEN and every earlier round's items, by the seed and the round's number. Both raters label it blind. The
- * full sheet waits for a round that passes pilotGate under the conventions as they then stand; a round that fails is
- * followed by amended conventions and a fresh round. Every pilot item is left out of the main draw.
+ * less SEEN and every earlier round's items, by the seed and the round's number. Both raters label it blind, from a
+ * sheet that names the conventions' digest it printed; a round is recorded under that digest alone. The full sheet
+ * waits for a round that passes pilotGate under the conventions as they then stand. A round that fails is followed by
+ * amended conventions (a new digest) and a fresh round, never a fresh round under the same ones, so a pass can't be
+ * drawn by chance from noisy 10-item κ (the maintainer, 2026-11-13). Every pilot item is left out of the main draw.
  */
 export const PILOT = { calls: 5, others: 5, seed: "smd-4226-pr2-pilot", kappaMin: 0.6 } as const;
 
@@ -63,8 +67,9 @@ export const PILOT_DIGEST: string | null = null;
 export const DRAW_V2 = { calls: 60, others: 60, seed: "smd-4226-pr2" } as const;
 
 /**
- * A due call is also scored against a label that lists at most this many days, with no bar: SMD-3670 counted 5 of its
- * 8 due matches on lists of 2 to 11 days, where any day was likely to match.
+ * The report also counts the due calls that match a label listing at most this many days, over every due call, with
+ * no bar: a match on a longer list counts as none there. SMD-3670 counted 5 of its 8 due matches on lists of 2 to 11
+ * days (4 of them of 4 or more), where any day was likely to match.
  */
 export const DUE_LIST_BOUND = 2;
 
@@ -94,13 +99,23 @@ export const digest16 = (s: string): string => createHash("sha256").update(s).di
 export const idsDigest = (ids: Iterable<string>): string => digest16([...new Set(ids)].sort().join("\n"));
 
 /**
- * Whether a pilot round lets the full sheet go out: Cohen's κ between the raters on each half, on the categories
- * SMD-3670's report reads (a label's lowest level after the ceiling, or none; whether it states a due day at all),
- * each at least PILOT.kappaMin. κ is undefined only when both raters put every item in one and the same category,
- * which is full agreement, and passes.
+ * Whether a pilot round lets the full sheet go out: Cohen's κ between the raters on each half, on these categories (a
+ * label's lowest level after the ceiling, or none; whether it states a due day at all), each at least PILOT.kappaMin.
+ * κ is undefined only when both raters put every item in one and the same category, which is full agreement, and
+ * passes. The κ and its categories are written out here, not borrowed from SMD-3670's file, where they sit outside its
+ * registered section, so the gate can't move unseen (review pass 1).
  */
 export function pilotGate(gold: readonly Label[], second: readonly Label[]): { level: number | null; due: number | null; passes: boolean } {
-  const level = kappa(gold.map(levelCategory), second.map(levelCategory)), due = kappa(gold.map(dueCategory), second.map(dueCategory));
+  const levelOf = (l: Label) => (l.levels.length === 0 ? "-" : String(Math.min(Math.min(...l.levels), CEILING)));
+  const dueOf = (l: Label) => (l.dues.length === 0 ? "-" : "due");
+  const kappaOf = (a: readonly string[], b: readonly string[]): number | null => {
+    if (a.length !== b.length || a.length === 0) throw new Error("pilotGate: two ratings of the same, non-empty items");
+    const n = a.length, cats = [...new Set([...a, ...b])];
+    const po = a.filter((x, i) => x === b[i]).length / n;
+    const pe = cats.reduce((s, c) => s + (a.filter((x) => x === c).length / n) * (b.filter((x) => x === c).length / n), 0);
+    return pe === 1 ? null : (po - pe) / (1 - pe);
+  };
+  const level = kappaOf(gold.map(levelOf), second.map(levelOf)), due = kappaOf(gold.map(dueOf), second.map(dueOf));
   const holds = (k: number | null) => k === null || k >= PILOT.kappaMin;
   return { level, due, passes: holds(level) && holds(due) };
 }
@@ -109,6 +124,14 @@ export function pilotGate(gold: readonly Label[], second: readonly Label[]): { l
 export const dueReadBounded = (c: Call, l: Label): boolean => c.due !== null && l.dues.length <= DUE_LIST_BOUND && l.dues.includes(c.due);
 
 // ── End of the registered section ────────────────────────────────────────────
+
+/** The line a pilot or main sheet, and its reply file, carry naming the conventions' digest they printed. */
+export const conventionsStamp = (digest: string = conventionsDigest()): string => `conventions: ${digest}`;
+/** The conventions' digest a filled sheet or reply file names, or null when it names none or several. */
+export function conventionsIn(text: string): string | null {
+  const found = [...text.replace(/\r\n/g, "\n").matchAll(/^(?:# )?conventions: ([0-9a-f]{16})$/gm)].map((m) => m[1]);
+  return new Set(found).size === 1 ? found[0] : null;
+}
 
 let sectionCache: string | null = null;
 /** This registration's hash: the first 16 hex digits of sha256 over this file's registered section, verbatim. */
@@ -161,6 +184,8 @@ export function pilotProblems(p: PilotFixture): string[] {
     if (labelled.length === 0) { problems.push(`${where}: no item`); return; }
     const g = pilotGate(labelled.map((id) => r.items[id].gold), labelled.map((id) => r.items[id].second));
     if (g.level !== r.kappa_level || g.due !== r.kappa_due || g.passes !== r.passes) problems.push(`${where}: its recorded κ or gate is not what its labels give`);
+    const before = p.rounds[i - 1];
+    if (before && !before.passes && before.conventions.join() === r.conventions.join()) problems.push(`${where}: run under the conventions round ${before.round} failed under, unamended`);
   });
   return problems;
 }

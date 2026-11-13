@@ -74,8 +74,8 @@ import {
   SHEET_3670, utcDay, writerKey, type Call, type Fixture, type Item, type Label, type Score, type SheetFor,
 } from "./inferred-priority.ts";
 import {
-  CAPTURES_SQL_V2, CONVENTIONS_V2, DRAW_V2, DUE_LIST_BOUND, PILOT, PILOT_DIGEST, SEEN_DIGEST, conventionsDigest, dueReadBounded, fromDigits, idsDigest, pilotGate, pilotIds,
-  pilotProblems, registrationHashV2, toDigits, type PilotFixture,
+  CAPTURES_SQL_V2, CONVENTIONS_V2, DRAW_V2, DUE_LIST_BOUND, FRAME_MARK, PILOT, PILOT_DIGEST, SEEN_DIGEST, conventionsDigest, conventionsIn, conventionsStamp, dueReadBounded,
+  fromDigits, idsDigest, pilotGate, pilotIds, pilotProblems, registrationHashV2, toDigits, type PilotFixture,
 } from "./inferred-priority-v2.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -117,18 +117,17 @@ export type Measure = {
   registered: string | null;
   hash: () => string;
   fixture: string;
-  promptVersion: number;
   /** Whether the measured run must be made one request at a time: the local 7B is not bit-stable answering several at once (SMD-4226 PR 1). */
   oneAtATime: boolean;
 };
 
 export const M3670: Measure = {
   key: "smd-3670", sheet: SHEET_3670, sql: CAPTURES_SQL, draw: DRAW, registered: REGISTERED, hash: () => registrationHash(),
-  fixture: FIXTURE, promptVersion: MEASURED_PROMPT_VERSION, oneAtATime: false,
+  fixture: FIXTURE, oneAtATime: false,
 };
 export const M4226: Measure = {
-  key: "smd-4226", sheet: { title: "SMD-4226 PR 2", conventions: CONVENTIONS_V2 }, sql: CAPTURES_SQL_V2, draw: DRAW_V2, registered: REGISTERED_V2,
-  hash: () => registrationHashV2(), fixture: FIXTURE_V2, promptVersion: MEASURED_PROMPT_VERSION_V2, oneAtATime: true,
+  key: "smd-4226", sheet: { title: "SMD-4226 PR 2", conventions: CONVENTIONS_V2, stamp: conventionsStamp() }, sql: CAPTURES_SQL_V2, draw: DRAW_V2, registered: REGISTERED_V2,
+  hash: () => registrationHashV2(), fixture: FIXTURE_V2, oneAtATime: true,
 };
 
 /** The ids SMD-4226's frame leaves out as already read: SMD-3670's fixture's items and its probe's. */
@@ -148,7 +147,7 @@ function runExcluded(m: Measure): Set<string> {
 }
 
 /** One line of a texts file: a thought as the population lists it. */
-type Text = { id: string; at: string; writer: string; text: string };
+type Text = { id: string; at: string; writer: string; text: string; frame?: string };
 /** One line of a run file: the model's call on a thought, with the phrases it read (which are why the file stays private). */
 type RunLine = {
   id: string; at: string; writer: string; call: Call; level_phrase: string | null; due_phrase: string | null; ms: number; prompt_version: number;
@@ -234,7 +233,7 @@ export function drawSheet(
 export function pilotSheet(
   lines: readonly RunLine[], population: readonly Text[], round: number, earlier: ReadonlySet<string>,
 ): { sheet: string; picked: { id: string; stratum: "call" | "other" }[]; short: string[] } {
-  return sheetOf(lines.filter((l) => !earlier.has(l.id)), population, pilotDraw(round), { title: `SMD-4226 PR 2 pilot, round ${round}`, conventions: CONVENTIONS_V2 });
+  return sheetOf(lines.filter((l) => !earlier.has(l.id)), population, pilotDraw(round), pilotSheetFor(round));
 }
 
 function sheetOf(lines: readonly RunLine[], population: readonly Text[], draw: Measure["draw"], sheetFor: SheetFor) {
@@ -350,7 +349,15 @@ async function texts(m: Measure): Promise<Text[]> {
       await sql.close();
     }
   }
-  return all.filter((t) => !excluded.has(t.id));
+  return framed(m, all).filter((t) => !excluded.has(t.id));
+}
+
+/** A population checked against its measure's frame: SMD-4226's lines must carry FRAME_MARK, so a texts file pulled with SMD-3670's SQL is refused (review pass 1). */
+export function framed<T extends { frame?: string }>(m: Measure, all: T[]): T[] {
+  if (m.key !== "smd-4226") return all;
+  const off = all.filter((t) => t.frame !== FRAME_MARK);
+  if (off.length) throw new Error(`${off.length} of the ${all.length} texts are not SMD-4226's frame (frame ${off[0].frame ?? "unmarked"} first): pull them with --measure smd-4226 --print-sql`);
+  return all;
 }
 
 // ── --run ─────────────────────────────────────────────────────────────────────
@@ -416,13 +423,23 @@ async function run(out: string, m: Measure): Promise<void> {
 
 // ── --draw ────────────────────────────────────────────────────────────────────
 
-/** The run's lines, refused on any of checkRunLines's problems. */
-function runLines(path: string, population: readonly { id: string }[] | null, oneAtATime = false): RunLine[] {
+/** The run's lines, refused on any of checkRunLines's problems; with `source`, also when made by another draft of the inference. */
+function runLines(path: string, population: readonly { id: string }[] | null, oneAtATime = false, source?: string): RunLine[] {
   const lines = readJsonl<RunLine>(path);
-  const problems = checkRunLines(lines, population, oneAtATime);
+  const problems = [...checkRunLines(lines, population, oneAtATime), ...(source === undefined ? [] : sourceProblems(lines, source))];
   if (problems.length) throw new Error(problems.join("\n"));
   return lines;
 }
+
+/** A run made by another draft of the inference than `source` (this tree's): its calls are not this code's, so SMD-4226 draws and freezes nothing from it (review pass 1). */
+export function sourceProblems(lines: readonly RunLine[], source: string): string[] {
+  const other = lines.find((l) => l.infer_hash !== source);
+  return other ? [`the run was made by inference source ${other.infer_hash ?? "unrecorded"}, not this tree's ${source}: run it again`] : [];
+}
+
+/** The run lines a measure's step reads: SMD-4226's must be unsharded and this tree's inference. */
+const measuredLines = (m: Measure, path: string, population: readonly { id: string }[] | null): RunLine[] =>
+  runLines(outsideRepo(path, "the run file"), population, m.oneAtATime, m.key === "smd-4226" ? inferHash() : undefined);
 
 /**
  * What stands between SMD-4226's pilot and its pin, or its pinned draw: no round yet, an unsound record, a last round
@@ -455,17 +472,17 @@ async function draw(runPath: string, sheetPath: string, answersPath: string, m: 
   const out = outsideRepo(sheetPath, "the sheet"), replies = outsideRepo(answersPath, "the reply file");
   refuseUnpinned(m, "a sheet is drawn");
   const population = await texts(m);
-  const lines = runLines(outsideRepo(runPath, "the run file"), population, m.oneAtATime);
+  const lines = measuredLines(m, runPath, population);
   const calls = lines.filter((l) => isCall(l.call)).length;
   console.log(`population ${lines.length}: ${calls} calls, ${lines.length - calls} others, by writer:`);
   for (const l of makeupLines(lines)) console.log(l);
   const { sheet, picked, short } = drawSheet(lines, population, m, drawExcluded(m));
-  writeSheet(out, replies, sheet, picked, m.sheet.title, population, short);
+  writeSheet(out, replies, sheet, picked, m.sheet, population, short);
 }
 
-function writeSheet(out: string, replies: string, sheet: string, picked: readonly { id: string }[], title: string, population: readonly Text[], short: string[]): void {
+function writeSheet(out: string, replies: string, sheet: string, picked: readonly { id: string }[], sheetFor: SheetFor, population: readonly Text[], short: string[]): void {
   writeFileSync(out, sheet, { mode: 0o600 });
-  writeFileSync(replies, renderAnswers(picked.map((p) => p.id), title), { mode: 0o600 });
+  writeFileSync(replies, renderAnswers(picked.map((p) => p.id), sheetFor.title, sheetFor.stamp), { mode: 0o600 });
   console.log(`drew ${picked.length}${short.length ? ` (short: ${short.join("; ")})` : ""} → ${out}, replies → ${replies}`);
   const byId = new Map(population.map((t) => [t.id, t.text]));
   for (const l of sizeLines(picked.map((p) => byId.get(p.id)!))) console.log(l);
@@ -473,13 +490,17 @@ function writeSheet(out: string, replies: string, sheet: string, picked: readonl
 
 // ── --pilot, --pilot-freeze (SMD-4226) ────────────────────────────────────────
 
-/** The round a pilot step may take: the next one, while the registration is unpinned and no round has passed under these conventions. */
+/**
+ * The round a pilot step may take: the next one, while the registration is unpinned, and only under conventions other
+ * than the last round's: after a pass, the pin follows; after a failure, amended conventions (the maintainer, 2026-11-13).
+ */
 export function nextRound(p: PilotFixture | null, round: number, conventions: string, registered: string | null): string | null {
   if (registered !== null) return "SMD-4226's registration is pinned: the pilot is over";
   const next = (p?.rounds.length ?? 0) + 1;
   if (round !== next) return `--round ${round}: the next pilot round is ${next}`;
   const last = p?.rounds.at(-1);
-  if (last && last.passes && fromDigits(last.conventions) === conventions) return `pilot round ${last.round} passed under these conventions: pin, then --draw`;
+  if (last && fromDigits(last.conventions) === conventions)
+    return last.passes ? `pilot round ${last.round} passed under these conventions: pin, then --draw` : `pilot round ${last.round} failed under these conventions: amend them before round ${next}`;
   return null;
 }
 
@@ -492,10 +513,16 @@ async function pilot(runPath: string, round: number, sheetPath: string, answersP
   const p = readPilot(), refused = nextRound(p, round, conventionsDigest(), REGISTERED_V2);
   if (refused) throw new Error(refused);
   const population = await texts(M4226);
-  const lines = runLines(outsideRepo(runPath, "the run file"), population, true);
+  const lines = measuredLines(M4226, runPath, population);
+  const calls = lines.filter((l) => isCall(l.call)).length;
+  console.log(`population ${lines.length}: ${calls} calls, ${lines.length - calls} others, by writer:`);
+  for (const l of makeupLines(lines)) console.log(l);
   const { sheet, picked, short } = pilotSheet(lines, population, round, new Set(pilotIds(p)));
-  writeSheet(out, replies, sheet, picked, `SMD-4226 PR 2 pilot, round ${round}`, population, short);
+  writeSheet(out, replies, sheet, picked, pilotSheetFor(round), population, short);
 }
+
+/** A pilot round's sheet: v2's conventions, stamped with their digest. */
+export const pilotSheetFor = (round: number): SheetFor => ({ title: `SMD-4226 PR 2 pilot, round ${round}`, conventions: CONVENTIONS_V2, stamp: conventionsStamp() });
 
 /** A pilot round recorded: its labels, both κ and the gate, under the conventions' digest `conventions`. Pure. */
 export function pilotRound(
@@ -527,10 +554,31 @@ export function pilotLines(r: PilotFixture["rounds"][number], order: readonly st
   ];
 }
 
+/**
+ * What is wrong with the two filled files of a pilot round: one file named for both raters, or a file that names no
+ * conventions' digest, several, or another than these (`conventions`): a round is recorded under the conventions its
+ * raters read, never ones amended while they labelled (review pass 1). Identical contents are only warned of: two
+ * raters may agree throughout.
+ */
+export function raterProblems(gold: { path: string; text: string }, second: { path: string; text: string }, conventions: string): { problems: string[]; warnings: string[] } {
+  const problems: string[] = [], warnings: string[] = [];
+  if (resolve(gold.path) === resolve(second.path)) problems.push(`${gold.path} is named for both raters`);
+  for (const f of [gold, second]) {
+    const named = conventionsIn(f.text);
+    if (named !== conventions) problems.push(`${f.path} names conventions ${named ?? "none (or several)"}, not these (${conventions}): its raters read other conventions; draw the round again`);
+  }
+  if (gold.text === second.text) warnings.push("the two files are identical: two raters, or one file copied?");
+  return { problems, warnings };
+}
+
 function pilotFreeze(runPath: string, round: number, goldPath: string, secondPath: string, note: string): void {
   const p = readPilot(), conventions = conventionsDigest(), refused = nextRound(p, round, conventions, REGISTERED_V2);
   if (refused) throw new Error(refused);
-  const lines = runLines(outsideRepo(runPath, "the run file"), null, true);
+  const files = [goldPath, secondPath].map((path) => ({ path, text: readFileSync(outsideRepo(path, "a filled sheet or reply file"), "utf8") }));
+  const { problems, warnings } = raterProblems(files[0], files[1], conventions);
+  if (problems.length) throw new Error(problems.join("\n"));
+  for (const w of warnings) console.error(`warning: ${w}`);
+  const lines = measuredLines(M4226, runPath, null);
   const { picked } = pilotPicked(lines, round, new Set(pilotIds(p)));
   const sheets = labelsOf(lines, picked, goldPath, secondPath);
   const r = pilotRound(round, picked, sheets[0], sheets[1], conventions);
@@ -555,18 +603,20 @@ function labelsOf(lines: readonly RunLine[], picked: readonly { id: string }[], 
 
 function freeze(runPath: string, goldPath: string, secondPath: string, note: string, m: Measure): void {
   refuseUnpinned(m, "labels are frozen");
-  const lines = runLines(outsideRepo(runPath, "the run file"), null, m.oneAtATime);
-  const excluded = drawExcluded(m);
-  const { picked } = drawSample(lines.filter((l) => !excluded.has(l.id)), m.draw);
+  const lines = measuredLines(m, runPath, null);
+  const excluded = drawExcluded(m), frame = lines.filter((l) => !excluded.has(l.id));
+  const { picked } = drawSample(frame, m.draw);
   const byId = new Map(lines.map((l) => [l.id, l]));
   const sheets = labelsOf(lines, picked, goldPath, secondPath);
   const items: Item[] = picked.map((p) => {
     const l = byId.get(p.id)!;
     return { id: p.id, stratum: p.stratum, writer: l.writer, call: l.call, gold: sheets[0].get(p.id)!, second: sheets[1].get(p.id)! };
   });
-  const calls = lines.filter((l) => isCall(l.call)).length;
+  // The population is the frame the draw was taken from (SMD-4226's less its pilot items), so a short stratum reads as such.
+  const calls = frame.filter((l) => isCall(l.call)).length;
   const fixture = toFixture(items, {
-    generated: new Date().toISOString(), note, promptVersion: INFER_PROMPT_VERSION, population: { calls, others: lines.length - calls }, registration: m.registered!,
+    generated: new Date().toISOString(), note, promptVersion: INFER_PROMPT_VERSION, population: { calls, others: frame.length - calls }, registration: m.registered!,
+    ...(m.key === "smd-4226" ? { inferSource: lines[0]?.infer_hash } : {}),
   });
   writeFileSync(m.fixture, JSON.stringify(fixture, null, 2) + "\n");
   console.log(`froze ${items.length} items → ${relative(REPO, m.fixture)}`);
@@ -580,7 +630,7 @@ const pct = (s: { n: number; hit: number; share: number | null }) => (s.share ==
  * The report's lines for a measure's fixture, at its rules file's registration (`current`, its hash by default): pure,
  * so the self-check reads them. SMD-4226's adds the due precision on labels listing at most DUE_LIST_BOUND days.
  */
-export function reportLines(f: Fixture, current?: string, m: Measure = M3670): string[] {
+export function reportLines(f: Fixture, current?: string, m: Measure = M3670, source: string = inferHash(), borrowed: string = registrationHash()): string[] {
   const cur = current ?? m.hash();
   const { items, problems } = fromFixture(f);
   if (problems.length) return ["the fixture is not sound:", ...problems.map((p) => `  ${p}`)];
@@ -592,11 +642,14 @@ export function reportLines(f: Fixture, current?: string, m: Measure = M3670): s
   const bothDue = rated.filter((i) => i.gold.dues.length > 0 && i.second!.dues.length > 0);
   const sameDays = bothDue.filter((i) => JSON.stringify(i.gold.dues) === JSON.stringify(i.second!.dues)).length;
   const registered = f.registration.map((d) => d.toString(16)).join("");
-  const pinned = m.registered !== null && registered === m.registered && cur === m.registered, shipped = f.prompt_version === INFER_PROMPT_VERSION;
+  const pinned = m.registered !== null && registered === m.registered && cur === m.registered && (m.key !== "smd-4226" || borrowed === REGISTERED);
+  const measuredSource = f.infer_source ? fromDigits(f.infer_source) : null;
+  const sameSource = m.key !== "smd-4226" || measuredSource === source;
+  const shipped = f.prompt_version === INFER_PROMPT_VERSION && sameSource;
   const outcome = v.passes ? "PASSES" : `FAILS — ${v.failures.join("; ")}`;
   const dueCalls = items.filter((i) => i.stratum === "call" && i.call.due !== null);
   const bounded = { n: dueCalls.length, hit: dueCalls.filter((i) => dueReadBounded(i.call, i.gold)).length };
-  const boundedLine = `  on labels listing at most ${DUE_LIST_BOUND} days  ${pct({ ...bounded, share: bounded.n === 0 ? null : bounded.hit / bounded.n })}   (no bar)`;
+  const boundedLine = `  matching a label of at most ${DUE_LIST_BOUND} days  ${pct({ ...bounded, share: bounded.n === 0 ? null : bounded.hit / bounded.n })}   (no bar; a match on a longer list counts as none)`;
   return [
     `population ${f.population.calls + f.population.others}: ${f.population.calls} calls, ${f.population.others} others (prompt v${f.prompt_version}); sample ${items.length}`,
     `level precision  ${pct(s.level)}   bar ≥ ${BAR.levelPrecisionMin}`,
@@ -607,10 +660,14 @@ export function reportLines(f: Fixture, current?: string, m: Measure = M3670): s
     `missed, of the others: level ${pct(s.missed.level)}, due ${pct(s.missed.due)} (no bar)`,
     `κ between the raters: level ${kl === null ? "—" : kl.toFixed(3)}, whether a due day is stated ${kd === null ? "—" : kd.toFixed(3)} (${rated.length} items); the same days on ${sameDays} of the ${bothDue.length} both date`,
     !pinned
-      ? `no verdict: the fixture was labelled under registration ${registered}; this file's is ${cur}, the pinned one ${m.registered ?? "not yet made"}`
+      ? m.key === "smd-4226" && borrowed !== REGISTERED
+        ? `no verdict: SMD-3670's registered section (its score, verdict and bar, which this measurement borrows) is ${borrowed}, not the pinned ${REGISTERED}`
+        : `no verdict: the fixture was labelled under registration ${registered}; this file's is ${cur}, the pinned one ${m.registered ?? "not yet made"}`
       : shipped
         ? `verdict: ${v.passes ? "PASSES — count_inferred may be turned on" : outcome}`
-        : `verdict on prompt v${f.prompt_version}, not the shipped v${INFER_PROMPT_VERSION}, so it gates nothing: ${outcome}`,
+        : !sameSource
+          ? `verdict on inference source ${measuredSource ?? "unrecorded"}, not this tree's ${source}, so it gates nothing: ${outcome}`
+          : `verdict on prompt v${f.prompt_version}, not the shipped v${INFER_PROMPT_VERSION}, so it gates nothing: ${outcome}`,
   ];
 }
 
@@ -958,6 +1015,12 @@ function selfCheck(): void {
   }
   assert(DRAW_V2.calls === 60 && DRAW_V2.others === 60 && PILOT.calls === 5 && PILOT.others === 5 && PILOT.kappaMin === 0.6 && DUE_LIST_BOUND === 2,
     "the maintainer's 2026-11-13 choices: 60 calls and 60 others, a pilot of 5 and 5 gated at κ 0.6, due lists bounded at 2 in the report");
+  assert(CAPTURES_SQL_V2.includes(`'frame', '${FRAME_MARK}'`), "SMD-4226's population lines carry its frame's mark");
+  const marked = [{ frame: FRAME_MARK }, { frame: FRAME_MARK }];
+  threw = false;
+  try { framed(M4226, [...marked, {}]); } catch (e) { threw = /1 of the 3 texts are not SMD-4226's frame \(frame unmarked first\)/.test(String(e)); }
+  const framedLength = (m: Measure, xs: { frame?: string }[]) => { try { return framed(m, xs).length; } catch { return -1; } };
+  assert(threw && framedLength(M4226, marked) === 2 && framedLength(M3670, [{}]) === 1, "a texts file of another frame is refused for SMD-4226; SMD-3670 reads its own unmarked");
   assert(/actor_kind' = 'agent'/.test(CAPTURES_SQL_V2) && /metadata \? 'topics' OR t\.metadata \? 'metadata_extraction_failed'/.test(CAPTURES_SQL_V2) && /supersedes = t\.id/.test(CAPTURES_SQL_V2),
     "SMD-4226's frame is the capture path: rows capture's extraction tagged, current");
   assert(CONVENTIONS_V2.length === 8 && /IS one ticket's own record/.test(CONVENTIONS_V2[1]) && /severity/.test(CONVENTIONS_V2[2]) && /earliest day/.test(CONVENTIONS_V2[6]),
@@ -992,6 +1055,32 @@ function selfCheck(): void {
   assert(checkRunLines([sl(1, "0/1"), sl(2, "1/3")], null, true).some((p) => /1 lines were not run one request at a time \(shard 1\/3 first\)/.test(p)), "a sharded line is refused");
   assert(checkRunLines([sl(1)], null, true).some((p) => /shard unrecorded/.test(p)) && checkRunLines([sl(1, "1/3")], null).length === 0, "an unrecorded shard is refused one at a time, and a shard is no fault otherwise");
 
+  // The conventions a filled file names, and the raters' files.
+  const stamp = conventionsStamp();
+  assert(conventionsIn(`x\n${stamp}\ny`) === conventionsDigest() && conventionsIn(`# ${stamp}`) === conventionsDigest(), "a sheet's or reply file's stamp names the conventions' digest");
+  assert(conventionsIn("no stamp") === null && conventionsIn(`${stamp}\nconventions: ${"0".repeat(16)}`) === null && conventionsIn(`${stamp}\n${stamp}`) === conventionsDigest(), "no stamp, or two that differ, names none");
+  const fileOf = (path: string, text: string) => ({ path, text });
+  const ok = raterProblems(fileOf("/a/g.txt", `# ${stamp}\n001 x | high | -`), fileOf("/a/s.txt", `# ${stamp}\n001 x | - | -`), conventionsDigest());
+  assert(ok.problems.length === 0 && ok.warnings.length === 0, "two raters' files stamped with these conventions are taken");
+  assert(raterProblems(fileOf("/a/g.txt", stamp), fileOf("/a/./g.txt", stamp), conventionsDigest()).problems.some((p) => /named for both raters/.test(p)), "one file named for both raters is refused");
+  assert(raterProblems(fileOf("/a/g.txt", stamp), fileOf("/a/s.txt", stamp), conventionsDigest()).warnings.some((w) => /identical/.test(w)), "identical files are warned of");
+  const moved2 = raterProblems(fileOf("/a/g.txt", `# conventions: ${"0".repeat(16)}`), fileOf("/a/s.txt", "no stamp"), conventionsDigest()).problems;
+  assert(moved2.length === 2 && /names conventions 0{16}, not these/.test(moved2[0]) && /names conventions none/.test(moved2[1]), "a file of other conventions, or none named, is refused: conventions amended while the raters labelled");
+  const runDir = mkdtempSync(join(tmpdir(), "smd-4226-run-"));
+  try {
+    const runFile = join(runDir, "run.jsonl");
+    writeFileSync(runFile, [{ ...rl(1), shard: "0/1", infer_hash: "draft0000000" }, { ...rl(2), shard: "0/1", infer_hash: "draft0000000" }].map((l) => JSON.stringify(l)).join("\n") + "\n");
+    let refusedRun = "";
+    try { measuredLines(M4226, runFile, null); } catch (e) { refusedRun = String(e); }
+    assert(/made by inference source draft0000000, not this tree's/.test(refusedRun) && measuredLines(M3670, runFile, null).length === 2,
+      "SMD-4226's steps refuse a run made by another draft of the inference; SMD-3670's read it");
+  } finally {
+    rmSync(join(runDir, "run.jsonl"), { force: true });
+    rmSync(runDir, { recursive: true, force: true });
+  }
+  assert(sourceProblems([{ ...rl(1), infer_hash: "aaa" }], "aaa").length === 0 && /made by inference source bbb, not this tree's aaa/.test(sourceProblems([{ ...rl(1), infer_hash: "aaa" }, { ...rl(2), infer_hash: "bbb" }], "aaa")[0] ?? "")
+      && /source unrecorded/.test(sourceProblems([rl(1)], "aaa")[0] ?? ""), "SMD-4226 reads only a run made by this tree's inference");
+
   // The pilot gate.
   const G = (cats: string) => [...cats].map((c) => (c === "-" ? L([]) : c === "d" ? L([], [1]) : L([Number(c)])));
   assert(pilotGate(G("0123-0123-"), G("0123-0123-")).passes && pilotGate(G("0123-0123-"), G("0123-0123-")).level === 1, "full agreement passes at κ 1");
@@ -999,6 +1088,8 @@ function selfCheck(): void {
   assert(allNone.level === null && allNone.due === null && allNone.passes, "both raters reading none throughout is full agreement: undefined κ passes");
   assert(pilotGate(G("22222-----"), G("2222-2----")).passes && pilotGate(G("22222-----"), G("2222-2----")).level! >= 0.6, "κ 0.6 (8 of 10 at chance 0.5) passes");
   assert(!pilotGate(G("22222-----"), G("222--22---")).passes, "κ 0.2 fails");
+  const aboveCeiling = pilotGate(G("4444455555"), G("5555544444"));
+  assert(aboveCeiling.level === null && aboveCeiling.passes, "urgent against critical is full agreement at the ceiling, as the score reads them");
   const dueSplit = pilotGate(G("ddddd-----"), G("dd---ddd--"));
   assert(dueSplit.level === null && !dueSplit.passes, "a split on whether a due day is stated fails the gate though no level is read");
   assert(dueReadBounded(C(null, 3), L([], [3, 5])) && !dueReadBounded(C(null, 3), L([], [1, 3, 5])) && dueRead(C(null, 3), L([], [1, 3, 5])) && !dueReadBounded(C(null, null), L([], [3])),
@@ -1011,7 +1102,8 @@ function selfCheck(): void {
     const gold = new Map(pk.map((x, i) => [x.id, G("0123-0123-")[i]])), second = new Map(pk.map((x, i) => [x.id, (agree ? G("0123-0123-") : G("----------"))[i]]));
     return pilotRound(n, pk, gold, second, conv);
   };
-  const r1 = roundOf(1, 500, false), r2 = roundOf(2, 600, true);
+  const before = "1".repeat(16);   // the conventions round 1 failed under, amended since
+  const r1 = roundOf(1, 500, false, before), r2 = roundOf(2, 600, true);
   assert(!r1.passes && r2.passes && r2.kappa_level === 1 && r2.strata.call.length === 5 && fromDigits(r2.conventions) === conventionsDigest(), "a round records its strata, κ, gate and conventions");
   const rec = (rounds: PilotFixture["rounds"]): PilotFixture => ({ generated: "g", note: "n", rounds });
   const digestOf = (p: PilotFixture) => idsDigest(pilotIds(p));
@@ -1026,7 +1118,11 @@ function selfCheck(): void {
   assert(pilotProblems(rec([{ ...r1, kappa_level: 0.9 }])).some((p) => /recorded κ or gate/.test(p)) && pilotProblems(rec([{ ...r1, passes: true }])).some((p) => /recorded κ or gate/.test(p)), "a recorded κ or gate its labels don't give is refused");
   assert(pilotProblems(rec([{ ...r1, items: {} }])).some((p) => /not its strata's/.test(p)), "a round whose labels are not its strata's is refused");
   assert(nextRound(null, 1, conventionsDigest(), null) === null && String(nextRound(null, 2, conventionsDigest(), null)).includes("next pilot round is 1"), "the first round is 1, and no other");
-  assert(nextRound(rec([r1]), 2, conventionsDigest(), null) === null, "after a failed round the next is taken");
+  assert(nextRound(rec([r1]), 2, conventionsDigest(), null) === null, "after a failed round the next is taken under amended conventions");
+  assert(String(nextRound(rec([r1]), 2, before, null)).includes("failed under these conventions: amend them before round 2"), "after a failed round none is taken under the same conventions");
+  const unamended = rec([r1, roundOf(2, 600, true, before)]);
+  assert(pilotProblems(unamended).some((p) => /round 2: run under the conventions round 1 failed under, unamended/.test(p))
+      && pinProblems(unamended, before, digestOf(unamended)).length > 0, "a record whose round follows a failure under the same conventions is refused, and allows no pin");
   assert(String(nextRound(rec([r2]), 2, conventionsDigest(), null)).includes("passed under these conventions") && nextRound(rec([r2]), 2, "0".repeat(16), null) === null,
     "after a passing round only amended conventions open another");
   assert(String(nextRound(null, 1, conventionsDigest(), "abc")).includes("pinned"), "the pilot closes at the pin");
@@ -1048,11 +1144,14 @@ function selfCheck(): void {
     "a round over too few left takes what the earlier rounds did not, and says it is short");
   assert(JSON.stringify(pilotSheet(big, bigPop, 2, new Set()).picked) !== JSON.stringify(p1.picked), "each round draws by its own seed");
   assert(p1.sheet.includes("# SMD-4226 PR 2 pilot, round 1: the labelling sheet") && p1.sheet.includes(CONVENTIONS_V2[1]) && !/QQLEVELPHRASE/.test(p1.sheet), "the pilot sheet carries v2's conventions, blind");
+  assert(conventionsIn(p1.sheet) === conventionsDigest() && conventionsIn(renderAnswers([id(1)], "t", pilotSheetFor(1).stamp)) === conventionsDigest()
+      && conventionsIn(drawSheet(big, bigPop).sheet) === null && !renderAnswers([id(1)]).includes("conventions:"), "SMD-4226's sheets and reply files name their conventions; SMD-3670's are as they were");
   const pilotSet = new Set([...p1.picked, ...p2.picked].map((x) => x.id));
   const main = drawSheet(big, bigPop, M4226, pilotSet);
   assert(main.picked.length === 120 && !main.picked.some((x) => pilotSet.has(x.id)) && main.sheet.includes("# SMD-4226 PR 2: the labelling sheet") && main.sheet.includes(CONVENTIONS_V2[6]),
     "SMD-4226's draw takes 60 and 60 by its own seed and conventions, leaving the pilot's items out");
   assert(JSON.stringify(main.picked) === JSON.stringify(drawSample(big.filter((l) => !pilotSet.has(l.id)), DRAW_V2).picked), "the main draw is DRAW_V2's over the run less the pilot");
+  assert(conventionsIn(main.sheet) === conventionsDigest(), "SMD-4226's main sheet names its conventions too");
   assert(JSON.stringify(drawSheet(big, bigPop).picked) === JSON.stringify(drawSample(big).picked), "SMD-3670's draw is unchanged");
   assert(renderAnswers([id(1)], "SMD-4226 PR 2").startsWith("# SMD-4226 PR 2 replies") && renderAnswers([id(1)]).startsWith("# SMD-3670 PR 2 replies"), "the reply file names its measurement");
 
@@ -1061,7 +1160,7 @@ function selfCheck(): void {
     it.call.due !== null && i % 2 === 0 && it.gold.dues.length ? { ...it, gold: L(it.gold.levels, [...it.gold.dues, 7, 8].sort((a, b) => a - b)) } : it);
   const fx2 = toFixture(fx2Items, { generated: "g", note: "n", promptVersion: INFER_PROMPT_VERSION, population: { calls: 1, others: 1 }, registration: "0123456789abcdef" });
   const r4226 = reportLines(fx2, undefined, M4226);
-  const boundedRow = r4226.find((l) => l.includes("on labels listing at most 2 days"));
+  const boundedRow = r4226.find((l) => l.includes("matching a label of at most 2 days"));
   const listed = fx2Items.filter((i) => i.call.due !== null && dueRead(i.call, i.gold) && i.gold.dues.length > 2).length;
   assert(boundedRow !== undefined && boundedRow.includes(`(${9 - listed} of 10)`) && listed > 0 && r4226.some((l) => l.startsWith("due precision    0.900 (9 of 10)")),
     "the bounded line drops a match on a list of 3 days, which the bar's line still counts");
@@ -1069,7 +1168,16 @@ function selfCheck(): void {
     "no verdict for a fixture labelled under another registration, before SMD-4226's pin or after it");
   assert(reportLines(fx2, undefined, { ...M4226, registered: null, hash: () => "0123456789abcdef" }).at(-1)!.endsWith("the pinned one not yet made"), "no verdict before any pin, even at the fixture's own registration");
   const pinnedM = { ...M4226, registered: "0123456789abcdef", hash: () => "0123456789abcdef" };
-  assert(reportLines(fx2, undefined, pinnedM).at(-1)!.startsWith("verdict: ") && !reportLines(fx2).some((l) => l.includes("at most 2 days")), "a verdict at SMD-4226's own pin; SMD-3670's report has no bounded line");
+  const fx2s = { ...fx2, infer_source: toDigits("abcabcabcabc") };
+  assert(reportLines(fx2s, undefined, pinnedM, "abcabcabcabc").at(-1)!.startsWith("verdict: ") && !reportLines(fx2).some((l) => l.includes("at most 2 days")), "a verdict at SMD-4226's own pin; SMD-3670's report has no bounded line");
+  assert(reportLines(fx2s, undefined, pinnedM, "def000000000").at(-1)!.startsWith("verdict on inference source abcabcabcabc, not this tree's def000000000, so it gates nothing")
+      && reportLines(fx2, undefined, pinnedM, "abcabcabcabc").at(-1)!.startsWith("verdict on inference source unrecorded"),
+    "SMD-4226's verdict gates nothing for an inference source other than the tree's, or none recorded");
+  assert(reportLines(fx2s, undefined, pinnedM, "abcabcabcabc", "ffffffffffffffff").at(-1)!.startsWith("no verdict: SMD-3670's registered section (its score, verdict and bar, which this measurement borrows) is ffffffffffffffff"),
+    "no SMD-4226 verdict while the score, verdict and bar it borrows have moved");
+  assert(reportLines(fx2s, undefined, M3670, "def000000000", "ffffffffffffffff").at(-1)!.startsWith("no verdict: the fixture was labelled under registration 0123456789abcdef"), "SMD-3670's report reads no inference source");
+  assert(toFixture(fx2Items, { generated: "g", note: "n", promptVersion: 2, population: { calls: 1, others: 1 }, inferSource: "0a0a0a0a0a0a" }).infer_source?.length === 12
+      && !("infer_source" in fx), "a fixture records its inference source only when given one (SMD-3670's has none)");
   assert(!reportLines(fx2, undefined, M3670).at(-1)!.startsWith("verdict"), "SMD-4226's fixture gets no verdict under SMD-3670's registration");
 
   // The committed fixture, once there is one.
@@ -1092,7 +1200,8 @@ function selfCheck(): void {
     const f = JSON.parse(readFileSync(FIXTURE_V2, "utf8")) as Fixture;
     const { items: got, problems } = fromFixture(f);
     assert(problems.length === 0, `SMD-4226's committed fixture is sound (${problems.join("; ")})`);
-    assert(got.length === DRAW_V2.calls + DRAW_V2.others || f.population.calls < DRAW_V2.calls, "SMD-4226's committed fixture holds the whole draw");
+    assert(got.length === Math.min(f.population.calls, DRAW_V2.calls) + Math.min(f.population.others, DRAW_V2.others), "SMD-4226's committed fixture holds the whole draw, a short stratum whole");
+    assert(f.infer_source?.length === 12, "SMD-4226's fixture records the inference source it measured");
     assert(got.every((i) => i.second !== null), "every SMD-4226 item carries the second rater's label");
     assert(REGISTERED_V2 !== null && fromDigits(f.registration) === REGISTERED_V2, "SMD-4226's fixture was labelled under its pinned registration");
     assert(f.prompt_version === MEASURED_PROMPT_VERSION_V2, "SMD-4226's fixture measures prompt v2");

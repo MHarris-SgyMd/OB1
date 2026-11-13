@@ -205,8 +205,11 @@ const ITEM_HEAD = /^=== item (\d{3}) · ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const TEXT_MARK = "--- text ---";
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-/** Which measurement a sheet or reply file is for: its title, and the conventions printed at its head. SMD-3670's by default. */
-export type SheetFor = { title: string; conventions: readonly string[] };
+/**
+ * Which measurement a sheet or reply file is for: its title, the conventions printed at its head, and a line naming
+ * their digest (SMD-4226's, so a filled file is tied to the conventions it printed). SMD-3670's by default, unstamped.
+ */
+export type SheetFor = { title: string; conventions: readonly string[]; stamp?: string };
 export const SHEET_3670: SheetFor = { title: "SMD-3670 PR 2", conventions: CONVENTIONS };
 
 /** The labelling sheet: the conventions, then each item's head, its capture day, two blank answers and its text. Never the model's call. */
@@ -214,6 +217,7 @@ export function renderSheet(items: readonly { id: string; at: Date; text: string
   const head = [
     `# ${sheetFor.title}: the labelling sheet`,
     "",
+    ...(sheetFor.stamp ? [sheetFor.stamp, ""] : []),
     "Fill in `level:` and `due:` for every item. Leave nothing blank: write - for none stated.",
     "",
     ...sheetFor.conventions.map((c, i) => `${i + 1}. ${c}`),
@@ -300,9 +304,10 @@ const ANSWER_LINE = /^(\d{3}) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
  * The reply file drawn beside a sheet: one line per item, in the sheet's order, `NNN <id> | level | due`, its answers
  * blank. A rater fills it in instead of the sheet, so no one copies answers between the two by hand.
  */
-export function renderAnswers(ids: readonly string[], title: string = SHEET_3670.title): string {
+export function renderAnswers(ids: readonly string[], title: string = SHEET_3670.title, stamp?: string): string {
   return [
     `# ${title} replies: fill in each line's level and due, as the sheet's item with that number says.`,
+    ...(stamp ? [`# ${stamp}`] : []),
     `# level: - or ${Object.keys(LEVEL_WORDS).join("/")}; due: - or YYYY-MM-DD; several comma-separated. Leave nothing blank.`,
     ...ids.map((id, i) => `${String(i + 1).padStart(3, "0")} ${id} |  | `),
     "",
@@ -347,13 +352,17 @@ export type Fixture = {
   strata: { call: string[]; other: string[] };
   writers: Record<string, string[]>;
   items: Record<string, { call: { level: number | null; due: number | null; by_rule: boolean | null }; gold: Label; second: Label | null }>;
+  /** The inference source the run was made with (the runner's inferHash, as 12 numbers), on SMD-4226's fixture. */
+  infer_source?: number[];
 };
 
 /** A writer's name as a fixture key: check 9 takes a key of letters, digits and underscores. */
 export const writerKey = (w: string): string => w.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(?=\d)/, "w_") || "unknown";
 
 /** The fixture of a labelled sample, under this file's registration unless `meta.registration` names another's hash (SMD-4226's). */
-export function toFixture(items: readonly Item[], meta: { generated: string; note: string; promptVersion: number; population: { calls: number; others: number }; registration?: string }): Fixture {
+export function toFixture(
+  items: readonly Item[], meta: { generated: string; note: string; promptVersion: number; population: { calls: number; others: number }; registration?: string; inferSource?: string },
+): Fixture {
   const writers: Record<string, string[]> = {};
   for (const i of items) (writers[writerKey(i.writer)] ??= []).push(i.id);
   return {
@@ -365,6 +374,7 @@ export function toFixture(items: readonly Item[], meta: { generated: string; not
     strata: { call: items.filter((i) => i.stratum === "call").map((i) => i.id), other: items.filter((i) => i.stratum === "other").map((i) => i.id) },
     writers,
     items: Object.fromEntries(items.map((i) => [i.id, { call: { level: i.call.level, due: i.call.due, by_rule: i.call.byRule }, gold: i.gold, second: i.second }])),
+    ...(meta.inferSource ? { infer_source: registrationDigits(meta.inferSource) } : {}),
   };
 }
 

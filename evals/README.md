@@ -5076,14 +5076,25 @@ bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze $D/run.jsonl <go
   `metadata_extraction_failed`, so the importer's rows are left out. It also leaves out 173 texts already read:
   SMD-3670's 120 frozen items, which PR 1's guards were tuned on, and its 60-item probe
   (`fixtures/inferred-priority-seen.json`), 7 of them in both. Their digest is registered. Long texts stay in. Stable
-  holds no personal notes, so this measures agent prose alone.
+  holds no personal notes, so this measures agent prose alone. Each line the SQL lists carries `frame: capture-path`,
+  and a texts file without it is refused, so one pulled with SMD-3670's SQL can't stand in.
 * **One request at a time.** The local 7B is not bit-stable when it answers several requests at once (SMD-4226 PR 1).
-  Run lines record their shard, and this measurement refuses any line not run as `0/1`.
+  Run lines record their shard, and this measurement refuses any line not run as `0/1`. That shows only the runner's
+  own requests: another client of the same model server, such as a brain's capture, isn't seen. The verdict scores the
+  frozen run's calls, whatever the server did, so this affects only whether a second run would read the same.
+* **This tree's inference.** Every step after the run refuses run lines made by another draft of `priority-infer.ts`,
+  and the fixture records the source it measured. The report gives a verdict only for that source, at both pins: its
+  own and SMD-3670's, whose score, verdict and bar it borrows. Any edit to `priority-infer.ts`, comments included,
+  makes the verdict gate nothing.
 * **A pilot gates the pin.**
   - Each round is 5 calls and 5 others, by the round's own seed, less every earlier round's items. Both raters label it.
+  - The sheet and its reply file name the conventions' digest they printed. `--pilot-freeze` refuses a file naming
+    another or none, so a round is recorded under the conventions its raters read. It also refuses one file named for
+    both raters.
   - The full sheet waits for level κ ≥ 0.6 and due κ ≥ 0.6. Both raters reading one category throughout is full
     agreement, and passes.
-  - A failed round is followed by amended conventions and a fresh round.
+  - A failed round is followed by amended conventions, never by a fresh round under the same ones. On 10 items κ is
+    noisy enough that re-drawing could find a pass by chance (the maintainer, 2026-11-13).
   - `fixtures/inferred-priority-v2-pilot.json` records each round's labels, κ, gate and conventions digest.
   - The self-check refuses a pin unless the last round passed under the current conventions, with its items
     registered. Every pilot item is left out of the main draw.
@@ -5091,8 +5102,8 @@ bun eval-inferred-priority.ts --measure smd-4226 --pilot-freeze $D/run.jsonl <go
   - a text that *is* one ticket's own record states its "Priority:" field as its level (where κ fell to 0.173);
   - a finding's severity is no level;
   - floors, windows to watch and days before the capture are no deadlines.
-* **Due lists:** the bar reads a due call against any listed day, as before. The report adds the figure on labels
-  listing at most 2 days, with no bar.
+* **Due lists:** the bar reads a due call against any listed day, as before. Beside it, with no bar, the report counts
+  the due calls matching a label of at most 2 days, over every due call: a match on a longer list counts as none.
 * **The draw:** 60 calls and 60 others, by its own seed.
 
 ## The query-log replay loop — measuring against real use (SMD-1295)
