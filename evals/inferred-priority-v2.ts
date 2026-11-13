@@ -24,21 +24,26 @@ import { CEILING, registeredSection, type Call, type Label } from "./inferred-pr
 
 // ── The registration ──────────────────────────────────────────────────────────
 
+/** sha256's first 16 hex digits. */
+export const digest16 = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 16);
+
 /**
  * The population: every thought capture wrote that nothing supersedes, one JSON line each. Capture's extraction tags
  * every row it writes, with its topics or with `metadata_extraction_failed`; a row upserted by an importer under an
  * agent-classified key (db/ingest-records.ts) carries neither, so the frame is the write path, not the key's kind
  * (SMD-3670's frame took 20 such rows). A capture made with extraction switched off would be left out too; stable's
- * is on. The run reads this, less SEEN. Each line carries `frame: FRAME_MARK`, so a texts file pulled with another
- * measurement's SQL is refused rather than run (review pass 1).
+ * is on. The run reads this, less SEEN. Each line carries `frame: FRAME_MARK`, a digest of this SQL's own form, so a
+ * texts file pulled with another measurement's SQL, or another draft of this one, is refused rather than run (review
+ * passes 1 and 2).
  */
-export const FRAME_MARK = "capture-path";
-export const CAPTURES_SQL_V2 = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content, 'frame', '${FRAME_MARK}')::text
+const CAPTURES_SQL_FORM = `SELECT json_build_object('id', t.id, 'at', t.created_at, 'writer', coalesce(t.metadata->>'actor_name', 'unknown'), 'text', t.content, 'frame', '{FRAME}')::text
   FROM thoughts t
  WHERE t.metadata->>'actor_kind' = 'agent'
    AND (t.metadata ? 'topics' OR t.metadata ? 'metadata_extraction_failed')
    AND NOT EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes = t.id)
  ORDER BY t.id`;
+export const FRAME_MARK = `capture-path:${digest16(CAPTURES_SQL_FORM)}`;
+export const CAPTURES_SQL_V2 = CAPTURES_SQL_FORM.replace("{FRAME}", FRAME_MARK);
 
 /**
  * The texts already read before this registration, left out of the frame: the ids of SMD-3670's fixture
@@ -49,13 +54,18 @@ export const SEEN_DIGEST = "2f1be5475d703cc4";
 
 /**
  * The pilot: before the pin, each round draws PILOT.calls of the calls and PILOT.others of the rest from the run,
- * less SEEN and every earlier round's items, by the seed and the round's number. Both raters label it blind, from a
- * sheet that names the conventions' digest it printed; a round is recorded under that digest alone. The full sheet
- * waits for a round that passes pilotGate under the conventions as they then stand. A round that fails is followed by
- * amended conventions (a new digest) and a fresh round, never a fresh round under the same ones, so a pass can't be
- * drawn by chance from noisy 10-item κ (the maintainer, 2026-11-13). Every pilot item is left out of the main draw.
+ * less SEEN and every earlier round's items, by pilotSeed: the round's number and the conventions' digest, so a round
+ * drawn again under amended conventions takes fresh items. Both raters label it blind, from a sheet that names the
+ * conventions' digest it printed; a round is recorded under that digest alone. The full sheet waits for a round that
+ * passes pilotGate under the conventions as they then stand. A round that fails is followed by amended conventions, a
+ * digest no failed round has had, never a fresh round under conventions that failed, so a pass can't be drawn by
+ * chance from noisy 10-item κ (the maintainer, 2026-11-13). Whether an amendment is substantive is the reviewer's to
+ * read in the diff: the digest tells only that the text moved. Every pilot item is left out of the main draw.
  */
 export const PILOT = { calls: 5, others: 5, seed: "smd-4226-pr2-pilot", kappaMin: 0.6 } as const;
+
+/** A pilot round's seed: PILOT's, the round's number and the digest of the conventions it is drawn under. */
+export const pilotSeed = (round: number, conventions: string): string => `${PILOT.seed}:${round}:${conventions}`;
 
 /**
  * Every pilot round's items, sorted and joined by newlines, sha256's first 16 digits: set at the pin from
@@ -92,9 +102,6 @@ export const CONVENTIONS_V2: readonly string[] = [
 /** The conventions' digest, as a pilot round records it: sha256 over them joined by newlines, its first 16 digits. */
 export const conventionsDigest = (c: readonly string[] = CONVENTIONS_V2): string => digest16(c.join("\n"));
 
-/** sha256's first 16 hex digits. */
-export const digest16 = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 16);
-
 /** The digest of a set of ids: sorted, joined by newlines. */
 export const idsDigest = (ids: Iterable<string>): string => digest16([...new Set(ids)].sort().join("\n"));
 
@@ -127,9 +134,15 @@ export const dueReadBounded = (c: Call, l: Label): boolean => c.due !== null && 
 
 /** The line a pilot or main sheet, and its reply file, carry naming the conventions' digest they printed. */
 export const conventionsStamp = (digest: string = conventionsDigest()): string => `conventions: ${digest}`;
-/** The conventions' digest a filled sheet or reply file names, or null when it names none or several. */
+/**
+ * The conventions' digest a filled sheet or reply file names in its head (before its first item), or null when it names
+ * none or several. An item's text may quote such a line; only the head is the file's own (review pass 2).
+ */
 export function conventionsIn(text: string): string | null {
-  const found = [...text.replace(/\r\n/g, "\n").matchAll(/^(?:# )?conventions: ([0-9a-f]{16})$/gm)].map((m) => m[1]);
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const first = lines.findIndex((l) => /^=== item \d{3} · /.test(l) || /^\d{3} [0-9a-f]{8}-/.test(l));
+  const head = lines.slice(0, first < 0 ? lines.length : first);
+  const found = head.flatMap((l) => /^(?:# )?conventions: ([0-9a-f]{16})$/.exec(l)?.[1] ?? []);
   return new Set(found).size === 1 ? found[0] : null;
 }
 
@@ -184,8 +197,8 @@ export function pilotProblems(p: PilotFixture): string[] {
     if (labelled.length === 0) { problems.push(`${where}: no item`); return; }
     const g = pilotGate(labelled.map((id) => r.items[id].gold), labelled.map((id) => r.items[id].second));
     if (g.level !== r.kappa_level || g.due !== r.kappa_due || g.passes !== r.passes) problems.push(`${where}: its recorded κ or gate is not what its labels give`);
-    const before = p.rounds[i - 1];
-    if (before && !before.passes && before.conventions.join() === r.conventions.join()) problems.push(`${where}: run under the conventions round ${before.round} failed under, unamended`);
+    const failed = p.rounds.slice(0, i).find((b) => !b.passes && b.conventions.join() === r.conventions.join());
+    if (failed) problems.push(`${where}: run under the conventions round ${failed.round} failed under`);
   });
   return problems;
 }
