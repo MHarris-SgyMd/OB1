@@ -9,15 +9,16 @@
 # server-portable/.dockerignore no longer applies: Docker reads the file at the
 # context root, so its rules are folded in below.
 #
-# Every exception below (a `!` line) names one file, and none holds a wildcard
-# (`*`, `?`, `[`, `]`, `^` or `\`). With one, BuildKit cannot tell which excluded
-# folders an exception reaches, and walks them all at every build; with none,
-# it enters an excluded folder only where an exception's path leads through it.
-# Three of CI's jobs record each folder a build opened and run again when a
-# file is added to one or taken from it (SMD-2435 PR 3c-3). A new file that a
-# Dockerfile copies by wildcard needs its own line here, or the image is built
-# without it and no build fails: scripts/check-consistency.ts check 57 holds
-# both.
+# Every exception below (a `!` line) names a file by its path, and none holds
+# a wildcard (`*`, `?`, `[`, `]`, `^` or `\`). With one, BuildKit cannot tell
+# which excluded folders an exception reaches, and a build that copies by
+# wildcard walks them all; with none, it enters an excluded folder only where
+# an exception's path leads through it. Three Brain Checks jobs
+# (deploy-stack-auth, deploy-stack-observability, auth-poc) record each folder
+# a build opened, and a pull request that adds or deletes a file in one runs
+# them (SMD-2435 PR 3c-3). The last rule to match a file decides, so an
+# exception goes below the rule that excludes its file.
+# scripts/check-consistency.ts check 57 holds all of it.
 
 # Never ship dependency trees — the image installs its own from bun.lock.
 **/node_modules
@@ -69,7 +70,8 @@ db/*.ts
 # flag scanner and connection module, worker-bootstrap.ts, reembed's egress
 # bootstrap, SMD-2303, and pass-stamp.ts, its follower's heartbeat, SMD-2679),
 # and the two files outside db/ it reaches. Its Dockerfile copies
-# db/ingest-*.ts: each file that matches is named here.
+# db/ingest-*.ts, and takes only what is let in here: each file that matches
+# has its line, and a new one needs its own (check 57 names it).
 !db/ingest-contract.ts
 !db/ingest-items.ts
 !db/ingest-linear.ts
@@ -110,8 +112,9 @@ db/*.ts
 !recipes/x-twitter-import/import-x-twitter.mjs
 # The authorization server's proof of concept (evals/auth/Dockerfile, SMD-2285)
 # builds from this root too, so its image holds the deploy's modules beside its
-# own (deploy/ is in the context already). It copies evals/auth/*.ts: each
-# file that matches is named here.
+# own (deploy/ is in the context already). It copies evals/auth/*.ts, and
+# takes only what is let in here: each file that matches has its line, and a
+# new one needs its own (check 57 names it).
 !evals/auth/better-auth.ts
 !evals/auth/cimd.ts
 !evals/auth/fetch-guard-probes.ts
