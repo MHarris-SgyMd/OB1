@@ -300,17 +300,19 @@ const blockLine = (run) => /^[A-Za-z0-9+/=]+$/.test(run) && (run.length >= 32 ||
  * word-shape blind spot. Taken only once a full block line is in hand, so a
  * lone word is never absorbed. The hit's own line can be that block line, and
  * a key alone on its line then took the word beside it: beside a line of hex
- * alone, only hex of its case is taken (SMD-4588).
+ * alone, a capitalised word is no part of the key (SMD-4588).
  */
 const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) && (/[0-9]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
-/** A run of hex digits in one case, an `0x` before it or not: the pattern its case's runs match, or null for any other run. */
-const HEX_CASES = [/^(?:0[xX])?[0-9a-f]+$/, /^(?:0[xX])?[0-9A-F]+$/];
-const hexOf = (run) => HEX_CASES.find((p) => p.test(run)) ?? null;
+/** A line of hex alone, in any case, an `0x` before it or not. */
+const hexLine = (run) => /^(?:0x)?[0-9a-f]+$/i.test(run);
+/** A capitalised word: the one shape `contiguousKey` takes with no digit that a hex key's line never goes on in. */
+const capitalisedWord = (run) => /^[A-Z][a-z]+$/.test(run);
 /**
  * A key-material span grown over the block it sits in. The hit's own
  * whitespace-run is re-taken when it reads as a block line — the `/tail`
  * `tokenSpan` left out of a bare token to spare a path — then the runs on
- * either side that read as block lines, and one short base64 run at each end.
+ * either side that read as block lines, and the key-shaped runs beyond them
+ * (`contiguousKey`) — beside a line of hex alone, a capitalised word excepted.
  * A block of base64 — a PEM body, PGP armor, a wrapped blob — was blanked run
  * by run, and a `/` at the span's edge (base64 carries `/`, which the token
  * class leaves out) stopped the growth, so an interior line with no run of
@@ -325,7 +327,7 @@ const hexOf = (run) => HEX_CASES.find((p) => p.test(run)) ?? null;
 function growBlock(text, at, end) {
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
   const runEnd = (i) => { let j = i; while (j < text.length && !/\s/.test(text[j])) j++; return j; };
-  let anchored = false, hex = null;
+  let anchored = false, hex = false;
   {
     // The hit's own LINE, snapped to only when it is a single block-shaped run
     // — a wrapped blob's line, its `/tail` included — never a path or a
@@ -334,12 +336,14 @@ function growBlock(text, at, end) {
     const ls = text.lastIndexOf("\n", at - 1) + 1;
     let le = text.indexOf("\n", end); if (le === -1) le = text.length;
     const line = text.slice(ls, le), trimmed = line.trim();
-    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexOf(trimmed); }
+    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexLine(trimmed); }
   }
   const grow = (up) => {
-    // A line of hex alone grows over a short run only in hex of its own case: a hex key wrapped over lines goes on in it,
-    // and a word beside a pasted key (`Please`, `Token`, `Dead`) is no part of it — taking one made the key a multi-line
-    // block, the whole episode refused where its one line is blanked (SMD-4588). A block line beside it is taken as before.
+    // A line of hex alone never grows over a capitalised word: a hex key wrapped over lines goes on in hex, never in
+    // `Please`, `Token` or `Dead`, and taking one made the key a multi-line block, the whole episode refused where its one
+    // line is blanked (SMD-4588). Any other key-shaped run beside it — a hex tail, a password, a short base64 run — is
+    // taken as before, so what main held back beside a key it holds back still (review pass 1: a rule taking only hex of
+    // the key's case sent a password or a TOTP seed pasted under the key).
     let full = anchored;
     for (;;) {
       const ws = up ? /\s+$/.exec(text.slice(0, at)) : /^\s+/.exec(text.slice(end));
@@ -348,7 +352,7 @@ function growBlock(text, at, end) {
       const e = up ? at - ws[0].length : runEnd(end + ws[0].length);
       const run = text.slice(s, e);
       if (blockLine(run)) { if (up) at = s; else end = e; full = true; continue; }
-      if (full && contiguousKey(run) && (!hex || hex.test(run))) { if (up) at = s; else end = e; continue; }
+      if (full && contiguousKey(run) && !(hex && capitalisedWord(run))) { if (up) at = s; else end = e; continue; }
       break;
     }
   };
@@ -376,12 +380,11 @@ export const redactionMarker = (reasons) => `[redacted:${reasons.join(", ")}]`;
  */
 export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   const spans = [];
-  // Key material grown over its block first (third review pass). Growth never
-  // reorders: findings come sorted by start; a key-material span grows left
-  // only over base64 block lines, and any earlier finding in that block is key
-  // material too and grows to the same block start, while a named hit's
-  // `name=value` run is not a block line and stops the growth — so the array
-  // stays sorted for the coalescing below.
+  // Key material grown over its block first (third review pass). Findings come
+  // sorted by start, and the coalescing below reads them in that order; growth
+  // can break it, since past a block line a span grows left over key-shaped
+  // runs, a `name=value` run of base64 characters among them, and a merged span
+  // then keeps the earlier finding's start (SMD-4590).
   const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(text, f.at, f.end); return { ...f, at, end }; });
   for (const f of found) {
     const last = spans[spans.length - 1];

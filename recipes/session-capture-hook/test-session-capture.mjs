@@ -1494,23 +1494,27 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   assert(bare.every((b) => b.prompt && b.outcome && b.gate === 0 && b.withheld) && sumThenBlank === 0 && spacesThenBreak,
     `a bare 64-hex key on its own line before a blank line or a CRLF line end is found in a prompt, the outcome and the excerpt; a sha256sum line before a blank line, or with two tabs or two non-breaking spaces for its gap, indented or 0x-led, is still a digest (SMD-4546) (${JSON.stringify([bare, sumThenBlank, spacesThenBreak])})`);
 
-  // SMD-4588: a key alone on its line grows only over hex of its own case — a hex key wrapped over lines — never over a
-  // word beside it, before or after, across a blank line or a CRLF: the key is blanked on its line and the episode sent,
-  // in a prompt and in the outcome, where the word made it a multi-line block and the whole episode was refused.
+  // SMD-4588: a key alone on its line never grows over a capitalised word beside it, before or after, across a blank
+  // line or a CRLF: the key is blanked on its line and the episode sent, in a prompt and in the outcome, where the word
+  // made it a multi-line block and the whole episode was refused. Any case of key, an `0x` or `0X` before it.
+  const mixedHex = [...bareHex].map((c, i) => (i % 2 ? c.toUpperCase() : c)).join("");
   const loneKeys = [`key:\n${bareHex}\nPlease rotate it.`, `My staging key is:\n${bareHex}\n\nPlease rotate it after the demo.`, `key:\r\n${bareHex}\r\nPlease check`,
-    `Here is the API Token\n\n${bareHex}\n\nthanks`, `key:\n0x${bareHex}\nPlease rotate it.`, `key:\n${bareHex}\nDead code follows`, `key:\n${bareHex}\nCAFE2026 is the build`,
-    `key:\n${bareHex.toUpperCase()}\nface2026 is the build`].map((text) => {
+    `Here is the API Token\n\n${bareHex}\n\nthanks`, `Token\n${bareHex}\ndone`, `key:\n${bareHex}\nPlease`, `key:\n0x${bareHex}\nPlease rotate it.`,
+    `key:\n0X${bareHex.toUpperCase()}\nPlease rotate it.`, `key:\n${mixedHex}\nPlease rotate it.`, `key:\n${bareHex}\nDead code follows`].map((text) => {
     const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
     const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
     const clean = (c) => !c.text.toLowerCase().includes(bareHex) && /\[redacted:64-hex token/.test(c.text) && gateFindings(c, c.text).length === 0;
     return { prompt: clean(inPrompt), outcome: clean(inOutcome), blocks: redactSecrets(text).blocks.length };
   });
-  // …while a hex key wrapped over lines is still one block, refused: a short tail in its case below it or above it, a
-  // digit run (hex in either case), two key lines; and SMD-2127's key-blob cases above are unchanged.
-  const hexWrapped = [`key:\n${bareHex}\na1b2c3\nend`, `key:\n${bareHex.toUpperCase()}\nA1B2C3\nend`, `key:\nffee0a\n${bareHex}\nend`, `Valid through 2026\n${bareHex}\nok`,
-    `key:\n${bareHex}\n${bareHex}\nPlease rotate`].map((t) => redactSecrets(t).blocks.length);
-  assert(loneKeys.every((k) => k.prompt && k.outcome && k.blocks === 0) && hexWrapped.every((n) => n === 1),
-    `a 64-hex key alone on its line beside a word is blanked and sent, in a prompt and the outcome, the gate passing; a hex key wrapped over lines is still a block (SMD-4588) (${JSON.stringify([loneKeys, hexWrapped])})`);
+  // …while any other key-shaped run beside the key is still part of one block, refused, as on main: a hex tail in either
+  // case below it or above it, a digit run, a second key line, a run with digits, a password or a letters-only run that
+  // is no word, a base64 block line (review pass 1: a rule taking only hex of the key's case sent a password pasted under
+  // the key). A base64 key's line still takes a capitalised word, as on main; SMD-2127's key-blob cases above are unchanged.
+  const stillBlock = [`key:\n${bareHex}\na1b2c3\nend`, `key:\n${bareHex}\nA1B2C3\nend`, `key:\nffee0a\n${bareHex}\nend`, `Valid through 2026\n${bareHex}\nok`,
+    `key:\n${bareHex}\n${bareHex}\nPlease rotate`, `key:\n${bareHex}\nCAFE2026 is the build`, `key:\n${bareHex}\nSeed2 follows`, `creds:\n${bareHex}\nQ7mxk2Wd9Lp4\ndone`,
+    `creds:\n${bareHex}\nQwErTyUiOp\ndone`, `key:\n${bareHex}\nQUIDAQAB0123456789QUIDAQAB0123456789\nend`, `key:\n${SEEDED}\nPlease rotate it.`].map((t) => redactSecrets(t).blocks.length);
+  assert(loneKeys.every((k) => k.prompt && k.outcome && k.blocks === 0) && stillBlock.every((n) => n === 1),
+    `a 64-hex key alone on its line beside a capitalised word is blanked and sent, in a prompt and the outcome, the gate passing; any other key-shaped run beside it is still a block (SMD-4588) (${JSON.stringify([loneKeys, stillBlock])})`);
 }
 
 // ── [6] Posting ──────────────────────────────────────────────────────────────
