@@ -298,9 +298,14 @@ const blockLine = (run) => /^[A-Za-z0-9+/=]+$/.test(run) && (run.length >= 32 ||
  * CONFIRMED block line is key material whatever its shape — contiguity beats
  * the per-run heuristic, and the coarse backstop must not share the detector's
  * word-shape blind spot. Taken only once a full block line is in hand, so a
- * lone word is never absorbed.
+ * lone word is never absorbed. The hit's own line can be that block line, and
+ * a key alone on its line then took the word beside it: beside a line of hex
+ * alone, only hex of its case is taken (SMD-4588).
  */
 const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) && (/[0-9]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
+/** A run of hex digits in one case, an `0x` before it or not: the pattern its case's runs match, or null for any other run. */
+const HEX_CASES = [/^(?:0[xX])?[0-9a-f]+$/, /^(?:0[xX])?[0-9A-F]+$/];
+const hexOf = (run) => HEX_CASES.find((p) => p.test(run)) ?? null;
 /**
  * A key-material span grown over the block it sits in. The hit's own
  * whitespace-run is re-taken when it reads as a block line — the `/tail`
@@ -320,7 +325,7 @@ const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) 
 function growBlock(text, at, end) {
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
   const runEnd = (i) => { let j = i; while (j < text.length && !/\s/.test(text[j])) j++; return j; };
-  let anchored = false;
+  let anchored = false, hex = null;
   {
     // The hit's own LINE, snapped to only when it is a single block-shaped run
     // — a wrapped blob's line, its `/tail` included — never a path or a
@@ -329,9 +334,12 @@ function growBlock(text, at, end) {
     const ls = text.lastIndexOf("\n", at - 1) + 1;
     let le = text.indexOf("\n", end); if (le === -1) le = text.length;
     const line = text.slice(ls, le), trimmed = line.trim();
-    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; }
+    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexOf(trimmed); }
   }
   const grow = (up) => {
+    // A line of hex alone grows over a short run only in hex of its own case: a hex key wrapped over lines goes on in it,
+    // and a word beside a pasted key (`Please`, `Token`, `Dead`) is no part of it — taking one made the key a multi-line
+    // block, the whole episode refused where its one line is blanked (SMD-4588). A block line beside it is taken as before.
     let full = anchored;
     for (;;) {
       const ws = up ? /\s+$/.exec(text.slice(0, at)) : /^\s+/.exec(text.slice(end));
@@ -340,7 +348,7 @@ function growBlock(text, at, end) {
       const e = up ? at - ws[0].length : runEnd(end + ws[0].length);
       const run = text.slice(s, e);
       if (blockLine(run)) { if (up) at = s; else end = e; full = true; continue; }
-      if (full && contiguousKey(run)) { if (up) at = s; else end = e; continue; }
+      if (full && contiguousKey(run) && (!hex || hex.test(run))) { if (up) at = s; else end = e; continue; }
       break;
     }
   };
