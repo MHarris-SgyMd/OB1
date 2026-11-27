@@ -558,29 +558,29 @@ free:
 
   Two brains backlogged at once, on the same Mac (SMD-3379 PR 3c-3 to
   3c-6). Each brain had the share `chat=1,embed=1` with no broker, or
-  both were on the broker with `ps`. A run is 20 minutes. For its first
-  12 no live write reached either brain, since a live write pauses its
-  own brain's sleep. In those 12 minutes a probe sent each brain a
-  search every 30 s, and sent the model server, from outside any brain
-  and any broker, the metadata call a capture makes. A search not
-  answered by its embedding in 120 s is answered by exact matches alone.
-  From minute 12 a harness timed captures on both brains at once. The
-  first four rows show one run each on this Mac's usual model server,
-  which its other brains use too, on the build before a sleep's
-  judge-model passes yielded to extraction (SMD-4495, the sleep's
-  `yield:` line). The two on one model were made twice, the first pair
-  disturbed, and the second is shown. The last four rows are the runs on
-  two models made again on a model server of their own, on two builds:
-  the last build before the yield (the first rows' build and one
-  unrelated change) and the first build with it. The yield applies where
-  the judge's model is not extraction's, as in these brains. Those four
-  rows are the runs on a calm machine, as the fourth bullet says, and
-  their broker cells give the range over four runs. No row shows a build
-  with the yield on the usual server: the two broker runs of that kind
-  are in the fourth bullet. Nor does a row show a run with captures
-  arriving throughout: six of those are in the sixth bullet. The table
-  is of the first 12 minutes, and its medians are of every call the
-  probe sent:
+  both were on the broker with `ps`. A run is 20 minutes. But for the
+  sixth bullet's runs, no live write reached either brain for its first
+  12, since a live write pauses its own brain's sleep. In those 12
+  minutes a probe sent each brain a search every 30 s, and sent the
+  model server, from outside any brain and any broker, the metadata call
+  a capture makes. A search not answered by its embedding in 120 s is
+  answered by exact matches alone. From minute 12 a harness timed
+  captures on both brains at once. The first four rows show one run each
+  on this Mac's usual model server, which its other brains use too, on
+  the build before a sleep's judge-model passes yielded to extraction
+  (SMD-4495, the sleep's `yield:` line). The two on one model were made
+  twice, the first pair disturbed, and the second is shown. The last
+  four rows are the runs on two models made again on a model server of
+  their own, on two builds: the last build before the yield (the first
+  rows' build and one unrelated change) and the first build with it. The
+  yield applies where the judge's model is not extraction's, as in these
+  brains. Those four rows are the runs on a calm machine, as the fourth
+  bullet says, and their broker cells give the range over four runs. No
+  row shows a build with the yield on the usual server: the two broker
+  runs of that kind are in the fourth bullet. Nor does a row show a run
+  with captures arriving throughout: six of those are in the sixth
+  bullet. The table is of the first 12 minutes, and its medians are of
+  every call the probe sent:
 
   | Background asks for | Shares | Search, median | Metadata call, median | Judge model listed, of 720 s | Thoughts extracted, the two brains |
   |---|---|---|---|---|---|
@@ -725,61 +725,81 @@ free:
     code. Nothing shows the yield setting when such an instant comes,
     brains that hold different notes were not tried, and a brain taking
     captures calls the metadata model too.
-  - **With captures arriving, a capture waited on either setup.** Six
-    more runs, held as the runs of the last two bullets were, had a
-    capture and a search reach each brain every 60 s through the run's
-    20 minutes, the second brain 30 s after the first. A capture with no
-    background at work takes 2.7 s at the median here. The figures are
-    of the 20 minutes:
+  - **With captures arriving, a capture waited for a model's turn under
+    either setup.** Six more runs had a capture and a search reach each
+    brain every 60 s through the run's 20 minutes, the second brain 30 s
+    after the first. They were held as the calm runs above were: the two
+    builds, a model server no other caller used, this Mac's other
+    brains' background stopped, and a calm machine at the start. The
+    probe's searches and metadata call ran on beside the captures to the
+    end. A capture with no background at work took 2.7 s at the median
+    on the usual server. The figures are of the 20 minutes:
     - On the broker, two runs a build: a capture took 30.1 and 27.3 s at
-      the median with the yield and 26.4 and 47.7 s before it, a tenth
-      of a run's captures 93 to 110 s or more, and 157 of the 160 were
-      saved with their vector and tags. Extraction ended 50 and 54
-      thoughts with the yield and 37 and 37 before it, and the sweeps 11
-      and 12 calls against 13 and 14: the yield's gain held over the 20
-      minutes, though not within the first 12 (34 and 28 thoughts
-      against 26 and 28). A capture's pause cut off 7 to 12 calls in
-      each run.
-    - Under fixed shares, one run a build: neither chat model went
-      without. The metadata model, which every capture calls, was listed
-      for 1,093 and 804 s of the 1,200 and the judge model for 232 and
-      381 s. The embedder was listed for 108 and 48 s, so 13 and 16 of
-      each run's 40 captures were saved without a vector, a capture took
-      89.0 and 98.3 s at the median, and 24 and 34 of 80 searches were
-      answered by exact matches alone. Extraction ended 125 and 97
+      the median with the yield and 26.4 and 47.7 s before it, in each
+      run a tenth took 93 s or more, and 157 of the 160 were saved with
+      their vector and tags. No capture waited for a slot: a live call
+      passes the broker at once. It waited at the model server. A
+      capture sent with the metadata model and the embedder listed took
+      about 4 s; one sent with the judge model listed alone, as over
+      half were, took about a minute, until that model's call ended and
+      the server changed models.
+    - The yield, on the broker: extraction ended 50 and 54 thoughts with
+      it and 37 and 37 before it, and the sweeps were answered 10 and 12
+      calls against 12 and 14. Both runs with the yield led from 10
+      minutes on but for a tie at 12, and over half the lead came in the
+      last five. The two brains of a run differed by more than the
+      builds did (43 and 11 thoughts in one run), so two runs a build
+      show which way the yield works and not by how much. A capture's
+      pause cut off 12 to 15 calls a run, nearly all of them
+      extraction's, on either build.
+    - Under fixed shares, one run a build, the one with the yield first
+      in each pair of figures: both chat models were listed in turn, the
+      metadata model for 1,093 and 804 s of the 1,200 and the judge
+      model for 232 and 381 s, though the sweeps were answered only 1
+      and 4 calls. The embedder was listed for 108 and 48 s. So 13 and
+      16 of each run's 40 captures were saved without a vector, each
+      after 120 s, a capture took 89.0 and 98.3 s at the median, and 24
+      and 34 of the probe's 80 searches were answered by exact matches
+      alone (5 of 320 on the broker). Extraction ended 125 and 97
       thoughts.
 
-    One rate of captures was tried, and under fixed shares one run a
-    build.
+    One rate of captures was tried, on a model server nothing else
+    called, and under fixed shares one run a build. One model with
+    captures arriving, and a server that keeps all three models loaded,
+    were not tried.
   - **Fixed shares bound the slots a brain's background takes, not which
     models stay loaded.** Three models were in use here, the embedder
-    with the two the background asked for, on a server that keeps two
-    loaded. Brains whose calls between them, live and background, use
-    more models than the server keeps loaded belong on the broker with
-    `ps`. Under fixed shares 44 to 46 of 48 searches were answered by
-    exact matches alone in every run with no capture arriving, six in
-    all, and with captures arriving a third and more of the captures
-    were saved without a vector. On the broker no search was answered
-    that way on a calm machine with a model server of its own and no
-    capture arriving, and up to 24 of 48 were otherwise; with captures
-    arriving all but 3 captures of 160 were saved with their vector and
-    tags. The broker's price is time: a tenth of the searches took over
-    a minute, and a capture beside two backlogs took half a minute at
-    the median where one alone takes 2.7 s. With no capture arriving,
-    fixed shares gave more on one side and nothing on the other. Where
-    the metadata model kept the server, in all three runs with the yield
-    and one of three before it, the metadata call took 3.2 to 3.9 s and
-    extraction did about twice the broker's, with no judge-model work
-    and nearly no search embedding. From minute 12 in those runs the
-    harness could time no capture for five to eight minutes, in the
-    three where that was read. Where the judge model kept it, in two
-    runs before the yield, 22 of 24 metadata calls timed out. Nothing
-    here shows which side a given pair of brains will get. A raised
-    `OB1_SLEEP_MAX_WAIT`, which cost live calls least in the runs above
-    with one brain backlogged, before the yield, was not tried with two.
-    Since the yield the same setting also caps how long a brain's
-    judge-model passes wait behind its own extraction, so raising it
-    changes two things.
+    with the two the background asked for, on a server that did not keep
+    all three loaded: its limit was two, and its evictions were by its
+    own memory estimate. Brains whose calls between them, live and
+    background, use more models than the server keeps loaded belong on
+    the broker with `ps`. The case for it is the embedding. Under fixed
+    shares 44 to 46 of 48 searches were answered by exact matches alone
+    in the 12 minutes before any capture, in six runs of six, and with
+    captures arriving 13 and 16 of 40 captures were saved without a
+    vector. On the broker no search was answered that way before any
+    capture on a calm machine with a model server of its own, up to 24
+    of 48 were on a busy machine or the usual server, and with captures
+    arriving 5 of 320 were and 157 of 160 captures were saved with their
+    vector and tags. The broker's price is background work and a slow
+    capture. With captures arriving extraction ended 37 to 54 thoughts
+    in the 20 minutes where fixed shares ended 97 and 125, and a capture
+    took 26 to 48 s at the median where one with no background at work
+    takes 2.7 s; under fixed shares it took 89 and 98 s. Before any
+    capture, fixed shares gave more on one side and nothing on the
+    other. Where the metadata model kept the server, in all three runs
+    with the yield and one of three before it, the metadata call took
+    3.2 to 3.9 s and extraction did about twice the broker's, with no
+    judge-model work and nearly no search embedding. From minute 12 in
+    those runs the harness could time no capture for five to eight
+    minutes, in the three where that was read. Where the judge model
+    kept it, in two runs before the yield, 22 of 24 metadata calls timed
+    out. Nothing here shows which side a given pair of brains will get.
+    A raised `OB1_SLEEP_MAX_WAIT`, which cost live calls least in the
+    runs above with one brain backlogged, before the yield, was not
+    tried with two. Since the yield the same setting also caps how long
+    a brain's judge-model passes wait behind its own extraction, so
+    raising it changes two things.
 
 **A brain asks it through its coordinator** (SMD-3379 PR 3b), with
 `OB1_SLOT_BROKER_URL` and `OB1_SLOT_BROKER_KEY` set in its `deploy/.env`: the
