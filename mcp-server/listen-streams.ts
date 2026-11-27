@@ -55,9 +55,21 @@ export interface ListenStreams {
    * whose end was said is not kept (SMD-4459, review pass 2).
    */
   unsaid: () => number;
+  /**
+   * The callers whose streams are held, each by its name and the digest the REST core's whoami gave for it, once
+   * each: the app's (SMD-4493). What is asked of the REST core, to learn whether each still stands. A stream whose
+   * caller came with no digest, from a REST core older than that, is not among them: nothing can be asked of it.
+   */
+  held: () => { name: string; digest: string }[];
+  /**
+   * Ends the streams held under these callers, each by its name and digest both, and says how many: the app's. Each
+   * is sent a closing frame written as the SDK writes its own, then ended; its place is given back and its end is
+   * recorded as `revoked`, once. Nothing is ended once the stop's drain has ended: those streams are the stop's.
+   */
+  end: (callers: readonly { name: string; digest: string }[]) => number;
 }
 
 /** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
-  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0 };
+  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0 };
 }

@@ -10,7 +10,7 @@
 // below is that file, the MCP server this one replaced, retired in SMD-2287
 // PR 6b (`git show 52f77d4f:server-portable/index.ts`), never this directory's.
 
-import { createMcpHandler, isLegacyRequest, McpServer, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
+import { createMcpHandler, isLegacyRequest, McpServer, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Hono, type Context } from "hono";
 import { presentedKeys, queryOf } from "../server-portable/auth.ts";
@@ -111,8 +111,13 @@ export class ForwarderRefused extends Error {
  * token's own refusals are apart from a key's, since an OAuth client is told
  * them as OAuth answers.
  */
+/** The caller's digest as whoami gave it, where it is one: 64 lower-case hex digits, as the REST core takes it back. */
+const digestOf = (body: { digest?: unknown }): { digest?: string } => (typeof body.digest === "string" && /^[0-9a-f]{64}$/.test(body.digest) ? { digest: body.digest } : {});
+
 export type Standing =
-  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string> }
+  // `digest` is what the REST core's agent registry knows the caller by (its whoami gives it since SMD-4493; an older
+  // core gives none): no credential, kept with a listen stream to ask whether its caller still stands.
+  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string>; digest?: string }
   | { kind: "none" } // no key, or none the core knows
   | { kind: "revoked"; name?: string }
   | { kind: "busy"; name?: string }
@@ -222,11 +227,11 @@ export async function standingOf(rest: RestClient, req: Request, signal?: AbortS
     if (traded.status === "scope") return { kind: "token-scope" };
     if (traded.status === "unavailable") return { kind: "token-unavailable", why: `the authorization server did not trade it: ${traded.why}` };
     const a = await rest.call("whoami" as never, {} as never, { token: traded.token, signal });
-    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[] };
+    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[]; digest?: unknown };
     const named = typeof body.name === "string" ? { name: body.name } : {};
     if (body.credential === "forwarder" && a.status === 503) return { kind: "busy", ...named };
     if (body.credential === "forwarder") throw new ForwarderRefused(a.status, body.code);
-    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []) };
+    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body) };
     // A subject the registry revoked: refused as a revoked key is, a JSON-RPC refusal, not a 401 that would send the client to a sign-in no token escapes.
     if (a.status === 401 && body.code === "REVOKED") return { kind: "revoked", ...named };
     // A token the authorization server minted for this REST core a moment ago (or kept, until 5 s before it lapses),
@@ -241,14 +246,14 @@ export async function standingOf(rest: RestClient, req: Request, signal?: AbortS
   }
   for (const key of keysToSend(req, token != null)) {
     const a = await rest.call("whoami" as never, {} as never, { key, signal });
-    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[] };
+    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[]; digest?: unknown };
     // This server's own key in the forwarder slot: busy is the registry's, as for a caller's key (review pass 3: it read
     // as a misconfiguration); refused, the server is misconfigured.
     // A caller's key the registry revoked or is busy on is named, as the REST core names it to a forwarder, for the line.
     const named = typeof body.name === "string" ? { name: body.name } : {};
     if (body.credential === "forwarder" && a.status === 503) return { kind: "busy", ...named };
     if (body.credential === "forwarder") throw new ForwarderRefused(a.status, body.code);
-    if (a.status === 200) return { kind: "caller", via: "key", key, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []) };
+    if (a.status === 200) return { kind: "caller", via: "key", key, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body) };
     if (a.status === 401 && body.code === "REVOKED") return { kind: "revoked", ...named };
     if (a.status === 503) return { kind: "busy", ...named };
     if (a.status !== 401) throw new Error(`the REST core answered whoami ${a.status} ${codeWord(body.code)}`.trim());
@@ -416,8 +421,19 @@ function listenLimitResponse(id: RefusalTarget["id"], full: "server" | "caller")
  * told `true`, it opens one, and lists again when a restart ends it. The
  * 2025-era server declares what the SDK declares for it, as it always has.
  */
+/** Who this server says it is: to the SDK, which puts it in each stream's closing frame, and in the frame this server writes by hand. */
+const SERVER_INFO = { name: SERVER_NAME, version: BRAIN_VERSION };
+
+/**
+ * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493): the SDK
+ * writes one for a held stream only as it closes them all, and this server ends one caller's alone. `id` is the
+ * listen request's own. A row of the suite holds it to the SDK's, byte for byte.
+ */
+const closingFrame = (id: unknown): Uint8Array =>
+  new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
+
 function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller" }>, endpoint: string, ops: readonly LoadedOp[], raw: RawArguments, record: CallRecord, track: <T>(run: () => Promise<T>) => Promise<T>, tell: (err: unknown) => void, era: Era, holdsListen: boolean): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: BRAIN_VERSION }, era === "modern" ? { capabilities: { tools: { listChanged: holdsListen } } } : undefined);
+  const server = new McpServer(SERVER_INFO, era === "modern" ? { capabilities: { tools: { listChanged: holdsListen } } } : undefined);
   const registerTool = server.registerTool.bind(server) as unknown as (name: string, spec: unknown, handler: (input: never, ctx: { mcpReq?: { id?: unknown } }) => Promise<say.Reply>) => unknown;
   // Each call counted while it runs, past its client leaving, for the stop (index.ts's registerTool, SMD-2250), and
   // under its own span, the request's child (index.ts's registerOp, PR 4c): what it sends the REST core carries that
@@ -599,13 +615,28 @@ export function createMcpApp(deps: McpDeps): Hono {
   if (listen) listen.close = () => modern.close();
   // The streams held open whose end is not yet said, each by what says it (SMD-4459).
   const unsaid = new Set<(end: ListenEnd) => void>();
+  // The streams held open, each with its caller and what ends it alone (SMD-4493). The SDK ends its streams only all
+  // at once (`close`, above) with their frames, and one alone, by its body's cancel, with none. So a held stream's
+  // body is read through a stream this server can write a frame to and end (`tapped`); ending that one cancels the
+  // SDK's, as a client's leaving does (a row counts the SDK's side). The digest is whoami's for the caller, and is
+  // kept here and nowhere else: in no line, no span and no answer.
+  type HeldStream = { name: string; digest: string | undefined; revoke: () => void };
+  const heldStreams = new Set<HeldStream>();
+  /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason. */
+  const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
+    let out!: TransformStreamDefaultController<Uint8Array>;
+    const through = new TransformStream<Uint8Array, Uint8Array>({ start(controller) { out = controller; } });
+    return { response: new Response(response.body!.pipeThrough(through), { status: response.status, statusText: response.statusText, headers: response.headers }), out };
+  };
   /**
    * A stream held open from now, under the place `release` gives back: what its ends call. Each gives the place
    * back and records the stream's end, once, with how it ended and how long it was held (telemetry.ts's
    * endListenStream): `client` for its request's abort or its reader's leaving, and `server` for the stream's own
    * end, which is the stop's where the stop's drain has ended. The stop's own word comes first as a rule: as its
    * drain ends it has each stream still open recorded (`listen.stopped`, below), the place kept until the stream is
-   * really closed, since the stop counts the streams by their places; that close then records nothing.
+   * really closed, since the stop counts the streams by their places; that close then records nothing. A stream
+   * ended alone (`alone`: its caller's digest, its listen request's id, and what writes to it and ends it;
+   * SMD-4493) is recorded `revoked`, and what follows of its end records nothing either.
    * A stream is in `unsaid` until its end is said, and an end is said only by taking it out: one thing says each end
    * once and keeps the set to the streams still open (review pass 1: a flag said it once and a line of its own
    * took the stream out of the set, which no row held; without that line an entry kept eight objects for every
@@ -614,7 +645,7 @@ export function createMcpApp(deps: McpDeps): Hono {
    * Made here and handed plain values: a function made in the route would keep that request's scope, its body with
    * it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB bodies kept 90 MiB).
    */
-  const holdStream = (release: () => void, agent: string, trace: string | undefined): { client: () => void; server: () => void } => {
+  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; id: unknown; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
     const say = (end: ListenEnd) => {
       if (unsaid.delete(say)) endListenStream({ agent, end, heldMs: performance.now() - from, trace });
@@ -623,12 +654,45 @@ export function createMcpApp(deps: McpDeps): Hono {
     const ended = (end: ListenEnd) => {
       release();
       say(end);
+      heldStreams.delete(mine);
     };
+    const mine: HeldStream = {
+      name: agent,
+      digest: alone.digest,
+      // The end said and the place given back first, as the stop says its own before it closes a stream; then the
+      // frame and the stream's end, which cancels the SDK's side of it: that side writes no frame of its own.
+      revoke: () => {
+        ended("revoked");
+        try {
+          alone.out.enqueue(closingFrame(alone.id));
+          alone.out.terminate();
+        } catch {
+          // Its reader has left, or it has ended, in this same moment: there is no one to write to.
+        }
+      },
+    };
+    heldStreams.add(mine);
     return { client: () => ended("client"), server: () => ended(drainEndedNow() ? "stop" : "server") };
   };
   if (listen) {
     listen.stopped = () => { for (const say of [...unsaid]) say("stop"); };
     listen.unsaid = () => unsaid.size;
+    listen.held = () => {
+      const callers = new Map<string, { name: string; digest: string }>();
+      for (const s of heldStreams) if (s.digest !== undefined) callers.set(`${s.digest} ${s.name}`, { name: s.name, digest: s.digest });
+      return [...callers.values()];
+    };
+    listen.end = (callers) => {
+      // Once the stop has ended its drain, or cut, the streams are the stop's: it has said their ends, and closes them itself.
+      if (drainEndedNow() || cutNow()) return 0;
+      let ended = 0;
+      for (const s of [...heldStreams]) {
+        if (s.digest === undefined || !callers.some((c) => c.name === s.name && c.digest === s.digest)) continue;
+        s.revoke();
+        ended++;
+      }
+      return ended;
+    };
   }
   /** What the handler is given for one request: no token and no identity of the SDK's, only the function that builds the caller's server. */
   const forRequest = (build: () => McpServer): AuthInfo => ({ token: "", clientId: "", scopes: [], extra: { build } });
@@ -1165,24 +1229,26 @@ export function createMcpApp(deps: McpDeps): Hono {
           // and one open after ten minutes has not stalled. It writes a record of its own (holdStream; SMD-4459).
           // The SDK keeps the stream alive, a comment every 15 s.
           let ends: ReturnType<typeof holdStream> | undefined;
+          let tap: ReturnType<typeof tapped> | undefined;
           try {
             trace.rpc ??= "subscriptions/listen";
             finish("ok");
             // The request's own listener is taken off: left on, it kept this request alive, its body with it, for
             // as long as the stream was held (measured: 30 streams opened with 3 MiB bodies, 90 MiB kept).
             signal.removeEventListener("abort", abandoned);
-            ends = holdStream(release, standing.name, trace.traceId);
+            tap = tapped(response);
+            ends = holdStream(release, standing.name, trace.traceId, { digest: standing.digest, id: refusalTarget(rawBody).id, out: tap.out });
             signal.addEventListener("abort", ends.client, { once: true });
             // Its client gone while it was being opened: the listener above will never fire.
             if (signal.aborted) ends.client();
             // This app's own interval and bound are given like any answer's: `held` is what sets them aside.
-            return withSseKeepalive(response, { held: true, signal, label, ...keepalive, onEnd: ends.server, onCancel: ends.client });
+            return withSseKeepalive(tap.response, { held: true, signal, label, ...keepalive, onEnd: ends.server, onCancel: ends.client });
           } catch (err) {
             // A throw with the stream open and handed to no one (a log sink that throws): the place given back, and
             // the stream ended; by the server, where it had been held at all.
             if (ends) ends.server();
             else release();
-            void response.body?.cancel().catch(() => {});
+            void (tap?.response ?? response).body?.cancel().catch(() => {});
             throw err;
           }
         }

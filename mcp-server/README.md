@@ -147,7 +147,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   total is a metric, `ob1.mcp.listen_streams`, where the server sends metrics;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
-  (`client`, `stop` or `server`) and how long it was held; with a log record
+  (`client`, `stop`, `server` or, since SMD-4493, `revoked`) and how long it
+  was held; with a log record
   and a point on `ob1.mcp.listen_stream.duration` where telemetry is sent.
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,
   `/worker-release-leases`, `/worker-run`, `/jobs/<id>` and `/jobs/<id>/stream` are the
