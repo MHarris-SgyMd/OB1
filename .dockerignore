@@ -8,6 +8,16 @@
 # Without these rules the context is hundreds of megabytes of node_modules alone.
 # server-portable/.dockerignore no longer applies: Docker reads the file at the
 # context root, so its rules are folded in below.
+#
+# Every exception below (a `!` line) names one file, and none holds a wildcard
+# (`*`, `?`, `[`, `]`, `^` or `\`). With one, BuildKit cannot tell which excluded
+# folders an exception reaches, and walks them all at every build; with none,
+# it enters an excluded folder only where an exception's path leads through it.
+# Three of CI's jobs record each folder a build opened and run again when a
+# file is added to one or taken from it (SMD-2435 PR 3c-3). A new file that a
+# Dockerfile copies by wildcard needs its own line here, or the image is built
+# without it and no build fails: scripts/check-consistency.ts check 57 holds
+# both.
 
 # Never ship dependency trees — the image installs its own from bun.lock.
 **/node_modules
@@ -58,8 +68,14 @@ db/*.ts
 # these db/ modules (cli.ts and connect.ts above among them: every db/ script's
 # flag scanner and connection module, worker-bootstrap.ts, reembed's egress
 # bootstrap, SMD-2303, and pass-stamp.ts, its follower's heartbeat, SMD-2679),
-# and the two files outside db/ it reaches.
-!db/ingest-*.ts
+# and the two files outside db/ it reaches. Its Dockerfile copies
+# db/ingest-*.ts: each file that matches is named here.
+!db/ingest-contract.ts
+!db/ingest-items.ts
+!db/ingest-linear.ts
+!db/ingest-markdown.ts
+!db/ingest-records.ts
+!db/ingest-structure.ts
 !db/reembed.ts
 !db/weekly-digest.ts
 !db/worker-bootstrap.ts
@@ -94,8 +110,17 @@ db/*.ts
 !recipes/x-twitter-import/import-x-twitter.mjs
 # The authorization server's proof of concept (evals/auth/Dockerfile, SMD-2285)
 # builds from this root too, so its image holds the deploy's modules beside its
-# own (deploy/ is in the context already).
-!evals/auth/*.ts
+# own (deploy/ is in the context already). It copies evals/auth/*.ts: each
+# file that matches is named here.
+!evals/auth/better-auth.ts
+!evals/auth/cimd.ts
+!evals/auth/fetch-guard-probes.ts
+!evals/auth/flows.ts
+!evals/auth/policy.ts
+!evals/auth/proxy.ts
+!evals/auth/resources.ts
+!evals/auth/sdk-client.ts
+!evals/auth/stack.ts
 !evals/auth/package.json
 !evals/auth/bun.lock
 db/*.sh
