@@ -17,8 +17,10 @@
 # (deploy-stack-auth, deploy-stack-observability, auth-poc) record each folder
 # a build opened, and a pull request that adds or deletes a file in one runs
 # them (SMD-2435 PR 3c-3). The last rule to match a file decides, so an
-# exception goes below the rule that excludes its file.
-# scripts/check-consistency.ts check 57 holds all of it.
+# exception goes below the rule that excludes its file; and a Dockerfile
+# copies each excepted file by its name, so its build fails for one this file
+# keeps out. scripts/check-consistency.ts check 57 refuses a wildcard in an
+# exception, and an exception no Dockerfile names.
 
 # Never ship dependency trees — the image installs its own from bun.lock.
 **/node_modules
@@ -69,9 +71,7 @@ db/*.ts
 # these db/ modules (cli.ts and connect.ts above among them: every db/ script's
 # flag scanner and connection module, worker-bootstrap.ts, reembed's egress
 # bootstrap, SMD-2303, and pass-stamp.ts, its follower's heartbeat, SMD-2679),
-# and the two files outside db/ it reaches. Its Dockerfile copies
-# db/ingest-*.ts, and takes only what is let in here: each file that matches
-# has its line, and a new one needs its own (check 57 names it).
+# and the two files outside db/ it reaches.
 !db/ingest-contract.ts
 !db/ingest-items.ts
 !db/ingest-linear.ts
@@ -112,9 +112,7 @@ db/*.ts
 !recipes/x-twitter-import/import-x-twitter.mjs
 # The authorization server's proof of concept (evals/auth/Dockerfile, SMD-2285)
 # builds from this root too, so its image holds the deploy's modules beside its
-# own (deploy/ is in the context already). It copies evals/auth/*.ts, and
-# takes only what is let in here: each file that matches has its line, and a
-# new one needs its own (check 57 names it).
+# own (deploy/ is in the context already).
 !evals/auth/better-auth.ts
 !evals/auth/cimd.ts
 !evals/auth/fetch-guard-probes.ts

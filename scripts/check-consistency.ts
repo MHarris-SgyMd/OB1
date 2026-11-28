@@ -667,20 +667,16 @@
  *      with the watch ok); and a CHARGES row leaves a job to its list
  *      (`job:list`) only if MAP_LISTS has one (SMD-2435 PR 3b-2). Its probe
  *      pins what it refuses and passes
- *  57. the root .dockerignore's exceptions (its `!` lines): none holds a
- *      character BuildKit reads as a pattern (`*`, `?`, `[`, `]`, `^`, `\`,
- *      a trailing `/*` or `/**` aside) — with one, a build that copies by
- *      wildcard enters every folder of its context, the excluded ones too,
- *      the lists of the jobs changes.sh's WATCHED names hold every folder,
- *      and a file added or deleted anywhere runs them; each lets in a file
- *      git lists that the rules would otherwise keep out, the file read as
- *      its rules in order, so an exception above the rule that excludes its
- *      file, or excluded again later, fails; and every file a wildcard of
- *      IGNORE_WRITTEN_OUT matches (one a Dockerfile still copies by, its
- *      exception written out a line a file) is in the context, since a COPY
- *      of a wildcard takes what the context holds and fails for no file
- *      left out (SMD-2435 PR 3c-3). Its probe pins what it refuses and
- *      passes
+ *  57. no tracked .dockerignore's exception (a `!` line) holds a character
+ *      BuildKit reads as a pattern (`*`, `?`, `[`, `]`, `^`, `\`): with one
+ *      in the root's, a build that copies by wildcard enters every folder of
+ *      its context, the excluded ones too, the lists of the jobs changes.sh's
+ *      WATCHED names hold every folder, and a file added or deleted anywhere
+ *      runs them; each exception of the root's is a path some Dockerfile
+ *      names, so that a COPY fails its build for a file the rules keep out,
+ *      which this check does not read them to tell; and no ignore file is
+ *      named for a Dockerfile, which BuildKit would read in place of the
+ *      root's (SMD-2435 PR 3c-3). Its probe pins what it refuses and passes
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -12518,155 +12514,93 @@ function checkMapLists() {
 }
 checkMapLists();
 
-// ── 57: the root .dockerignore's exceptions hold no wildcard, each lets a file in, and every file a written-out wildcard matches is in the context (SMD-2435 PR 3c-3) ──
+// ── 57: no .dockerignore's exception holds a wildcard, and a Dockerfile names each of the root's as a source (SMD-2435 PR 3c-3) ──
 //
 // BuildKit's client walks a build context to send it, and leaves an excluded
 // folder unentered only when it can tell no exception reaches inside: when no
 // exception holds a pattern character, and none's path leads through the
 // folder (fsutil's filter.go: onlyPrefixExcludeExceptions, set off by one
 // exception with any of patternChars, a trailing `/*` or `/**` aside). Two
-// exceptions here held a `*`, so the build of each Dockerfile that copies by
-// wildcard, four of the five built from the root, entered all 275 tracked
-// folders, and the lists of the three jobs WATCHED names, which record each
-// folder opened, held every folder: a file added or deleted anywhere ran all
-// three. Written out as the fifteen files they matched, the walk enters 78
-// (measured with BuildKit v0.35.1; db/Dockerfile, which copies no wildcard,
-// entered 24 before and after).
+// exceptions of the root's held a `*`, so the build of each Dockerfile that
+// copies by wildcard, four of the five built from the root, entered all 275
+// tracked folders, and the lists of the three jobs WATCHED names, which record
+// each folder opened, held every folder: a file added or deleted anywhere ran
+// all three. Nothing else fails for a wildcard among the exceptions: the
+// images are the same.
 //
-// A written-out list can fall behind, as a wildcard could not. Two Dockerfiles
-// still copy by the wildcards (IGNORE_WRITTEN_OUT), and a COPY of a wildcard
-// takes what the context holds: a new file the ignore file keeps out is left
-// out of the image, and nothing fails but a build or a start that goes on to
-// import it. So every file a written-out wildcard matches must be in the
-// context, a test among them, as the wildcard exception let each in.
-//
-// The ignore file is read as its rules, not as names: in order, the last rule
-// that matches a path or a folder above it decides, and `!` lets back in
-// (ignoreRules, ignoreDecides; set against BuildKit over the tracked tree with
-// a dozen ignore files, the context it sent the same files each time). So an
-// exception above the rule that excludes its file, or one a later rule
-// excludes again, is seen for what it is: it lets nothing in.
+// Whether an exception lets its file in is BuildKit's to say, not this
+// check's: two review passes each found a reading of the ignore file's rules
+// here that was not BuildKit's. So each exception of the root's is a path some
+// Dockerfile names, and a COPY of a named file the context lacks fails its
+// build ("not found"), whatever kept the file out. An exception no Dockerfile
+// names is one no build holds, and is refused: a line left behind, which the
+// walk still follows into its folders, or a file a COPY takes by wildcard,
+// which a line gone wrong would leave out of the image in silence.
 const IGNORE_FILE = ".dockerignore";
 /** What fsutil's filter.go reads as a pattern in an exception, off Windows (its patternChars). */
 const IGNORE_PATTERN_CHAR = /[*?[\]^\\]/;
-/** The wildcards a Dockerfile copies from a folder the ignore file excludes, whose matches it lets in a line each. */
-const IGNORE_WRITTEN_OUT: readonly WrittenOut[] = [
-  { wildcard: "db/ingest-*.ts", copiedBy: "deploy/orchestration/runner.Dockerfile" },
-  { wildcard: "evals/auth/*.ts", copiedBy: "evals/auth/Dockerfile" },
-];
-type WrittenOut = { wildcard: string; copiedBy: string };
-/** One rule of an ignore file: the line as written, whether it lets back in, its path as Docker cleans it, and that path as a pattern (null where this check cannot read it as Docker would). */
-type IgnoreRule = { said: string; lets: boolean; path: string; pattern: RegExp | null };
+const DOCKERFILE_NAME = /(?:^|\/)(?:Dockerfile|[^/]+\.Dockerfile)$/;
+/** An ignore file's path: the first group is empty for a context's own, and names the Dockerfile for one BuildKit reads in place of it. */
+const IGNORE_NAME = /(?:^|\/)([^/]*)\.dockerignore$/;
 
-/** A path of an ignore file, or a COPY's wildcard, as a pattern over paths from the context's root: `*` and `?` stay within a segment, `**` crosses them; null for an escape or a class this cannot read. */
-function ignorePattern(path: string): RegExp | null {
-  if (path.includes("\\")) return null;
-  try { return new RegExp(`^${path.replace(/\*\*\/|\*\*|\*|\?|\[[^\]]+\]|[.+^${}()|[\]]/g, (m) => (m === "**/" ? "(?:.*/)?" : m === "**" ? ".*" : m === "*" ? "[^/]*" : m === "?" ? "[^/]" : m.length > 1 ? m : `\\${m}`))}$`); }
-  catch { return null; }
-}
-
-/** An ignore file's rules in order: a line trimmed, a blank or `#` line passed over, the path cleaned of `./`, `//`, `..` and a slash at either end. */
-function ignoreRules(text: string): IgnoreRule[] {
-  return text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((said) => {
-    const lets = said.startsWith("!");
-    const path = posix.normalize((lets ? said.slice(1) : said).trim()).replace(/^\//, "").replace(/\/$/, "");
-    return { said, lets, path, pattern: ignorePattern(path) };
+/** What is wrong with an ignore file's exceptions: each `!` line as Docker reads it, trimmed, the space after the `!` and a `./` or a slash at either end cut. With `named`, the words of the Dockerfiles that build under it, each must be one. */
+function ignoreProblems(ignore: string, named: ReadonlySet<string> | null): string[] {
+  return ignore.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("!")).flatMap((said) => {
+    const path = said.slice(1).trim().replace(/^\.?\/+/, "").replace(/\/+$/, "");
+    const char = IGNORE_PATTERN_CHAR.exec(path)?.[0];
+    if (char !== undefined) return [`${said} holds ${char}: an exception with a pattern character, other than a /* or /** at its end, has a build that copies by wildcard enter every folder of its context, the excluded ones too, so the lists of the jobs that watch hold every folder and a file added or deleted anywhere runs them — check 57 takes none: name the file, or the folder, by its path (check 57, SMD-2435)`];
+    if (named && !named.has(path)) return [`${said} lets in a path no Dockerfile names — a line left behind, or a file a COPY takes by wildcard, which a build would leave out in silence were this line wrong: name ${path} in the COPY, where a build fails for a file the context lacks, or take the line off (check 57, SMD-2435)`];
+    return [];
   });
 }
 
-/** The rule that decides a path: the last that matches it or a folder above it. None: the path is in the context. */
-function ignoreDecides(rules: readonly IgnoreRule[], file: string): IgnoreRule | undefined {
-  const parts = file.split("/");
-  const selves = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
-  let last: IgnoreRule | undefined;
-  for (const rule of rules) if (rule.pattern && selves.some((s) => rule.pattern!.test(s))) last = rule;
-  return last;
-}
-
-/** What is wrong with an ignore file's exceptions, given the paths git lists, the wildcards written out and each one's Dockerfile (its text; null where there is none). */
-function ignoreProblems(ignore: string, tracked: readonly string[], writtenOut: readonly WrittenOut[], dockerfile: (path: string) => string | null): string[] {
-  const problems: string[] = [];
-  const rules = ignoreRules(ignore);
-  const inContext = (among: readonly IgnoreRule[], file: string) => ignoreDecides(among, file)?.lets ?? true;
-  for (const [i, rule] of rules.entries()) {
-    // fsutil cuts a trailing /** and then a trailing /* before it looks for a pattern character: such an exception is the folder's.
-    const char = rule.lets ? IGNORE_PATTERN_CHAR.exec(rule.path.replace(/\/\*\*$/, "").replace(/\/\*$/, ""))?.[0] : undefined;
-    if (char !== undefined) problems.push(`${rule.said} holds ${char}, which BuildKit reads as a pattern: with one such exception, a build that copies by wildcard enters every folder of its context, the excluded ones too, so the lists of the jobs that watch hold every folder and a file added or deleted anywhere runs them — name each file on a line of its own (a path that holds such a character itself: the nearest folder above it that holds none), and if a Dockerfile copies them by a wildcard, name it in IGNORE_WRITTEN_OUT (check 57, SMD-2435)`);
-    else if (rule.pattern === null) problems.push(`${rule.said} is a rule check 57 cannot read as Docker does (a \\ escape, or a class that is no pattern) — write it without one, or teach ignorePattern to read it (check 57, SMD-2435)`);
-    else if (rule.lets) {
-      const without = rules.filter((_, j) => j !== i);
-      if (!tracked.some((f) => ignoreDecides([rule], f) && inContext(rules, f) && !inContext(without, f))) problems.push(`${rule.said} lets nothing in: with the line taken off, the build context holds the same files — it names no file git lists (one renamed or removed, or a path not written as git lists it), stands above the rule that excludes its file, where the last rule to match decides, is excluded again by a later rule, or names a file no rule excludes; move it, mend it or take it off (check 57, SMD-2435)`);
-    }
-  }
-  for (const { wildcard, copiedBy } of writtenOut) {
-    const pattern = ignorePattern(wildcard);
-    const matches = pattern ? tracked.filter((f) => pattern.test(f)) : [];
-    const text = dockerfile(copiedBy);
-    if (!matches.length) problems.push(`IGNORE_WRITTEN_OUT names ${wildcard}, which matches no file git lists — an entry nothing needs: take it off (check 57, SMD-2435)`);
-    else if (!text?.split(/\s+/).includes(wildcard)) problems.push(`IGNORE_WRITTEN_OUT names ${wildcard} as a wildcard ${copiedBy} copies, and ${text === null ? "there is no such Dockerfile" : "it names no such source"} — name the Dockerfile that copies it, or take the entry off if none does (check 57, SMD-2435)`);
-    for (const f of matches) {
-      const by = ignoreDecides(rules, f);
-      if (by && !by.lets) problems.push(`${copiedBy} copies ${wildcard}, and ${IGNORE_FILE} keeps ${f} out of the build context (${by.said} is the last rule to match it) — a COPY of a wildcard takes what the context holds, so the image is built without the file, and nothing fails but a build or a start that goes on to import it; add !${f} on a line after that rule, as the wildcard exception let it in before the files were written out, or have ${copiedBy} copy its files by name and take ${wildcard} off IGNORE_WRITTEN_OUT (check 57, SMD-2435)`);
-    }
+/** What is wrong with a tree's ignore files, given the text of each ignore file and Dockerfile git lists, by path: [the file, what]. */
+function ignoreFileProblems(texts: ReadonlyMap<string, string>): [string, string][] {
+  const named = new Set([...texts].filter(([path]) => DOCKERFILE_NAME.test(path)).flatMap(([, text]) => text.split(/\s+/)));
+  const problems: [string, string][] = [];
+  if (!texts.has(IGNORE_FILE)) problems.push([IGNORE_FILE, "is not there, or git does not list it — check 57 holds its exceptions (SMD-2435)"]);
+  for (const [path, text] of texts) {
+    const dockerfile = IGNORE_NAME.exec(path)?.[1];
+    if (dockerfile === undefined) continue;
+    if (dockerfile) problems.push([path, `BuildKit reads this file in place of the context's ${IGNORE_FILE} when it builds ${dockerfile}, so that build's context is held by none of check 57's rules for the root's — put its rules in the context's own ${IGNORE_FILE} (check 57, SMD-2435)`]);
+    else for (const msg of ignoreProblems(text, path === IGNORE_FILE ? named : null)) problems.push([path, msg]);
   }
   return problems;
 }
 
 function checkIgnoreExceptions(): void {
-  const W: WrittenOut[] = [{ wildcard: "a/in-*.ts", copiedBy: "a/Dockerfile" }];
-  const DF = "FROM x\nCOPY a/cfg.mjs \\\n     a/in-*.ts ./\nCOPY b/*.ts /app/b/\n";
-  const T = ["a/in-one.ts", "a/in-two.ts", "a/cfg.mjs", "a/out.ts", "a/package.json", "b/x.ts", "b/test-x.ts", "c/[id]/page.ts", "c/deep/z.ts", "c/deep/er/y.ts", "d/x].ts"];
-  const OK = "**/test-*.ts\na/*.ts\n!a/in-one.ts\n!a/in-two.ts\n";
-  const one = (said: string) => `${said} lets nothing in`;
-  // [why, the ignore file, the paths git lists, the wildcards written out, the Dockerfile's text, what each problem says]: none for a pass.
-  const cases: [string, string, string[], WrittenOut[], string | null, string[]][] = [
-    ["each file the written-out wildcard matches, let in by a line of its own", OK, T, W, DF, []],
-    ["a wildcard not written out, some of whose matches a rule keeps out on purpose: b/*.ts and b/test-x.ts", OK, T, W, DF, []],
-    ["an exception with a star", "a/*.ts\n!a/in-*.ts\n", T, W, DF, ["!a/in-*.ts holds *, which BuildKit reads as a pattern"]],
-    ["a question mark, each bracket alone, a caret and a backslash", `c\nd\n${OK}!a/ou?.ts\n!c/[id\n!d/x].ts\n!a/^cfg.mjs\n!a\\cfg.mjs\n`, T, W, DF, ["!a/ou?.ts holds ?", "!c/[id holds [", "!d/x].ts holds ]", "!a/^cfg.mjs holds ^", "!a\\cfg.mjs holds \\"]],
-    ["an indented exception is read, as Docker trims it", `a/*.ts\n  !a/in-*.ts  \n`, T, W, DF, ["!a/in-*.ts holds *"]],
-    ["a trailing /*, which BuildKit takes for the folder and so does this", `c\n!c/deep/*\n`, T, [], null, []],
-    ["…or a trailing /**", `c\n!c/deep/**\n`, T, [], null, []],
-    ["a ? stays within a segment: c?deep is not c/deep, so its file was never out", "c?deep\n!c/deep/z.ts\n", T, [], null, [one("!c/deep/z.ts")]],
-    ["a class in a rule that excludes is read as one", "c/[d]eep\n!c/deep/z.ts\n", T, [], null, []],
-    ["…and a star before the folder's own name is one all the same", `c\n!c/*/er/**\n`, T, [], null, ["!c/*/er/** holds *"]],
-    ["a folder's exception lets in what is under it, however deep", `c\n!c/deep\n`, T, [{ wildcard: "c/deep/er/*.ts", copiedBy: "a/Dockerfile" }], "COPY c/deep/er/*.ts ./", []],
-    ["a file renamed, its line left", `${OK}!a/in-three.ts\n`, T, W, DF, [one("!a/in-three.ts")]],
-    ["a name that only begins a path, that a path only begins, or that only ends one", `c\n${OK}!a/in-on\n!c/dee\n!c/deep/z.ts.d\n!z.ts\n`, T, W, DF, [one("!a/in-on"), one("!c/dee"), one("!c/deep/z.ts.d"), one("!z.ts")]],
-    ["an exception above the rule that excludes its file: the last rule to match decides", "!a/in-one.ts\na/*.ts\n!a/in-two.ts\n", T, W, DF, [one("!a/in-one.ts"), "a/Dockerfile copies a/in-*.ts, and .dockerignore keeps a/in-one.ts out of the build context (a/*.ts is the last rule to match it)"]],
-    ["a file let in, and excluded again by a later rule", `${OK}**/in-two.ts\n`, T, W, DF, [one("!a/in-two.ts"), "keeps a/in-two.ts out of the build context (**/in-two.ts is the last rule to match it)"]],
-    ["a folder excluded after its file's exception", `${OK}a\n`, T, W, DF, [one("!a/in-one.ts"), one("!a/in-two.ts"), "keeps a/in-one.ts out of the build context (a is the last rule", "keeps a/in-two.ts out"]],
-    ["an exception for a file no rule excludes", `${OK}!b/x.ts\n`, T, W, DF, [one("!b/x.ts")]],
-    ["the same exception twice: neither alone lets anything in", `${OK}!a/in-one.ts\n`, T, W, DF, [one("!a/in-one.ts"), one("!a/in-one.ts")]],
-    ["paths as Docker cleans them: ./, a leading and a trailing slash, a doubled one, a space after the !", "a/*.ts\n!./a/in-one.ts\n! /a//in-two.ts/\n", T, W, DF, []],
-    ["a new file the written-out wildcard matches, with no line", OK, [...T, "a/in-three.ts"], W, DF, ["a/Dockerfile copies a/in-*.ts, and .dockerignore keeps a/in-three.ts out of the build context (a/*.ts is the last rule to match it) — a COPY of a wildcard takes what the context holds, so the image is built without the file, and nothing fails but a build or a start that goes on to import it; add !a/in-three.ts on a line after that rule"]],
-    ["a test the wildcard matches is asked for by the rule that keeps it out, as the wildcard exception let it in", OK, [...T, "a/in-three.ts", "a/test-in-x.ts"], [{ wildcard: "a/*in-*.ts", copiedBy: "a/Dockerfile" }], "COPY a/*in-*.ts ./", ["keeps a/in-three.ts out of the build context (a/*.ts is", "keeps a/test-in-x.ts out of the build context (a/*.ts is"]],
-    ["…and by the one that comes last", "a/*.ts\n**/test-*.ts\n!a/in-one.ts\n!a/in-two.ts\n", [...T, "a/test-in-x.ts"], [{ wildcard: "a/*in-*.ts", copiedBy: "a/Dockerfile" }], "COPY a/*in-*.ts ./", ["keeps a/test-in-x.ts out of the build context (**/test-*.ts is"]],
-    ["a * crosses no folder, in a wildcard or a rule: a/in-sub/x.ts is not a/in-*.ts, nor a/*.ts", OK, [...T, "a/in-sub/x.ts"], W, DF, []],
-    ["a ** crosses them: c/**z.ts excludes c/deep/z.ts, so its exception lets it in", "c/**z.ts\n!c/deep/z.ts\n", T, [], null, []],
-    ["a **/ matches at the root too: **/top.ts excludes top.ts", "**/top.ts\n!top.ts\n", [...T, "top.ts"], [], null, []],
-    ["one line taken off", "a/*.ts\n!a/in-one.ts\n", T, W, DF, ["keeps a/in-two.ts out of the build context"]],
-    ["every line taken off: none let in is the same fault", "a/*.ts\n", T, W, DF, ["keeps a/in-one.ts out", "keeps a/in-two.ts out"]],
-    ["a written-out wildcard nothing matches", OK, T, [...W, { wildcard: "z/*.ts", copiedBy: "a/Dockerfile" }], DF, ["IGNORE_WRITTEN_OUT names z/*.ts, which matches no file git lists"]],
-    ["a written-out wildcard its Dockerfile no longer copies", OK, T, W, "FROM x\nCOPY a/in-one.ts a/in-two.ts ./\n", ["IGNORE_WRITTEN_OUT names a/in-*.ts as a wildcard a/Dockerfile copies, and it names no such source"]],
-    ["…or that only a longer source of its Dockerfile holds", OK, T, W, "FROM x\nCOPY xa/in-*.ts ./\n", ["as a wildcard a/Dockerfile copies, and it names no such source"]],
-    ["…or whose Dockerfile is gone", OK, T, W, null, ["as a wildcard a/Dockerfile copies, and there is no such Dockerfile"]],
-    ["a rule with an escape, and one with a class that is no pattern, which this does not read", `${OK}b/x\\*.ts\nb/[z-a].ts\n`, T, W, DF, ["b/x\\*.ts is a rule check 57 cannot read as Docker does", "b/[z-a].ts is a rule check 57 cannot read"]],
-    ["a written-out wildcard in a folder no rule excludes: only the file a rule keeps out is asked for", OK, T, [{ wildcard: "b/*.ts", copiedBy: "a/Dockerfile" }], DF, ["keeps b/test-x.ts out of the build context (**/test-*.ts is"]],
-    ["a comment that names an exception, and a blank line", `# !a/in-*.ts\n\n${OK}`, T, W, DF, []],
+  const DF = "FROM x\n# a/note.ts is no source\nCOPY a/cfg.mjs \\\n     a/in-one.ts\ta/in-two.ts ./\nCOPY c/deep ./deep\nRUN bun build a/run.ts\n";
+  const OK = "a/*.ts\nc\n!a/in-one.ts\n!a/in-two.ts\n!c/deep\n";
+  const holds = (said: string, char: string) => [IGNORE_FILE, `${said} holds ${char}: an exception with a pattern character`];
+  const unnamed = (said: string) => [IGNORE_FILE, `${said} lets in a path no Dockerfile names`];
+  // [why, the files by path, what each problem says and of which file]: none for a pass.
+  const cases: [string, [string, string][], string[][]][] = [
+    ["each exception a file or a folder that a COPY names, on a continued line and after a tab too",[[IGNORE_FILE, OK], ["a/Dockerfile", DF]], []],
+    ["an exception with a star", [[IGNORE_FILE, "a/*.ts\n!a/in-*.ts\n"], ["a/Dockerfile", DF]], [holds("!a/in-*.ts", "*")]],
+    ["a question mark, each bracket alone, a caret and a backslash", [[IGNORE_FILE, `${OK}!a/in-on?.ts\n!c/[id\n!d/x].ts\n!a/^cfg.mjs\n!a\\cfg.mjs\n`], ["a/Dockerfile", DF]], [holds("!a/in-on?.ts", "?"), holds("!c/[id", "["), holds("!d/x].ts", "]"), holds("!a/^cfg.mjs", "^"), holds("!a\\cfg.mjs", "\\")]],
+    ["a /* or a /** at its end, which BuildKit takes for the folder, is refused with the rest: the folder is named", [[IGNORE_FILE, `${OK}!c/deep/*\n!c/deep/**\n`], ["a/Dockerfile", DF]], [holds("!c/deep/*", "*"), holds("!c/deep/**", "*")]],
+    ["an indented exception is read, as Docker trims it", [[IGNORE_FILE, "a/*.ts\n  !a/in-*.ts  \n"], ["a/Dockerfile", DF]], [holds("!a/in-*.ts", "*")]],
+    ["paths as Docker cleans them: a space after the !, a ./, a slash at either end", [[IGNORE_FILE, "a/*.ts\nc\n! a/in-one.ts\n!./a/in-two.ts\n!/c/deep/\n"], ["a/Dockerfile", DF]], []],
+    ["an exception no Dockerfile names", [[IGNORE_FILE, `${OK}!a/in-three.ts\n`], ["a/Dockerfile", DF]], [unnamed("!a/in-three.ts")]],
+    ["a path that only begins a source, that a source only begins, or that is a folder above one", [[IGNORE_FILE, `${OK}!a/in-on\n!a/in-one.ts.d\n!a\n`], ["a/Dockerfile", DF]], [unnamed("!a/in-on"), unnamed("!a/in-one.ts.d"), unnamed("!a")]],
+    ["a source of another Dockerfile, named for what it builds", [[IGNORE_FILE, `${OK}!b/x.ts\n`], ["a/Dockerfile", DF], ["b/x.Dockerfile", "FROM x\nCOPY b/x.ts ./\n"]], []],
+    ["…and not a file that only ends in Dockerfile, or begins with it", [[IGNORE_FILE, `${OK}!b/x.ts\n`], ["a/Dockerfile", DF], ["b/xDockerfile", "COPY b/x.ts ./\n"], ["b/Dockerfile.md", "COPY b/x.ts ./\n"]], [unnamed("!b/x.ts")]],
+    ["with no Dockerfile read, every exception is unnamed: the reading holds itself", [[IGNORE_FILE, OK]], [unnamed("!a/in-one.ts"), unnamed("!a/in-two.ts"), unnamed("!c/deep")]],
+    ["any word of a Dockerfile counts, a RUN's or a comment's too: this reads no COPY line", [[IGNORE_FILE, `${OK}!a/run.ts\n!a/note.ts\n`], ["a/Dockerfile", DF]], []],
+    ["a comment that names an exception, and a blank line", [[IGNORE_FILE, `# !a/in-*.ts\n\n${OK}`], ["a/Dockerfile", DF]], []],
+    ["another context's ignore file is held to no wildcard, and to no naming", [[IGNORE_FILE, OK], ["a/Dockerfile", DF], ["b/.dockerignore", "*.md\n!keep.md\n!not*.md\n"]], [["b/.dockerignore", "!not*.md holds *"]]],
+    ["an ignore file named for a Dockerfile, which BuildKit reads in place of the root's", [[IGNORE_FILE, OK], ["a/Dockerfile", DF], ["a/Dockerfile.dockerignore", "c\n"]], [["a/Dockerfile.dockerignore", "BuildKit reads this file in place of the context's .dockerignore when it builds Dockerfile"]]],
+    ["no root ignore file", [["a/Dockerfile", DF]], [[IGNORE_FILE, "is not there"]]],
   ];
-  const wrong = cases.map(([why, ignore, tracked, written, text, says]) => ({ why, says, got: ignoreProblems(ignore, tracked, written, () => text) }))
-    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  const wrong = cases.map(([why, files, says]) => ({ why, says, got: ignoreFileProblems(new Map(files)) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some(([where, what], i) => c.got[i][0] !== where || !c.got[i][1].includes(what)));
   if (wrong.length) fail(SELF, `check 57 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-2435)`);
-  // The files git lists and those it would on an add: a new file is named here before it is staged, as a local build already lacks it.
+  // The files git lists and those it would on an add, so a new Dockerfile's sources count before it is staged.
   let listed: string[];
   try { listed = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean); }
   catch (e) { fail(IGNORE_FILE, `check 57 cannot list the files: ${(e as Error).message.split("\n")[0]} (SMD-2435)`); return; }
-  const text = (rel: string) => (listed.includes(rel) && existsSync(join(ROOT, rel)) ? readFileSync(join(ROOT, rel), "utf8") : null);
-  const ignore = text(IGNORE_FILE);
-  if (ignore === null) { fail(IGNORE_FILE, "is not there, or git does not list it — check 57 holds its exceptions (SMD-2435)"); return; }
-  // Each message is its file's: IGNORE_WRITTEN_OUT is this file's, the rest the ignore file's.
-  for (const msg of ignoreProblems(ignore, listed, IGNORE_WRITTEN_OUT, text)) fail(msg.startsWith("IGNORE_WRITTEN_OUT") ? SELF : IGNORE_FILE, msg);
+  const texts = new Map(listed.filter((rel) => (DOCKERFILE_NAME.test(rel) || IGNORE_NAME.test(rel)) && existsSync(join(ROOT, rel))).map((rel) => [rel, readFileSync(join(ROOT, rel), "utf8")]));
+  for (const [where, msg] of ignoreFileProblems(texts)) fail(where, msg);
 }
 checkIgnoreExceptions();
 
