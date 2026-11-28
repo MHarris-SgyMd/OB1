@@ -760,7 +760,7 @@ free:
       of a run differed by more than the builds did (43 and 11 in one
       run), and the probe's searches were no quicker, though those sent
       with the captures were (5.5 and 1.3 s at the median against 9.0
-      and 12.6). A capture's pause cut off 12 to 15 calls a run, nearly
+      and 12.6). Captures' pauses cut off 12 to 15 calls a run, nearly
       all of them extraction's, on either build.
     - Under fixed shares, one run a build, the run with the yield first
       in each pair of figures: both chat models were listed, the
@@ -789,12 +789,12 @@ free:
     runs of six; on the broker no search was answered that way on a calm
     machine with a model server of its own, and up to 24 of 48 were on a
     busy machine or the usual server. Before any capture, fixed shares
-    also gave more on one side and nothing on the other. Where the
-    metadata model kept the server, in all three runs with the yield and
-    one of three before it, the metadata call took 3.2 to 3.9 s and
-    extraction did about twice the broker's, with no judge-model work
-    and nearly no search embedding; from minute 12 in those runs the
-    harness could time no capture for five to eight minutes, in the
+    also let one chat model's work run and gave the other's nothing.
+    Where the metadata model kept the server, in all three runs with the
+    yield and one of three before it, the metadata call took 3.2 to 3.9
+    s and extraction did about twice the broker's, with no judge-model
+    work and nearly no search embedding; from minute 12 in those runs
+    the harness could time no capture for five to eight minutes, in the
     three where that was read. Where the judge model kept it, in two
     runs before the yield, 22 of 24 metadata calls timed out. Nothing
     here shows which side a given pair of brains will get. With captures
@@ -804,7 +804,7 @@ free:
     160 captures were saved with their vector and tags. The broker's
     price against fixed shares is extraction: with captures arriving
     extraction on the broker ended 37 to 54 thoughts in the 20 minutes
-    where under fixed shares it ended 97 and 125, though the broker's
+    where under fixed shares it ended 125 and 97, though the broker's
     sweeps got answers to 10 to 14 calls where the sweeps under fixed
     shares got 1 and 4. Neither setup kept a capture quick: 26 to 48 s
     at the median on the broker, a tenth of a run's captures at 93 s or
