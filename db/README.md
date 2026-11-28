@@ -5362,9 +5362,9 @@ with its newest capture.
 **Settled parts** (migration 151, SMD-4446): the store for a statement in one
 thought that the other thought of a pair shows is no longer true or no longer
 open, while both thoughts stand (`docs/subject-anchored-claims.md`, rows 8 to
-10). Decide version 6 writes them (Decide mode, above). Nothing shows or
-decides a part yet: the review surfaces and the pending proposals are the
-ticket's later cuts.
+10). Decide version 6 writes them (Decide mode, above), and they are listed
+(migration 156, below). Nothing decides a part through a surface yet: the
+decision and the pending proposals are the ticket's later cuts.
 
 - **`settled_parts`**, one row a part: the pair, which thought holds the
   statement, the quote from each, the word and its group (`no_longer_holds`
@@ -5651,35 +5651,61 @@ of a part that is not the pass.
   - **Each row** is the part as its row holds it (the holder, both quotes, the
     word and its group, the reason, the pass, the decision and who made it,
     with the registry's kind now beside the kind recorded then) and both
-    thoughts as they are now: id, capture time, first 200 characters, and
-    whether the text has moved since the part was judged.
+    thoughts as they are now: id, capture time, first 200 characters, whether
+    the text has moved since the part was judged, its trust (`ingested` for
+    outside text, which a listing marks before it prints the text) and the
+    first thought that supersedes it, as the proposals' listing names one. A
+    part's pair says nothing of a third thought that has replaced a side.
   - **A quote in its text.** `statement_in_text` and `shown_by_in_text` say
     whether the holder's text still holds the statement and the other
-    thought's the words that show it, read as a part's identity reads a
-    statement: case and white space folded. So a text edited in capitals or
-    spacing alone still holds its quote, where a plain `position()` said it
-    had left. Where a text holds the row's own characters, the `_before` and
-    `_after` columns give up to `context` characters either side of their
-    first place in it (120 by default, 500 at most), and are `NULL`
-    otherwise. A statement the text says twice is shown at its first place.
+    thought's the words that show it, as whole words (`ob1_quote_place`,
+    next), read as a part's identity reads a statement: case and white space
+    folded. So a text edited in capitals or spacing alone still holds its
+    quote, where a plain `position()` said it had left, and a quote that an
+    edit left inside a longer word or number has left it. Where a text holds
+    the row's own characters, the `_before` and `_after` columns give up to
+    `context` characters either side of their first place in it (120 by
+    default, 500 at most), and `_more_before` and `_more_after` say whether
+    the text goes on beyond each; all are `NULL` otherwise. A statement the
+    text says twice is shown at its first place.
   - **The whole-thought proposal on the same pair,** if one stands: its id,
-    status, verdict and the thought an accept made stand.
+    status, verdict and the thought an accept made stand, and `whole_by_pass`:
+    whether its rejection is the pass's own settle (067), which no reviewer
+    made.
   - **The cursor** is two values, the last row's `judged_at` and id, both
     given or neither (a partial one is refused by name). Each row's
     `page_key` holds them as text, and `remaining` counts the selection from
     the page's first row on. `judged_at` is not commit order: a row whose
     write began before a page was read and committed after it is passed over
     by that walk, and listed by the next from the top.
+- **`ob1_quote_place(text, quote)`** is where a text first says a quote as
+  whole words, counted from 1, and 0 where it does not: no letter or digit
+  stands on either side of it. That is the pass's own rule for a quote
+  (`holdsWords`), so "The count is 5" is not found in "the count is 52", nor
+  "Compatible with PostgreSQL 16" in "Incompatible with PostgreSQL 16"; the
+  listing first read a plain substring and said such a text still held its
+  statement (review pass 1). A letter or a digit is what the database's
+  locale calls one: the stack's `en_US.utf8` and PGlite's `C.UTF-8` class
+  those beyond ASCII.
 - **`settled_parts_listing_idx`** on `(status, judged_at, id)`: the listing's
   selection and its order, so a page of the pending queue does not read the
-  decided rows. Measured on 30,000 parts over texts of about 3,400
-  characters, 2,000 of them pending: a page of 20 took 8 ms through the index
-  and 12 ms without it. Most of a page's time is its own rows' two texts,
-  each hashed for the edited flag: about 0.3 ms a row.
+  decided rows. Measured on 30,000 parts over 300 texts of about 3,400
+  characters, 2,000 of them pending: a page of 20 takes 6.0 ms through the
+  index and 7.6 ms without it.
 - **The page is chosen from the parts' rows alone,** then joined to its
   thoughts. Chosen with the texts joined, every row of the selection carried
   both whole texts through the sort: listing every status took 676 ms on that
   table, and 12 ms chosen first.
+- **A page reads each of its thoughts once:** its text folded, its
+  fingerprint taken from that fold by 016's rule, its trust and its first
+  superseder. Most of a page's time is that fold, about 0.1 ms a thought.
+  One answer of the pass can leave twelve parts on a pair, and each row first
+  folded and hashed both of its texts for itself (review pass 1): a page of
+  200 parts standing twelve to a pair takes 14 ms where it took 55, one whose
+  rows name nearly all 300 thoughts 30 ms where it took 50, and twelve parts
+  on two texts of 200,000 characters 72 ms where they took 227. Each quote's
+  place is asked once a row, in a subquery the planner is kept from
+  flattening into its readers.
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
@@ -5687,11 +5713,14 @@ of a part that is not the pass.
 
 It is SECURITY INVOKER and reads `settled_parts`, `thoughts` and
 `supersession_proposals`, and `ob1_agents` for a decided row whose decision
-named an agent. The worker group holds all of them, and the server group
-with the capture group. No grant changes. Needs 016, 029, 046 and 151. No
-row is written at apply time; the index build holds a SHARE lock on the
-parts' table for as long as it takes, a few milliseconds at the dogfood
-brains' size. test-schema [141], test-upgrade [20cs], test-live [16].
+named an agent. A role lists with the capture group and either the server
+group or the worker group: `thoughts` is the capture group's, and the worker
+group alone, or the server group alone, is refused by it (review pass 1:
+this said the worker group held all of them). No grant changes. Needs 016,
+025, 029, 046 and 151. No row is written at apply time; the index build
+holds a SHARE lock on the parts' table for as long as it takes, a few
+milliseconds at the dogfood brains' size. test-schema [141], test-upgrade
+[20cs], test-live [16].
 
 **Migration 157 reads the settled parts that stand on a thought** (SMD-4446
 PR 3c): what a read of a thought shows of its accepted parts.
@@ -5700,25 +5729,30 @@ PR 3c): what a read of a thought shows of its accepted parts.
   that holds one, the accepted parts that stand on it: the first `per` of each
   (3 by default, 1 to 50), with `total`, how many stand in all.
   - **A part stands on its holder** while the holder's text still holds the
-    statement, read as the part's identity reads one: case and white space
-    folded, as the listing reads a quote. A statement edited out of its
-    thought is on no read; its row stays, and the listing shows it with its
-    quote said gone. A pending, stale or rejected part is on no read.
+    statement as whole words (156's `ob1_quote_place`, the pass's own rule: no
+    letter or digit on either side), read as the part's identity reads one:
+    case and white space folded, as the listing reads a quote. A statement
+    edited out of its thought, or left by an edit inside a longer word or
+    number ("The count is 5" in "the count is 52"), is on no read; its row
+    stays, and the listing shows it with its quote said gone. A pending, stale
+    or rejected part is on no read.
   - **Each row** is the part's own words (the statement, the words that show
     it, the writer's word and its group) and the other thought of the pair,
     which holds those words: which of the pair it is, its id, capture time,
     trust and first 200 characters. `holder_edited` says the holder's text
     has moved since the part was judged, and `shown_by_in_text` whether the
-    other thought still holds the words that show it.
+    other thought still holds the words that show it, read the same way.
   - **The order is the text's.** `place` is where the statement first begins
     in the holder's text, from 1. Where only the fold finds it, it is its
     place in the folded text, which orders it and is no offset. Ties by id.
 - **`settled_parts_accepted_holder_idx`** on `(holder_id)`, for accepted rows
   alone: a read asks by the page of thoughts it returns. Measured on 30,000
   parts over 3,000 thoughts of about 1,100 characters, 14,000 of them
-  accepted: a page of ten thoughts took 1.4 ms through it and 4.1 ms without.
-  A page of ten that hold none, which is most pages, took 0.14 ms against
-  2.8 ms.
+  accepted: a page of ten thoughts takes 1.8 ms through it and 4.2 ms without.
+  A page of ten that hold none, which is most pages, takes 0.13 ms against
+  2.6 ms. (Measured with the word-edge rule of review pass 1, which costs a
+  page of ten about 0.2 ms: the plain substring it replaced read 1.6 ms on the
+  same run.)
 - **`fetch` carries them** (PR 3c-1; `server-portable/README.md`), and the
   search and list pages mark them (PR 3c-2), through the one read the
   server's store makes (`server-portable/parts-on.ts`). The validity read's
@@ -5727,7 +5761,7 @@ PR 3c): what a read of a thought shows of its accepted parts.
 It is SECURITY INVOKER and reads `settled_parts` and `thoughts`. The server
 group holds the first since 151 and the capture group the second. A role
 without the parts is refused, and the servers' reads then say the parts were
-not read. No grant changes. Needs 016 and 151. No row is written at apply
+not read. No grant changes. Needs 016, 151 and 156. No row is written at apply
 time; the index build holds a SHARE lock on the parts' table for as long as
 it takes. test-schema [142], test-upgrade [20ct].
 
@@ -5780,7 +5814,7 @@ side's `derived_from` names the other, a page and its evidence — is tagged
 naming the reject unless `--force` says the pointer is meant — a guard on the
 one accept door, not a verdict — and a row accepted before the pair became one
 is tagged under `--list accepted` with `--reject <id>`, which clears the pointer
-(029), as the repair. `--limit` is the pass's cap and is refused beside `--list`. `--dry-run` and `--status` are refused beside a decision, which they never stopped from being written (`--accept <id> --dry-run` accepted the proposal), and beside `--list` or `--stale`, which take the pass's place (SMD-2405); `--list` and `--stale` beside a decision read after it is written. Such a pair is never proposed since 066, and a
+(029), as the repair. `--limit` is the pass's cap and is refused beside `--list` and `--parts`. `--dry-run` and `--status` are refused beside a decision, which they never stopped from being written (`--accept <id> --dry-run` accepted the proposal), and beside `--list`, `--parts` or `--stale`, which take the pass's place (SMD-2405); `--list`, `--parts` and `--stale` beside a decision read after it is written. Such a pair is never proposed since 066, and a
 standing row is the reviewer's alone: the pass never replaces a pending one,
 and settles a stale one on its next run (067). `--accept` writes the pointer
 on the thought the verdict names as current (or the one `--direction` names — required for an

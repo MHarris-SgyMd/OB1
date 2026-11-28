@@ -19,10 +19,12 @@
 --      the index holds the accepted ones and is read by holder. Measured on
 --      30,000 parts over 3,000 thoughts of about 1,100 characters, 14,000 of
 --      them accepted, four or five standing on each thought (medians of
---      seven): a page of ten thoughts took 1.4 ms through it and 4.1 ms
---      without, and a page of ten that hold none, which is most pages, 0.14 ms
---      against 2.8 ms, the whole table read each time. Two hundred thoughts
---      took 27 ms, and one, as fetch asks, 0.3 ms.
+--      seven): a page of ten thoughts takes 1.8 ms through it and 4.2 ms
+--      without, and a page of ten that hold none, which is most pages, 0.13 ms
+--      against 2.6 ms, the whole table read each time. Two hundred thoughts
+--      take 33 ms, and one, as fetch asks, 0.4 ms. (With the word-edge rule
+--      of review pass 1: the plain substring it replaced read 1.6 ms, 28 ms
+--      and 0.33 ms on the same run.)
 --   2. settled_parts_on(p_ids, p_per) returns, for each thought of p_ids that
 --      holds one, the accepted parts that STAND on it, the first p_per of each
 --      thought (3 by default, 1 to 50) with how many stand on it in all.
@@ -76,9 +78,10 @@
 --   it a new field on a read. test-schema [142], test-upgrade [20ct].
 --
 -- Prerequisites
---   016 (content_fingerprint_of) and 151 (settled_parts). Applied by
---   `bun db/migrate.ts`. Re-applied, the index is kept and the function
---   replaced as it was.
+--   016 (content_fingerprint_of), 151 (settled_parts) and 156
+--   (ob1_quote_place: where a text says a quote as whole words, the pass's own
+--   rule, which the listing asks too). Applied by `bun db/migrate.ts`.
+--   Re-applied, the index is kept and the function replaced as it was.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not hold
@@ -92,7 +95,8 @@ BEGIN
   SELECT string_agg(name, ', ' ORDER BY ord) INTO v_missing FROM (
     SELECT p.name, p.ord FROM (VALUES
         (1, 'content_fingerprint_of(text)', to_regprocedure('content_fingerprint_of(text)') IS NULL),
-        (2, 'settled_parts', to_regclass('settled_parts') IS NULL)
+        (2, 'ob1_quote_place(text, text)', to_regprocedure('ob1_quote_place(text, text)') IS NULL),
+        (3, 'settled_parts', to_regclass('settled_parts') IS NULL)
       ) AS p(ord, name, missing)
      WHERE p.missing
     UNION ALL
@@ -107,7 +111,7 @@ BEGIN
   ) m;
   IF v_missing IS NOT NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 157 needs 016 and 151; this schema lacks ' || v_missing,
+      MESSAGE = 'migration 157 needs 016, 151 and 156; this schema lacks ' || v_missing,
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
       HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
@@ -175,25 +179,32 @@ BEGIN
   -- Each with its two texts as they are now: the holder's, which holds the
   -- statement, and the other thought's, which holds the words that show it.
   -- Both thoughts are foreign keys that cascade, so no join drops a part.
-  texts AS (
+  -- MATERIALIZED, as `placed` is: each carries a place the helper found, and
+  -- flattened into its readers the helper is asked again at each of them
+  -- (156 measured that on its listing: 400 calls for a page of 20).
+  texts AS MATERIALIZED (
     SELECT m.*, h.content AS holder_text, x.id AS other_id, x.created_at AS other_created_at,
            x.metadata->>'trust' AS other_trust, x.content AS other_text,
-           position(m.statement IN h.content) AS exact_at
+           ob1_quote_place(h.content, m.statement) AS exact_at
       FROM mine m
       JOIN thoughts h ON h.id = m.holder_id
       JOIN thoughts x ON x.id = CASE m.holder WHEN 'older' THEN m.newer_id ELSE m.older_id END
   ),
   -- ob1:a-part-shows-while-its-thought-says-it — a CONTRACT SENTINEL: a part
-  -- stands on its holder while the holder's text holds the statement as
-  -- 016's fold reads both, the fold of the part's identity
-  -- (settled_parts_one_statement) and of 156's listing. A statement edited
-  -- out is on no read; one whose capitals or spacing alone changed still is.
-  -- The fold is read only where the row's own characters are not found: a
-  -- CASE, which does not weigh its second arm when the first holds.
-  placed AS (
+  -- stands on its holder while the holder's text holds the statement as whole
+  -- words (156's ob1_quote_place, the pass's own rule for a quote: no letter
+  -- or digit on either side), read as 016's fold reads both, the fold of the
+  -- part's identity (settled_parts_one_statement) and of 156's listing. A
+  -- statement edited out is on no read, and so is one an edit left inside a
+  -- longer word or number ("The count is 5" in "the count is 52": review
+  -- pass 1, which found the substring read here and in the listing); one
+  -- whose capitals or spacing alone changed still is. The fold is read only
+  -- where the row's own characters are not found: a CASE, which does not
+  -- weigh its second arm when the first holds.
+  placed AS MATERIALIZED (
     SELECT t.*,
            CASE WHEN t.exact_at > 0 THEN t.exact_at
-                ELSE position(lower(btrim(regexp_replace(t.statement, '\s+', ' ', 'g'))) IN lower(regexp_replace(t.holder_text, '\s+', ' ', 'g'))) END AS place
+                ELSE ob1_quote_place(lower(regexp_replace(t.holder_text, '\s+', ' ', 'g')), lower(btrim(regexp_replace(t.statement, '\s+', ' ', 'g')))) END AS place
       FROM texts t
   ),
   standing AS (
@@ -208,8 +219,8 @@ BEGIN
          g.other_id, g.other_created_at, g.other_trust, left(g.other_text, 200),
          g.judged_at, g.reviewed_at,
          (CASE g.holder WHEN 'older' THEN g.older_fingerprint ELSE g.newer_fingerprint END) IS DISTINCT FROM content_fingerprint_of(g.holder_text),
-         CASE WHEN position(g.shown_by IN g.other_text) > 0 THEN true
-              ELSE position(lower(btrim(regexp_replace(g.shown_by, '\s+', ' ', 'g'))) IN lower(regexp_replace(g.other_text, '\s+', ' ', 'g'))) > 0 END,
+         CASE WHEN ob1_quote_place(g.other_text, g.shown_by) > 0 THEN true
+              ELSE ob1_quote_place(lower(regexp_replace(g.other_text, '\s+', ' ', 'g')), lower(btrim(regexp_replace(g.shown_by, '\s+', ' ', 'g')))) > 0 END,
          g.place, g.total::int
     FROM standing g
    WHERE g.nth <= v_per
@@ -218,4 +229,4 @@ END
 $$;
 
 COMMENT ON FUNCTION settled_parts_on(uuid[], int) IS
-  'The accepted settled parts that stand on each thought of p_ids, the first p_per of each (3 by default, 1 to 50) in the order its text says them (157, SMD-4446). A part stands on its holder, the thought that holds the statement, while that text still holds the statement, read as a part''s identity reads one (case, runs of white space and white space at either end folded); a statement edited out of its thought is on no read, and a pending, stale or rejected part never is. Each row: the holder, the part''s id, the statement, the words that show it, the writer''s word and its group; the other thought of the pair, which holds those words (other_is older or newer, its id, capture time, metadata trust and first 200 characters); when the part was judged and when accepted; holder_edited, whether the holder''s text has moved since the part was judged; shown_by_in_text, whether the other thought''s text still holds the words that show it; place, where the statement first begins in the holder''s text from 1 (in the folded text where only the fold finds it: an order, not an offset); and total, how many accepted parts stand on that thought. Thoughts with none return no row. It ranks, demotes and supersedes nothing. SECURITY INVOKER: it reads settled_parts and thoughts as the caller. Reads only. Migration 157 / SMD-4446.';
+  'The accepted settled parts that stand on each thought of p_ids, the first p_per of each (3 by default, 1 to 50) in the order its text says them (157, SMD-4446). A part stands on its holder, the thought that holds the statement, while that text still holds the statement as whole words (ob1_quote_place: no letter or digit on either side), read as a part''s identity reads one (case, runs of white space and white space at either end folded); a statement edited out of its thought, or left by an edit inside a longer word or number, is on no read, and a pending, stale or rejected part never is. Each row: the holder, the part''s id, the statement, the words that show it, the writer''s word and its group; the other thought of the pair, which holds those words (other_is older or newer, its id, capture time, metadata trust and first 200 characters); when the part was judged and when accepted; holder_edited, whether the holder''s text has moved since the part was judged; shown_by_in_text, whether the other thought''s text still holds the words that show it, read the same way; place, where the statement first begins in the holder''s text from 1 (in the folded text where only the fold finds it: an order, not an offset); and total, how many accepted parts stand on that thought. Thoughts with none return no row. It ranks, demotes and supersedes nothing. SECURITY INVOKER: it reads settled_parts and thoughts as the caller. Reads only. Migration 157 / SMD-4446.';
