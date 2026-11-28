@@ -4293,60 +4293,87 @@ does what goes around the `up`:
 ```bash
 deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --plan main      # read and say only: what main's head brings
 deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env 9ba376633        # upgrade to that commit
-deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --from 0d9509268 9ba376633   # …only if the canary still runs 0d9509268
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --from 0d9509268 9ba376633   # …only if the canary runs 0d9509268 now
 ```
 
-In order, with nothing changed before step 4:
+In order. Steps 1 to 3 change nothing of the canary's and make nothing, and a
+refusal there says "nothing was changed" and exits 2:
 
-1. **Reads what the canary runs** (its api's commit stamp) and resolves the
-   target: a commit, or `main` for main's head as fetched now. A canary
-   already there is exit 0.
+1. **Finds the canary** as `canary.sh names` gives it for the env file, reads
+   what it runs (its api's commit stamp), fetches main's remote and resolves
+   the target: a sha, any name git resolves in that checkout, or `main` for
+   main's head as fetched. Where the api, the MCP server and the coordinator
+   all run the target from a clean tree, there is nothing to do: exit 0. An
+   api at the target beside a stopped coordinator is an upgrade that did not
+   finish, and is gone on with.
 2. **Refuses** a target that does not contain the canary's commit (a
-   rollback: its database may hold migrations the older tree lacks), one that
-   is not on `origin/main` (`--main` names another branch), and, with
-   `--from`, a canary that runs something else. `--from` is for a command
-   written at one time and run at another: on a host where several sessions
-   work, the canary may have moved between the two.
-3. **Says what the target brings:** main's first-parent commits between the
-   two, the migrations added, and whether `deploy/` changed. `--plan` ends
-   here.
+   rollback: its database may hold migrations the older tree lacks), one
+   that is not on `origin/main` (`--main` names another branch), and, with
+   `--from`, a canary that runs something else. `--from` takes the canary's
+   commit, in full or short, or its whole stamp, and is for a command written
+   at one time and run at another: on a host where several sessions work, the
+   canary may have moved between the two.
+3. **Says what the target brings** (main's first-parent commits between the
+   two, the migrations added, how much changed under `deploy/`) and reads
+   what the upgrade needs: a tree already there for the target must be at it,
+   without changes and readable by others, and the canary's Postgres must
+   answer. `--plan` ends here, having fetched and read and made nothing.
 4. **Makes the tree** the canary is built from: a detached worktree at the
    target, `canary-<first 7 of the commit>`, beside the tree the canary runs
    from now (`--trees DIR` names another place). It is made under umask 022
    whatever the caller's, since the images copy its modes and their
-   processes read it as another user. A tree already there must be at the
-   target, without changes and readable by others.
-5. **Dumps the canary's database** (`pg_dump -Fc`, mode 0600) to
-   `~/.local/share/open-brain/backups` (`--backups DIR`, or under
-   `XDG_DATA_HOME` where that is set).
-6. **Runs that tree's `canary.sh up --no-refresh`** with the env file: the
-   canary's own rows are kept.
-7. **Checks:** the api, the MCP server and the coordinator each say the
-   target; the ledger's highest migration is the tree's last; no fewer
-   thoughts than before; and, where the canary is on the host's slot broker
-   (its coordinator holds `OB1_SLOT_BROKER_URL`), that the broker answers its
-   relay again. One that does not hold is named, and the exit is 1.
+   processes read it as another user.
+5. **Dumps the canary's database** (`pg_dump -Fc`, mode 0600, in a directory
+   made 0700) to `~/.local/share/open-brain/backups` (`--backups DIR`, or
+   under `XDG_DATA_HOME` where that is set). The canary still serves then:
+   what it writes between the dump and `canary.sh` stopping its writers is
+   not in the dump. Just before the `up` the canary's stamp is read again,
+   and a canary another session moved meanwhile is left alone.
+6. **Runs that tree's `canary.sh up --no-refresh`** with the env file, under
+   umask 022: the canary's own rows are kept. The shell's `OB1_GIT_SHA` is
+   not handed on, so the stamp is the tree's own.
+7. **Checks:** the api, the MCP server and the coordinator each run, and each
+   from the target; the ledger's highest migration is the target's last; no
+   fewer thoughts than before; and, where the coordinator holds the slot
+   broker's URL and key and has a pass to run or an api to listen for, that
+   the host's broker answers its relay within a minute.
 
-- **A census.** `--sql FILE` runs a read on the canary's database before the
+- **Where it stops, it says what it left.** From step 4 until the `up`, a
+  stop (git will not make the tree, the dump fails, the canary moved) says
+  "The canary is as it was", names a tree this run made and a dump it wrote,
+  and exits 1; a dump that failed or came out empty is removed. A
+  `canary.sh up` that fails is said with its status, the tree and the dump;
+  the checks of step 7 still run, to say where the canary stands; the exit
+  is 1 whatever `canary.sh`'s was. Once its cause is mended, the same command
+  again finishes the upgrade from the same tree. A check of step 7 that does
+  not hold is named, and the exit is 1.
+- **A census.** `--sql FILE` runs FILE on the canary's database before the
   upgrade and after it, and shows its output: the rows this upgrade's
   migration or pass touches, counted. `--sql-var NAME=VALUE` hands it a psql
-  variable. A read that fails says so and stops nothing.
-- **The canary is found as `canary.sh` finds it:** by the env file, through
-  `canary.sh names`. `--runtime` is handed on.
+  variable. The session is read-only (`default_transaction_read_only`), which
+  FILE itself could turn off. One that fails says so and stops nothing.
+- **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`;
+  its containers are found by compose's labels, running or stopped, a one-off
+  `compose run` left out; `--runtime` is handed on. Of a container's
+  environment the script prints the commit stamp alone.
 - **Left to each upgrade:** the census, and a look at `.env.example` between
   the two commits for a setting the canary's own env file should gain. Step 3
   says whether `deploy/` changed.
-- **The tree the canary ran from before is left where it is.** Remove it
-  with `git worktree remove` once nothing uses it.
-- **Exit status** is `canary.sh`'s: 0 done or nothing to do, 1 a step failed
-  or a check did not hold, 2 a usage error or a refusal before anything
-  changed.
+- **The tree the canary ran from before is left where it is.** Where it is a
+  worktree made for the canary, remove it with `git worktree remove` once
+  nothing uses it; a tree deleted by hand stays registered until
+  `git worktree prune`.
 
-`deploy/test-canary-upgrade.ts` runs it against a stub runtime and a stub
-git: each refusal with nothing made, the tree's and the dump's modes under a
-caller's umask of 077 and of 022, the dump before the `up`, and each check
-after it. The real `canary.sh names` runs there, and the real `canary.sh` is
-handed the arguments the script gives the target tree's.
+`deploy/test-canary-upgrade.ts` runs it against a stub runtime, in two
+parts. With a stub git that answers only calls of the exact shape it knows:
+each refusal of steps 1 to 3 with nothing made, each stop after them with
+what was left, the tree's and the dump's modes under a caller's umask of 077
+and of 022, the order of the fetch, the checks, the tree, the dump and the
+`up`, a `canary.sh up` that fails, and each check after. With the git on
+PATH, on a scratch repository made there: a stamp of seven digits, a stamp
+that is a bare tag, a renamed migration, a side branch, a tree git refuses
+to make. In both the real `canary.sh names` runs, and the real `canary.sh`
+is handed the arguments the script gives the target tree's.
 
 ## The typed-decision tier
 

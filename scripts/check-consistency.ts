@@ -2821,6 +2821,15 @@ function checkPublishedPorts() {
           if (!/^\s*(#|$)/.test(l) && l.includes(composeName)) fail(`deploy/canary-env.py:${i + 1}`, `names ${composeName} (${JSON.stringify(l.trim().slice(0, 80))}): canary.sh's env-file program makes no project read, and the project follows the env file (SMD-2873, SMD-4332)`);
         }
       }
+      // canary-upgrade.sh (SMD-4605) takes the canary's project from `canary.sh names` and makes no project read of its
+      // own: no stub, and one allowed text, the dumps' default directory, which is a directory's name and no project's.
+      const upgrade = join(ROOT, "deploy", "canary-upgrade.sh");
+      if (existsSync(upgrade)) {
+        for (const [i, raw] of readFileSync(upgrade, "utf8").split("\n").entries()) {
+          const l = raw.replace(/\s#.*$/, "").replace(/\/open-brain\/backups\b/g, "");
+          if (!/^\s*(#|$)/.test(l) && l.includes(composeName)) fail(`deploy/canary-upgrade.sh:${i + 1}`, `names ${composeName} (${JSON.stringify(l.trim().slice(0, 80))}): canary-upgrade.sh takes the canary's project from \`canary.sh names\`, and the project follows the env file (SMD-2873, SMD-4605)`);
+        }
+      }
     }
   }
   const probeDocs = new Set(["SERVER_BIND", "POSTGRES_BIND", "BREAKGLASS_PORT"]);
