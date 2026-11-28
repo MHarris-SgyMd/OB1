@@ -928,7 +928,8 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
  * - `stop`: the server's stop closed it. Written as the stop's drain ends, before its flush, so the record is sent;
  * - `server`: the server ended it itself: a listen that asks for nothing this server sends is acknowledged and
  *   closed at once;
- * - `revoked`: the server ended it because its caller no longer stands (SMD-4493): a closing frame, then its end.
+ * - `revoked`: the server ended it because its caller no longer stands (SMD-4493). Written first; the stream is
+ *   then sent a closing frame and ended.
  * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
  */
 export type ListenEnd = "client" | "stop" | "server" | "revoked";

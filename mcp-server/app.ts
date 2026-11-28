@@ -410,18 +410,18 @@ function listenLimitResponse(id: RefusalTarget["id"], full: "server" | "caller")
 const SERVER_INFO = { name: SERVER_NAME, version: BRAIN_VERSION };
 
 /**
- * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493): the SDK
- * writes one for a held stream only as it closes them all, and this server ends one caller's alone. `id` is the
- * listen request's own, as the SDK reads it (listenIdOf). A row of the suite holds it to the SDK's, byte for byte,
- * its closing blank line with it: a client reads no event without that line.
+ * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493) for a
+ * stream this server ends alone: why the SDK writes none then is said at `heldStreams`, in createMcpApp. `id` is the
+ * listen request's own, as the SDK reads it (listenIdOf). A row of the suite holds the frame to the SDK's, byte for
+ * byte, its closing blank line with it: a client reads no event without that line.
  */
-const closingFrame = (id: unknown): Uint8Array =>
+const closingFrame = (id: string | number | null): Uint8Array =>
   new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
 
 /**
  * A listen request's id as the SDK's handler reads it: leading byte-order marks dropped first, as argumentsById
- * drops them (SMD-4493 PR 2c-1, review pass 1: read plainly, a body under two marks, which the handler reads and
- * holds a stream for, gave the frame no id).
+ * drops them. Read plainly, a body under two marks, which the handler reads and holds a stream for, would give its
+ * closing frame no id (SMD-4493).
  */
 const listenIdOf = (body: string | null): string | number | null => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body).id;
 
@@ -623,11 +623,11 @@ export function createMcpApp(deps: McpDeps): Hono {
   if (listen) listen.close = () => modern.close();
   // The streams held open whose end is not yet said, each by what says it (SMD-4459).
   const unsaid = new Set<(end: ListenEnd) => void>();
-  // The streams held open, each with its caller and what ends it alone (SMD-4493). The SDK ends its streams only all
-  // at once (`close`, above) with their frames, and one alone, by its body's cancel, with none. So a held stream's
+  // The streams held open, each with its caller and what ends it alone (SMD-4493). The SDK writes their closing frames
+  // only as it closes them all (`close`, above); one alone is ended by its body's cancel, with none. So a held stream's
   // body is read through a stream this server can write a frame to and end (`tapped`); ending that one cancels the
-  // SDK's, as a client's leaving does (a row counts the SDK's side). The digest is whoami's for the caller, and is
-  // kept here and nowhere else: in no line, no span and no answer.
+  // SDK's, as a client's leaving does (a row counts the SDK's side). The digest is whoami's for the caller: past the
+  // request, whose Standing has it, it is kept here alone, and it is said in no line, no span and no answer.
   type HeldStream = { name: string; digest: string | undefined; revoke: () => void };
   const heldStreams = new Set<HeldStream>();
   /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason. */
@@ -642,9 +642,10 @@ export function createMcpApp(deps: McpDeps): Hono {
    * endListenStream): `client` for its request's abort or its reader's leaving, and `server` for the stream's own
    * end, which is the stop's where the stop's drain has ended. The stop's own word comes first as a rule: as its
    * drain ends it has each stream still open recorded (`listen.stopped`, below), the place kept until the stream is
-   * really closed, since the stop counts the streams by their places; that close then records nothing. A stream
-   * ended alone (`alone`: its caller's digest, its listen request's id, and what writes to it and ends it;
-   * SMD-4493) is recorded `revoked`, and what follows of its end records nothing either.
+   * really closed, since the stop counts the streams by their places; that close then records nothing.
+   * `alone` is what a stream is ended alone by (SMD-4493): its caller's digest, which with the name says whose it
+   * is; its listen request's id, for the closing frame; and the controller that writes that frame and ends the
+   * stream. A stream so ended is recorded `revoked`, and what follows of its end records nothing either.
    * A stream is in `unsaid` until its end is said, and an end is said only by taking it out: one thing says each end
    * once and keeps the set to the streams still open (review pass 1: a flag said it once and a line of its own
    * took the stream out of the set, which no row held; without that line an entry kept eight objects for every
@@ -654,7 +655,7 @@ export function createMcpApp(deps: McpDeps): Hono {
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
    * bodies kept 90 MiB). Of the request it keeps the listen's id alone, a second copy beside the SDK's (SMD-4493).
    */
-  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; id: unknown; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
+  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
     const say = (end: ListenEnd) => {
       if (unsaid.delete(say)) endListenStream({ agent, end, heldMs: performance.now() - from, trace });
@@ -668,7 +669,7 @@ export function createMcpApp(deps: McpDeps): Hono {
     const mine: HeldStream = {
       name: agent,
       digest: alone.digest,
-      // The end said and the place given back first, as the stop says its own before it closes a stream; then the
+      // The place given back and the end said first, as the stop says its own before it closes a stream; then the
       // frame and the stream's end, which cancels the SDK's side of it: that side writes no frame of its own.
       revoke: () => {
         ended("revoked");
@@ -1258,6 +1259,7 @@ export function createMcpApp(deps: McpDeps): Hono {
             // the stream ended; by the server, where it had been held at all.
             if (ends) ends.server();
             else release();
+            // Cancelled through the tap where one was made: the handler's own body is locked to it by then.
             void (tap?.response ?? response).body?.cancel().catch(() => {});
             throw err;
           }

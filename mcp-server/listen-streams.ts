@@ -58,15 +58,15 @@ export interface ListenStreams {
   /**
    * The callers whose streams are held, each by its name and the digest the REST core's whoami gave for it, once
    * each: the app's (SMD-4493). What is asked of the REST core, to learn whether each still stands. A stream whose
-   * caller came with no digest, from a REST core older than that, or with what is none, is not among them: nothing
-   * can be asked of it. A caller is listed until its stream is closed, the stop's own word for it said or not.
+   * caller came with no digest, from a REST core older than SMD-4493, or with what is none, is not among them:
+   * nothing can be asked of it. A caller is listed until its stream is closed, the stop's own word for it said or not.
    */
   held: () => { name: string; digest: string }[];
   /**
    * Ends the streams held under these callers, each by its name and digest both, and says how many: the app's. Each
-   * is sent a closing frame written as the SDK writes its own, then ended; its place is given back and its end is
-   * recorded as `revoked`, once. Nothing is ended once the stop's drain has ended: those streams are the stop's.
-   * It throws nothing, where a stream ends of itself in the same moment too.
+   * has its place given back and its end recorded as `revoked`, once; then it is sent a closing frame, written as
+   * the SDK writes its own, and ended. Nothing is ended once the stop's drain has ended: those streams are the
+   * stop's. It throws nothing, where a stream ends of itself in the same moment too.
    */
   end: (callers: readonly { name: string; digest: string }[]) => number;
 }
