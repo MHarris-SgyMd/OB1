@@ -27231,7 +27231,7 @@ if (want("29")) {
         `a thought answered while the note is out: the note's refusal stops nothing, exit 0 (${n4Ok}; ${n4Done.code})`);
       // The shape note is a call in hand (SMD-2298 PR 4b-1): the caller's abortInHand counts and aborts it while it is
       // out — its request cut at the stub, the model server freed (review pass 1: flagged alone, it passed) — said
-      // nowhere: nothing known, so the follower carries on, and the next refusal asks again.
+      // nowhere and marking no pass: nothing known, so the follower carries on, and the next refusal asks again.
       await sql`DELETE FROM ob1_config WHERE key = ${hbKey}`;
       noteSeen = new Promise((r) => { noteSeenR = r; });
       noteAnswer = "hold";
@@ -27245,6 +27245,14 @@ if (want("29")) {
       const hSeen = await Promise.race([noteSeen.then(() => true), Bun.sleep(15_000).then(() => false)]);
       const hAborted = inHand === null ? -1 : (inHand as InHandAbort)();
       noteAnswer = null;
+      // The pass the note was aborted in marks nothing: its row reads ok through the idle polls after it, before a
+      // fourth refusal's pass would stamp ok again (review pass 2: a pass marked failed, unsaid, passed).
+      const hThree = await allFailed(hLongs);
+      let hMarked = false;
+      for (let i = 0; i < 40 && !hMarked; i++) {
+        hMarked = (await beat())?.outcome === "failed";
+        if (!hMarked) await Bun.sleep(50);
+      }
       const h4 = await tagged("[29] H long 4");
       await move(h4, "[29] H long 4, moved");
       const hFailed = await allFailed([...hLongs, h4]);
@@ -27254,8 +27262,8 @@ if (want("29")) {
       pi.stop();
       const piDone = await race(pi);
       SPECIAL.delete("[29] H long");
-      assert(hSeen && hAborted === 1 && noteCut && hFailed && notesSent() - notesH === 2 && hAfterOk && piDone.code === 0 && !/the shape check's note was not answered/.test(piDone.err),
-        `the shape note is a call in hand: abortInHand aborts and counts it, said nowhere; the follower carries on and the next refusal asks again (${hSeen}; ${hAborted} aborted, cut ${noteCut}; ${notesSent() - notesH} note(s); ${hFailed}/${hAfterOk}; ${piDone.code})`);
+      assert(hSeen && hAborted === 1 && noteCut && hThree && !hMarked && hFailed && notesSent() - notesH === 2 && hAfterOk && piDone.code === 0 && !/the shape check's note was not answered/.test(piDone.err),
+        `the shape note is a call in hand: abortInHand aborts and counts it, said nowhere; the follower carries on and the next refusal asks again (${hSeen}; ${hAborted} aborted, cut ${noteCut}, pass marked ${hMarked}; ${notesSent() - notesH} note(s); ${hFailed}/${hAfterOk}; ${piDone.code})`);
       // The egress gate's deny default, its allow list a topic the thoughts carry, the endpoint not local: the note is
       // judged under the metadata of the thought it stands for, so it is sent, answered, and the follower carries on
       // (review pass 2: under empty metadata the gate refused it).
