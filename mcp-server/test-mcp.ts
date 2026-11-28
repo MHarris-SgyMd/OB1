@@ -1870,7 +1870,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
     await until(() => streams.count === 0);
   }
 
-  // A held stream keeps nothing of its request: a body of two megabytes is let go once the stream is open. Over a
+  // A held stream keeps nothing of its request but, since SMD-4493, the listen's own id: a body of two megabytes is
+  // let go once the stream is open. Over a
   // real connection, each client a bare socket, so nothing on this side keeps the body either.
   {
     const { heapStats } = await import("bun:jsc");
@@ -2217,18 +2218,19 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         const stream = await listenAs(app, "listen:0", "write-raw");
         const opened = await stream.read(50);
         const held = streams.count === 1 && framesOf(opened.text)[0]?.method === "notifications/subscriptions/acknowledged";
-        const unasked = same(streams.held(), []) && streams.end([LAPTOP, { name: "laptop", digest: digest as string }]) === 0 && !(await stream.read(50)).ended;
+        const listed = streams.held().length;
+        const unasked = listed === 0 && streams.end([LAPTOP, { name: "laptop", digest: digest as string }]) === 0 && !(await stream.read(50)).ended;
         await stream.close();
         await until(() => streams.count === 0);
-        return { held, unasked };
+        return { held, unasked, listed };
       };
       const older = await heldUnasked(undefined);
       assert(older.held && older.unasked, `a caller whose whoami gave no digest, as a REST core from before SMD-4493 gives none: its stream is held, it is not among the callers to ask of, and nothing ends it alone (${JSON.stringify(older)})`);
       const noDigests: unknown[] = [LAPTOP.digest.toUpperCase(), LAPTOP.digest.slice(1), `${LAPTOP.digest.slice(1)}g`, `${LAPTOP.digest}0`, `${LAPTOP.digest}\n`, 7, null, [LAPTOP.digest]];
-      const others: { held: boolean; unasked: boolean }[] = [];
+      const others: { held: boolean; unasked: boolean; listed: number }[] = [];
       for (const given of noDigests) others.push(await heldUnasked(given));
       const asGiven = await heldUnasked(LAPTOP.digest);
-      assert(others.every((o) => o.held && o.unasked) && asGiven.held && !asGiven.unasked,
+      assert(others.every((o) => o.held && o.unasked) && asGiven.held && asGiven.listed === 1,
         `…nor one whose whoami gave what is no digest (in upper case, a digit short, with a letter past f, a digit long, with a line's end, a number, null; a list of one digest), where a digest given the same way is listed among the callers to ask of (${JSON.stringify(others.map((o) => o.held && o.unasked))}, ${JSON.stringify(asGiven)})`);
       // A caller is matched wherever it is named among the callers (review pass 3: matched among the first three
       // alone, it passed a row that named it third of four).
