@@ -9422,14 +9422,15 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
       && !many.ok && many.refusal.code === "SUBJECT_REPO_TOO_MANY_KEYS" && many.refusal.keys === 2500 && many.refusal.targets === null && many.refusal.max === 2000
       && !many2.ok && many2.refusal.code === "SUBJECT_REPO_TOO_MANY_KEYS" && many2.refusal.targets === 2300,
     `155's answers: set, unchanged, a remap and a clear as values; not an operator and too many keys as refusals (${JSON.stringify([set, same, remap, cleared].map((o) => o.ok && o.value.changed))} ${JSON.stringify([agent, many, many2].map((o) => !o.ok && o.refusal.code))})`);
-  // A remap with no repository is the input's refusal, before the store; BAD_REPO and REMAP_NEEDS_REPO from the store a divergence fault.
-  const before = asked.length;
-  const remapNone = await setSubjectRepo(core(setA) as never, P, { repo: null, remap_previous: true } as never);
-  const diverged = await Promise.all([{ ok: false, error: "BAD_REPO", message: "a repository is lowercase" }, { ok: false, error: "REMAP_NEEDS_REPO", message: "name the new one" }]
-    .map((a) => setSubjectRepo(core(a) as never, P, { repo: "acme/app" } as never).then(() => "answered", (e: Error) => e.message)));
-  assert(!remapNone.ok && remapNone.refusal.code === "REFUSED_SUBJECT_REPO_INPUT" && remapNone.refusal.problem === "remap_needs_repo" && asked.length === before + 2
-      && diverged.every((m) => /^set_subject_repo: the database refused what the schema admits \((BAD_REPO|REMAP_NEEDS_REPO): /.test(m)),
-    `a remap with no repository refused before the store; BAD_REPO and REMAP_NEEDS_REPO a fault naming the divergence (${remapNone.ok ? "ok" : remapNone.refusal.code}; ${diverged.join(" | ")})`);
+  // A remap with no repository is 155's to refuse, after it asks who (review pass 2): its REMAP_NEEDS_REPO the input's
+  // refusal; BAD_REPO from the store a divergence fault.
+  const remapNone = await setSubjectRepo(core({ ok: false, error: "REMAP_NEEDS_REPO", message: "name the new one" }) as never, P, { repo: null, remap_previous: true } as never);
+  const remapSent = asked.at(-1);
+  const diverged = await setSubjectRepo(core({ ok: false, error: "BAD_REPO", message: "a repository is lowercase" }) as never, P, { repo: "acme/app" } as never).then(() => "answered", (e: Error) => e.message);
+  assert(!remapNone.ok && remapNone.refusal.code === "REFUSED_SUBJECT_REPO_INPUT" && remapNone.refusal.problem === "remap_needs_repo"
+      && remapSent?.repo === null && remapSent?.remapPrevious === true
+      && /^set_subject_repo: the database refused what the schema admits \(BAD_REPO: /.test(diverged),
+    `a remap with no repository asked of the store, its REMAP_NEEDS_REPO the input's refusal; BAD_REPO a fault naming the divergence (${remapNone.ok ? "ok" : remapNone.refusal.code}; ${diverged})`);
   // An envelope 155 does not answer is a fault, never a value: an unknown error, a count missing or negative, a repo of another type, too many keys without its numbers.
   const strays = [{ ok: false, error: "NOPE" }, { ...setA, mapped: undefined }, { ...setA, keys: -1 }, { ...setA, repo: 7 }, { ok: false, error: "TOO_MANY_KEYS", keys: 3 }, { ok: false, error: "BAD_REPO" }, null]
     .map((a) => { try { normaliseSetSubjectRepo(a); return "read"; } catch { return "threw"; } });
@@ -9471,9 +9472,23 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
   const { SPECS } = await import("./core/schemas.ts");
   const repoArg = (SPECS.set_subject_repo.inputSchema as { repo: { safeParse: (x: unknown) => { success: boolean; data?: unknown } } }).repo;
   const padded = repoArg.safeParse(`${" ".repeat(150)}Acme/App${" ".repeat(150)}`), tooLong = repoArg.safeParse(" ".repeat(1001));
-  assert(sameRemap.ok && sameRemap.value.remapSkipped === true && same.ok && same.value.remapSkipped === undefined
-      && sameRemapText.endsWith("remap_previous moved nothing: the repository given is the one standing, so it replaced none. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.")
-      && !/remap_previous/.test(sameText) && say.renderSetSubjectRepo(sameRemap).structuredContent.remapSkipped === true
+  // Review pass 2: after a clear or before any setting there is nothing to remap from either (155's v_from), said as
+  // `none_before`; a remap with a previous repository names no skip; the gate before the input's own refusal; the keys
+  // and thoughts named only where something moved.
+  const firstRemap = await setSubjectRepo(core(setA) as never, P, { repo: "acme/app", remap_previous: true } as never);
+  const firstRemapText = text(say.renderSetSubjectRepo(firstRemap));
+  const remapNoSkip = remap.ok ? remap.value.remapSkipped : "not ok";
+  const gateFirst = await setSubjectRepo(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "unreachable" } as never, { repo: null, remap_previous: true } as never);
+  const unscopableOnly = text(say.renderSetSubjectRepo({ ok: true, value: { ...(set.ok ? set.value : {}), mapped: 0, closedAlone: 0, unscopable: 1, keys: 0, thoughts: 0 } } as never));
+  assert(firstRemap.ok && firstRemap.value.remapSkipped === "none_before" && remapNoSkip === undefined
+      && firstRemapText.endsWith("remap_previous moved no key scoped to an earlier repository: no repository stood before this one, after a clear or before any setting. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.")
+      && /^Set the subject-key repository to acme\/app \(before: none \(keys stay bare\)\): 3 keys moved/.test(firstRemapText)
+      && !gateFirst.ok && gateFirst.refusal.code === "SUBJECT_REPO_UNATTRIBUTED"
+      && unscopableOnly.includes(": 1 too long once scoped, left bare.") && !/0 keys on 0 thoughts/.test(unscopableOnly),
+    `a remap with nothing before it said none_before, one with a previous repository no skip; the gate before the input's refusal; no count of keys where none moved (${firstRemapText.slice(-80)} | ${gateFirst.ok ? "ok" : gateFirst.refusal.code} | ${unscopableOnly.slice(0, 90)})`);
+  assert(sameRemap.ok && sameRemap.value.remapSkipped === "standing" && same.ok && same.value.remapSkipped === undefined
+      && sameRemapText.endsWith("remap_previous moved no key scoped to an earlier repository: the repository given is the one standing, so it replaced none. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.")
+      && !/remap_previous/.test(sameText) && say.renderSetSubjectRepo(sameRemap).structuredContent.remapSkipped === "standing"
       && clearedBad.content[0].text.startsWith('Cleared the subject-key repository (it was "Bad")') && clearedBad.structuredContent.previous === "Bad"
       && oauthBy.setBy === "oauth:abc+client" && padded.success && padded.data === "acme/app" && !tooLong.success,
     `a remap the standing repository skips said; a refused value quoted, kept a token; an OAuth setter kept; padding trimmed before the rule (${sameRemapText.slice(-60)} | ${clearedBad.content[0].text.slice(0, 50)} | ${String(oauthBy.setBy)} | ${padded.success}/${String(padded.data)})`);

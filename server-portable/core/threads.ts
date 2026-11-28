@@ -176,26 +176,32 @@ export async function fetchedThreads(store: Pick<ThoughtStore, "threadPlaces" | 
 export type SubjectRepoSet = {
   changed: boolean; repo: string | null; previous: string | null; setAt: string | null; setBy: string | null;
   mapped: number; closedAlone: number; unscopable: number; remapped: number; keys: number; thoughts: number; caller: string;
-  /** remap_previous asked with the repository standing given: 155 replaced none, so moved none (review pass 1 of 3b-2). */
-  remapSkipped?: true;
+  /**
+   * remap_previous asked where 155 has no repository to move keys from (its `v_from`, the setting this replaces): the
+   * one standing given (`standing`, review pass 1 of 3b-2), or none standing, after a clear or before any setting
+   * (`none_before`, review pass 2). Bare keys may still have moved; no scoped key did.
+   */
+  remapSkipped?: "standing" | "none_before";
 };
 export type SubjectRepoSetCode = "REFUSED_NOT_OPERATOR" | "SUBJECT_REPO_UNATTRIBUTED" | "SUBJECT_REPO_TOO_MANY_KEYS" | "REFUSED_SUBJECT_REPO_INPUT";
 
 export async function setSubjectRepo(ctx: Ctx, principal: Principal, { repo, remap_previous }: Input<"set_subject_repo">): Promise<Outcome<SubjectRepoSet, SubjectRepoSetCode>> {
-  // A remap moves keys to the new repository: with none there is nowhere to move them (153's REMAP_NEEDS_REPO, said here).
-  if (remap_previous === true && repo === null) return refuse({ code: "REFUSED_SUBJECT_REPO_INPUT", retryable: false, problem: "remap_needs_repo" });
-  // Who may is the database's to say (153; operatorGate).
+  // Who may is the database's to say (153; operatorGate). A remap with no repository is 155's to refuse too, after it
+  // asks who: a key no operator is told so first, as set_work_claim_cap tells it (review pass 2 of 3b-2).
   const gate = operatorGate("SUBJECT_REPO_UNATTRIBUTED", principal);
   if (gate) return gate;
   const result = await (await ctx.store()).setSubjectRepo({ repo, remapPrevious: remap_previous === true, actor: actorOf(ctx, principal) });
   if (!result.ok) {
     if (result.error === "NOT_OPERATOR") return notOperator(principal, result.kind);
     if (result.error === "TOO_MANY_KEYS") return refuse({ code: "SUBJECT_REPO_TOO_MANY_KEYS", retryable: false, keys: result.keys, targets: result.targets, max: result.max });
-    // BAD_REPO and REMAP_NEEDS_REPO are unreachable: the schema admits a repository by 153's rule alone and the check
-    // above refuses a remap with none; a database refusing either means the two have diverged — a fault, not the caller's.
+    // A remap moves keys to the new repository: with none there is nowhere to move them (153's REMAP_NEEDS_REPO).
+    if (result.error === "REMAP_NEEDS_REPO") return refuse({ code: "REFUSED_SUBJECT_REPO_INPUT", retryable: false, problem: "remap_needs_repo" });
+    // BAD_REPO is unreachable: the schema admits a repository by 153's rule alone; a database refusing one means the two
+    // have diverged — a fault, not the caller's.
     throw new Error(`set_subject_repo: the database refused what the schema admits (${result.error}: ${result.message})`);
   }
   // No action-log row, as set_work_claim_cap: a setting is no search.
   const { ok: _, ...set } = result;
-  return ok({ ...set, caller: principal.name, ...(remap_previous === true && !set.changed ? { remapSkipped: true as const } : {}) });
+  const skipped = remap_previous !== true ? null : !set.changed ? "standing" as const : set.previous === null ? "none_before" as const : null;
+  return ok({ ...set, caller: principal.name, ...(skipped ? { remapSkipped: skipped } : {}) });
 }

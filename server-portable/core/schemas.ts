@@ -891,7 +891,7 @@ export const SPECS = {
   },
   // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for the brain's pr: and version: subject keys. The
   // gate past the scope is the database's, as the cap's; the repository's rule is 153's, so BAD_REPO is unreachable
-  // from here, and the core refuses a remap with no repository, so REMAP_NEEDS_REPO is too.
+  // from here. A remap with no repository is 155's REMAP_NEEDS_REPO, after it asks who.
   set_subject_repo: {
     title: "Set Subject Repository",
     description:

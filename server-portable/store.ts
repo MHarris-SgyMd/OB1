@@ -1659,7 +1659,7 @@ export function normaliseSetCap(r: unknown): SetCapResult {
  * moved to a scoped twin written for them and `closedAlone` those closed beside a scoped twin that stood already (a
  * remap's among both), `remapped` how many of those were scoped to the previous repository, `unscopable` the keys too
  * long once scoped and left bare, `keys` the distinct keys they moved to, `thoughts` the thoughts they stand on. Refused: NOT_OPERATOR (`kind` what the key is),
- * BAD_REPO and REMAP_NEEDS_REPO (in 153's words: the schema keeps both unreachable), TOO_MANY_KEYS (the keys and their
+ * BAD_REPO (in 153's words: the schema keeps it unreachable) and REMAP_NEEDS_REPO, TOO_MANY_KEYS (the keys and their
  * targets past the cap; `targets` null where the bound on the keys alone refused).
  */
 export type SetSubjectRepoResult =

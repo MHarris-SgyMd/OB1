@@ -2171,9 +2171,9 @@ export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCo
     const repoText = (r: string) => (subjectRepoValid(r) ? r : JSON.stringify(snipText(r, 160)));
     const name = (r: string | null) => (r === null ? "none (keys stay bare)" : repoText(r));
     // remap_previous moves the keys scoped to the repository a setting replaces; the one standing replaces none (155).
-    const noRemap = v.remapSkipped
-      ? " remap_previous moved nothing: the repository given is the one standing, so it replaced none. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous."
-      : "";
+    // Neither moves a key scoped to an earlier repository, though bare keys may have moved (review pass 2 of 3b-2).
+    const noRemap = !v.remapSkipped ? ""
+      : ` remap_previous moved no key scoped to an earlier repository: ${v.remapSkipped === "standing" ? "the repository given is the one standing, so it replaced none" : "no repository stood before this one, after a clear or before any setting"}. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.`;
     if (!v.changed && v.mapped + v.closedAlone + v.unscopable + v.remapped === 0) {
       return `Unchanged: the subject-key repository is already ${name(v.repo)}${v.repo !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}, and no key needed moving. Nothing was written.${noRemap}`;
     }
@@ -2185,7 +2185,8 @@ export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCo
       v.unscopable ? `${v.unscopable} too long once scoped, left bare` : "",
     ].filter(Boolean);
     const from = v.remapped ? `, ${v.remapped} of those moved from ${v.previous === null ? "the previous repository" : repoText(v.previous)}'s scope` : "";
-    const what = moved.length ? `: ${moved.join("; ")}${from} (${v.keys} key${v.keys === 1 ? "" : "s"} on ${v.thoughts} thought${v.thoughts === 1 ? "" : "s"})` : "; no key needed moving";
+    const among = v.mapped + v.closedAlone > 0 ? ` (${v.keys} key${v.keys === 1 ? "" : "s"} on ${v.thoughts} thought${v.thoughts === 1 ? "" : "s"})` : "";
+    const what = moved.length ? `: ${moved.join("; ")}${from}${among}` : "; no key needed moving";
     const head = !v.changed ? `The subject-key repository stays ${name(v.repo)}`
       : v.repo === null ? `Cleared the subject-key repository (it was ${name(v.previous)}): keys written from now stay bare, and those scoped stay as they are`
       : `Set the subject-key repository to ${repoText(v.repo)} (before: ${name(v.previous)})`;
@@ -2205,7 +2206,7 @@ export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCo
       ? "Refused: remap_previous moves the keys scoped to the previous repository to the new one, so it needs a repository; a clear leaves scoped keys as they are."
     : unknownRefusal(r),
   (v) => ({ changed: v.changed, repo: v.repo, previous: v.previous, setAt: v.setAt, setBy: v.setBy, mapped: v.mapped, closedAlone: v.closedAlone,
-            unscopable: v.unscopable, remapped: v.remapped, keys: v.keys, thoughts: v.thoughts, ...(v.remapSkipped ? { remapSkipped: true } : {}) }));
+            unscopable: v.unscopable, remapped: v.remapped, keys: v.keys, thoughts: v.thoughts, ...(v.remapSkipped ? { remapSkipped: v.remapSkipped } : {}) }));
 }
 
 /** set_subject_repo's fault: a database before 153 has no such function, one before 155 no link rule, or the server's role lacks the grant. */

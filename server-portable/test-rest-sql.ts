@@ -4129,6 +4129,15 @@ console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migra
     assert(clear.status === 200 && clear.body.changed === true && clear.body.repo === null && clear.body.previous === "acme/app2" && clear.body.setAt === null
         && await keyOf(a) === "pr:acme/app2#41",
       `a clear sets none and moves no key (${clear.status} ${String(clear.body.repo)} ${String(clear.body.previous)} ${await keyOf(a)})`);
+
+    // A remap after a clear has no repository to move from (155 remaps from the setting it replaces): said, and the keys
+    // scoped to the cleared one stay (review pass 2); an agent key's remap with none is the gate's refusal first.
+    const afterClear = await mcp("set_subject_repo", { repo: "acme/app3", remap_previous: true });
+    const agentRemapNone = await rest("POST", "/v1/subject-repo", { repo: null, remap_previous: true }, KEYS.rival);
+    assert(!afterClear.isError && afterClear.sc.changed === true && afterClear.sc.remapSkipped === "none_before" && afterClear.sc.remapped === 0
+        && await keyOf(a) === "pr:acme/app2#41" && /no repository stood before this one/.test(afterClear.text)
+        && agentRemapNone.status === 403 && agentRemapNone.body.code === "REFUSED_NOT_OPERATOR",
+      `a remap after a clear moves no scoped key and says so; an agent key's remap with no repository refused 403 by the gate first (${String(afterClear.sc.remapSkipped)} ${String(afterClear.sc.remapped)} ${await keyOf(a)} ${agentRemapNone.status}/${String(agentRemapNone.body.code)})`);
   } finally {
     await rest("POST", "/v1/subject-repo", { repo: null });
     await sql`DELETE FROM thoughts WHERE content LIKE '[29] subject repo:%'`;
