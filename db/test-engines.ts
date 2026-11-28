@@ -494,6 +494,25 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   ok(early.code === 130 && /stopped before the pass began/.test(early.err) && early.seen === 0, `consolidate run() with a signal already aborted returns 130 before connecting (exit ${early.code})`);
   const reviewAborted = await run({ sql: stub(), list: "pending", signal: AbortSignal.abort(), writer: capture() } as never).then((c) => String(c), (e: Error) => e.message);
   ok(reviewAborted === "stub queried", `…and a listing under an aborted signal reads on — it only reads (${reviewAborted.slice(0, 30)})`);
+  // Review pass 1: --parts only reads, as --list does, by the one rule run()'s start and its body both read. Its
+  // start had not named --parts: a worker key beside a caller's client was refused, an aborted signal stopped it,
+  // and `check` beside it was taken.
+  const { takesThePassPlace } = await import("./consolidate.ts");
+  const reads = (o: Record<string, unknown>) => run({ sql: stub(), writer: capture(), ...o } as never).then((c) => String(c), (e: Error) => e.message);
+  const keyedParts = await reads({ parts: "pending", env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } }), partsAborted = await reads({ parts: "pending", signal: AbortSignal.abort() });
+  ok(keyedParts === "stub queried" && partsAborted === "stub queried",
+     `consolidate run() takes --parts as a listing: beside a worker key and a client without a URL it resolves nothing and reads, and under an aborted signal it reads on (${keyedParts.slice(0, 30)}; ${partsAborted.slice(0, 30)})`);
+  // A run that is not refused goes on to connect, to nothing: said as a row that fails, not as the suite's end.
+  const checked = (o: Record<string, unknown>) => inProcess({ url: AT, check: true, follow: 60, ...o }).then((r) => r, (e: Error) => ({ code: -1, out: "", err: `threw: ${e.message}`, seen: -1 }));
+  const checkedParts = await checked({ parts: "pending" }), checkedList = await checked({ list: "pending" });
+  ok([checkedParts, checkedList].every((r) => r.code === 2 && /check is a follower run's start/.test(r.err) && r.seen === 0),
+     `…and refuses check beside --parts as beside --list, before connecting (exit ${checkedParts.code}, ${checkedList.code}; ${checkedParts.seen + checkedList.seen} connection(s))`);
+  ok(takesThePassPlace({ parts: "pending" }, 0) && takesThePassPlace({ list: "all" }, 0) && takesThePassPlace({ accept: ID }, 0) && takesThePassPlace({ reject: ID }, 0) && takesThePassPlace({}, 1)
+      && !takesThePassPlace({}, 0) && !takesThePassPlace({ parts: null, list: null, accept: null, reject: null } as never, 0),
+     "…by one rule: a listing of either kind, a decision or --stale takes the pass's place, and none of them given, or each null, does not");
+  // A null after is none, as every other option reads null: each listing reads on to its query.
+  const nullAfterParts = await reads({ parts: "pending", after: null }), nullAfterList = await reads({ list: "pending", after: null });
+  ok(nullAfterParts === "stub queried" && nullAfterList === "stub queried", `…and reads a null after as none, for --parts and for --list (${nullAfterParts.slice(0, 40)}; ${nullAfterList.slice(0, 40)})`);
   // A decision writes: an aborted signal stops it before anything opens, as it stops a run (review pass 1).
   const decisionAborted = await inProcess({ url: AT, accept: ID, signal: AbortSignal.abort() });
   ok(decisionAborted.code === 130 && decisionAborted.err === "\n  stopped before the decision was written: the caller's signal was aborted\n" && decisionAborted.seen === 0, `…while a decision under an aborted signal returns 130 before connecting, in words that name no pass (exit ${decisionAborted.code}, ${decisionAborted.seen} connection(s))`);

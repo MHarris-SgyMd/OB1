@@ -50,7 +50,7 @@ import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { PART_CONTEXT, PART_GROUP_WORDS, type PartQuote, type SettledPart } from "./part-listing.ts";
+import { PART_GROUP_WORDS, type PartQuote, type SettledPart } from "./part-listing.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
 /** A tool's reply: the text a model reads and the typed answer a program reads (SMD-1978's `structuredContent`, now every tool's). */
@@ -550,21 +550,28 @@ export function stoodSide(p: { status: string; supersedingId: string | null; old
 }
 
 /**
- * One of a settled part's two quotes in its thought's text, on one line (SMD-4446 PR 3a): the text either side as the
- * listing gave it and the quote between « and », each cleaned as every quoted thought text is. A context as long as
- * the listing gives at most (`context` characters, counted as 156 counts them) was cut from a longer text and is
- * marked so; a shorter one reached the text's edge. The space between a context and its quote is the text's own, kept
- * as one space. Where the text holds the quote only as a part's identity reads it (in other capitals or spacing), or
- * no longer holds it, that is said and the row's own words follow alone.
+ * A thought's own guillemets, shown as single ones (review pass 1): between « and » stands a part's quote and
+ * nothing else. Left as they were, a text that holds either mark showed several spans alike, or closed the quote
+ * early and opened one of its own after a forged label.
  */
-export function partQuoteText(q: PartQuote, context = PART_CONTEXT): string {
-  const words = `«${snipText(q.text, PROPOSAL_TEXT_MAX)}»`;
+const ownMarks = (s: string): string => s.replace(/«/g, "‹").replace(/»/g, "›");
+
+/**
+ * One of a settled part's two quotes in its thought's text, on one line (SMD-4446 PR 3a): the text either side as the
+ * listing gave it and the quote between « and », each cleaned as every quoted thought text is, the text's own
+ * guillemets shown as single ones (ownMarks). A context the listing says was cut from a longer text (`moreBefore`,
+ * `moreAfter`) is marked so; one that reached the text's edge is not. The space between a context and its quote is
+ * the cleaned text's own: each context is cleaned with a letter standing where the quote does, so what the cleaner
+ * reads as a break or drops beside the quote (NEL, the separators, a direction mark) leaves the one space a reader
+ * of the text sees there, and no other (review pass 1: the space was told from the uncleaned context). Where the
+ * text holds the quote only as a part's identity reads it (in other capitals or spacing), or no longer holds it as
+ * whole words, that is said and the row's own words follow alone.
+ */
+export function partQuoteText(q: PartQuote): string {
+  const words = `«${ownMarks(snipText(q.text, PROPOSAL_TEXT_MAX))}»`;
   if (q.before === null || q.after === null) return q.inText ? `in other capitals or spacing than the part recorded: ${words}` : `no longer in its text: ${words}`;
-  const cut = (c: string) => [...c].length >= context;
-  const before = oneLine(q.before), after = oneLine(q.after);
-  const lead = before ? `${cut(q.before) ? "…" : ""}${before}${/\s$/.test(q.before) ? " " : ""}` : "";
-  const trail = after ? `${/^\s/.test(q.after) ? " " : ""}${after}${cut(q.after) ? "…" : ""}` : "";
-  return `${lead}${words}${trail}`;
+  const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1)), after = ownMarks(oneLine(`x${q.after}`).slice(1));
+  return `${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
 }
 
 /** A whole-thought proposal's verdict as the proposals' listing words it. */
@@ -579,8 +586,10 @@ const wholeVerdictWords = (v: string): string =>
  * should know before deciding: an undecided part that waits for the pass (stale, or at a text that has moved), an
  * accepted one whose text has moved since, and a whole-thought proposal on the same pair.
  * Every text a thought, a judge or a reviewer wrote is on one line behind a label, so none starts an `ID:` line
- * (SMD-2533's rule for the proposals' listing). One definition for db/consolidate.ts --parts and the
- * list_settled_parts reply.
+ * (SMD-2533's rule for the proposals' listing). An ingested side's notice goes before its text (SMD-1724), and a side
+ * another thought supersedes says so under its id, the two as the proposals' listing prints them (review pass 1: the
+ * block printed outside text with no notice, and a side a third thought had replaced with no sign). One definition
+ * for db/consolidate.ts --parts and the list_settled_parts reply.
  */
 export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?: (d: string | null) => string } = {}): string {
   const indent = o.indent ?? "";
@@ -589,18 +598,27 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   const note = p.reviewNote === null ? "" : snipText(p.reviewNote, PROPOSAL_TEXT_MAX);
   const reason = snipText(p.reason, PROPOSAL_TEXT_MAX);
   const side = (label: "older" | "newer"): string[] => {
-    const s = p[label];
+    const s = p[label], other = label === "older" ? "newer" : "older";
     const holds = p.holder === label;
     const head = snipText(s.head, 100);
+    const notice = ingestedNotice({ trust: s.trust });
+    const first = `${indent}   ${label} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
+    const quote = `${holds ? "holds the statement" : "shows it"}: ${partQuoteText(holds ? p.statement : p.shownBy)}`;
     return [
-      `${indent}   ${label} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""} ${holds ? "holds the statement" : "shows it"}: ${partQuoteText(holds ? p.statement : p.shownBy)}`,
+      ...(notice ? [`${first} ${notice}`, `${indent}      ${quote}`] : [`${first} ${quote}`]),
       ...(head ? [`${indent}      begins: ${head}`] : []),
       `${indent}      ID: ${s.id}`,
+      ...(s.supersededBy ? [`${indent}      ${supersededLine(s.supersededBy)}${s.supersededBy === p[other].id ? `, the ${other} thought of this pair` : ""}`] : []),
     ];
   };
   const moved = p.older.edited || p.newer.edited;
   const w = p.whole;
-  const stood = w && w.status === "accepted" && w.supersedingId ? (w.supersedingId === p.newer.id ? "newer" : w.supersedingId === p.older.id ? "older" : null) : null;
+  const stood = w ? stoodSide({ status: w.status, supersedingId: w.supersedingId, older: p.older, newer: p.newer })?.toLowerCase() ?? null : null;
+  // A rejection that is the pass's own settle (067) is said as the pass's: no reviewer read the pair (review pass 1:
+  // it was printed as a reviewer's rejection, with the verdict the pass had just found no longer true).
+  const wholeSays = !w ? ""
+    : w.byPass ? "rejected by the pass itself, which judged the pair again and found no conflict — no reviewer decided it"
+    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${wholeVerdictWords(w.verdict)})`}`;
   return [
     `${indent}${n}. [${p.status}${decided && p.reviewedAt ? ` ${day(p.reviewedAt)}` : ""}] ${PART_GROUP_WORDS[p.group] ?? snipText(String(p.group), 40)} (the writer's word: ${snipText(p.word, 40)})`,
     ...(reason ? [`${indent}   reason: ${reason}`] : []),
@@ -609,11 +627,15 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     `${indent}   part ${p.id} — judged by ${judgeKeyText(p.judgeKey)} on ${day(p.judgedAt)}`,
     ...(decided ? [`${indent}   decided by: ${p.reviewer ? reviewerText(p.reviewer) : "not recorded — no actor named the decision"}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
+    // What the row can know, and no more (review pass 1). No run takes a waiting part up while it waits for a
+    // vector, for a rebuild or behind a failed claim, which this row does not read: the line promised a run of
+    // every such part. And an accept can be forced after a text moved, which the row does not record: the line
+    // said every such accept was of the earlier text.
     ...(!decided && (p.status === "stale" || moved)
-      ? [`${indent}   WAITS: ${p.status === "stale" ? `a rebuild marked this part stale${moved ? ", a text having moved since it was judged" : ""}` : "a text has moved since this part was judged"} — a decide-mode pass takes such a part up, its pair judged again or, where nothing will judge the pair again, the part removed (consolidate.ts --status says what each waits for)`]
+      ? [`${indent}   WAITS: ${p.status === "stale" ? `a rebuild marked this part stale${moved ? ", a text having moved since it was judged" : ""}` : "a text has moved since this part was judged"} — it is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, unless the part waits for a vector, for a rebuild or behind a failed claim (consolidate.ts --status counts the parts that wait by what each waits for)`]
       : []),
-    ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — it was accepted on the earlier text`] : []),
-    ...(w ? [`${indent}   WHOLE: this pair also holds a whole-thought proposal, ${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${wholeVerdictWords(w.verdict)})`} — proposal ${w.id}`] : []),
+    ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read`] : []),
+    ...(w ? [`${indent}   WHOLE: this pair also holds a whole-thought proposal, ${wholeSays} — proposal ${w.id}`] : []),
   ].join("\n");
 }
 
