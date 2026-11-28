@@ -5326,6 +5326,99 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   claimsBrain.stop(true);
 }
 
+// ── [14] install.sh ──────────────────────────────────────────────────────────
+console.log("\n[14] install.sh puts session-capture.mjs and lib/ from a commit in place whole, behind its guards, and never a harness's settings (SMD-4607)");
+{
+  // A throwaway checkout holding the installer and a stand-in hook per commit — never a real install, never CI's own
+  // shallow checkout: its origin/main is a ref set here.
+  const R = join(TMP, "install-repo"), REL = "recipes/session-capture-hook", IH = join(TMP, "install-home"), D = join(IH, "hook");
+  mkdirSync(join(R, REL), { recursive: true });
+  mkdirSync(IH, { recursive: true });
+  const git = (...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C", R, ...a], { encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  git("init", "-q");
+  writeFileSync(join(R, REL, "install.sh"), readFileSync(join(HERE, "install.sh")));
+  chmodSync(join(R, REL, "install.sh"), 0o755);
+  // Each commit: a hook whose --version says `say` (its metadata's version unless given) and whose --check exits `check`.
+  const commit = (version, { say = version, libs = ["hook.mjs", "util.mjs"], check = 0 } = {}) => {
+    rmSync(join(R, REL, "lib"), { recursive: true, force: true });
+    mkdirSync(join(R, REL, "lib"));
+    for (const l of libs) writeFileSync(join(R, REL, "lib", l), `export const v = "${version}:${l}";\n`);
+    writeFileSync(join(R, REL, "session-capture.mjs"), `if (process.argv.includes("--version")) { console.log("session-capture ${say}"); process.exit(0); }\nif (process.argv.includes("--check")) { console.log("stand-in check of ${version}"); process.exit(${check}); }\n`);
+    writeFileSync(join(R, REL, "metadata.json"), JSON.stringify({ name: "stand-in", version }, null, 2) + "\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", version);
+    return git("rev-parse", "HEAD");
+  };
+  const c1 = commit("2.0.0");
+  const c2 = commit("2.1.0", { libs: ["hook.mjs", "model.mjs"] });
+  const c3 = commit("2.2.0");
+  const c4 = commit("2.3.0", { say: "2.2.9" });
+  const c5 = commit("2.4.0", { check: 1 });
+  // git archive follows .gitattributes: an export-ignore line drops a module from the built copy.
+  writeFileSync(join(R, ".gitattributes"), `${REL}/lib/util.mjs export-ignore\n`);
+  const c6 = commit("2.5.0");
+  git("update-ref", "refs/remotes/origin/main", c1);
+  const install = (...a) => spawnSync("bash", [join(R, REL, "install.sh"), "--no-fetch", "--bun", process.execPath, "--dir", D, ...a], { encoding: "utf8", env: { ...process.env, HOME: IH } });
+  const today = spawnSync("date", ["+%Y-%m-%d"], { encoding: "utf8" }).stdout.trim();
+  const beside = () => readdirSync(IH).sort().join(",");
+  const holds = (dir, version, libs) => existsSync(join(dir, "session-capture.mjs")) && readFileSync(join(dir, "session-capture.mjs"), "utf8").includes(`session-capture ${version}`) && readdirSync(join(dir, "lib")).sort().join(",") === [...libs].sort().join(",");
+  const out = (r) => `exit ${r.status}: ${(r.stdout + r.stderr).trim().split("\n").pop()}`.slice(0, 240);
+
+  const help = install("--help");
+  assert(help.status === 0 && /--ref <commit>/.test(help.stdout) && /never settings/.test(readFileSync(join(HERE, "install.sh"), "utf8")), `--help names the flags and exits 0 (${out(help)})`);
+  const plan = install("--plan");
+  assert(plan.status === 0 && /a first install/.test(plan.stdout) && plan.stdout.includes(c1.slice(0, 7)) && /2\.0\.0/.test(plan.stdout) && /nothing changed/.test(plan.stdout) && !existsSync(D) && beside() === "",
+    `--plan names the commit, its version and the directory, and creates nothing (${out(plan)})`);
+  const first = install();
+  assert(first.status === 0 && holds(D, "2.0.0", ["hook.mjs", "util.mjs"]) && beside() === "hook" && /stand-in check of 2\.0\.0/.test(first.stdout),
+    `a first install puts the commit's script and lib/ in place, keeps no backup, and runs the copy's --check (${out(first)})`);
+  const again = install("--no-check");
+  assert(again.status === 0 && /nothing to install/.test(again.stdout) && beside() === "hook" && !/stand-in check/.test(again.stdout), `the same commit again changes nothing, and --no-check runs no check (${out(again)})`);
+  // --verify: equal, then a changed file and an extra one each named.
+  const ok = install("--verify");
+  writeFileSync(join(D, "lib", "util.mjs"), "tampered\n");
+  const changed = install("--verify");
+  writeFileSync(join(D, "lib", "util.mjs"), `export const v = "2.0.0:util.mjs";\n`);
+  writeFileSync(join(D, "lib", "extra.mjs"), "\n");
+  const extra = install("--verify");
+  rmSync(join(D, "lib", "extra.mjs"));
+  assert(ok.status === 0 && /equals/.test(ok.stdout) && changed.status === 1 && /differs: lib\/util\.mjs/.test(changed.stdout) && extra.status === 1 && /holds 4 files where \w+ has 3/.test(extra.stdout) && install("--verify").status === 0,
+    `--verify passes an equal copy and names a changed file and an extra one (${out(changed)} | ${out(extra)})`);
+
+  // An upgrade: the old copy kept, named by its version and the date; a file the new commit dropped is gone.
+  git("update-ref", "refs/remotes/origin/main", c2);
+  const up = install("--no-check");
+  const kept = `${D}.bak-${today}-v2.0.0`;
+  assert(up.status === 0 && holds(D, "2.1.0", ["hook.mjs", "model.mjs"]) && holds(kept, "2.0.0", ["hook.mjs", "util.mjs"]) && up.stdout.includes(`mv '${D}' '${D}.bad' && mv '${kept}' '${D}'`),
+    `an upgrade swaps the new copy in whole, keeps the old as .bak-<date>-v<version>, and prints how to put it back (${out(up)})`);
+  rmSync(kept, { recursive: true });
+
+  // Each guard refuses, and leaves the installed copy as it was, with no half-built copy beside it.
+  const untouched = () => holds(D, "2.1.0", ["hook.mjs", "model.mjs"]) && !readdirSync(IH).some((n) => n.includes(".next-"));
+  const offMain = install("--ref", c3, "--no-check");
+  assert(offMain.status === 2 && /is not on origin\/main/.test(offMain.stderr) && /nothing changed/.test(offMain.stderr) && untouched() && beside() === "hook",
+    `a commit not on origin/main is refused (${out(offMain)})`);
+  mkdirSync(`${D}.bak-${today}-v2.1.0`);
+  const taken = install("--ref", c3, "--allow-unmerged", "--no-check");
+  assert(taken.status === 2 && /exists already/.test(taken.stderr) && untouched(), `a backup already in the way is refused, never overwritten (${out(taken)})`);
+  rmSync(`${D}.bak-${today}-v2.1.0`, { recursive: true });
+  const mismatch = install("--ref", c4, "--allow-unmerged", "--no-check");
+  assert(mismatch.status === 1 && /says '2\.2\.9' where \w+'s metadata\.json says 2\.3\.0: nothing replaced/.test(mismatch.stderr) && untouched() && beside() === "hook",
+    `a copy whose --version is not its commit's is never swapped in (${out(mismatch)})`);
+  const noBun = install("--bun", join(TMP, "no-such-bun"));
+  const unknown = install("--refs", c3);
+  assert(noBun.status === 2 && /no bun/.test(noBun.stderr) && unknown.status === 2 && /unknown argument '--refs'/.test(unknown.stderr) && untouched(), `no runtime, and an unknown flag, are refused (${out(noBun)} | ${out(unknown)})`);
+  // --allow-unmerged installs a branch's commit; a failing --check leaves the installed files in place and says so.
+  const branch = install("--ref", c3, "--allow-unmerged", "--no-check");
+  const failing = install("--ref", c5, "--allow-unmerged");
+  assert(branch.status === 0 && failing.status === 1 && /--check failed: the files stay/.test(failing.stderr) && holds(D, "2.4.0", ["hook.mjs", "util.mjs"]) && existsSync(`${D}.bak-${today}-v2.2.0`),
+    `--allow-unmerged installs a branch's commit, and a failing --check keeps the new files and says so (${out(branch)} | ${out(failing)})`);
+  const dropped = install("--ref", c6, "--allow-unmerged", "--no-check");
+  assert(dropped.status === 1 && /differs: lib\/util\.mjs/.test(dropped.stdout) && /nothing replaced/.test(dropped.stderr) && holds(D, "2.4.0", ["hook.mjs", "util.mjs"]) && !readdirSync(IH).some((n) => n.includes(".next-")),
+    `a copy the archive built short (an export-ignore in .gitattributes) is never swapped in, the missing module named (${out(dropped)})`);
+  assert(!existsSync(join(IH, ".claude")) && !existsSync(join(IH, ".codex")), "the installer writes no harness's settings");
+}
+
 assert(slowForgotten === 0, `every slow post was let through by its case, none by the gate's 10 s fallback (${slowForgotten} by the fallback) (SMD-3197)`);
 fake.stop(true);
 rmSync(TMP, { recursive: true, force: true });
