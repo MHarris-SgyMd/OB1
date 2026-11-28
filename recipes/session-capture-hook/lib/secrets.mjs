@@ -297,22 +297,26 @@ const blockLine = (run) => /^[A-Za-z0-9+/=]+$/.test(run) && (run.length >= 32 ||
  * real key line can read word-shaped by chance, and a run adjacent to a
  * CONFIRMED block line is key material whatever its shape — contiguity beats
  * the per-run heuristic, and the coarse backstop must not share the detector's
- * word-shape blind spot. Taken only once a full block line is in hand, so a
- * lone word is never absorbed. The hit's own line can be that block line, and
- * a key alone on its line then took the word beside it: beside a line of hex
- * alone, a capitalised word is no part of the key (SMD-4588).
+ * word-shape blind spot. Taken only once a full block line is in hand — and
+ * the hit's own line can be that block line, so a word beside a key alone on
+ * its line is taken: a camel-case word, a capitalised word beside a base64
+ * key's line. Beside a line of hex alone, a capitalised word that prose follows
+ * is not (SMD-4588).
  */
 const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) && (/[0-9]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
 /** A line of hex alone, in any case, an `0x` before it or not. */
 const hexLine = (run) => /^(?:0x)?[0-9a-f]+$/i.test(run);
-/** A capitalised word: the one shape `contiguousKey` takes with no digit that a hex key's line never goes on in. */
+/** A capitalised word — a capital, then lower case only: the sentence-opening word a hex key's line meets in prose (SMD-4588). */
 const capitalisedWord = (run) => /^[A-Z][a-z]+$/.test(run);
+/** Whether a run is a key-shaped run that is no capitalised word: what makes the word before it a label (SMD-4588 review pass 2). */
+const keyAfter = (n) => !!n && contiguousKey(n.run) && !capitalisedWord(n.run);
 /**
  * A key-material span grown over the block it sits in. The hit's own
  * whitespace-run is re-taken when it reads as a block line — the `/tail`
  * `tokenSpan` left out of a bare token to spare a path — then the runs on
  * either side that read as block lines, and the key-shaped runs beyond them
- * (`contiguousKey`) — beside a line of hex alone, a capitalised word excepted.
+ * (`contiguousKey`) — when the hit's own line is hex alone, a capitalised word
+ * that no key-shaped run follows excepted.
  * A block of base64 — a PEM body, PGP armor, a wrapped blob — was blanked run
  * by run, and a `/` at the span's edge (base64 carries `/`, which the token
  * class leaves out) stopped the growth, so an interior line with no run of
@@ -339,20 +343,24 @@ function growBlock(text, at, end) {
     if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexLine(trimmed); }
   }
   const grow = (up) => {
-    // A line of hex alone never grows over a capitalised word: a hex key wrapped over lines goes on in hex, never in
-    // `Please`, `Token` or `Dead`, and taking one made the key a multi-line block, the whole episode refused where its one
-    // line is blanked (SMD-4588). Any other key-shaped run beside it — a hex tail, a password, a short base64 run — is
-    // taken as before, so what main held back beside a key it holds back still (review pass 1: a rule taking only hex of
-    // the key's case sent a password or a TOTP seed pasted under the key).
+    // A line of hex alone never grows over a capitalised word that prose follows: a hex key wrapped over lines goes on
+    // in hex, never in `Please rotate it.` or `the API Token`, and taking one made the key a multi-line block, the whole
+    // episode refused where its one line is blanked (SMD-4588). Any other key-shaped run beside it — a hex tail, a
+    // password, a short base64 run — is taken as before (review pass 1: a rule taking only hex of the key's case sent a
+    // password pasted under the key), and so is a word a key-shaped run follows, a label before its value (`Password⏎<pw>`,
+    // `Totp <seed>`; review pass 2: sparing the label sent the value, where main refused the episode).
     let full = anchored;
-    for (;;) {
-      const ws = up ? /\s+$/.exec(text.slice(0, at)) : /^\s+/.exec(text.slice(end));
-      if (!ws) break;
-      const s = up ? runStart(at - ws[0].length) : end + ws[0].length;
-      const e = up ? at - ws[0].length : runEnd(end + ws[0].length);
-      const run = text.slice(s, e);
+    const next = (from, to) => {
+      const ws = up ? /\s+$/.exec(text.slice(0, from)) : /^\s+/.exec(text.slice(to));
+      if (!ws) return null;
+      const s = up ? runStart(from - ws[0].length) : to + ws[0].length;
+      const e = up ? from - ws[0].length : runEnd(to + ws[0].length);
+      return { s, e, run: text.slice(s, e) };
+    };
+    for (let n = next(at, end); n; n = next(at, end)) {
+      const { s, e, run } = n;
       if (blockLine(run)) { if (up) at = s; else end = e; full = true; continue; }
-      if (full && contiguousKey(run) && !(hex && capitalisedWord(run))) { if (up) at = s; else end = e; continue; }
+      if (full && contiguousKey(run) && !(hex && capitalisedWord(run) && !keyAfter(next(s, e)))) { if (up) at = s; else end = e; continue; }
       break;
     }
   };
