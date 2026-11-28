@@ -1130,6 +1130,10 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
       && Math.abs((heldPoints.find((pt) => pt.labels["ob1.end"] === "client")?.sum ?? 0) - (clientEnd?.held_ms as number) / 1000) < 0.002
       && listenRequests.reduce((n, pt) => n + pt.count, 0) === 3 && listenRequests.every((pt) => pt.labels["ob1.outcome"] === "ok" && pt.sum < 1),
       `…and one point each on the histogram of time held, by how it ended, the stop's sent by its flush; the request-duration histogram has the three openings, \`ok\` and a request's length, and no end (${JSON.stringify(heldPoints)}; ${JSON.stringify(listenRequests.map((pt) => [pt.labels["ob1.outcome"], pt.count, pt.sum]))})`);
+    // Neither caller's digest, which whoami gives this entry for each (SMD-4493), is in anything the collector was sent.
+    const everySent = [...exported, ...logged, ...metered].join("\n");
+    assert(exported.length > 0 && everySent.includes("subscriptions/listen") && everySent.includes("chatgpt") && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => everySent.includes(digest.slice(0, 16))),
+      `…and nothing the collector was sent, in a span, a log record or a metric, has either caller's digest or its first sixteen digits, a name's bound cutting a longer value short (review pass 1) (${exported.length} export(s) of spans, ${logged.length} of log records, ${metered.length} of metrics)`);
 
     // The holding entry cut with a collector that never answers. Its streams are closed at the bound, each with its
     // frame, and its connections after them, as a server that holds none closes its own: a call's work and a job
@@ -2028,8 +2032,10 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         const body = { ...(await made.json() as Record<string, unknown>), id };
         return reading(await app.fetch(new Request(made.url, { method: "POST", headers: made.headers, body: JSON.stringify(body) })));
       };
-      const lastFrame = (text: string) => text.split("\n\n").filter((frame) => frame !== "").at(-1) ?? "";
-      const closings = (text: string) => framesOf(text).filter((f) => f.result?.resultType === "complete").length;
+      /** A stream's last event with the blank line that ends it, or nothing where its text ends in none: a client reads no event without that line (review pass 1). */
+      const lastFrame = (text: string) => (text.endsWith("\n\n") ? text.slice(text.lastIndexOf("event: message")) : "");
+      /** The closing frames among a text's whole events, each ended by its blank line. */
+      const closings = (text: string) => text.split("\n\n").slice(0, -1).filter((event) => framesOf(event).some((f) => f.result?.resultType === "complete")).length;
       const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : 1);
       const LAPTOP = { name: "laptop", digest: hashKey("write-raw") }, CHATGPT = { name: "chatgpt", digest: hashKey("read-raw") };
       // The SDK's own side of each stream made from here, counted: its listen router's teardown closes the stream's
@@ -2065,13 +2071,13 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const none = revStreams.end([{ name: "laptop", digest: CHATGPT.digest }, { name: "laptop-renamed", digest: LAPTOP.digest }, { name: "laptop", digest: hashKey("write-raw, after its key was rotated") }]);
       assert(none === 0 && revStreams.count === 3 && endsSaid().length === before && !(await w1.read(50)).ended,
         `a name under another's digest, a digest under another name, and a name under a digest it does not hold (a rotated key's new one) end nothing (${none} ended, ${revStreams.count} open)`);
-      const ended = revStreams.end([{ name: "nobody", digest: "0".repeat(64) }, LAPTOP]);
+      const ended = revStreams.end([{ name: "nobody", digest: "0".repeat(64) }, LAPTOP, { name: "nobody-else", digest: "1".repeat(64) }]);
       const placesAtOnce = revStreams.count;
       const [w1End, w2End] = [await w1.read(500), await w2.read(500)];
       const r1Still = await r1.read(100);
       const saidOf = endsSaid().slice(before);
       assert(ended === 2 && placesAtOnce === 1 && w1End.ended && w2End.ended && closings(w1End.text) === 1 && closings(w2End.text) === 1,
-        `the caller's two streams are each sent one closing frame and ended, their places given back as they are ended (${ended} ended, ${placesAtOnce} open at once, ${closings(w1End.text)} and ${closings(w2End.text)} closing frame(s))`);
+        `the caller's two streams, named second of three callers, are each sent one closing frame and ended, their places given back as they are ended (${ended} ended, ${placesAtOnce} open at once, ${closings(w1End.text)} and ${closings(w2End.text)} closing frame(s))`);
       assert(!r1Still.ended && r1Still.text === "" && revStreams.unsaid() === 1 && same(revStreams.held(), [CHATGPT]), `…and another caller's stream stays open, with nothing sent on it (${JSON.stringify(revStreams.held().map((c) => c.name))})`);
       assert(saidOf.length === 2 && saidOf.every((l) => l.end === "revoked" && l.agent === "laptop" && typeof l.held_ms === "number"), `…each end recorded \`revoked\`, under the caller's name (${JSON.stringify(saidOf.map((l) => l.end))})`);
       await until(() => sdkSides.filter((s) => s.closed).length === 2);
@@ -2085,8 +2091,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const w3Opened = await w3.read(50);
       assert(revStreams.count === 2 && framesOf(w3Opened.text)[0]?.method === "notifications/subscriptions/acknowledged" && same(revStreams.held().sort(byName), [CHATGPT, LAPTOP]), `a listen the caller makes afterwards is held like any (${revStreams.count} open)`);
       const health = JSON.stringify(await healthOf(revApp));
-      assert(!JSON.stringify(lines).includes(LAPTOP.digest) && !JSON.stringify(lines).includes(CHATGPT.digest) && !health.includes(LAPTOP.digest) && !health.includes(CHATGPT.digest) && health.includes('"callers"'),
-        "the digests are in no line and not on keyed /health, which names the callers as it did");
+      assert(![LAPTOP, CHATGPT].some((c) => JSON.stringify(lines).includes(c.digest.slice(0, 16)) || health.includes(c.digest.slice(0, 16))) && health.includes('"callers"'),
+        "the digests, and their first sixteen digits, are in no line and not on keyed /health, which names the callers as it did");
       await revStreams.close();
       const [r1End, w3End] = [await r1.read(500), await w3.read(500)];
       assert(r1End.ended && w3End.ended && lastFrame(w1End.text) === lastFrame(r1End.text) && lastFrame(w2End.text) === lastFrame(w3End.text) && lastFrame(w1End.text) !== lastFrame(w2End.text) && lastFrame(w1End.text).includes('"resultType":"complete"'),
@@ -2097,16 +2103,32 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const lateApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: lateStreams, stop: lateStop });
       const l1 = await listenAs(lateApp, "listen:0", "write-raw");
       await l1.read(50);
-      lateStop.cut = true;
-      const cutEnded = lateStreams.end([LAPTOP]);
-      lateStop.cut = false;
       lateStop.drainEnded = true;
       const lateEnded = lateStreams.end([LAPTOP]);
       const l1Still = await l1.read(100);
-      assert(cutEnded === 0 && lateEnded === 0 && !l1Still.ended && lateStreams.count === 1, `once the stop has cut, or its drain has ended, nothing is ended alone: the stream is the stop's to close (${cutEnded} and ${lateEnded} ended, ${lateStreams.count} open)`);
+      assert(lateEnded === 0 && !l1Still.ended && lateStreams.count === 1 && same(lateStreams.held(), [LAPTOP]), `once the stop's drain has ended nothing is ended alone: the stream is the stop's to close, its caller still listed until it is closed (${lateEnded} ended, ${lateStreams.count} open)`);
       lateStreams.stopped();
       await lateStreams.close();
       await l1.read(500);
+      await until(() => lateStreams.count === 0);
+      const afterStop = lateStreams.held().length;
+      // A stream that ends any other way is kept no longer either (review pass 1: kept for ever after any end but
+      // `revoked`, its caller listed and asked of at every pass, passed every row): after its client's leaving and
+      // the server's own end, as after the stop's close above.
+      const goneStreams = createListenStreams(true, 4, 4);
+      const goneApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: goneStreams, stop: { cut: false, drainEnded: false } });
+      const left = await listenAs(goneApp, "listen:0", "write-raw");
+      await left.read(50);
+      const heldAtFirst = goneStreams.held().length;
+      await left.close();
+      await until(() => goneStreams.count === 0);
+      const afterLeaving = [goneStreams.held().length, goneStreams.end([LAPTOP])];
+      const askedNothing = reading(await goneApp.fetch(requestFor("subscriptions/listen", { notifications: {} }, "write-raw", { modern: true })));
+      const nothingEnd = await askedNothing.read(500);
+      await until(() => goneStreams.count === 0);
+      const afterServer = [goneStreams.held().length, goneStreams.end([LAPTOP])];
+      assert(heldAtFirst === 1 && nothingEnd.ended && JSON.stringify([afterLeaving, afterServer, afterStop]) === "[[0,0],[0,0],0]",
+        `a stream that ends any other way is kept no longer: after its client's leaving, the server's own end and the stop's close its caller is not listed, and nothing is ended for it (${JSON.stringify([afterLeaving, afterServer, afterStop])}, ${heldAtFirst} listed at first)`);
       // A REST core from before SMD-4493 gives no digest: its callers' streams are held as ever, and none can be asked
       // of or ended. Nor can one whose whoami gives what is no digest: the route the pass asks refuses a list with
       // one such pair in it whole, which would be no answer for every caller.
@@ -2128,6 +2150,24 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         await until(() => streams.count === 0);
         return { held, unasked };
       };
+      // A listen whose body begins with a byte-order mark (over HTTP, two; a string body keeps its one), which the
+      // SDK's handler reads and a plain parse does not (review pass 1: its frame was given no id): its frame carries
+      // its id all the same, as the SDK's own does.
+      const markStreams = createListenStreams(true, 4, 4);
+      const markApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: markStreams, stop: { cut: false, drainEnded: false } });
+      const markedListen = async (key: string) => {
+        const made = requestFor("subscriptions/listen", listenParams, key, { modern: true });
+        const body = JSON.stringify({ ...(await made.json() as Record<string, unknown>), id: "listen:0" });
+        return reading(await markApp.fetch(new Request(made.url, { method: "POST", headers: made.headers, body: String.fromCharCode(0xfeff) + body })));
+      };
+      const [m1, m2] = [await markedListen("write-raw"), await markedListen("read-raw")];
+      for (const m of [m1, m2]) await m.read(50);
+      const markEnded = markStreams.end([LAPTOP]);
+      const m1End = await m1.read(500);
+      await markStreams.close();
+      const m2End = await m2.read(500);
+      assert(markEnded === 1 && m1End.ended && m2End.ended && lastFrame(m1End.text) === lastFrame(m2End.text) && lastFrame(m1End.text).includes('"id":"listen:0"'),
+        `a listen whose body begins with a byte-order mark: its frame carries its id, as the SDK's own does (${markEnded} ended; ${lastFrame(m1End.text).length} characters, the SDK's ${lastFrame(m2End.text).length})`);
       // Two names under one digest, and one name under two (a key rotated while a stream under its old one is
       // held), are each a caller to ask of, and each is ended alone.
       const [OLD, NEW] = ["a".repeat(64), "b".repeat(64)];
@@ -2147,12 +2187,12 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await until(() => pairStreams.count === 0);
       const older = await heldUnasked(undefined);
       assert(older.held && older.unasked, `a caller whose whoami gave no digest, as a REST core from before this gives none: its stream is held, it is not among the callers to ask of, and nothing ends it alone (${JSON.stringify(older)})`);
-      const noDigests: unknown[] = [LAPTOP.digest.toUpperCase(), LAPTOP.digest.slice(1), `${LAPTOP.digest}0`, `${LAPTOP.digest}\n`, 7, null];
+      const noDigests: unknown[] = [LAPTOP.digest.toUpperCase(), LAPTOP.digest.slice(1), `${LAPTOP.digest.slice(1)}g`, `${LAPTOP.digest}0`, `${LAPTOP.digest}\n`, 7, null];
       const others: { held: boolean; unasked: boolean }[] = [];
       for (const given of noDigests) others.push(await heldUnasked(given));
       const asGiven = await heldUnasked(LAPTOP.digest);
       assert(others.every((o) => o.held && o.unasked) && asGiven.held && !asGiven.unasked,
-        `…nor one whose whoami gave what is no digest (in upper case, a digit short, a digit long, with a line's end, a number, null), where a digest given the same way is asked of and ended (${JSON.stringify(others.map((o) => o.held && o.unasked))}, ${JSON.stringify(asGiven)})`);
+        `…nor one whose whoami gave what is no digest (in upper case, a digit short, with a letter past f, a digit long, with a line's end, a number, null), where a digest given the same way is asked of and ended (${JSON.stringify(others.map((o) => o.held && o.unasked))}, ${JSON.stringify(asGiven)})`);
     }
     // A close after the drain's end that the app was not told of as above is the stop's all the same, said at the close.
     const flaggedStop = { cut: false, drainEnded: false };
@@ -2308,7 +2348,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
       tokenText += new TextDecoder().decode(next.value);
     }
     await tokenReader.cancel().catch(() => {});
-    assert(stream.status === 200 && tokenHeld.length === 1 && tokenHeld[0].name === "oauth:operator+connector-w" && /^[0-9a-f]{64}$/.test(tokenHeld[0].digest) && tokenEnded === 1 && tokenClosed && tokenStreams.count === 0 && tokenText.includes('"resultType":"complete"'),
+    assert(stream.status === 200 && tokenHeld.length === 1 && tokenHeld[0].name === "oauth:operator+connector-w" && /^[0-9a-f]{64}$/.test(tokenHeld[0].digest) && tokenEnded === 1 && tokenClosed && tokenStreams.count === 0 && /"resultType":"complete".*\n\n$/.test(tokenText),
       `a token caller's listen stream is kept by its name and the digest whoami gives for it, and ended by them with its closing frame (${stream.status}, ${JSON.stringify(tokenHeld.map((c) => c.name))}, ${tokenEnded} ended, closed ${tokenClosed}, ${tokenStreams.count} open)`);
   }
   calls.length = 0;
