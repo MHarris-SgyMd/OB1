@@ -24641,7 +24641,11 @@ console.log("\n[141] Migration 156: the settled parts' listing — list_settled_
   const SIG = "list_settled_parts(text, int, text, timestamptz, uuid, int)";
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
-  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[141]%'`);
+  // Two of this section's thoughts begin with white space (the row that reads a page's own fingerprint): the
+  // cleanup reads past it. Left standing, their part's lineage row fails the next section's restore of an older
+  // file, whose CHECK on a lineage row's kind names no part.
+  const MINE = `btrim(content, E' \n\t') LIKE '[141]%'`;
+  await db.exec(`DELETE FROM thoughts WHERE ${MINE}`);
   await db.exec(`SELECT set_agent_kind('[141] op', 'operator'); INSERT INTO ob1_agents (label) VALUES ('[141] late') ON CONFLICT DO NOTHING`);
 
   try {
@@ -24993,7 +24997,9 @@ console.log("\n[141] Migration 156: the settled parts' listing — list_settled_
   } finally {
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     // The parts go with their thoughts (151's cascade), and their lineage rows with them.
-    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[141]%'`);
+    await db.exec(`DELETE FROM thoughts WHERE ${MINE}`);
+    const left = (await one<{ c: number }>(`SELECT (SELECT count(*) FROM thoughts WHERE content LIKE '%[141]%')::int + (SELECT count(*) FROM settled_parts WHERE reason LIKE '[141]%')::int AS c`)).c;
+    assert(left === 0, `the section leaves no thought and no part of its own behind (${left})`);
     await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[141] op', '[141] late')`);
   }
 }
