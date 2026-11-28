@@ -111,8 +111,8 @@ export const EXTRACT_MALFORMED_ALARM_MIN: number;
 /** Whether `malformed` of a run's `answers` are more than EXTRACT_MALFORMED_ALARM_SHARE of at least EXTRACT_MALFORMED_ALARM_MIN. */
 export function malformedAlarm(answers: number, malformed: number): boolean;
 /** The command that starts a long-running worker again, from its heartbeat's worker and job (SMD-2261). */
-export function restartCommand(worker: "board-sync" | "extract" | "consolidate" | "sleep" | "reembed", job: string | null): string;
-/** What mends the start refusal that ended the sleep scheduler, by its kind; "" for one not of the list (SMD-2752). `worker`, the follower's, where its remedy differs (a re-embed follower's embedding endpoint, SMD-2679). */
+export function restartCommand(worker: "board-sync" | "extract" | "consolidate" | "sleep" | "reembed" | "retag", job: string | null): string;
+/** What mends the start refusal that ended the sleep scheduler, by its kind; "" for one not of the list (SMD-2752). `worker`, the follower's, where its remedy differs (a re-embed follower's embedding endpoint, SMD-2679; a re-tag follower's key and model, retag.ts's to switch, SMD-2298). */
 export function startRefusalRemedy(kind: string, worker?: string): string;
 /** OB1_EXTRACT_MAX_WINDOWS when a positive safe integer once floored, else EXTRACT_MAX_WINDOWS; `from` says which. */
 export function resolveExtractMaxWindows(raw: string | undefined): { windows: number; from: "OB1_EXTRACT_MAX_WINDOWS" | "default" };
@@ -239,6 +239,8 @@ export function parseReembedKey(key: string): { model: string; dim: number } | n
 export function poolModelFor(key: string): string | null;
 /** How preflight attributes a claim-table key to db/consolidate.ts (029): `consolidate:<model>@p<version>`. */
 export const CONSOLIDATE_KEY_PREFIX: "consolidate:";
+/** A decide-mode pass key's ending (SMD-3115), `@p<prompt version>d<decide version>`, as a regular expression SQL's reads too. */
+export const DECIDE_KEY_TAIL_SQL: string;
 /** A re-tag pool key's prefix (SMD-2298): `retag:<metadata model>@p<prompt version>`. */
 export const RETAG_KEY_PREFIX: "retag:";
 /** `retag:<model>@p<promptVersion>` — db/retag.ts's pool for the tags' extractor at a prompt version. */

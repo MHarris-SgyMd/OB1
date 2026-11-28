@@ -1592,13 +1592,121 @@ else {
   const part151 = (await ctx.unsafe(`SELECT record_settled_part('${partO}'::uuid, '${partN}'::uuid, 'older', 'ship by Friday', 'shipped on Thursday', 'implements', 'the later note reports it done', 'consolidate:t@p4',
       (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partO}'::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partN}'::uuid), '{"deterministic": false}'::jsonb) AS r`))[0].r as { action: string; id: string };
   await ctx.unsafe(`SELECT review_settled_part('${part151.id}'::uuid, 'accept', 'right')`);
-  const staleBefore151 = staleIn((await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" })).out);
+  // …and a second part of the pair, which nobody decides (SMD-4446 PR 2b-2): the one the census counts as it waits.
+  const part151b = (await ctx.unsafe(`SELECT record_settled_part('${partO}'::uuid, '${partN}'::uuid, 'older', 'the plan is to ship', 'it shipped', 'implements', 'the later note reports it done', 'consolidate:t@p4',
+      (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partO}'::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partN}'::uuid), '{"deterministic": false}'::jsonb) AS r`))[0].r as { action: string; id: string };
+  const before151 = (await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" })).out;
+  const staleBefore151 = staleIn(before151);
   await ctx.unsafe(`UPDATE thoughts SET content = 'preflight-151 older: the plan was to ship by Friday', content_fingerprint = content_fingerprint_of('preflight-151 older: the plan was to ship by Friday') WHERE id = '${partO}'::uuid`);
   const rows151 = (await ctx.unsafe(`SELECT count(*) FILTER (WHERE artifact_kind = 'part')::int AS parts, count(*) FILTER (WHERE artifact_kind NOT IN ('part', 'proposal', 'relation', 'subject'))::int AS own
                                        FROM derivations WHERE input_ids[1] = '${partO}'::uuid`))[0] as { parts: number; own: number };
-  const staleAfter151 = staleIn((await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" })).out);
-  assert(part151.action === "recorded" && rows151.parts === 1 && rows151.own >= 1 && staleAfter151 - staleBefore151 === rows151.own,
-         `a settled part's lineage row is not counted stale when its thought's text moves: the coverage's count grows by the thought's own rows, of which it has one, and not by the part's (${staleBefore151} before, ${staleAfter151} after; ${rows151.own} of its own, ${rows151.parts} part's)`);
+  const after151 = (await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" })).out;
+  const staleAfter151 = staleIn(after151);
+  assert(part151.action === "recorded" && part151b.action === "recorded" && rows151.parts === 2 && rows151.own >= 1 && staleAfter151 - staleBefore151 === rows151.own,
+         `a settled part's lineage row is not counted stale when its thought's text moves: the coverage's count grows by the thought's own rows, of which it has one, and not by the parts' (${staleBefore151} before, ${staleAfter151} after; ${rows151.own} of its own, ${rows151.parts} parts')`);
+  // The parts that wait for a decide-mode run of the pass are counted in the coverage (PR 2b-2): the undecided one at
+  // a text that has moved, which no rebuild has seen and no lineage row marks, then, once a rebuild has run, as
+  // stale. The accepted one is counted in neither: a decision stands whatever its texts do.
+  // …and placed (review pass 1: the clause said a run judges every one's pair again): these two thoughts were
+  // captured with no vector, so the one part that waits is said to wait for a vector, and a run to judge none.
+  const waiting = (out: string) => {
+    const m = /; (\d+) settled part\(s\) stale and (\d+) pending at a text that has moved since( \(a decide-mode run of the pass \(bun db\/consolidate\.ts\) takes up none as things stand; 1 wait for a vector\))?/.exec(out);
+    return m === null ? "no parts clause" : `${m[1]}/${m[2]}${m[3] === undefined ? "" : " placed"}`;
+  };
+  await ctx.unsafe(`SELECT rebuild_derived('${partO}'::uuid, 'preflight: the text moved')`);
+  const rebuilt151 = (await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" })).out;
+  assert(waiting(before151) === "0/0" && waiting(after151) === "0/1 placed" && waiting(rebuilt151) === "1/0 placed" && /✓  lineage\s/.test(rebuilt151),
+         `the coverage counts the settled parts that wait and places them: none while the texts stand, the undecided one as pending at a moved text once a text moves, and as stale once a rebuild has run, waiting for a vector each time; the accepted one in neither (${waiting(before151)}, ${waiting(after151)}, ${waiting(rebuilt151)})`);
+  // A part without its lineage row is refused as any derived row is, named, and its remedy is the part's own: the
+  // row written again from the part, which holds both fingerprints. Followed, the check is ok again.
+  await ctx.unsafe(`DELETE FROM derivations WHERE artifact_kind = 'part' AND artifact_id = '${part151b.id}'::uuid`);
+  const noPartRow = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" });
+  const partRemedy = /record the row again from the part \((SELECT ob1_record_derivation\('part', .*? FROM settled_parts s WHERE s\.id = '<part id>')\)/.exec(noPartRow.out)?.[1] ?? "";
+  if (partRemedy) await ctx.unsafe(partRemedy.replace("<part id>", part151b.id));
+  const partRowBack = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" });
+  assert(noPartRow.code === 1 && new RegExp(`✗  lineage\\s+derived rows without a lineage row — 1 settled part\\(s\\) \\(${part151b.id}\\)`).test(noPartRow.out) && /A settled part's row is written with it by 151's record_settled_part/.test(noPartRow.out)
+      && partRemedy !== "" && /✓  lineage\s+every derived row has its lineage row/.test(partRowBack.out) && waiting(partRowBack.out) === "1/0 placed",
+         `a settled part without its lineage row does not start, the part named, and the remedy is the part's own; followed as printed, the check is ok again (exit ${noPartRow.code}: ${noPartRow.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l))?.trim().slice(0, 200)}; then ${partRowBack.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l))?.trim().slice(0, 80)})`);
+  // The parts' read has two bounds, and the coverage says so only where one was reached (review pass 3). It tests at
+  // most 10,001 pending parts for a moved text and places at most 10,001 that wait; every part's row is read. (Review
+  // pass 2 said so wherever the store held 10,001 parts of any status: over exact counts on any brain with that
+  // many decided parts, in the words of a real cut.) 10,001 more parts on this pair, pending at the texts as they
+  // stand, each with its lineage row: the first bound is reached.
+  await ctx.unsafe(`WITH made AS (
+                      INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key)
+                      SELECT '${partO}'::uuid, '${partN}'::uuid, 'older', 'pf bound part ' || i, 'shown', 'resolves', 'for this row',
+                             (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partO}'::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partN}'::uuid), 'pf-bound-parts'
+                        FROM generate_series(1, 10001) i
+                      RETURNING id, older_id, newer_id, older_fingerprint, newer_fingerprint)
+                    INSERT INTO derivations (artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe)
+                    SELECT 'part', id, ARRAY[older_id, newer_id], ARRAY[older_fingerprint, newer_fingerprint], 'pf-bound-parts', '{"deterministic": false}'::jsonb FROM made`);
+  const boundParts = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" });
+  // One fewer: 10,000 pending parts, and 10,002 parts in all with the accepted one and the stale one. Neither bound
+  // is reached, the counts are exact, and nothing is said of a bound.
+  await ctx.unsafe(`DELETE FROM settled_parts WHERE id = (SELECT id FROM settled_parts WHERE judge_key = 'pf-bound-parts' LIMIT 1)`);
+  const [{ n: partsInAll }] = (await ctx.unsafe(`SELECT count(*)::int AS n FROM settled_parts`)) as { n: number }[];
+  const underBound = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" });
+  // The older text moves again: the 10,000 pending parts wait, and with the stale one 10,001 do. The second bound is
+  // reached and the first is not: the clause again.
+  await ctx.unsafe(`UPDATE thoughts SET content = 'preflight-151 older: the plan had been to ship by Friday', content_fingerprint = content_fingerprint_of('preflight-151 older: the plan had been to ship by Friday') WHERE id = '${partO}'::uuid`);
+  // …read by a server in decide mode, so the reader that knows the pass's key is bounded here, and the one that
+  // knows none in the two runs above (review pass 4: all three ran in judge mode, and the bound dropped from the
+  // keyed reader's read passed every row).
+  const waitBound = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on", OB1_CONSOLIDATE_DECIDER: "h2o-bound", OB1_JUDGE_MODEL: "writer-bound" });
+  await ctx.unsafe(`DELETE FROM settled_parts WHERE judge_key = 'pf-bound-parts'`);
+  const lineageOf = (out: string) => out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "";
+  // The clause, the two counts, and the placing words after them (review pass 4: the words dropped under a cut passed).
+  const CUT = /; of the settled parts, where more than 10,000 are pending or wait \(10,001 pending ones tested for a moved text and 10,001 that wait placed, at most, in no order\), (\d+) settled part\(s\) stale and (\d+) pending at a text that has moved since \(a decide-mode run of the pass \(bun db\/consolidate\.ts\) takes up none as things stand; (\d+) wait for a vector\)/;
+  // A capped read says so in the headline: the parts' is one of the artifact reads (review pass 4: left out of them, a part past the first 10,001 without its lineage row stood under "every derived row has its lineage row").
+  const READ_HEAD = /lineage\s+every derived row READ has its lineage row — the first 10,001 rows of an artifact table that has more, the rest not read — /;
+  const [cutPending, cutWaiting] = [CUT.exec(lineageOf(boundParts.out)), CUT.exec(lineageOf(waitBound.out))];
+  const [{ n: boundPartsLeft }] = (await ctx.unsafe(`SELECT count(*)::int AS n FROM derivations WHERE produced_by = 'pf-bound-parts'`)) as { n: number }[];
+  assert(cutPending !== null && cutPending[1] === "1" && cutPending[2] === "0" && cutPending[3] === "1" && READ_HEAD.test(lineageOf(boundParts.out)) && !/ READ /.test(lineageOf(partRowBack.out))
+         && partsInAll === 10002 && !/of the settled parts, where more than/.test(underBound.out) && /; 1 settled part\(s\) stale and 0 pending at a text that has moved since/.test(lineageOf(underBound.out))
+         && cutWaiting !== null && cutWaiting[1] === "1" && cutWaiting[2] === "10000" && cutWaiting[3] === "10001"
+         && !/of the settled parts, where more than/.test(partRowBack.out) && boundPartsLeft === 0,
+         `the coverage says its counts of the settled parts may leave some out only where a bound of the read was reached: with 10,001 pending parts, of which it tests that many for a moved text; not with 10,002 parts of which 10,000 are pending, its counts exact; and again with 10,001 that wait, of which it places that many (${cutPending === null ? "no clause" : `said, ${cutPending[1]} stale and ${cutPending[2]} moved`}; ${partsInAll} parts: ${/of the settled parts, where more than/.test(underBound.out) ? "said" : "not said"}; ${cutWaiting === null ? "no clause" : `said, ${cutWaiting[1]} stale and ${cutWaiting[2]} moved`})`);
+  // Review pass 3: where a waiting part stands between thoughts that have vectors. Every part the rows above build
+  // waits for a vector, which is placed before any claim is read: nothing held the key the census reads a failed
+  // claim under, nor its counts of the parts held and behind a failed claim. Three parts wait here beside the stale
+  // one above: one whose pair holds a pending proposal at a moved text, so it is held, and two on a second pair.
+  // Both newer thoughts hold a failed claim. The census reads it under the pass's key where the server runs decide
+  // mode, and as a reader that knows no key where it runs judge mode, which reads the pass's decide-mode keys and
+  // names them: a judge-mode key's failed claim keeps no part from a decide run.
+  const pwMk = async (text: string) => ((await ctx.unsafe(`SELECT upsert_thought('${text}', '{}'::jsonb) AS r`))[0].r as { id: string }).id;
+  const [pwHeldO, pwHeldN, pwFailO, pwFailN] = [await pwMk("preflight-pw older: the gate is shut"), await pwMk("preflight-pw newer: the gate was opened"),
+    await pwMk("preflight-pw older: the lamp is out and the wick is short"), await pwMk("preflight-pw newer: the lamp was lit and the wick was trimmed")];
+  await ctx.unsafe(`UPDATE thoughts SET embedding = ('[' || array_to_string(array_fill(0.5::real, ARRAY[${EMBEDDING_DIM}]), ',') || ']')::vector WHERE id IN ('${pwHeldO}', '${pwHeldN}', '${pwFailO}', '${pwFailN}')`);
+  const pwFp = (id: string) => `(SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${id}'::uuid)`;
+  const pwPart = async (o: string, n: string, statement: string, shown: string) => ((await ctx.unsafe(`SELECT record_settled_part('${o}'::uuid, '${n}'::uuid, 'older', '${statement}', '${shown}', 'resolves', 'for this row', 'consolidate:t@p4',
+      ${pwFp(o)}, ${pwFp(n)}, '{"deterministic": false}'::jsonb) AS r`))[0].r as { action: string }).action;
+  const pwMade = [await pwPart(pwHeldO, pwHeldN, "the gate is shut", "the gate was opened"), await pwPart(pwFailO, pwFailN, "the lamp is out", "the lamp was lit"), await pwPart(pwFailO, pwFailN, "the wick is short", "the wick was trimmed")];
+  await ctx.unsafe(`SELECT record_supersession_proposal('${pwHeldO}'::uuid, '${pwHeldN}'::uuid, 'newer_supersedes_older', 0.8, 'for this row', 0.9, 'consolidate:t@p4', NULL)`);
+  for (const [id, text] of [[pwHeldN, "preflight-pw newer: the gate was opened on Monday"], [pwFailN, "preflight-pw newer: the lamp was lit and the wick was trimmed on Monday"]]) {
+    await ctx.unsafe(`UPDATE thoughts SET content = '${text}', content_fingerprint = content_fingerprint_of('${text}') WHERE id = '${id}'::uuid`);
+  }
+  const PW_KEY = consolidatePassKey({ decider: "h2o-pw", judgeModel: "writer-pw" });
+  const PW_JUDGE = consolidateKey("writer-pw");
+  await ctx.unsafe(`INSERT INTO thought_work_claims (thought_id, work_type, status, finished_at, last_error) VALUES ('${pwFailN}'::uuid, '${PW_KEY}', 'failed', now(), 'for this row'), ('${pwHeldN}'::uuid, '${PW_KEY}', 'failed', now(), 'for this row')`);
+  const pwEnv = { ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on", OB1_JUDGE_MODEL: "writer-pw" };
+  const pwOwn = lineageOf((await run({ ...pwEnv, OB1_CONSOLIDATE_DECIDER: "h2o-pw" })).out);
+  const pwOther = lineageOf((await run({ ...pwEnv, OB1_CONSOLIDATE_DECIDER: "h2o-pw-other" })).out);
+  const pwKeyless = lineageOf((await run({ ...pwEnv, OB1_CONSOLIDATE_DECIDER: undefined })).out);
+  await ctx.unsafe(`UPDATE thought_work_claims SET work_type = '${PW_JUDGE}' WHERE work_type = '${PW_KEY}'`);
+  const pwJudgeKey = lineageOf((await run({ ...pwEnv, OB1_CONSOLIDATE_DECIDER: undefined })).out);
+  await ctx.unsafe(`DELETE FROM thought_work_claims WHERE work_type IN ('${PW_KEY}', '${PW_JUDGE}')`);
+  for (const id of [pwHeldN, pwHeldO, pwFailN, pwFailO]) await ctx.unsafe(`SELECT delete_thought('${id}'::uuid)`);
+  const PW_COUNTS = "; 1 settled part(s) stale and 3 pending at a text that has moved since (a decide-mode run of the pass (bun db/consolidate.ts) ";
+  const PW_REST = "1 wait for a vector; 1 wait for a rebuild, their pair holding a proposal at a moved text that none has set stale";
+  const PW_TWO = "takes up 2, the pair judged again or, where nothing will judge it again, the part removed";
+  const pwSaid = (line: string) => line.slice(Math.max(line.indexOf("; 1 settled part(s) stale"), 0)).slice(0, 420);
+  assert(pwMade.join() === "recorded,recorded,recorded" && PW_KEY !== PW_JUDGE
+         && pwOwn.endsWith(`${PW_COUNTS}takes up none as things stand; ${PW_REST}; 2 wait for --retry-failed, their thought's claim under the pass's key having failed)`)
+         && pwOther.endsWith(`${PW_COUNTS}${PW_TWO}; ${PW_REST})`),
+         `the census places a waiting part between thoughts that have vectors: held by its pair's pending proposal at a moved text, or behind a failed claim of its thought under the pass's key, and under that key alone, a server run with another decider reading none (its own key: ${pwSaid(pwOwn)} | another decider: ${pwSaid(pwOther)})`);
+  assert(pwKeyless.endsWith(`${PW_COUNTS}takes up none as things stand; ${PW_REST}; 2 wait behind a claim of their thought that failed in a pass under ${PW_KEY} (bun db/consolidate.ts --retry-failed, in decide mode with that key's decider and writer: a judge-mode run returns no such claim))`)
+         && pwJudgeKey.endsWith(`${PW_COUNTS}${PW_TWO}; ${PW_REST})`),
+         `…and a server in judge mode reads as one that knows no key: a failed claim under a decide-mode key of the pass places the part and is named, the held part's thought's not among them, and one under a judge-mode key places none (${pwSaid(pwKeyless)} | under a judge-mode key: ${pwSaid(pwJudgeKey)})`);
   await ctx.unsafe(`SELECT delete_thought('${partN}'::uuid)`);
   await ctx.unsafe(`SELECT delete_thought('${partO}'::uuid)`);
   // 120's edge (SMD-3306): a work thread's standing edge without its lineage
@@ -2438,10 +2546,14 @@ else {
    * behind their tags under retag:<metadata model>@p<prompt version>, records
    * that key in ob1_config.retag_key, and rebuild_derived feeds it (150). The
    * re-embed and consolidate rows' rule; "not yet in the pool" is the worker's
-   * own backlog, db/config.mjs's RETAG_BACKLOG_SQL. No follower or sleep pass
-   * runs it yet (PR 4): a live lease is a run going, and pending rows wait for
-   * a run, one that stopped or a rebuild's requeue; an earlier key's pool is
-   * no worker's. With nothing unfinished, a backlog waiting is said.
+   * own backlog, db/config.mjs's RETAG_BACKLOG_SQL. A live lease, or a
+   * follower's fresh heartbeat for the key (PR 4a-2), is a run going, unless
+   * the key's follower row is stale or ended (a follower gone); no sleep
+   * pass runs it yet (PR 4b), so otherwise pending rows wait for a run, one
+   * that stopped or a rebuild's requeue; an earlier key's pool with no live
+   * lease and no follower running it is no worker's. With nothing unfinished, a
+   * backlog waiting is said, with the follower that takes it where one is
+   * stamped.
    */
   const TAG_MODEL = "tag-model";
   const RENV = { ...SQL_ENV, OB1_METADATA_MODEL: TAG_MODEL };
@@ -2474,14 +2586,50 @@ else {
          `the server tagging captures with another model than the recorded key's is said, ok — it may be meant — and not where the keys agree (PR 3b; ${keyLine(rtOther.out).row})`);
   assert(/Finish it: cd db && OB1_METADATA_MODEL=tag-model bun retag\.ts --url \$DATABASE_URL; OB1_METADATA_MODEL=tag-model bun retag\.ts --url \$DATABASE_URL --status/.test(fix(rtOther.out, "retag pass")),
          `…under the key's own model where the server's knob names another, since a run under that one is refused (${fix(rtOther.out, "retag pass").trim()})`);
+  // A follower of the key (SMD-2298 PR 4a-2): its fresh heartbeat reads running between its polls, ok, with no remedy;
+  // ended, its restart as the workers row says, not a one-shot run beside it, which would be a second worker.
+  const retagBeat = (job: string) => (extra: Record<string, unknown>, age = "10 seconds") =>
+    claims`INSERT INTO ob1_config (key, value, updated_at) VALUES (${`heartbeat:${job}`}, ${JSON.stringify({ v: 1, job, every_s: 60, running: false, outcome: "ok", ...extra })}, now() - ${age}::interval)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`;
+  const rtBeat = retagBeat(RT);
+  await rtBeat({});
+  const rtFollowed = await run(RENV);
+  await rtBeat({ ended: true, outcome: "stopped" });
+  const rtFollowerGone = await run(RENV);
+  // Mid-pass, waiting the provider out (review pass 1: no cell read it); stale, three intervals unstamped, as gone.
+  await rtBeat({ running: true, outcome: "failed", waitingMidPass: ["retag"] });
+  const rtFollowerWaits = await run(RENV);
+  await rtBeat({}, "10 minutes");
+  const rtFollowerStale = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT}`}`;
+  assert(new RegExp(`^\\s*✓\\s+retag pass\\s+${rx(RT)}: .* — a follower is running this key \\(stamped 1\\d s ago\\): 1 pending between its polls\\s*$`, "m").test(rtFollowed.out)
+      && !/Finish it/.test(fix(rtFollowed.out, "retag pass"))
+      && /^\s*→ Its follower is not running: start it again as the workers row says; it finishes the pass\.\s*$/.test(fix(rtFollowerGone.out, "retag pass")),
+         `a follower's fresh heartbeat for the key reads running between its polls, no remedy; ended, its restart, not a second worker (PR 4a-2; ${row(rtFollowed.out, "retag pass")} | ${fix(rtFollowerGone.out, "retag pass").trim()})`);
+  assert(new RegExp(`^\\s*✓\\s+retag pass\\s+${rx(RT)}: .* — a follower is running this key \\(stamped 1\\d s ago, waiting for the provider mid-pass\\): 1 pending\\s*$`, "m").test(rtFollowerWaits.out)
+      && /^\s*→ Its follower is not running: start it again as the workers row says; it finishes the pass\.\s*$/.test(fix(rtFollowerStale.out, "retag pass")),
+         `…mid-pass and waiting for the provider, said so, not "between its polls"; stale, as gone, its restart (review pass 1; ${row(rtFollowerWaits.out, "retag pass")} | ${fix(rtFollowerStale.out, "retag pass").trim()})`);
   // A live lease: a run going, ok, no remedy; expired: a worker that died, the reclaim before the finish.
   await claims`SELECT claim_thoughts(${RT}, 'preflight-live', 1)`;
   const rtLive = await run(RENV);
   assert(new RegExp(`^\\s*✓\\s+retag pass\\s+${rx(RT)}: 3 thoughts pooled or behind their tags — 1 succeeded, 0 failed, 1 in flight, 0 pending, 1 not yet in the pool — a pass under this key is running: 1 in flight \\(leases live until \\d\\d:\\d\\d UTC\\), 0 pending\\s*$`, "m").test(rtLive.out)
       && !/Finish it/.test(fix(rtLive.out, "retag pass")) && (rtLive.out.match(/^\s*[✓✗!·]\s+retag pass\s/gm) ?? []).length === 1,
          `a live lease reads running, ok, one row, no remedy (${row(rtLive.out, "retag pass")})`);
+  // The follower that held it gone (its row ended, the lease still live): not running, the restart and the release.
+  await rtBeat({ ended: true, outcome: "stopped" });
+  const rtGoneLive = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT}`}`;
+  assert(new RegExp(`^\\s*!\\s+retag pass\\s+${rx(RT)}: .* — its follower is not running \\(the workers row says so\\), and 1 claim\\(s\\) it held keep live leases until \\S+ UTC\\s*$`, "m").test(rtGoneLive.out)
+      && /^\s*→ Start it again as the workers row says: it reclaims them once their leases lapse; the release_stale_leases tool \(work_type \S+, include_live/.test(fix(rtGoneLive.out, "retag pass")),
+         `a follower gone with a live lease left warns: not running, its restart and the lease's release (review pass 1: no cell reached it; ${row(rtGoneLive.out, "retag pass")} | ${fix(rtGoneLive.out, "retag pass").trim()})`);
   await claims`UPDATE thought_work_claims SET ttl_expires_at = now() - interval '1 minute' WHERE work_type = ${RT} AND status = 'claimed'`;
   const rtDied = await run(RENV);
+  // A follower of the key running beside it: its next poll reclaims the expired one (review pass 4: untested).
+  await rtBeat({});
+  const rtDiedFollowed = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT}`}`;
+  assert(/✓\s+retag pass\s+\S+: .* — a follower is running this key \(stamped 1\d s ago\): 0 pending between its polls, 1 left by a worker that died, which its next poll reclaims\s*$/m.test(rtDiedFollowed.out),
+         `a follower of the key beside an expired lease: running, its next poll reclaims it (review pass 4; ${row(rtDiedFollowed.out, "retag pass")})`);
   assert(/!\s+retag pass\s+\S+: .* — a worker died holding 1 of the claim\(s\) in flight, their leases expired\s*$/m.test(rtDied.out)
       && /^\s*→ The next pass reclaims the expired claims \(a row on its third expiry is marked failed\); the release_stale_leases tool \(work_type \S+\) returns them now\. Finish it: cd db && bun retag\.ts/.test(fix(rtDied.out, "retag pass")),
          `an expired lease reads as a worker that died holding it, the reclaim before the finish (${row(rtDied.out, "retag pass")} | ${fix(rtDied.out, "retag pass").trim()})`);
@@ -2499,6 +2647,26 @@ else {
   assert(new RegExp(`✓\\s+retag pass\\s+${rx(RT_OLD)}: .* — an earlier key's pool, which no worker runs any more: db/retag\\.ts and rebuild_derived re-tag under ${rx(RT)} \\(ob1_config\\.retag_key\\), nothing here to finish or retry$`).test(earlierRow.trim())
       && !rtEarlier.out.includes("OB1_METADATA_MODEL=old-tag-model"),
          `…a key other than the recorded one is an earlier pool no worker runs, with no finish that would switch back (${earlierRow.trim()})`);
+  // Its follower gone with a lease live (review pass 5): no start here runs that key again — the leases lapse, or are
+  // returned, no restart; a follower still running it: a warning, stop it; K's pool beside a stopped follower of
+  // another key: the workers row's start, not a one-shot run as well.
+  const oldBeat = retagBeat(RT_OLD);
+  await claims`SELECT claim_thoughts(${RT_OLD}, 'preflight-old', 1)`;
+  await oldBeat({ ended: true, outcome: "stopped" });
+  const rtOldLeases = await run(RENV);
+  await oldBeat({});
+  const rtOldRunning = await run(RENV);
+  await claims`DELETE FROM thought_work_claims WHERE work_type = ${RT_OLD}`;
+  await oldBeat({ ended: true, outcome: "stopped" });
+  const rtOldGoneOnly = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT_OLD}`}`;
+  const oldLine = (out: string) => out.split("\n").find((l) => /retag pass/.test(l) && l.includes(`${RT_OLD}:`))?.trim() ?? "";
+  const oldFix = (out: string) => { const ls = out.split("\n"); const k = ls.findIndex((l) => /retag pass/.test(l) && l.includes(`${RT_OLD}:`)); return k >= 0 && /^\s*→ /.test(ls[k + 1] ?? "") ? ls[k + 1].trim() : ""; };
+  assert(/^!\s+retag pass\s+.* — its follower is not running \(the workers row says so\), and 1 claim\(s\) it held keep live leases/.test(oldLine(rtOldLeases.out))
+      && new RegExp(`^→ ${rx(RT_OLD)} is an earlier key than ${rx(RT)}, which no start here runs again: the leases lapse on their own, or the release_stale_leases tool`).test(oldFix(rtOldLeases.out))
+      && new RegExp(`^!\\s+retag pass\\s+${rx(RT_OLD)}: .* — a follower still runs ${rx(RT_OLD)} \\(stamped 1\\d s ago\\), not ${rx(RT)}, the key a follower here runs`).test(oldLine(rtOldRunning.out))
+      && /Its follower is not running: start it again as the workers row says; it finishes the pass\./.test(fix(rtOldGoneOnly.out, "retag pass")) && !/Finish it: cd db/.test(fix(rtOldGoneOnly.out, "retag pass")),
+         `an earlier key's pool, its follower gone with a lease live: the leases lapse or are returned, no restart; a follower still on it: stop it; K's pool beside it: the workers row's start, no one-shot (review pass 5; ${oldLine(rtOldLeases.out)} | ${oldFix(rtOldLeases.out)} | ${oldLine(rtOldRunning.out)} | ${fix(rtOldGoneOnly.out, "retag pass").trim()})`);
   await claims`DELETE FROM thought_work_claims WHERE work_type = ${RT_OLD}`;
   // The recorded key at another prompt version than this tree's: a newer one is a newer tree's to finish, an older one
   // needs --switch-key; with an expired lease, the reclaim is promised only for the newer tree's key.
@@ -2570,6 +2738,16 @@ else {
          `…and with nothing else behind, the first run's rows alone are said, not a bare "none unfinished" (review pass 1; ${row(rtOnlyFirst.out, "retag pass")})`);
   assert(/^\s*✓\s+retag pass\s+none unfinished; 4 thought\(s\) behind their tags wait for a run — cd db && bun retag\.ts --url \$DATABASE_URL re-tags them\s*$/m.test(rtDone.out),
          `a finished pool with thoughts behind their tags again is ok, the backlog said without "none has run here" — the row under another model's recipe among them now a key is recorded (PR 3b; ${row(rtDone.out, "retag pass")})`);
+  // A follower of the key between its polls takes that backlog at its next one; stopped, its restart does — not a
+  // one-shot run beside it (review pass 1: the line named the run whatever the follower did).
+  await rtBeat({});
+  const rtDoneFollowed = await run(RENV);
+  await rtBeat({ ended: true, outcome: "stopped" });
+  const rtDoneGone = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT}`}`;
+  assert(/^\s*✓\s+retag pass\s+none unfinished; 4 thought\(s\) behind their tags wait for a run — the follower running this key \(stamped 1\d s ago\) pools them at its next poll\s*$/m.test(rtDoneFollowed.out)
+      && /^\s*✓\s+retag pass\s+none unfinished; 4 thought\(s\) behind their tags wait for a run — its follower is not running: start it again as the workers row says, and it re-tags them\s*$/m.test(rtDoneGone.out),
+         `…with a follower of the key, the backlog is its next poll's; stopped, its restart's, no run beside it (review pass 1; ${row(rtDoneFollowed.out, "retag pass")} | ${row(rtDoneGone.out, "retag pass")})`);
   await claims.unsafe(`SELECT enqueue_thoughts('${RT_OLD}', ARRAY['${ids[1]}']::uuid[])`);
   const rtDoneBeside = await run(RENV);
   await claims`DELETE FROM thought_work_claims WHERE work_type = ${RT_OLD}`;
@@ -2632,6 +2810,37 @@ else {
   const consStale = await run(SQL_ENV);
   assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept --force or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
          `a stale proposal alone is counted with the pass's rule (067), ok (${row(consStale.out, "proposals").slice(0, 240)})`);
+  // SMD-4446 PR 2b-2, review pass 5: a judge-mode server's pass leaves a stale proposal on a pair that holds an
+  // undecided settled part to a decide-mode pass: it neither judges the pair nor settles the proposal. The row says
+  // so of the one such, and of one among two; a decide-mode server's row reads as before, and so does a judge-mode
+  // server's once the pair's part is decided. (It said of every stale proposal that the next pass settles it, and
+  // that pass, run twice, left them.) The part is a row made by hand:
+  // this far into the suite 061's own ob1_record_derivation stands again, which knows no part, so the store's write
+  // would be refused its lineage row; the proposals row reads the part's row alone.
+  const fpNow = (id: string) => `(SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${id}'::uuid)`;
+  const [{ id: heldPart }] = (await claims.unsafe(`
+    INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key)
+    VALUES ('${ids[0]}'::uuid, '${ids[1]}'::uuid, 'older', 'a statement for this row', 'the words that show it', 'resolves', 'for this row', ${fpNow(ids[0])}, ${fpNow(ids[1])}, 'consolidate:for-this-row@p4d6')
+    RETURNING id::text AS id`)) as { id: string }[];
+  const LEFT_WORDS = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
+  const NEXT_WORDS = "replaces one it finds in conflict again and settles one it does not";
+  const SOONER = "to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject";
+  const leftAll = row((await run(SQL_ENV)).out, "proposals").trimEnd();
+  const leftDecideMode = row((await run({ ...SQL_ENV, OB1_CONSOLIDATE_DECIDER: "h2o-z", OB1_JUDGE_MODEL: "other-judge" })).out, "proposals").trimEnd();
+  // …a second stale proposal, on a pair that holds no part…
+  const [{ id: freeStale }] = (await claims`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.6, 'stub reason', 0.9, ${CONS}, NULL) AS id`) as { id: string }[];
+  await claims`UPDATE supersession_proposals SET status = 'stale' WHERE id = ${freeStale}::uuid`;
+  const leftSome = row((await run(SQL_ENV)).out, "proposals").trimEnd();
+  await claims`DELETE FROM supersession_proposals WHERE id = ${freeStale}::uuid`;
+  // …and that part decided: a pair whose part a reviewer has decided is the next pass's again.
+  await claims.unsafe(`UPDATE settled_parts SET status = 'rejected', reviewed_at = now(), review_note = 'for this row' WHERE id = '${heldPart}'::uuid`);
+  const leftDecided = row((await run(SQL_ENV)).out, "proposals").trimEnd();
+  await claims.unsafe(`DELETE FROM settled_parts WHERE id = '${heldPart}'::uuid`);
+  assert(typeof heldPart === "string" && leftDecided.endsWith(`none pending; 1 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`)
+      && leftAll.endsWith(`none pending; 1 stale (a text moved under the verdict, each ${LEFT_WORDS}, which ${NEXT_WORDS}) — a decide-mode pass settles them; ${SOONER}`)
+      && leftSome.endsWith(`none pending; 2 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}, but for 1 ${LEFT_WORDS}) — the next pass settles the others, and a decide-mode pass those; ${SOONER}`)
+      && leftDecideMode.endsWith(`none pending; 1 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`),
+    `a stale proposal on a pair that holds an undecided settled part is said to be a decide-mode pass's where this server's pass runs judge mode: the one, then one of two, and none on a decide-mode server or once the part is decided (${leftAll.slice(-330)} | ${leftSome.slice(-330)} | ${leftDecideMode.slice(-200)} | ${leftDecided.slice(-200)})`);
   await claims`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.8, 'stub reason', 0.9, ${CONS}, NULL)`;
   const consBoth = await run(SQL_ENV);
   assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
@@ -3658,6 +3867,40 @@ else {
         if (plantedLedger) await claims.unsafe(`DROP TABLE schema_migrations`);
         else if (added) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '149_thought_validity.sql' AND sha256 = 'test'`);
       }
+      // The lineage census reads the parts too (PR 2b-2): a role that may not is told so in the coverage, the check
+      // standing, where its read unasked made the whole row a skip; a brain without the table has no such clause.
+      const lineageLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+lineage\s/.test(l))?.trim() ?? "(no lineage row)";
+      const unreadParts = "; the settled parts not read (this role holds no SELECT on settled_parts, the server group's since 151)";
+      assert(heldParts && lineageLine(noParts.out).includes(unreadParts) && !/not checked — this role cannot read settled_parts/.test(noParts.out) && /settled part\(s\) stale and \d+ pending at a text that has moved since/.test(lineageLine(missingBoth.out))
+             && !/settled part/.test(lineageLine(noFnNoParts.out)) && lineageLine(noFnNoParts.out).slice(0, 12) === lineageLine(missingBoth.out).slice(0, 12),
+             `the lineage row reads the settled parts where the role may, says they were not read where it may not, the check standing, and says nothing of them on a brain without their table (${lineageLine(missingBoth.out).slice(-150)} | ${lineageLine(noParts.out).slice(-120)} | ${lineageLine(noFnNoParts.out).slice(-90)})`);
+      // …and the work claims (review pass 2), which place a waiting part behind a failed one: a server's role holds no
+      // SELECT there unless extraction or the subject pool is on. One part is made to wait, between two thoughts with
+      // no vector, and the role's SELECT taken back: the check stands and counts the part, places it by what needs no
+      // claim, and says the claims were not read. (Read unasked, the whole row was a skip naming a grant.)
+      const [wO, wN] = [crypto.randomUUID(), crypto.randomUUID()];
+      await claims.unsafe(`INSERT INTO thoughts (id, content, content_fingerprint, created_at) VALUES ('${wO}', 'preflight-claims older: the gate is open', content_fingerprint_of('preflight-claims older: the gate is open'), now() - interval '3 days'),
+                                                                                       ('${wN}', 'preflight-claims newer: the gate was shut', content_fingerprint_of('preflight-claims newer: the gate was shut'), now())`);
+      const [{ r: wPart }] = (await claims.unsafe(`SELECT record_settled_part('${wO}'::uuid, '${wN}'::uuid, 'older', 'the gate is open', 'the gate was shut', 'resolves', 'the gate was shut', 'consolidate:for-this-row@p4d6',
+                                                                              content_fingerprint_of('preflight-claims older: the gate is open'), content_fingerprint_of('preflight-claims newer: the gate was shut'), '{"deterministic": false}'::jsonb) AS r`)) as { r: { action?: string } }[];
+      await claims.unsafe(`UPDATE thoughts SET content = 'preflight-claims newer: the gate was shut and locked', content_fingerprint = content_fingerprint_of('preflight-claims newer: the gate was shut and locked') WHERE id = '${wN}'::uuid`);
+      const readsClaims = async () => Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'thought_work_claims', 'SELECT') AS r`)[0].r);
+      const heldClaims = await readsClaims();
+      let noClaims: { out: string }, withClaims: { out: string }, claimsGone = false;
+      await claims.unsafe("REVOKE SELECT ON thought_work_claims FROM ob1_pf_capture");
+      try {
+        claimsGone = !(await readsClaims());
+        noClaims = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      } finally {
+        if (heldClaims) await claims.unsafe("GRANT SELECT ON thought_work_claims TO ob1_pf_capture");
+      }
+      withClaims = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      await claims.unsafe(`DELETE FROM thoughts WHERE id IN ('${wO}'::uuid, '${wN}'::uuid)`);
+      const WAITS_UNREAD = "1 pending at a text that has moved since (a decide-mode run of the pass (bun db/consolidate.ts) takes up none as things stand; 1 wait for a vector; a claim that failed is not read (this role holds no SELECT on thought_work_claims), and a part behind one is counted the run's)";
+      const WAITS_READ = "1 pending at a text that has moved since (a decide-mode run of the pass (bun db/consolidate.ts) takes up none as things stand; 1 wait for a vector)";
+      assert(wPart.action === "recorded" && heldClaims && claimsGone && !/not checked — this role cannot read/.test(lineageLine(noClaims.out)) && lineageLine(noClaims.out).includes(WAITS_UNREAD)
+             && lineageLine(withClaims.out).includes(WAITS_READ) && !lineageLine(withClaims.out).includes("is not read"),
+             `…and where the role may not read the work claims the check stands all the same: the part that waits is counted and placed by what needs no claim, and the coverage says the claims were not read; with them readable it says nothing of that (${lineageLine(noClaims.out).slice(-330)} | ${lineageLine(withClaims.out).slice(-170)})`);
       assert(/!  validity\s+the server's role cannot SELECT thought_audit: the validity read answers the axes resting on them unknown, naming them in unread/.test(noAudit.out)
              && heldParts && /!  validity\s+the server's role cannot SELECT settled_parts: the validity read answers the axes resting on them unknown, naming them in unread/.test(noParts.out)
              && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(missingBoth.out)
@@ -3670,6 +3913,59 @@ else {
              && noFnUnread.out.includes(`Apply db/migrations/149_thought_validity.sql, then db/migrations/${STALE_PARTS_FILE} — ${STALE_PARTS_FILE.slice(0, 3)} last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out),
              `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names the stale parts' file after 149, and on a brain without the parts' table 149 alone (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noFn.out)} | ${validityLine(noFnUnread.out)})`);
+      // 153 and 155's subject-key repository (SMD-3887 PR 3b-1): ok with none set; the role unable to read it, a stored
+      // value the refusal names, and a repository set without 155's link rule, each a warning; a repository set, ok.
+      const repoLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+subject repository\s/.test(l))?.trim() ?? "(no subject repository row)";
+      let repoUnread: { out: string }, repoSet: { out: string }, repoNoLinks: { out: string }, repoRefused: { out: string };
+      await claims.unsafe("REVOKE SELECT ON subject_repo_settings FROM ob1_pf_capture");
+      try { repoUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON subject_repo_settings TO ob1_pf_capture"); }
+      // The setting planted raw, the guard off, and taken out after, as test-rest-sql [16b] plants one: the setter's
+      // mapping would move every bare key this database holds for the sections after (review pass 3).
+      await claims.unsafe("ALTER TABLE subject_repo_settings DISABLE TRIGGER subject_repo_settings_history");
+      const [{ id: pfRepo }] = await claims`INSERT INTO subject_repo_settings (repo, set_by, set_by_agent_id, set_at) VALUES ('o/pf', 'test', gen_random_uuid(), now()) RETURNING id`;
+      await claims.unsafe("ALTER TABLE subject_repo_settings ENABLE TRIGGER subject_repo_settings_history");
+      try {
+        repoSet = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key(text, text) RENAME TO ob1_subject_linked_key_away_pf");
+        try { repoNoLinks = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally { await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key_away_pf(text, text) RENAME TO ob1_subject_linked_key"); }
+        await claims.unsafe(`ALTER TABLE subject_repo_settings DISABLE TRIGGER subject_repo_settings_history; UPDATE subject_repo_settings SET repo = 'Bad' WHERE id = ${Number(pfRepo)}; ALTER TABLE subject_repo_settings ENABLE TRIGGER subject_repo_settings_history`);
+        repoRefused = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+      } finally {
+        await claims.unsafe(`ALTER TABLE subject_repo_settings DISABLE TRIGGER subject_repo_settings_history; DELETE FROM subject_repo_settings WHERE id = ${Number(pfRepo)}; ALTER TABLE subject_repo_settings ENABLE TRIGGER subject_repo_settings_history`);
+      }
+      assert(/✓  subject repository\s+none set: pr: and version: keys stay unscoped; the server's role reads the setting/.test(missingBoth.out)
+             && /!  subject repository\s+the server's role cannot SELECT subject_repo_settings: a subject write of a bare pr: or version: key faults, and a thread read by one reads it unscoped/.test(repoUnread.out)
+             && /✓  subject repository\s+o\/pf: a bare pr: or version: key is scoped to it, and a pr: key whose GitHub link names another repository to that one/.test(repoSet.out)
+             && /!  subject repository\s+o\/pf is set but migration 155 is not applied: a key its GitHub link names for another repository is scoped to o\/pf/.test(repoNoLinks.out)
+             && /!  subject repository\s+the stored repository "Bad" is refused \(a repository is lowercase.*: no bare pr: or version: key can be written/.test(repoRefused.out)
+             && (await claims`SELECT ob1_subject_repo() AS r`)[0].r === null,
+             `…and the subject repository row: none set, ok; the role unable to read it, a warning; set, ok; set without 155, a warning; a stored value the refusal names, a warning; the test's setting cleared after (${[missingBoth, repoUnread, repoSet, repoNoLinks, repoRefused].map((r) => repoLine(r.out)).join(" | ").slice(0, 600)})`);
+      // …and the schema half there (review pass 1): the table without its reader, a failure; 155 recorded without its link
+      // rule, a failure whether or not a repository is set (a ledger planted as the validity rows above plant one).
+      let repoNoFn: { out: string }, repoNo155: { out: string }, repoNo155Unread: { out: string };
+      await claims.unsafe("ALTER FUNCTION subject_repo_setting() RENAME TO subject_repo_setting_away_pf");
+      try { repoNoFn = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally { await claims.unsafe("ALTER FUNCTION subject_repo_setting_away_pf() RENAME TO subject_repo_setting"); }
+      const plantedLedger155 = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+      if (plantedLedger155) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+      const added155 = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('155_subject_key_links.sql', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+      // …and to a role that cannot read the ledger, a warning (review pass 2): a planted ledger is the owner's alone; a
+      // kept one, the role's own SELECT held back.
+      const roleReads155 = !plantedLedger155 && Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'schema_migrations', 'SELECT') AS r`)[0].r);
+      await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key(text, text) RENAME TO ob1_subject_linked_key_away_pf");
+      try {
+        repoNo155 = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        if (roleReads155) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
+        repoNo155Unread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      } finally {
+        await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key_away_pf(text, text) RENAME TO ob1_subject_linked_key");
+        if (roleReads155) await claims.unsafe("GRANT SELECT ON schema_migrations TO ob1_pf_capture");
+        if (plantedLedger155) await claims.unsafe(`DROP TABLE schema_migrations`);
+        else if (added155) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '155_subject_key_links.sql' AND sha256 = 'test'`);
+      }
+      assert(/✗  subject repository\s+migration 153's subject_repo_setting\(\) missing beside its table: brain_info's row reads unread, and a thread read by a bare pr: or version: key reads it as written, saying so \(scopeUnread\)/.test(repoNoFn.out)
+             && /✗  subject repository\s+migration 155's ob1_subject_linked_key\(text, text\) missing though the ledger records 155/.test(repoNo155.out)
+             && /!  subject repository\s+ob1_subject_linked_key\(text, text\) missing, and .*so whether migration 155 is recorded is unknown/.test(repoNo155Unread.out),
+             `…and the table without its reader, and 155 recorded without its link rule, each a failure, the latter a warning to a role that cannot read the ledger (${repoLine(repoNoFn.out).slice(0, 120)} | ${repoLine(repoNo155.out).slice(0, 120)} | ${repoLine(repoNo155Unread.out).slice(0, 120)})`);
       // Without SELECT too, every read's claimed label goes (SMD-3599, review pass 3: the wording was unreached).
       await claims.unsafe("REVOKE SELECT ON work_claims FROM ob1_pf_capture");
       const noSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
@@ -4940,6 +5236,71 @@ else {
     const embedModelFix = fix((await run(SQL_ENV)).out, "workers");
     assert(/reembed:stub-embed@1024 ended 3\d s ago on its start's refusal \(model\): pull the embedding model its log names \(OB1_EMBEDDING_MODEL\)/.test(embedModelFix) && !/OB1_JUDGE_MODEL/.test(embedModelFix),
       `…and on model, the embedding model's remedy, not the chat models' (${embedModelFix})`);
+    // A re-tag follower's row, by its one rule (SMD-2298 PR 4a-2 review pass 5, a definitions pass over 97 cells). K is the
+    // key a follower runs here: the recorded key, else this configuration's (S, tag-model's here). Its own key's row: the
+    // refusal's remedy (retag.ts's, not the extraction key's — review pass 1), then the start under K's model; a refusal
+    // on the key under K itself stands no more. Another key's row, however it ended: retired, and the follower under K
+    // named, running or its start, with --switch-key where S is the row's own key. A row a supervisor holds: its words.
+    const rk = (model: string) => retagKey(model, METADATA_PROMPT_VERSION);
+    const TENV = { ...SQL_ENV, OB1_METADATA_MODEL: "tag-model" };
+    const retagCell = async (recordedKey: string | null, rows: Array<[string, Record<string, unknown>, number]>) => {
+      await claims`DELETE FROM ob1_config WHERE key = 'retag_key' OR key LIKE 'heartbeat:retag:%'`;
+      if (recordedKey !== null) await claims`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${recordedKey})`;
+      for (const [model, value, age] of rows) await beat(`heartbeat:${rk(model)}`, v({ job: rk(model), every_s: 60, ...value }), age);
+      return fix((await run(TENV)).out, "workers");
+    };
+    const failedOn = (refused: string) => ({ outcome: "failed", ended: true, refused });
+    /** The fix from the row of a model's key on: the re-embed rows' words come before it. */
+    const own = (f: string, model: string) => { const k = f.indexOf(`${rk(model)} `); return k < 0 ? "" : f.slice(k); };
+    // Its own key's row: the model refused — retag.ts's remedy, then the start; the key refused under K itself — resolved.
+    const cModel = await retagCell(rk("tag-model"), [["tag-model", failedOn("model"), 30]]);
+    const cKeyResolved = await retagCell(rk("tag-model"), [["tag-model", failedOn("key"), 30]]);
+    // Its own key's row, K another model than this configuration's: the start names K's model.
+    const cOwnOther = await retagCell(rk("other-model"), [["other-model", { outcome: "ok", ended: true }, 30]]);
+    // Another key's row, this configuration making it (S): retired, the start under K, and the switch beside it.
+    const cKeyOther = await retagCell(rk("other-model"), [["tag-model", failedOn("key"), 30]]);
+    // Another key's row, the recorded key's follower running: retired, no start (review pass 5: a start ran a second).
+    const cKeyBeside = await retagCell(rk("tag-model"), [["old-model", failedOn("key"), 30], ["tag-model", { outcome: "ok" }, 5]]);
+    // Another key's row, none recorded: retired, the start under S, which a first run records.
+    const cNoneRecorded = await retagCell(null, [["other-model", { outcome: "ok", ended: true }, 30]]);
+    // This configuration's own key's row, none recorded: K is S, so the row is its start's to rewrite — started again.
+    const cNoneOwn = await retagCell(null, [["tag-model", { outcome: "ok", ended: true }, 30]]);
+    // Another key's row ended on the provider mid-run: retired as any other (review pass 4).
+    const cProviderOld = await retagCell(rk("tag-model"), [["old-model", failedOn("provider"), 30]]);
+    // A row a supervisor holds: its supervisor's words, not retire.
+    const cHeld = await retagCell(rk("tag-model"), [["old-model", { outcome: "failed", ended: true, restart: { in_s: 60, code: 1, tries: 2 } }, 30]]);
+    // A live follower whose last pass failed: a worker stopped on the provider, or its shape note unanswered — said as
+    // either, not as a worker stopped alone (review pass 5: none had stopped).
+    const cPassFailed = await retagCell(rk("tag-model"), [["tag-model", { outcome: "failed" }, 5]]);
+    await claims`DELETE FROM ob1_config WHERE key = 'retag_key' OR key LIKE 'heartbeat:retag:%'`;
+    const startHere = "cd db && bun retag\\.ts --url \\$DATABASE_URL --follow";
+    const startOther = "cd db && OB1_METADATA_MODEL=other-model bun retag\\.ts --url \\$DATABASE_URL --follow";
+    const retired = (model: string) => `retire it — DELETE FROM ob1_config WHERE key = 'heartbeat:${rx(rk(model))}'`;
+    const cells: Array<[string, string, boolean]> = [
+      ["the model refused: retag.ts's remedy, then the start", cModel,
+       new RegExp(`${rx(rk("tag-model"))} ended 3\\d s ago on its start's refusal \\(model\\): pull the model its log names \\(OB1_METADATA_MODEL\\).* Then start it again — ${startHere}; started before that, it refuses again`).test(cModel) && !/OB1_JUDGE_MODEL|extract-entities/.test(own(cModel, "tag-model"))],
+      ["the key refused under K itself: resolved, the start", cKeyResolved,
+       new RegExp(`${rx(rk("tag-model"))} ended on a failure 3\\d s ago — its log says why: start it again — ${startHere}\\.`).test(cKeyResolved) && !/refusal \(key\)/.test(own(cKeyResolved, "tag-model"))],
+      ["K's row, another model's: the start names it", cOwnOther,
+       new RegExp(`${rx(rk("other-model"))} stopped 3\\d s ago: start it again — ${startOther}\\.`).test(cOwnOther)],
+      ["S's row beside another recorded key: retired, K's start, the switch", cKeyOther,
+       new RegExp(`${rx(rk("tag-model"))} ended on a failure 3\\d s ago, under another key than the one a follower here runs \\(ob1_config\\.retag_key, ${rx(rk("other-model"))}\\): no start here rewrites its row, so ${retired("tag-model")} — and start the follower under ${rx(rk("other-model"))} — ${startOther}\\. Or, if ${rx(rk("tag-model"))} is meant, cd db && bun retag\\.ts --url \\$DATABASE_URL --switch-key records it`).test(cKeyOther)],
+      ["another key's row beside K's running follower: retired, no start", cKeyBeside,
+       new RegExp(`${rx(rk("old-model"))} ended on a failure 3\\d s ago, under another key .* ${retired("old-model")} — and the follower under ${rx(rk("tag-model"))} runs the pass\\.`).test(cKeyBeside) && !/start it again|start the follower/.test(own(cKeyBeside, "old-model"))],
+      ["another key's row, none recorded: retired, S's start", cNoneRecorded,
+       new RegExp(`${rx(rk("other-model"))} stopped 3\\d s ago, under another key than the one a follower here runs \\(${rx(rk("tag-model"))}, the key this configuration makes and a first run records\\): .* — and start the follower under ${rx(rk("tag-model"))} — ${startHere}\\.`).test(cNoneRecorded) && !/--switch-key/.test(own(cNoneRecorded, "other-model"))],
+      ["S's own row, none recorded: the start", cNoneOwn,
+       new RegExp(`${rx(rk("tag-model"))} stopped 3\\d s ago: start it again — ${startHere}\\.`).test(cNoneOwn) && !/retire it/.test(own(cNoneOwn, "tag-model"))],
+      ["another key's row ended on the provider: retired", cProviderOld,
+       new RegExp(`${rx(rk("old-model"))} ended on a failure 3\\d s ago, under another key .* ${retired("old-model")}`).test(cProviderOld) && !/start it again/.test(own(cProviderOld, "old-model"))],
+      ["a live follower's failed pass: the provider, a worker or the note", cPassFailed,
+       new RegExp(`${rx(rk("tag-model"))}'s last pass met the provider failing — a worker stopped on it after its pauses, or the shape check's note after three refused thoughts went unanswered`).test(cPassFailed)],
+      ["a held row: its supervisor's words", cHeld,
+       own(cHeld, "old-model") !== "" && !/retire it — DELETE/.test(own(cHeld, "old-model"))],
+    ];
+    const missed = cells.filter(([, , ok]) => !ok);
+    assert(missed.length === 0,
+      `a re-tag follower's row by one rule — its own key's, the remedy and the start under K's model; another key's, retired with K's follower named; a held one, its supervisor's (review pass 5${missed.length ? `; missed: ${missed.map(([n, f]) => `${n} → ${f.trim().slice(0, 400)}`).join(" | ")}` : ""})`);
     // Its own row waiting mid-pass for the provider (SMD-2679 PR 4a-2b): said as the provider's, not a pass running.
     await beat("heartbeat:reembed:stub-embed@1024", v({ every_s: 60, outcome: "failed", running: true, waitingMidPass: ["reembed"] }), 5);
     const reembedWaitFix = fix((await run(SQL_ENV)).out, "workers");
@@ -5675,7 +6036,14 @@ else {
     await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
     await beat("heartbeat:extract:qwen2.5:7b@p2", v({ job: "extract:qwen2.5:7b@p2", every_s: 60, malformed: { answers: 50, bad: 12, alarm: true } }), 600);
     await beat("heartbeat:consolidate:qwen2.5:7b@p3", v({ job: "consolidate:qwen2.5:7b@p3", every_s: 60 }), 600);
+    // …and a decide-mode follower's (SMD-4446 PR 2b-2, review pass 5): its job names a decider and a writer, and the
+    // words name both knobs. (They gave the judge's for every job: started so, the follower runs judge mode, under
+    // another key.)
+    await beat("heartbeat:consolidate:h2o+qwen2.5:7b@p4d6", v({ job: "consolidate:h2o+qwen2.5:7b@p4d6", every_s: 60 }), 600);
     const claimFix = fix((await run(SQL_ENV)).out, "workers");
+    assert(claimFix.includes("--follow (its job, consolidate:h2o+qwen2.5:7b@p4d6, follows OB1_CONSOLIDATE_DECIDER and its writer, OB1_JUDGE_MODEL, else OB1_METADATA_MODEL: without the decider's knob it runs judge mode, under another key). Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:h2o+qwen2.5:7b@p4d6'.")
+        && claimFix.split("without the decider's knob").length === 2,
+      `a decide-mode follower's stale row names the decider's knob beside the writer's, and a judge-mode follower's does not (${claimFix.slice(-520)})`);
     assert(/extract:qwen2\.5:7b@p2 has not stamped for 10 min: start it again, once OB1_METADATA_MODEL, the endpoint and the prompt are checked \(its last block passed the malformed alarm\) — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun extract-entities\.ts --url \$DATABASE_URL --follow --job extract:qwen2\.5:7b@p2 .*DELETE FROM ob1_config WHERE key = 'heartbeat:extract:qwen2\.5:7b@p2'\./.test(claimFix)
         && /consolidate:qwen2\.5:7b@p3 has not stamped for 10 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun consolidate\.ts --url \$DATABASE_URL --follow \(its job, consolidate:qwen2\.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL\)\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:qwen2\.5:7b@p3'\./.test(claimFix),
       `each claim worker's stale row names its own restart and row, a stale alarm its restart first (${claimFix})`);
