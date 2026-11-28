@@ -1309,7 +1309,7 @@ export class SqlStore implements ThoughtStore {
       SELECT CASE WHEN to_regprocedure('ob1_subject_linked_key(text, text)') IS NOT NULL
                   THEN set_subject_repo(${opts.repo}::text, ${actorPayload(opts.actor)}::jsonb, ${opts.remapPrevious}::boolean) END AS r`;
     if (rows[0]?.r === null || rows[0]?.r === undefined) {
-      throw new Error("set_subject_repo: migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set");
+      throw new Error("migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set");
     }
     return normaliseSetSubjectRepo(rows[0].r);
   }

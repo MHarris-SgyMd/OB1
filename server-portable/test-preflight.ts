@@ -3944,7 +3944,7 @@ else {
              && /An operator key sets it again, or clears it, through set_subject_repo\./.test(repoRefused.out) && !/it refuses before 155/.test(repoRefused.out)
              && /!  subject repository\s+the stored repository "Bad" is refused/.test(repoRefusedNo155.out) && /155_subject_key_links\.sql; then an operator key sets the repository again, or clears it, through set_subject_repo \(it refuses before 155\)\./.test(repoRefusedNo155.out)
              && (await claims`SELECT ob1_subject_repo() AS r`)[0].r === null,
-             `…and the subject repository row: none set, ok; the role unable to read it, a warning; set, ok; set without 155, a warning; a stored value the refusal names, a warning; the test's setting cleared after (${[missingBoth, repoUnread, repoSet, repoNoLinks, repoRefused].map((r) => repoLine(r.out)).join(" | ").slice(0, 600)})`);
+             `…and the subject repository row: none set, ok; the role unable to read it, a warning; set, ok; set without 155, a warning; a stored value the refusal names, a warning, its remedy naming 155 first without it; the test's setting cleared after (${[missingBoth, repoUnread, repoSet, repoNoLinks, repoRefused, repoRefusedNo155].map((r) => repoLine(r.out)).join(" | ").slice(0, 600)})`);
       // …and the schema half there (review pass 1): the table without its reader, a failure; 155 recorded without its link
       // rule, a failure whether or not a repository is set (a ledger planted as the validity rows above plant one).
       let repoNoFn: { out: string }, repoNo155: { out: string }, repoNo155Unread: { out: string };

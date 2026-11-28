@@ -4057,6 +4057,9 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
 }
 
 // Last: setting a repository maps every bare key in the brain, other sections' among them, so no section reads keys after it.
+// The steps CI runs on this database after this file read no pr: or version: subject, thread or setting (review pass 3 of
+// SMD-3887 PR 3b-2, checked), and this file's calls are sequential, so no subject write meets the rename of 155's link
+// function below.
 console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and a remap with none, refused 400 before the brain is asked; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;

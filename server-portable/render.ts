@@ -2173,20 +2173,23 @@ export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCo
     // remap_previous moves the keys scoped to the repository a setting replaces; the one standing replaces none (155).
     // Neither moves a key scoped to an earlier repository, though bare keys may have moved (review pass 2 of 3b-2).
     const noRemap = !v.remapSkipped ? ""
-      : ` remap_previous moved no key scoped to an earlier repository: ${v.remapSkipped === "standing" ? "the repository given is the one standing, so it replaced none" : "no repository stood before this one, after a clear or before any setting"}. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.`;
+      : ` remap_previous moved no key scoped to an earlier repository: ${v.remapSkipped === "standing" ? "the repository given is the one standing, so it replaced none" : v.remapSkipped === "none_before" ? "no repository stood before this one, after a clear or before any setting" : "the value it replaced is one 153's rule refuses, so no key was scoped to it"}. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.`;
     if (!v.changed && v.mapped + v.closedAlone + v.unscopable + v.remapped === 0) {
       return `Unchanged: the subject-key repository is already ${name(v.repo)}${v.repo !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}, and no key needed moving. Nothing was written.${noRemap}`;
     }
     // 155's counts: `mapped` every key moved to a twin written for it and `closedAlone` every one closed beside a twin
     // that stood, a remap's among both; `remapped` how many of those were scoped to the previous repository.
+    // The remap's share and the keys and thoughts follow the keys that moved; the ones left bare stand apart (review
+    // pass 3 of 3b-2: after them, the counts read as theirs).
     const moved = [
       v.mapped ? `${v.mapped} key${v.mapped === 1 ? "" : "s"} moved to ${v.mapped === 1 ? "its" : "their"} scoped twin${v.mapped === 1 ? "" : "s"}` : "",
       v.closedAlone ? `${v.closedAlone} closed beside a scoped twin that stood already` : "",
-      v.unscopable ? `${v.unscopable} too long once scoped, left bare` : "",
     ].filter(Boolean);
     const from = v.remapped ? `, ${v.remapped} of those moved from ${v.previous === null ? "the previous repository" : repoText(v.previous)}'s scope` : "";
-    const among = v.mapped + v.closedAlone > 0 ? ` (${v.keys} key${v.keys === 1 ? "" : "s"} on ${v.thoughts} thought${v.thoughts === 1 ? "" : "s"})` : "";
-    const what = moved.length ? `: ${moved.join("; ")}${from}${among}` : "; no key needed moving";
+    const among = ` (${v.keys} key${v.keys === 1 ? "" : "s"} on ${v.thoughts} thought${v.thoughts === 1 ? "" : "s"})`;
+    const bare = v.unscopable ? `${v.unscopable} too long once scoped, left bare` : "";
+    const parts = [moved.length ? `${moved.join("; ")}${from}${among}` : "", bare].filter(Boolean);
+    const what = parts.length ? `: ${parts.join("; ")}` : "; no key needed moving";
     const head = !v.changed ? `The subject-key repository stays ${name(v.repo)}`
       : v.repo === null ? `Cleared the subject-key repository (it was ${name(v.previous)}): keys written from now stay bare, and those scoped stay as they are`
       : `Set the subject-key repository to ${repoText(v.repo)} (before: ${name(v.previous)})`;

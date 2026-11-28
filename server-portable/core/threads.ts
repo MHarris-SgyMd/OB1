@@ -15,6 +15,7 @@ import type { Ctx } from "./context.ts";
 import { notOperator, operatorGate } from "./caller.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
 import { actorOf } from "./writes.ts";
+import { subjectRepoValid } from "../subject-repo.ts";
 import { parseThreadCursor, threadCursor } from "./list-cursor.ts";
 import type { Input } from "./schemas.ts";
 
@@ -179,9 +180,10 @@ export type SubjectRepoSet = {
   /**
    * remap_previous asked where 155 has no repository to move keys from (its `v_from`, the setting this replaces): the
    * one standing given (`standing`, review pass 1 of 3b-2), or none standing, after a clear or before any setting
-   * (`none_before`, review pass 2). Bare keys may still have moved; no scoped key did.
+   * (`none_before`, review pass 2), or a stored value 153's rule refuses, which no key is scoped to (`refused_before`,
+   * review pass 3). Bare keys may still have moved; no scoped key did.
    */
-  remapSkipped?: "standing" | "none_before";
+  remapSkipped?: "standing" | "none_before" | "refused_before";
 };
 export type SubjectRepoSetCode = "REFUSED_NOT_OPERATOR" | "SUBJECT_REPO_UNATTRIBUTED" | "SUBJECT_REPO_TOO_MANY_KEYS" | "REFUSED_SUBJECT_REPO_INPUT";
 
@@ -202,6 +204,7 @@ export async function setSubjectRepo(ctx: Ctx, principal: Principal, { repo, rem
   }
   // No action-log row, as set_work_claim_cap: a setting is no search.
   const { ok: _, ...set } = result;
-  const skipped = remap_previous !== true ? null : !set.changed ? "standing" as const : set.previous === null ? "none_before" as const : null;
+  const skipped = remap_previous !== true ? null : !set.changed ? "standing" as const : set.previous === null ? "none_before" as const
+    : !subjectRepoValid(set.previous) ? "refused_before" as const : null;
   return ok({ ...set, caller: principal.name, ...(skipped ? { remapSkipped: skipped } : {}) });
 }

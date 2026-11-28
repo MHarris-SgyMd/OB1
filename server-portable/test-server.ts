@@ -9446,7 +9446,7 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
     `with no agent id nothing reaches the store: the registry away SUBJECT_REPO_UNATTRIBUTED (retryable, or not when an operator must act), a principal with none named so`);
 
   const words = [set, same, remap, cleared, agent, many, many2, remapNone, away, none].map((o) => text(say.renderSetSubjectRepo(o)));
-  assert(words[0] === "Set the subject-key repository to acme/app (before: none (keys stay bare)): 3 keys moved to their scoped twins; 1 closed beside a scoped twin that stood already; 1 too long once scoped, left bare (3 keys on 4 thoughts). A pull request's key takes the repository its own GitHub link names first. brain_info shows the setting; null clears it."
+  assert(words[0] === "Set the subject-key repository to acme/app (before: none (keys stay bare)): 3 keys moved to their scoped twins; 1 closed beside a scoped twin that stood already (3 keys on 4 thoughts); 1 too long once scoped, left bare. A pull request's key takes the repository its own GitHub link names first. brain_info shows the setting; null clears it."
       && words[1] === "Unchanged: the subject-key repository is already acme/app (set 2026-11-28T05:00:00.000Z by op-key), and no key needed moving. Nothing was written."
       && words[2] === "Set the subject-key repository to acme/app2 (before: acme/app): 2 keys moved to their scoped twins, 2 of those moved from acme/app's scope (2 keys on 2 thoughts). A pull request's key takes the repository its own GitHub link names first. brain_info shows the setting; null clears it."
       && words[3] === "Cleared the subject-key repository (it was acme/app2): keys written from now stay bare, and those scoped stay as they are; no key needed moving. brain_info shows the setting; null clears it."
@@ -9479,6 +9479,12 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
   const firstRemapText = text(say.renderSetSubjectRepo(firstRemap));
   const remapNoSkip = remap.ok ? remap.value.remapSkipped : "not ok";
   const gateFirst = await setSubjectRepo(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "unreachable" } as never, { repo: null, remap_previous: true } as never);
+  // Review pass 3: a refused stored value replaced is no repository a key was scoped to.
+  const refusedRemap = await setSubjectRepo(core({ ...setA, previous: "Bad" }) as never, P, { repo: "acme/app", remap_previous: true } as never);
+  const refusedRemapText = text(say.renderSetSubjectRepo(refusedRemap));
+  assert(refusedRemap.ok && refusedRemap.value.remapSkipped === "refused_before"
+      && refusedRemapText.includes('(before: "Bad")') && refusedRemapText.includes("remap_previous moved no key scoped to an earlier repository: the value it replaced is one 153's rule refuses, so no key was scoped to it."),
+    `a remap from a refused stored value said refused_before (${refusedRemapText.slice(-140)})`);
   const unscopableOnly = text(say.renderSetSubjectRepo({ ok: true, value: { ...(set.ok ? set.value : {}), mapped: 0, closedAlone: 0, unscopable: 1, keys: 0, thoughts: 0 } } as never));
   assert(firstRemap.ok && firstRemap.value.remapSkipped === "none_before" && remapNoSkip === undefined
       && firstRemapText.endsWith("remap_previous moved no key scoped to an earlier repository: no repository stood before this one, after a clear or before any setting. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.")
@@ -9494,7 +9500,7 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
     `a remap the standing repository skips said; a refused value quoted, kept a token; an OAuth setter kept; padding trimmed before the rule (${sameRemapText.slice(-60)} | ${clearedBad.content[0].text.slice(0, 50)} | ${String(oauthBy.setBy)} | ${padded.success}/${String(padded.data)})`);
   // The fault's hint: a brain before 153, one with 153 and not 155, a role without the grant.
   const hints = ["function set_subject_repo(text, jsonb, boolean) does not exist",
-    "set_subject_repo: migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set",
+    "migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set",
     "permission denied for table subject_repo_settings", "connection refused"].map(say.setSubjectRepoHint);
   assert(/migrations 153 and 155/.test(hints[0]) && hints[1] === " — apply db/migrations/155_subject_key_links.sql" && /the structure group's grants/.test(hints[2]) && hints[3] === "",
     `set_subject_repo's hint names a brain before 153, one without 155, and a role without the grant (${hints.join(" | ")})`);
