@@ -2822,14 +2822,17 @@ jobs:
       # browse walks three pages (the third's Previous and First page, a
       # spent cut trail on the last), search pages past its first, and the
       # trust filter leaves the untrusted captures out (PR 2a), and --require-rows
-      # unless the proposals and workers pages render rows, which the step
-      # plants through the brain's own producers (PR 2b), and --notes off
+      # unless the proposals, settled parts and workers pages render rows, which
+      # the step plants through the brain's own producers (PR 2b; the parts,
+      # SMD-4446 PR 3d-1), and --notes off
       # unless no nav names the example plugin's Notes page and its route is a
       # 404, the plugin off (PR 3). The smoke holds the
       # sign-in wall; a wrong and a capture-only key, a cookie the server never
       # issued and a cross-site or Origin-null sign-in refused; the cookie's
       # and the pages' headers; the overview, the status, browse, search, the
-      # change feed (walked a change at a time), the proposals, the workers, the
+      # change feed (walked a change at a time), the proposals, the settled
+      # parts (each quote in its thought's text, a page of one walked by Next),
+      # the workers, the
       # query log (the smoke's own search in it) and a thought rendered from the
       # REST core under the write key, all but the thought and a 404 under the
       # read key; each list's data holding the fields it shows alone; the key
@@ -2876,6 +2879,13 @@ jobs:
           # is refused as edited and taken through the page's "Accept anyway" (SMD-3322 PR 4). No thought is touched.
           (cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "UPDATE supersession_proposals SET older_fingerprint = 'ci-gui-smoke: no text has this fingerprint' WHERE judge_key = 'ci-gui-smoke'")
+          # Two settled parts on the two untrusted captures, through the brain's own producer, record_settled_part, which
+          # writes each part's lineage row: one statement in each thought, each quote a run of its thought's text, so the
+          # settled parts page renders rows with both quotes found in place and pages past its first at a page of one
+          # (SMD-4446 PR 3d-1). Each write must answer `recorded`. No thought is touched.
+          planted=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "WITH t AS (SELECT (SELECT id FROM thoughts WHERE content LIKE 'Thought 1 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS o, (SELECT id FROM thoughts WHERE content LIKE 'Thought 2 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS n), f AS (SELECT t.o, t.n, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.o)) AS ofp, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.n)) AS nfp FROM t) SELECT (record_settled_part(f.o, f.n, 'older', 'Thought 1 with no trust', 'Thought 2 with no trust', 'updates', 'The operator GUI smoke''s first part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') || ' ' || (record_settled_part(f.o, f.n, 'newer', 'so browse and search page past their first', 'for the operator GUI smoke', 'resolves', 'The operator GUI smoke''s second part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') FROM f")
+          [ "$planted" = "recorded recorded" ] || { echo "the GUI smoke's two settled parts were not recorded: \"$planted\""; exit 1; }
           bun smoke.ts --url http://127.0.0.1:8010/dashboard --require-thought --require-ingested --require-pages --require-rows --notes off --writes | tee /tmp/gui-smoke.out
           written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
           [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }

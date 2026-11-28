@@ -40,7 +40,11 @@
  *     start it cannot read in words; the workers, proposals and query-log
  *     pages render, the query log holding the smoke's own search where
  *     query_log is on; each list's data its shown fields alone;
- *   - the read key signs in as a read key, browses, searches and reads the four
+ *   - the settled parts page (SMD-4446 PR 3d-1) lists the parts, each quote
+ *     shown in its thought's text, offers no decision, walks to a second page
+ *     by Next at a page of one and back by First page, and sends each part's
+ *     shown fields alone;
+ *   - the read key signs in as a read key, browses, searches and reads the five
  *     operator views, and a thought the brain does not hold is a 404;
  *   - the example plugin's Notes page (PR 3): with `--notes on`, the write and
  *     read keys' navs name it, it lists the newest thoughts and a thought's
@@ -100,7 +104,7 @@ const REQUIRE_THOUGHT = args.includes("--require-thought");
 const REQUIRE_INGESTED = args.includes("--require-ingested");
 /** Fail, not skip, when the brain holds fewer than three thoughts: CI captures three, so browse walks three pages and search pages past its first. */
 const REQUIRE_PAGES = args.includes("--require-pages");
-/** Fail unless the proposals and workers pages render rows, not their empty words: CI plants one proposal and one pool. */
+/** Fail unless the proposals, settled parts and workers pages render rows, not their empty words: CI plants one proposal, two parts and one pool. */
 const REQUIRE_ROWS = args.includes("--require-rows");
 /** The example plugin's Notes page (PR 3): `on` requires it in the nav and drives it, `off` requires it absent and its route a 404; unset, the nav decides which. */
 const NOTES = flag("notes");
@@ -188,7 +192,7 @@ function listKeys(json: string, field: string): string {
 }
 const toSignin = (r: { status: number; location: string }) => r.status === 303 && r.location === "/dashboard/signin";
 /** Every page the GUI renders, by its path under the base. */
-const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
+const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
 
 /** The thought ids a list page links to, in its order, within the element marked `testid`. */
 const listedIds = (html: string, testid: string) => {
@@ -623,6 +627,34 @@ let searchWord = "";
   const proposed = proposals.html.includes('data-testid="proposals"');
   assert(proposals.status === 200 && (proposed || (!REQUIRE_ROWS && proposals.html.includes('data-testid="empty"'))), `the proposals render${REQUIRE_ROWS ? " (--require-rows: CI recorded one)" : ", or say there are none"} (${proposals.status}, ${proposed ? "rows" : "empty"})`);
   assert(/data-testid="proposals"[^>]*data-sveltekit-preload-data="off"/.test(proposals.html) || proposals.html.includes('data-testid="empty"'), "…their thought links not preloaded on hover");
+  // The settled parts (SMD-4446 PR 3d-1): the listing's rows, or its empty words. A row shows each thought of its pair
+  // with the quote the part takes from it in that thought's text; the page lists and offers no decision.
+  const parts = await get("/parts?status=all&limit=5");
+  const partIds = (html: string) => [...html.matchAll(/<li[^>]*id="part-([0-9a-f-]{36})"/g)].map((m) => m[1]);
+  const partsListed = parts.html.includes('data-testid="parts"');
+  const quotesIn = (parts.html.match(/data-testid="quote" data-state="in"/g) ?? []).length;
+  assert(parts.status === 200 && (partsListed || (!REQUIRE_ROWS && parts.html.includes('data-testid="empty"'))), `the settled parts render${REQUIRE_ROWS ? " (--require-rows: CI recorded two)" : ", or say there are none"} (${parts.status}, ${partsListed ? `${partIds(parts.html).length} rows` : "empty"})`);
+  assert(/data-testid="parts"[^>]*data-sveltekit-preload-data="off"/.test(parts.html) || parts.html.includes('data-testid="empty"'), "…their thought links not preloaded on hover");
+  assert(!partsListed || (parts.html.includes("holds the statement") && parts.html.includes("shows it") && (parts.html.match(/data-testid="side"/g) ?? []).length === 2 * partIds(parts.html).length
+      && (!REQUIRE_ROWS || quotesIn >= 2) && !/<form[^>]*method="POST"[^>]*>(?:(?!<\/form>)[\s\S])*name="id"/i.test(parts.html)),
+    `…each part with the two thoughts of its pair, one holding the statement and one showing it${REQUIRE_ROWS ? ", a planted part's two quotes found in their texts" : ""}, and no decision's form (${quotesIn} quotes in place)`);
+  // A page of one, then Next: another part, by the core's cursor; First page goes back to the first.
+  const partOne = await get("/parts?status=all&limit=1");
+  const partNext = linkOf(partOne.html, "next");
+  if (REQUIRE_ROWS && !partNext) bad("the settled parts page of one offers Next (--require-rows: CI recorded two parts)");
+  if (partNext) {
+    const partTwo = await get(partNext);
+    const back = linkOf(partTwo.html, "first");
+    const again = back ? await get(back) : null;
+    assert(partTwo.status === 200 && partIds(partOne.html).length === 1 && partIds(partTwo.html).length === 1 && partIds(partTwo.html)[0] !== partIds(partOne.html)[0]
+        && /[?&]after=[A-Za-z0-9_-]+/.test(partNext) && /data-testid="remaining"/.test(partOne.html) && back === "/parts?status=all&limit=1" && again !== null && partIds(again.html)[0] === partIds(partOne.html)[0],
+      `…a page of one, then Next: another part, by the core's cursor, the first page saying how many follow; First page goes back to the first (${partTwo.status}, ${partNext.replace(/after=[^&]+/, "after=…")})`);
+  }
+  // A cursor of another shape starts the list again; one of the core's shape that is none of its cursors is the core's refusal, a 400.
+  const strayCursor = await get("/parts?status=all&limit=1&after=not%20a%20cursor");
+  const madeUpCursor = await get("/parts?status=all&limit=1&after=bm90LWEtY3Vyc29y");
+  assert(strayCursor.status === 200 && partIds(strayCursor.html).join() === partIds(partOne.html).join() && madeUpCursor.status === 400,
+    `…an address whose cursor is of another shape lists from the start, and one the core does not read as its own is a 400 (${strayCursor.status}, ${madeUpCursor.status})`);
   const queryLog = await get("/query-log");
   const logged = searchWord !== "" && queryLog.html.includes(`“${searchWord}”`);
   assert(queryLog.status === 200 && (!REQUIRE_PAGES || logged), `the query log renders${REQUIRE_PAGES ? ", the smoke's own exact-text search in it (CI's stack logs searches)" : ""} (${queryLog.status}${logged ? ", logged" : ""})`);
@@ -639,7 +671,7 @@ let searchWord = "";
   // and none of the data a client-side navigation fetches (__data.json).
   const pages = [home, status, await get("/__data.json"), await get("/status/__data.json"), await get("/thoughts/__data.json"), browse,
     await get(searchWord ? `/search/__data.json?q=${encodeURIComponent(searchWord)}&mode=text` : "/search/__data.json"), search,
-    await get("/changes/__data.json"), changes, workers, proposals, queryLog];
+    await get("/changes/__data.json"), changes, workers, proposals, queryLog, await get("/parts/__data.json?status=all&limit=5"), parts];
   const { leaked, scripts } = await keyIn(pages, WRITE_KEY);
   assert([2, 3, 4, 6, 8].every((i) => pages[i].status === 200), `the pages' navigation data answers for the session (${[2, 3, 4, 6, 8].map((i) => pages[i].status).join(", ")})`);
   // The overview sends each thought's first line, not its content: ten large thoughts made it 18.8 MB (review pass 4).
@@ -651,6 +683,9 @@ let searchWord = "";
   // The change feed's the same way (PR 2b): the core's fields for each change, its text one line.
   assert(listKeys(pages[8].html, "changes") === "action,at,changed,derivation,id,metadataKeys,metadataMore,present,supersedesAfter,supersedesBefore,text,thoughtId,who", `the change feed's data lists each change by its shown fields alone (${listKeys(pages[8].html, "changes")})`);
   assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
+  // The settled parts' the same way (SMD-4446 PR 3d-1): each part's shown fields, its quotes inside its sides, never a thought's text whole.
+  assert(pages[13].status === 200 && (!partsListed ? listKeys(pages[13].html, "parts") === "no items listed" : listKeys(pages[13].html, "parts") === "decided,group,id,judgeKey,judgedAt,movedSince,reason,reviewNote,reviewedAt,reviewer,sides,status,waits,whole,word"),
+    `the settled parts' data lists each part by its shown fields alone (${pages[13].status}, ${listKeys(pages[13].html, "parts")})`);
   assert(!leaked && scripts.size > 2, `no page, header, navigation data or script (${scripts.size} modules) holds the key`);
 
   const out = await signOut();
@@ -703,8 +738,8 @@ if (READ_KEY) {
   assert(home.status === 200 && home.html.includes("read key"), `the overview renders for the read key and names its scope (${home.status})`);
   const [browse, search] = [await get("/thoughts"), await get(`/search?q=${encodeURIComponent(searchWord || "e")}&mode=text`)];
   assert(browse.status === 200 && search.status === 200, `…browses and searches by exact text (${browse.status}, ${search.status})`);
-  const views = await Promise.all(["/changes", "/workers", "/proposals", "/query-log"].map(async (v) => (await get(v)).status));
-  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals and the query log (${views.join(", ")})`);
+  const views = await Promise.all(["/changes", "/workers", "/proposals", "/parts", "/query-log"].map(async (v) => (await get(v)).status));
+  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals, the settled parts and the query log (${views.join(", ")})`);
   const missing = await get("/thoughts/00000000-0000-0000-0000-000000000000");
   assert(missing.status === 404, `a thought the brain does not hold is a 404 (${missing.status})`);
   const out = await signOut();

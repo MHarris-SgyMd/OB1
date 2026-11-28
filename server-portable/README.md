@@ -853,15 +853,16 @@ with no active Linear link between them now (079's `child_of`, `blocks`,
 after a verdict takes the pair out; not counted before 079 — and the stale
 ones; `none pending` when there is none.
 The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
-their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
-`consolidate.ts --parts`, one read (`part-listing.ts`, migration 156). Each part
+their own: the `list_settled_parts` tool, `GET /v1/settled-parts`,
+`consolidate.ts --parts` and the GUI's Settled parts page (`dashboard/README.md`),
+one read (`part-listing.ts`, migration 156). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
 `«` and `»`; a side edited since the part was judged says so, a quote its text
 no longer holds is said gone, and the whole-thought proposal on the same pair
 is named. REST's answer carries each quote with its context; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
 `status` and `judge_key`, with a cursor of its own. Nothing decides a part yet.
-An accepted part shows on its thought when it is fetched ("Settled parts on a thought", below).
+An accepted part shows on its thought when the thought is read ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
 where each is shown; `none pending` when there is none, `no table — migration
