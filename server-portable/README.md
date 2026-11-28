@@ -851,16 +851,6 @@ with no active Linear link between them now (079's `child_of`, `blocks`,
 `blocked_by`, `relates_to`, and a `duplicate_of` either way), so a link made
 after a verdict takes the pair out; not counted before 079 — and the stale
 ones; `none pending` when there is none.
-The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
-their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
-`consolidate.ts --parts`, one read (`part-listing.ts`, migration 156). Each part
-is shown with its two quotes in their thoughts' texts as they stand, between
-`«` and `»`; a side edited since the part was judged says so, a quote its text
-no longer holds is said gone, and the whole-thought proposal on the same pair
-is named. REST's answer carries each quote with its context; the tool's value
-carries ids, words and flags, and its text the rest. Oldest judged first, by
-`status` and `judge_key`, with a cursor of its own. Nothing decides a part yet.
-
 `consolidate.ts --accept`/`--reject` and the `review_supersession_proposal` tool decide
 them (SMD-3338); `consolidate.ts --list` and the `list_supersession_proposals` tool list
 them — each accepted or rejected row with who decided it (114's columns, read by the
@@ -880,6 +870,18 @@ A board count counts rows — proposals, relation facets — not distinct pairs 
 tickets: five proposals between two tickets' thoughts count five, and a pair
 can be in both counts; `board pairs ?` says the count was not read. Each reads `?` when its read did not
 answer and `no table` before its table's migration.
+The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
+their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
+`consolidate.ts --parts`, one read (`part-listing.ts`, migration 156). Each part
+is shown with its two quotes in their thoughts' texts as they stand, between
+`«` and `»`; a side edited since the part was judged says so, an ingested side
+carries the outside-text notice before its text, a side another thought
+supersedes names it, a quote its text no longer holds as whole words is said
+gone, and the whole-thought proposal on the same pair is named, one the pass
+itself settled as the pass's. REST's answer carries each quote with its context
+and whether the text goes on beyond it; the tool's value
+carries ids, words and flags, and its text the rest. Oldest judged first, by
+`status` and `judge_key`, with a cursor of its own. Nothing decides a part yet.
 `Findings` is what became of the findings board-sync posted to the board
 (SMD-2681's `board_findings_posted`, SMD-2682), one per ticket pair and word
 this brain posted: accepted (its proposal accepted, or the board linking the

@@ -271,7 +271,7 @@ import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/p
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
-import { ingestedNotice, lapsesLine, partBlock, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, partBlock, PARTS_ARE, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, reportLost, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
@@ -1230,7 +1230,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       out(PARTS_AFTER ? `  no more ${what} past this cursor — the listing ends here` : `  no ${what}`);
       return;
     }
-    out(`  ${page.parts.length} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first${page.remaining > 0 ? ` — the first ${page.parts.length} of ${page.parts.length + page.remaining}` : ""}. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought:\n`);
+    out(`  ${page.parts.length} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first${page.remaining > 0 ? ` — the first ${page.parts.length} of ${page.parts.length + page.remaining}` : ""}. ${PARTS_ARE}:\n`);
     page.parts.forEach((p, i) => out(`${partBlock(p, i + 1, { indent: "  ", day })}\n`));
     if (nextPage) out(nextPage);
   }

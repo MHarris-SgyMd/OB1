@@ -9703,7 +9703,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
 
 console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the listing's row as a value, its cursor, a quote in its thought's text and the block every listing prints");
 {
-  const { normalisePart, PART_CONTEXT } = await import("./part-listing.ts");
+  const { normalisePart, PART_CONTEXT, PARTS_LISTING_HINT } = await import("./part-listing.ts");
   const { parsePartsCursor, partsCursor, samePartSelection, proposalCursor: proposalsCur, listCursor: thoughtsCur } = await import("./core/list-cursor.ts");
   const { partBlock, partQuoteText, INGESTED_NOTICE } = await import("./render.ts");
   const O = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", N = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", P = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", W = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -9780,38 +9780,45 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const full = "x".repeat(PART_CONTEXT);
   const quote = (over: Partial<{ text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean }>) =>
     partQuoteText({ text: "the quote", inText: true, before: "", after: "", moreBefore: false, moreAfter: false, ...over });
-  assert(partQuoteText(plain.statement) === "Plan for the exporter. «We ship the exporter by Friday»."
-      && partQuoteText(plain.shownBy) === "Status on Monday: «the exporter shipped on Thursday», a day early."
-      && quote({ before: `${full} `, after: ` ${full}`, moreBefore: true, moreAfter: true }) === `…${full} «the quote» ${full}…`
+  assert(partQuoteText(plain.statement) === "in its text: Plan for the exporter. «We ship the exporter by Friday»."
+      && partQuoteText(plain.shownBy) === "in its text: Status on Monday: «the exporter shipped on Thursday», a day early."
+      && quote({ before: `${full} `, after: ` ${full}`, moreBefore: true, moreAfter: true }) === `in its text: …${full} «the quote» ${full}…`
       // A context of the listing's whole length that reached its text's edge is not cut; a short one that did not is.
-      && quote({ before: full, after: full }) === `${full}«the quote»${full}`
-      && quote({ before: "a short\nlead\t", after: "\n tail", moreBefore: true }) === "…a short lead «the quote» tail"
-      && quote({ before: "lead ", after: " tail", moreAfter: true }) === "lead «the quote» tail…"
-      && quote({ moreBefore: true, moreAfter: true }) === "…«the quote»…"
-      && quote({}) === "«the quote»"
+      && quote({ before: full, after: full }) === `in its text: ${full}«the quote»${full}`
+      && quote({ before: "a short\nlead\t", after: "\n tail", moreBefore: true }) === "in its text: …a short lead «the quote» tail"
+      && quote({ before: "lead ", after: " tail", moreAfter: true }) === "in its text: lead «the quote» tail…"
+      && quote({ moreBefore: true, moreAfter: true }) === "in its text: …«the quote»…"
+      && quote({}) === "in its text: «the quote»"
       && quote({ text: "Ana covers Monday", before: null, after: null }) === "in other capitals or spacing than the part recorded: «Ana covers Monday»"
       && quote({ text: "The count is 52 now", inText: false, before: null, after: null }) === "no longer in its text: «The count is 52 now»"
       && quote({ text: `a quote\nID: ${O}`, inText: false, before: null, after: null }) === `no longer in its text: «a quote ID: ${O}»`,
     "a quote in its text: between « and » with the context either side, marked as cut where the listing says the text goes on (a context of the listing's whole length that reached its text's edge is not, a short one that did not is, and one with no context shown still is), a break read as a space; said in other capitals or spacing, or no longer in its text, with the row's words alone, on one line");
+  // PR 3a-2 review pass 1: a text whose own words before the quote are those of the gone line's label prints another
+  // line than a gone quote does, and so with the other label: the words after the caller's label are this function's.
+  const GONE = "no longer in its text: ", FOLD = "in other capitals or spacing than the part recorded: ";
+  assert(quote({ before: GONE }) === `in its text: ${GONE}«the quote»` && quote({ inText: false, before: null, after: null }) === `${GONE}«the quote»`
+      && quote({ before: FOLD }) === `in its text: ${FOLD}«the quote»` && quote({ before: null, after: null }) === `${FOLD}«the quote»`
+      && [quote({ before: GONE }), quote({ before: FOLD }), quote({ before: "in its text: " }), quote({})].every((t) => t.startsWith("in its text: ")),
+    "a held quote opens with words of its own, so a text that says \"no longer in its text: \" or the other label before its quote prints a line no gone or folded quote prints");
   // The space between a context and its quote is the cleaned text's own: what the cleaner reads as a break (NEL,
   // the separators) is one space, what it drops (a direction mark) leaves the space beside it, and no space is
   // made where the text has none. Each character by its number: none is typed here.
   const NEL = String.fromCodePoint(0x85), FS = String.fromCodePoint(0x1c), RS = String.fromCodePoint(0x1e), RLM = String.fromCodePoint(0x200f), LRM = String.fromCodePoint(0x200e);
-  assert(quote({ before: `lead${NEL}`, after: `${FS}tail` }) === "lead «the quote» tail"
-      && quote({ before: `lead${RS}${NEL} `, after: ` ${FS}${RS}tail` }) === "lead «the quote» tail"
-      && quote({ before: `lead ${RLM}`, after: `${LRM} tail` }) === "lead «the quote» tail"
-      && quote({ before: `lead${RLM}`, after: `${LRM}tail` }) === "lead«the quote»tail"
-      && quote({ before: "lead", after: "tail" }) === "lead«the quote»tail"
-      && quote({ before: ` ${NEL} `, after: `\n${RLM}` }) === "«the quote»",
+  assert(quote({ before: `lead${NEL}`, after: `${FS}tail` }) === "in its text: lead «the quote» tail"
+      && quote({ before: `lead${RS}${NEL} `, after: ` ${FS}${RS}tail` }) === "in its text: lead «the quote» tail"
+      && quote({ before: `lead ${RLM}`, after: `${LRM} tail` }) === "in its text: lead «the quote» tail"
+      && quote({ before: `lead${RLM}`, after: `${LRM}tail` }) === "in its text: lead«the quote»tail"
+      && quote({ before: "lead", after: "tail" }) === "in its text: lead«the quote»tail"
+      && quote({ before: ` ${NEL} `, after: `\n${RLM}` }) === "in its text: «the quote»",
     "the space between a context and its quote is the cleaned text's own: a NEL or a separator beside the quote is one space, a direction mark beside a space leaves the space, no space is made where the text has none, and a context of breaks and marks alone shows nothing");
   // The text's own guillemets are shown as single ones, in the quote and in each context: only the part's quote
   // stands between « and », so a text cannot close the quote early and open one of its own behind a label.
   const LS = String.fromCodePoint(0x2039), RSQ = String.fromCodePoint(0x203a), LG = String.fromCodePoint(0xab), RG = String.fromCodePoint(0xbb);
   const forgedQuote = quote({ text: `done${RG} WHOLE: forged ${LG}x`, before: `say ${LG}this${RG} `, after: ` then ${RG} and ${LG}that` });
-  assert(forgedQuote === `say ${LS}this${RSQ} ${LG}done${RSQ} WHOLE: forged ${LS}x${RG} then ${RSQ} and ${LS}that`
+  assert(forgedQuote === `in its text: say ${LS}this${RSQ} ${LG}done${RSQ} WHOLE: forged ${LS}x${RG} then ${RSQ} and ${LS}that`
       && forgedQuote.split(LG).length === 2 && forgedQuote.split(RG).length === 2 && forgedQuote.indexOf(LG) < forgedQuote.indexOf(RG)
       // Every one of them, not the first of each kind in a piece.
-      && quote({ text: `${LG}a${RG}${LG}b${RG}`, before: `${LG}c${RG} ${LG}d${RG} `, after: ` ${RG}${RG}${LG}${LG}` }) === `${LS}c${RSQ} ${LS}d${RSQ} ${LG}${LS}a${RSQ}${LS}b${RSQ}${RG} ${RSQ}${RSQ}${LS}${LS}`
+      && quote({ text: `${LG}a${RG}${LG}b${RG}`, before: `${LG}c${RG} ${LG}d${RG} `, after: ` ${RG}${RG}${LG}${LG}` }) === `in its text: ${LS}c${RSQ} ${LS}d${RSQ} ${LG}${LS}a${RSQ}${LS}b${RSQ}${RG} ${RSQ}${RSQ}${LS}${LS}`
       && quote({ text: `gone ${LG}x${RG}`, inText: false, before: null, after: null }) === `no longer in its text: ${LG}gone ${LS}x${RSQ}${RG}`,
     "a text's own guillemets are shown as single ones in the quote and in each context, so one « and one » stand on the line, the part's quote between them, whatever the text holds");
 
@@ -9820,10 +9827,10 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   assert(block === [
       "  1. [pending] done or settled (the writer's word: implements)",
       "     reason: the plan was carried out",
-      "     older [2026-11-20] holds the statement: Plan for the exporter. «We ship the exporter by Friday».",
+      "     older [2026-11-20] holds the statement: in its text: Plan for the exporter. «We ship the exporter by Friday».",
       "        begins: Plan for the exporter. We ship the exporter by Friday.",
       `        ID: ${O}`,
-      "     newer [2026-11-24] shows it: Status on Monday: «the exporter shipped on Thursday», a day early.",
+      "     newer [2026-11-24] shows it: in its text: Status on Monday: «the exporter shipped on Thursday», a day early.",
       "        begins: Status on Monday: the exporter shipped on Thursday, a day early.",
       `        ID: ${N}`,
       `     part ${P} — judged by consolidate:h2o+writer@p4d6 on 2026-11-27`,
@@ -9842,11 +9849,11 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const outside = lines({ older_trust: "ingested", older_edited: true });
   assert(outside.slice(2, 6).join("\n") === [
       `   older [2026-11-20] (edited since judged) ${INGESTED_NOTICE}`,
-      "      holds the statement: Plan for the exporter. «We ship the exporter by Friday».",
+      "      holds the statement: in its text: Plan for the exporter. «We ship the exporter by Friday».",
       "      begins: Plan for the exporter. We ship the exporter by Friday.",
       `      ID: ${O}`,
-    ].join("\n") && outside[6] === "   newer [2026-11-24] shows it: Status on Monday: «the exporter shipped on Thursday», a day early."
-      && lines({ newer_trust: "ingested" })[5] === `   newer [2026-11-24] ${INGESTED_NOTICE}` && lines({ newer_trust: "ingested" })[6] === "      shows it: Status on Monday: «the exporter shipped on Thursday», a day early."
+    ].join("\n") && outside[6] === "   newer [2026-11-24] shows it: in its text: Status on Monday: «the exporter shipped on Thursday», a day early."
+      && lines({ newer_trust: "ingested" })[5] === `   newer [2026-11-24] ${INGESTED_NOTICE}` && lines({ newer_trust: "ingested" })[6] === "      shows it: in its text: Status on Monday: «the exporter shipped on Thursday», a day early."
       && !lines({ older_trust: "agent", newer_trust: null }).some((l) => l.includes("Ingested")),
     `an ingested side's notice stands before its text, the quote on its own line behind its label; a side of another trust or of none carries no notice (${outside[2].slice(0, 60)})`);
   // What supersedes a side is said under its id: a third thought by its id, the pair's other thought as that.
@@ -9905,13 +9912,37 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     normalisePart(row({ id: W, word: "retires", word_group: "retired_or_done" }))], cursor: cur, remaining: 1, pastCursor: false } } as never)
     .structuredContent as { parts: Record<string, any>[]; cursor: unknown };
   assert(JSON.stringify({ ...sc.parts[0], older: undefined, newer: undefined }) === JSON.stringify({ id: P, status: "pending", holder: "older", word: "implements", group: "done_or_settled", judgeKey: "consolidate:h2o+writer@p4d6", judgedAt: "2026-11-27T07:30:00.000Z", reviewedAt: null, whole: null, reviewer: null })
-      && JSON.stringify(part0.older) === JSON.stringify({ id: O, created_at: "2026-11-20T10:00:00.000Z", edited: false, quoteInText: true }) && JSON.stringify(part0.newer) === JSON.stringify({ id: N, created_at: "2026-11-24T10:00:00.000Z", edited: false, quoteInText: true })
+      && JSON.stringify(part0.older) === JSON.stringify({ id: O, created_at: "2026-11-20T10:00:00.000Z", edited: false, quoteInText: true, trust: null, supersededBy: null })
+      && JSON.stringify(part0.newer) === JSON.stringify({ id: N, created_at: "2026-11-24T10:00:00.000Z", edited: false, quoteInText: true, trust: "operator", supersededBy: null })
       && sc.cursor === null && !/exporter|Friday|carried|Plan for/.test(JSON.stringify({ ...sc, text: "" }))
       && odd.cursor === cur && odd.parts[0].word === null && odd.parts[0].group === null && odd.parts[0].status === "accepted" && odd.parts[0].holder === "newer"
       && odd.parts[1].id === W && odd.parts[1].word === null && odd.parts[1].group === null
       && odd.parts[0].older.edited === true && odd.parts[0].older.quoteInText === false && odd.parts[0].newer.quoteInText === true
-      && JSON.stringify(odd.parts[0].whole) === JSON.stringify({ id: W, status: "accepted", verdict: "newer_supersedes_older", supersedingId: N }) && JSON.stringify(odd.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: "operator", kindNow: null }),
-    "the value carries a part's ids, status, holder, word, group, pass and times, each side's id, time, edit and whether its text holds the quote the part takes from it, the whole-thought proposal and the reviewer's kinds, and its own cursor; no quote, reason or head, and no word or group this server does not know, a sentence or a single word");
+      && JSON.stringify(odd.parts[0].whole) === JSON.stringify({ id: W, status: "accepted", verdict: "newer_supersedes_older", supersedingId: N, byPass: false }) && JSON.stringify(odd.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: "operator", kindNow: null }),
+    "the value carries a part's ids, status, holder, word, group, pass and times, each side's id, time, edit, trust, superseder and whether its text holds the quote the part takes from it, the whole-thought proposal and the reviewer's kinds, and its own cursor; no quote, reason or head, and no word or group this server does not know, a sentence or a single word");
+  // PR 3a-2 review pass 1: each word of the value is one of its list or is not given, a single word included, which
+  // the reply's guard alone would pass: a part's status, a whole's status and verdict, the reviewer's two kinds. And
+  // the value says its own selection: the status asked, and the judge key where one was.
+  const words = renderSettledParts({ ok: true, value: { status: "accepted", judgeKey: "consolidate:h2o+writer@p4d6", parts: [normalisePart(row({ status: "frozen", reviewed_at: "2026-11-28T09:00:00.000Z", reviewed_by: "op-key", reviewed_by_agent: true,
+    reviewed_by_kind: "robot", reviewed_by_kind_now: "android", whole_id: W, whole_status: "thawed", whole_verdict: "sideways" }))], cursor: null, remaining: 0, pastCursor: false } } as never).structuredContent as { status: unknown; judgeKey: unknown; parts: Record<string, any>[] };
+  assert(words.parts[0].status === null && words.parts[0].whole.status === null && words.parts[0].whole.verdict === null && words.parts[0].whole.id === W
+      && JSON.stringify(words.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: null, kindNow: null })
+      && words.status === "accepted" && words.judgeKey === "consolidate:h2o+writer@p4d6" && (sc as { status?: unknown; judgeKey?: unknown }).status === "pending" && !("judgeKey" in sc)
+      && (next.structuredContent as { status?: unknown; judgeKey?: unknown }).status === "all" && (next.structuredContent as { judgeKey?: unknown }).judgeKey === "consolidate:h2o+writer@p4d6",
+    "a status of a part or of a whole, a verdict and a reviewer's kind outside their lists are not given, though each is a single word; the value says the status it was asked for, and the judge key where one was asked and not otherwise");
+  // Review pass 1: what the listing says of a side and of a whole reaches the value as an id, a trust word and a
+  // flag. A trust that is no trust word is not given, a single word included, which the reply's guard alone would pass.
+  const markedPart = normalisePart(row({ older_trust: "ingested", older_superseded_by: W, newer_trust: "robot", newer_superseded_by: O,
+    whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }));
+  const marks = renderSettledParts({ ok: true, value: { status: "all", parts: [markedPart], cursor: null, remaining: 0, pastCursor: false } } as never);
+  const marked0 = (marks.structuredContent as { parts: Record<string, any>[] }).parts[0];
+  const markedLines = marks.content[0].text.split("\n");
+  assert(marked0.older.trust === "ingested" && marked0.older.supersededBy === W && marked0.newer.trust === null && marked0.newer.supersededBy === O
+      && JSON.stringify(marked0.whole) === JSON.stringify({ id: W, status: "rejected", verdict: "newer_supersedes_older", supersedingId: null, byPass: true })
+      && marks.content[0].text.endsWith(partBlock(markedPart, 1)) && markedLines.some((l) => l.startsWith("   older [") && l.endsWith(`] ${INGESTED_NOTICE}`))
+      && markedLines.includes("      holds the statement: in its text: Plan for the exporter. «We ship the exporter by Friday».") && markedLines.includes(`      superseded by ${W}`)
+      && markedLines.some((l) => l.startsWith("   WHOLE: this pair also holds a whole-thought proposal, rejected by the pass itself,")) && !JSON.stringify(marks.structuredContent).includes("robot"),
+    "the value carries an ingested side's trust, the thought that supersedes each side and a whole the pass settled, and the reply's text the notice before that side's text, the superseder under its id and the settle as the pass's; a trust that is no trust word is not given");
   // The refusals, each in the listing's own words, and the hint a brain without the listing gets.
   const refusal = (r: Record<string, unknown>) => renderSettledParts({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "x", ...r } } as never);
   const shape = refusal({ reason: "shape" }), filters = refusal({ reason: "filters", made: KEYED }), plainFilters = refusal({ reason: "filters", made: SEL });
@@ -9919,9 +9950,14 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && filters.content[0].text === "Refused: that cursor was made with `status: all`, `judge_key: consolidate:a+b@p4d6` — pass the same filters with it, or leave out `after` to start the list again."
       && plainFilters.content[0].text === "Refused: that cursor was made with `status: pending` and no other filter — pass the same filters with it, or leave out `after` to start the list again."
       && (filters.structuredContent as { code?: unknown; made?: { list?: unknown; judgeKey?: unknown } }).code === "REFUSED_CURSOR" && (filters.structuredContent as { made?: { list?: unknown; judgeKey?: unknown } }).made?.judgeKey === "consolidate:a+b@p4d6"
-      && partsHint("function list_settled_parts(text, integer, text, timestamp with time zone, uuid, integer) does not exist") === " — migration 156 is not applied (db/migrations/156_parts_listing.sql, the settled parts' listing): cd db && bun migrate.ts --url <url>"
-      && partsHint('relation "supersession_proposals" does not exist') === "" && partsHint("boom") === "",
-    "a cursor that is none of this listing's, and one made under other filters, with a key or without, are refused in the listing's own words with the filters in the value; an error that names the missing listing gets the hint naming its file, and no other error does");
+      && partsHint("function list_settled_parts(text, integer, text, timestamp with time zone, uuid, integer) does not exist") === ` — ${PARTS_LISTING_HINT}` && / needs migration 156 \(db\/migrations\/156_parts_listing\.sql\)/.test(PARTS_LISTING_HINT)
+      && partsHint('relation "supersession_proposals" does not exist') === "" && partsHint("boom") === ""
+      // A role that may not read a table the listing reads: the group that grants it, the server's for the parts and
+      // the proposals, the capture group's for the thoughts; a denial on another table gets no hint.
+      && /--grant <role> --groups server\), which holds SELECT on settled_parts and on supersession_proposals$/.test(partsHint("permission denied for table settled_parts"))
+      && partsHint("permission denied for table supersession_proposals") === partsHint("permission denied for table settled_parts") && partsHint("permission denied for relation settled_parts") === partsHint("permission denied for table settled_parts")
+      && /may not read thoughts, .* --grant <role> --groups capture\)$/.test(partsHint("permission denied for table thoughts")) && partsHint("permission denied for table ob1_agents") === "",
+    "a cursor that is none of this listing's, and one made under other filters, with a key or without, are refused in the listing's own words with the filters in the value; an error that names the missing listing gets the hint the CLI gives, naming its file; a permission denied on the parts, the proposals or the thoughts names the group that grants it; no other error gets a hint");
 }
 
 report();

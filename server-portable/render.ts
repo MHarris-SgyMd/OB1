@@ -20,6 +20,7 @@
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, UNSHOWN } from "./consolidate.ts";
+import { PART_WORDS } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
@@ -50,7 +51,7 @@ import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
 /** A tool's reply: the text a model reads and the typed answer a program reads (SMD-1978's `structuredContent`, now every tool's). */
@@ -566,12 +567,16 @@ const ownMarks = (s: string): string => s.replace(/«/g, "‹").replace(/»/g, "
  * of the text sees there, and no other (review pass 1: the space was told from the uncleaned context). Where the
  * text holds the quote only as a part's identity reads it (in other capitals or spacing), or no longer holds it as
  * whole words, that is said and the row's own words follow alone.
+ *
+ * Each of the three states opens with words of its own, a held quote's with "in its text: " (PR 3a-2 review pass
+ * 1). The first words after the caller's label are then always this function's: a held quote's context is the
+ * thought's own text, and one that read "no longer in its text: " printed the very line a gone quote prints.
  */
 export function partQuoteText(q: PartQuote): string {
   const words = `«${ownMarks(snipText(q.text, PROPOSAL_TEXT_MAX))}»`;
   if (q.before === null || q.after === null) return q.inText ? `in other capitals or spacing than the part recorded: ${words}` : `no longer in its text: ${words}`;
   const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1)), after = ownMarks(oneLine(`x${q.after}`).slice(1));
-  return `${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
+  return `in its text: ${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
 }
 
 /** A whole-thought proposal's verdict as the proposals' listing words it. */
@@ -1366,27 +1371,31 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
 /** What every listing of settled parts says first of what a part is, the CLI's --parts and the tool's reply alike. */
 export const PARTS_ARE = "Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought";
 
-/** The eight settling labels a part's word is one of (151's CHECK), for the reply's value: a word outside them is not given. */
-const PART_WORDS = ["corrects", "reverses", "revises", "withdraws", "implements", "resolves", "updates", "prioritizes"] as const;
+// A part's word is one of the eight the pass's writer may give (PART_WORDS, consolidate-decide.ts: 151's CHECK), and
+// its group one the listing words (PART_GROUP_WORDS): the reply's value gives no word or group outside them, read
+// from those lists and not from a copy (review pass 1: a ninth word added there would have printed in the text and
+// come out null in the value). A whole-thought proposal's statuses are its own, the same four words as a part's.
 const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
 const WHOLE_VERDICTS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
 
 /**
  * list_settled_parts: per part its ids, status, holder, word and group, dates and the pass that judged it, whether
- * each thought's text has moved and still holds its quote, the whole-thought proposal on its pair and who decided it.
+ * each thought's text has moved and still holds its quote, each side's trust and the thought that supersedes it, the
+ * whole-thought proposal on its pair with whether the pass itself settled it, and who decided it.
  * The quotes, the reason, the note and the thoughts' first words are in the text.
  */
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
   cursor: v.cursor, remaining: v.remaining, pastCursor: v.pastCursor,
   parts: v.parts.map((p) => {
-    const side = (s: PartSide, quoteInText: boolean) => ({ id: s.id, created_at: s.created_at, edited: s.edited, quoteInText });
+    // A side's trust is one of the trust words or null, and what supersedes it an id: neither is a word of a thought.
+    const side = (s: PartSide, quoteInText: boolean) => ({ id: s.id, created_at: s.created_at, edited: s.edited, quoteInText, trust: oneOf(TRUST, s.trust), supersededBy: s.supersededBy });
     return {
-      id: p.id, status: oneOf(PART_STATUSES, p.status), holder: p.holder === "newer" ? "newer" : "older", word: oneOf(PART_WORDS, p.word), group: p.group === "no_longer_holds" || p.group === "done_or_settled" ? p.group : null,
+      id: p.id, status: oneOf(PART_STATUSES, p.status), holder: p.holder === "newer" ? "newer" : "older", word: oneOf(PART_WORDS, p.word), group: Object.hasOwn(PART_GROUP_WORDS, p.group) ? p.group : null,
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, p.holder === "older" ? p.statement.inText : p.shownBy.inText), newer: side(p.newer, p.holder === "newer" ? p.statement.inText : p.shownBy.inText),
-      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(WHOLE_VERDICTS, p.whole.verdict), supersedingId: p.whole.supersedingId } : null,
+      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(WHOLE_VERDICTS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
       // Who decided: whether an agent was recorded, and the kinds; the key's name is in the text (the proposals' rule).
       reviewer: p.reviewer ? { agentRecorded: p.reviewer.agentRecorded, kind: oneOf(SAID_BY, p.reviewer.kind), kindNow: oneOf(SAID_BY, p.reviewer.kindNow) } : null,
     };
@@ -1415,9 +1424,20 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     : unknownRefusal(r), safeParts);
 }
 
-/** The hint a parts listing's error carries: a brain short of 156 fails naming the listing, and the hint names the file. */
+/**
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 156 fails naming the listing, and the
+ * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read a table the listing
+ * reads fails with Postgres's "permission denied", and the hint names the group that grants it, as reviewHint and
+ * changesHint do (review pass 1: it had neither, and its own wording of the first). REST answers a fault as it was
+ * thrown, with no hint, as it does for every operation.
+ */
 export const partsHint = (msg: string): string =>
-  PARTS_LISTING_MISSING.test(msg) ? " — migration 156 is not applied (db/migrations/156_parts_listing.sql, the settled parts' listing): cd db && bun migrate.ts --url <url>" : "";
+  PARTS_LISTING_MISSING.test(msg) ? ` — ${PARTS_LISTING_HINT}`
+    : /permission denied for (table|relation) (settled_parts|supersession_proposals)/.test(msg)
+      ? " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
+    : /permission denied for (table|relation) thoughts/.test(msg)
+      ? " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups capture)"
+    : "";
 
 /**
  * The hint a listing error carries. 070 (SMD-2313), 109 (SMD-3248), then 110
