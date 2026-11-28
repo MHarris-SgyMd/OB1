@@ -301,8 +301,8 @@ const blockLine = (run) => /^[A-Za-z0-9+/=]+$/.test(run) && (run.length >= 32 ||
  * the hit's own line can be that block line, so a word beside a key alone on
  * its line is taken: a camel-case word, a capitalised word beside a base64
  * key's line. Beside a line of hex alone, a capitalised word with no key-shaped
- * run beyond it — a lower-case word, a word with punctuation, nothing — is not
- * (SMD-4588).
+ * run beyond it — such as a lower-case word, a word with punctuation, an
+ * all-caps word, a run under four characters, or nothing — is not (SMD-4588).
  */
 const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) && (/[0-9]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
 /** A line of hex alone, in any case, an `0x` before it or not. */
