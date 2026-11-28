@@ -32,7 +32,7 @@ import type { AgentOutcome } from "../server-portable/agents.ts";
 import { createRestClient } from "../rest-client/index.ts";
 import { argumentsById, createMcpApp } from "./app.ts";
 import { createExchanger, exchangeSettings, MAX_ENTRIES } from "./exchange.ts";
-import { checkerOver, tokenSettings } from "../server-portable/oauth-token.ts";
+import { checkerOver, subjectHash, tokenSettings } from "../server-portable/oauth-token.ts";
 import { AuthReachability, useAuthReachability } from "../server-portable/oauth-edge.ts";
 import { loadPlugins, runOperation } from "../server-portable/core/plugins.ts";
 import { definePlugin, ok as pluginOk, operation, refuse as pluginRefuse, z } from "../server-portable/plugin-sdk.ts";
@@ -2044,7 +2044,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const LAPTOP = { name: "laptop", digest: hashKey("write-raw") }, CHATGPT = { name: "chatgpt", digest: hashKey("read-raw") };
       // The SDK's own side of each stream made from here, counted: its listen router's teardown closes the stream's
       // controller on every path, and its source's cancel is the path a body's cancel takes. Any stream the SDK
-      // answers with in this window is counted, a tool call's too: nothing but the three listens is in flight in it.
+      // answers with in this window is counted, a tool call's too: nothing but the three listens is in flight in it, and
+      // were another, the row would fail, never pass wrongly.
       const sdkSides: { cancelled: boolean; closed: boolean }[] = [];
       const PlainStream = globalThis.ReadableStream;
       globalThis.ReadableStream = new Proxy(PlainStream, {
@@ -2079,14 +2080,23 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const none = revStreams.end([{ name: "laptop", digest: CHATGPT.digest }, { name: "laptop-renamed", digest: LAPTOP.digest }, { name: "laptop", digest: hashKey("write-raw, after its key was rotated") }]);
       assert(none === 0 && revStreams.count === 3 && endsSaid().length === before && !(await w1.read(50)).ended,
         `a name under another's digest, a digest under another name, and a name under a digest it does not hold (a rotated key's new one) end nothing (${none} ended, ${revStreams.count} open)`);
-      const ended = revStreams.end([{ name: "nobody", digest: "0".repeat(64) }, { name: "nobody-else", digest: "1".repeat(64) }, LAPTOP, { name: "nobody-more", digest: "2".repeat(64) }]);
+      // What is printed while the streams are ended is kept, to be read below for what it may not say.
+      const printed: string[] = [];
+      const [logBefore, errorBefore] = [console.log, console.error];
+      console.log = console.error = (...a: unknown[]) => void printed.push(a.join(" "));
+      let ended = -1;
+      try {
+        ended = revStreams.end([{ name: "nobody", digest: "0".repeat(64) }, { name: "nobody-else", digest: "1".repeat(64) }, LAPTOP, { name: "nobody-more", digest: "2".repeat(64) }]);
+      } finally {
+        [console.log, console.error] = [logBefore, errorBefore];
+      }
       const placesAtOnce = revStreams.count;
       const [w1End, w2End] = [await w1.read(500), await w2.read(500)];
       const r1Still = await r1.read(100);
       const saidOf = endsSaid().slice(before);
       assert(ended === 2 && placesAtOnce === 1 && w1End.ended && w2End.ended && closings(w1End.text) === 1 && closings(w2End.text) === 1,
         `the caller's two streams, named third of four callers, are each sent one closing frame and ended, their places given back as they are ended (${ended} ended, ${placesAtOnce} open at once, ${closings(w1End.text)} and ${closings(w2End.text)} closing frame(s))`);
-      assert(!r1Still.ended && r1Still.text === "" && revStreams.unsaid() === 1 && same(revStreams.held(), [CHATGPT]), `…and another caller's stream stays open, with nothing sent on it (${JSON.stringify(revStreams.held().map((c) => c.name))})`);
+      assert(!r1Still.ended && r1Still.text === "" && revStreams.unsaid() === 1 && same(revStreams.held(), [CHATGPT]), `…and another caller's stream stays open, with nothing sent on it, its end the one still unsaid and its caller the one still listed (${JSON.stringify(revStreams.held().map((c) => c.name))})`);
       assert(saidOf.length === 2 && saidOf.every((l) => l.end === "revoked" && l.agent === "laptop" && typeof l.held_ms === "number"), `…each end recorded \`revoked\`, under the caller's name (${JSON.stringify(saidOf.map((l) => l.end))})`);
       await until(() => sdkSides.filter((s) => s.closed).length === 2);
       assert(same(sdkSides, [{ cancelled: true, closed: true }, { cancelled: true, closed: true }, { cancelled: false, closed: false }]),
@@ -2094,7 +2104,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await w1.close();
       await w2.close();
       await Bun.sleep(40);
-      assert(endsSaid().length === before + 2 && revStreams.count === 1 && revStreams.end([LAPTOP]) === 0, `…once: what follows of each stream's end, its reader leaving among it, records nothing more and gives no place back twice (${endsSaid().length - before} end(s), ${revStreams.count} open)`);
+      assert(endsSaid().length === before + 2 && revStreams.count === 1 && revStreams.end([LAPTOP]) === 0, `…once: what follows of each stream's end, its reader leaving among it, records nothing more and gives no place back twice, and a second end for the caller ends nothing (${endsSaid().length - before} end(s), ${revStreams.count} open)`);
       const w3 = await listenAs(revApp, 7, "write-raw");
       const w3Opened = await w3.read(50);
       assert(revStreams.count === 2 && framesOf(w3Opened.text)[0]?.method === "notifications/subscriptions/acknowledged" && same(revStreams.held().sort(byName), [CHATGPT, LAPTOP]), `a listen the caller makes afterwards is held like any (${revStreams.count} open)`);
@@ -2103,9 +2113,19 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // warnings, a refusal, and its answers' headers and bodies (review pass 2: looked for whole, or by its first
       // digits, in the lines and /health alone, a digest in a warning, a header or a refusal passed every row).
       const runsOf = (digest: string) => Array.from({ length: 49 }, (_, i) => digest.slice(i, i + 16));
-      const everySaid = [JSON.stringify(lines), health, revWarned.join("\n"), overBoundSaid, w1.headers, r1.headers, w3.headers, w1End.text, w2End.text, w3Opened.text].join("\n");
-      assert(![LAPTOP, CHATGPT].some((c) => runsOf(c.digest).some((run) => everySaid.includes(run))) && health.includes('"callers"') && overBoundSaid.includes("-32603") && w1.headers.includes("text/event-stream"),
-        "no run of sixteen digits of either digest is in a line, on keyed /health, in a warning, in a refusal, or in an answer's headers or body");
+      // …and a call's answer, and what was printed as the streams were ended or went to console.warn (review pass 3).
+      const called = await revApp.fetch(requestFor("tools/list", {}, "write-raw", { modern: true }));
+      const calledSaid = `${JSON.stringify([...called.headers])}\n${await called.text()}`;
+      const everySaid = [JSON.stringify(lines), health, revWarned.join("\n"), said.join("\n"), printed.join("\n"), overBoundSaid, calledSaid, w1.headers, r1.headers, w3.headers, w1End.text, w2End.text, w3Opened.text].join("\n");
+      assert(![LAPTOP, CHATGPT].some((c) => runsOf(c.digest).some((run) => everySaid.includes(run))) && health.includes('"callers"') && overBoundSaid.includes("-32603") && w1.headers.includes("text/event-stream") && calledSaid.includes('"tools"'),
+        "no run of sixteen digits of either digest is in a line, on keyed /health, in a warning, in what is printed as a stream is ended, in a refusal, or in an answer's headers or body, a call's too");
+      // A held stream's answer is rebuilt around the stream it is read through: its headers are those of the same
+      // answer from a server that holds none, which rebuilds nothing (review pass 3: with all but its content type
+      // lost, every row passed).
+      const unheld = await app.fetch(requestFor("subscriptions/listen", listenParams, "write-raw", { modern: true }));
+      const unheldHeaders = JSON.stringify([...unheld.headers]);
+      await unheld.text();
+      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform"), `a held stream's answer has the headers of the same answer from a server that holds none (${w1.headers}; ${unheldHeaders})`);
       await revStreams.close();
       const [r1End, w3End] = [await r1.read(500), await w3.read(500)];
       assert(r1End.ended && w3End.ended && lastFrame(w1End.text) === lastFrame(r1End.text) && lastFrame(w2End.text) === lastFrame(w3End.text) && lastFrame(w1End.text) !== lastFrame(w2End.text) && lastFrame(w1End.text).includes('"resultType":"complete"') && w1End.text === r1End.text && w2End.text === w3End.text,
@@ -2185,7 +2205,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       assert(markEnded === 1 && m1End.ended && m2End.ended && lastFrame(m1End.text) === lastFrame(m2End.text) && lastFrame(m1End.text).includes(`"id":${JSON.stringify(markedId)}`),
         `a listen whose body begins with a byte-order mark, another within its id: its frame carries its id whole, as the SDK's own does (${markEnded} ended; ${lastFrame(m1End.text).length} characters, the SDK's ${lastFrame(m2End.text).length})`);
       // Two names under one digest, and one name under two (a key rotated while a stream under its old one is
-      // held), are each a caller to ask of, and each is ended alone.
+      // held), are each a caller to ask of, and one of them is ended alone.
       const [OLD, NEW] = ["a".repeat(64), "b".repeat(64)];
       let givenNow = OLD;
       const pairStreams = createListenStreams(true, 4, 4);
@@ -2203,14 +2223,49 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await until(() => pairStreams.count === 0);
       const older = await heldUnasked(undefined);
       assert(older.held && older.unasked, `a caller whose whoami gave no digest, as a REST core from before this gives none: its stream is held, it is not among the callers to ask of, and nothing ends it alone (${JSON.stringify(older)})`);
-      const noDigests: unknown[] = [LAPTOP.digest.toUpperCase(), LAPTOP.digest.slice(1), `${LAPTOP.digest.slice(1)}g`, [LAPTOP.digest], `${LAPTOP.digest}0`, `${LAPTOP.digest}\n`, 7, null];
+      const noDigests: unknown[] = [LAPTOP.digest.toUpperCase(), LAPTOP.digest.slice(1), `${LAPTOP.digest.slice(1)}g`, `${LAPTOP.digest}0`, `${LAPTOP.digest}\n`, 7, null, [LAPTOP.digest]];
       const others: { held: boolean; unasked: boolean }[] = [];
       for (const given of noDigests) others.push(await heldUnasked(given));
       const asGiven = await heldUnasked(LAPTOP.digest);
       assert(others.every((o) => o.held && o.unasked) && asGiven.held && !asGiven.unasked,
-        `…nor one whose whoami gave what is no digest (in upper case, a digit short, with a letter past f, a digit long, with a line's end, a number, null; a list of one digest), where a digest given the same way is asked of and ended (${JSON.stringify(others.map((o) => o.held && o.unasked))}, ${JSON.stringify(asGiven)})`);
+        `…nor one whose whoami gave what is no digest (in upper case, a digit short, with a letter past f, a digit long, with a line's end, a number, null; a list of one digest), where a digest given the same way is listed among the callers to ask of (${JSON.stringify(others.map((o) => o.held && o.unasked))}, ${JSON.stringify(asGiven)})`);
+      // A caller is matched wherever it is named among the callers (review pass 3: matched among the first three
+      // alone, it passed a row that named it third of four).
+      const sweepStreams = createListenStreams(true, 4, 4);
+      const sweepApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: sweepStreams, stop: { cut: false, drainEnded: false } });
+      const placed: number[] = [];
+      for (let at = 0; at < 4; at++) {
+        const stream = await listenAs(sweepApp, "listen:0", "write-raw");
+        await stream.read(50);
+        const named = [0, 1, 2].map((n) => ({ name: `nobody-${n}`, digest: String(n).repeat(64) }));
+        named.splice(at, 0, LAPTOP);
+        placed.push(sweepStreams.end(named));
+        await stream.read(500);
+      }
+      assert(same(placed, [1, 1, 1, 1]) && sweepStreams.count === 0, `a caller named first, second, third or last of four has its stream ended (${placed}; ${sweepStreams.count} open)`);
+      // A stream the SDK ends itself, as it does a listen that asks for nothing this server sends, ended alone at each
+      // of 48 moments after its answer: end() throws at none (review pass 3: the catch that keeps a throw in, where
+      // the stream has ended in that moment, taken out, passed every row), and each stream's place comes back and
+      // its end is said once, as `revoked` or as the server's own.
+      const sweepBefore = endsSaid().length;
+      const threw: number[] = [];
+      for (let after = 0; after < 48; after++) {
+        const stream = reading(await sweepApp.fetch(requestFor("subscriptions/listen", { notifications: {} }, "write-raw", { modern: true })));
+        const first = stream.read(300);
+        for (let turn = 0; turn < after; turn++) await null;
+        try {
+          sweepStreams.end([LAPTOP]);
+        } catch {
+          threw.push(after);
+        }
+        if (!(await first).ended) await stream.read(300);
+        await until(() => sweepStreams.count === 0);
+      }
+      const sweepKinds = endsSaid().slice(sweepBefore).map((l) => l.end);
+      assert(threw.length === 0 && sweepStreams.count === 0 && sweepStreams.unsaid() === 0 && same(sweepStreams.held(), []) && sweepKinds.length === 48 && sweepKinds.every((kind) => kind === "revoked" || kind === "server"),
+        `a stream the SDK ends itself, ended alone at each of 48 moments after its answer: end() throws at none, and each place comes back with one end said (threw at ${JSON.stringify(threw)}; ${sweepKinds.filter((k) => k === "revoked").length} \`revoked\`, ${sweepKinds.filter((k) => k === "server").length} \`server\`, of ${sweepKinds.length})`);
     }
-    // A close after the drain's end that the app was not told of as above is the stop's all the same, said at the close.
+    // A close after the drain's end that the app was not told of, as the twenty-four streams' stop further above was told, is the stop's all the same, said at the close.
     const flaggedStop = { cut: false, drainEnded: false };
     const flaggedStreams = createListenStreams(true, 3, 2);
     const flaggedApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: flaggedStreams, stop: flaggedStop });
@@ -2359,6 +2414,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const [stream, streamAgain, streamOthers] = [await tokenListen(write), await tokenListen(again), await tokenListen(others)];
     for (let waited = 0; tokenStreams.count < 3 && waited < 1_000; waited += 10) await Bun.sleep(10);
     const tokenHeld = tokenStreams.held().sort((a, b) => (a.name < b.name ? -1 : 1));
+    const tokenMisnamed = tokenHeld.length === 2 ? tokenStreams.end([{ name: tokenHeld[0].name, digest: tokenHeld[1].digest }]) : -1;
     const tokenEnded = tokenStreams.end(tokenHeld.slice(0, 1));
     // Read under a bound: a stream that is not ended fails the row and does not hang the suite.
     const tokenReader = stream.body!.getReader();
@@ -2375,8 +2431,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     for (const left of [streamAgain, streamOthers]) await left.body?.cancel().catch(() => {});
     for (let waited = 0; tokenStreams.count > 0 && waited < 1_000; waited += 10) await Bun.sleep(10);
     assert(stream.status === 200 && again !== write && tokenHeld.length === 2 && tokenHeld[0].name === "oauth:operator+connector-w" && tokenHeld[1].name === "oauth:operator+connector-x"
-      && tokenHeld.every((c) => /^[0-9a-f]{64}$/.test(c.digest)) && tokenHeld[0].digest !== tokenHeld[1].digest && tokenEnded === 2 && tokenClosed && openAfter === 1 && /"resultType":"complete".*\n\n$/.test(tokenText),
-      `a token caller's listen streams are kept by its name and the digest whoami gives for it, one digest for two tokens of one grant and another for another client's, and ended by them with the closing frame (${stream.status}, ${JSON.stringify(tokenHeld.map((c) => c.name))}, ${tokenEnded} ended, closed ${tokenClosed}, ${openAfter} open after)`);
+      && tokenHeld[0].digest === subjectHash(ISSUER, "operator", "connector-w") && tokenHeld[1].digest === subjectHash(ISSUER, "operator", "connector-x") && tokenMisnamed === 0 && tokenEnded === 2 && tokenClosed && openAfter === 1 && /"resultType":"complete".*\n\n$/.test(tokenText),
+      `a token caller's listen streams are kept by its name and the digest whoami gives for it, which is the registry's own for its grant, one for two tokens of it and another for another client's, and ended by name and digest both with the closing frame (${stream.status}, ${JSON.stringify(tokenHeld.map((c) => c.name))}, ${tokenEnded} ended, closed ${tokenClosed}, ${openAfter} open after)`);
   }
   calls.length = 0;
   answer = () => ok({ id: "t1", reader: false, tags: {}, chunks: 0, contextFailures: 0, headWindow: null, recapture: null, embeddings: { allowed: true, reason: "allowed" }, chat: { allowed: true, reason: "allowed", base: "http://x/v1" } });

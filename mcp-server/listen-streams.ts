@@ -66,6 +66,7 @@ export interface ListenStreams {
    * Ends the streams held under these callers, each by its name and digest both, and says how many: the app's. Each
    * is sent a closing frame written as the SDK writes its own, then ended; its place is given back and its end is
    * recorded as `revoked`, once. Nothing is ended once the stop's drain has ended: those streams are the stop's.
+   * It throws nothing, where a stream ends of itself in the same moment too.
    */
   end: (callers: readonly { name: string; digest: string }[]) => number;
 }
