@@ -905,7 +905,8 @@ export const SPECS = {
     },
     inputSchema: {
       // Trimmed and lowercased as 153 stores it, printable ASCII first so no character lowercases into the rule.
-      repo: z.string().max(200).trim().refine((v) => /^[\x21-\x7e]*$/.test(v), "may hold printable ASCII alone").toLowerCase()
+      // The raw bound is the request's; the trimmed value's length is the rule's (review pass 1: padding counted).
+      repo: z.string().max(1000).trim().refine((v) => /^[\x21-\x7e]*$/.test(v), "may hold printable ASCII alone").toLowerCase()
         .refine(subjectRepoValid, "is <owner>/<repo> as GitHub names it: an owner of 1 to 39 letters, digits and inner hyphens, a repository of 1 to 100 letters, digits, dots, hyphens and underscores, neither . nor ..")
         .nullable().describe("The repository, <owner>/<repo> (any case; stored lowercase); null clears the setting, so keys stay bare"),
       remap_previous: z.boolean().optional().describe("True: also move the keys scoped to the repository this replaces. Needs a repository. Default false"),

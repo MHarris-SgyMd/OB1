@@ -9338,6 +9338,10 @@ console.log("\n[36j] The operator's subject-key repository in brain_info (SMD-38
   ];
   const badRead = [{ repo: "o/r" }, { source: "builtin" }, [], 3].map((r) => { try { subjectRepoValue(r); return "read"; } catch { return "threw"; } });
   const no155 = subjectRepoLine({ subjectRepo: subjectRepoValue({ repo: "mharris-sgymd/ob1", source: "operator", set_at: "2026-11-24T10:00:00+00:00", set_by: "op-key", refused: null }, false), unread: {} });
+  // …and refused there: set_subject_repo refuses before 155, so the remedy names 155 first (SMD-3887 PR 3b-2, review pass 1).
+  const refusedNo155 = subjectRepoLine({ subjectRepo: subjectRepoValue({ repo: "Bad", source: "operator", set_at: "2026-11-24T10:00:00+00:00", set_by: "op-key", refused: "a repository is lowercase" }, false), unread: {} });
+  assert(refusedNo155.endsWith("An operator key sets it again, or clears it, through set_subject_repo, once migration 155 is applied (the operation refuses before it)"),
+    `brain_info's row for a refused setting without 155 names 155 first (${refusedNo155.slice(-120)})`);
   const long = subjectRepoLine({ subjectRepo: subjectRepoValue({ repo: "o/r", source: "operator", set_at: "2026-11-24T10:00:00+00:00", set_by: "k".repeat(200), refused: "r".repeat(1000) }), unread: {} });
   assert(lines[0] === "none — migration 153 is not applied, so pr: and version: keys stay unscoped" && /^\? \(subject_repo_settings /.test(lines[1])
       && lines[2] === "none: pr: and version: keys stay unscoped"
@@ -9399,7 +9403,7 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
   const clearA = { ok: true, changed: true, repo: null, previous: "acme/app2", set_at: null, set_by: null, ...counts };
   const agentA = { ok: false, error: "NOT_OPERATOR", key: "op-key", kind: "agent", message: "only an operator key, named by its agent id, may set the subject-key repository; op-key is agent" };
   const manyA = { ok: false, error: "TOO_MANY_KEYS", keys: 2500, targets: null, max: 2000, message: "setting acme/app would move at least 2500 …" };
-  const many2A = { ok: false, error: "TOO_MANY_KEYS", keys: 1500, targets: 1400, max: 2000, message: "setting acme/app would move 1500 …" };
+  const many2A = { ok: false, error: "TOO_MANY_KEYS", keys: 1800, targets: 2300, max: 2000, message: "setting acme/app would move 1800 …" };
   const set = await setSubjectRepo(core(setA) as never, P, { repo: "acme/app" } as never);
   const same = await setSubjectRepo(core(sameA) as never, P, { repo: "acme/app" } as never);
   const remap = await setSubjectRepo(core(remapA) as never, P, { repo: "acme/app2", remap_previous: true } as never);
@@ -9416,7 +9420,7 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
       && same.ok && !same.value.changed && remap.ok && remap.value.remapped === 2 && cleared.ok && cleared.value.repo === null && cleared.value.setAt === null
       && !agent.ok && agent.refusal.code === "REFUSED_NOT_OPERATOR" && agent.refusal.kind === "agent"
       && !many.ok && many.refusal.code === "SUBJECT_REPO_TOO_MANY_KEYS" && many.refusal.keys === 2500 && many.refusal.targets === null && many.refusal.max === 2000
-      && !many2.ok && many2.refusal.code === "SUBJECT_REPO_TOO_MANY_KEYS" && many2.refusal.targets === 1400,
+      && !many2.ok && many2.refusal.code === "SUBJECT_REPO_TOO_MANY_KEYS" && many2.refusal.targets === 2300,
     `155's answers: set, unchanged, a remap and a clear as values; not an operator and too many keys as refusals (${JSON.stringify([set, same, remap, cleared].map((o) => o.ok && o.value.changed))} ${JSON.stringify([agent, many, many2].map((o) => !o.ok && o.refusal.code))})`);
   // A remap with no repository is the input's refusal, before the store; BAD_REPO and REMAP_NEEDS_REPO from the store a divergence fault.
   const before = asked.length;
@@ -9447,7 +9451,7 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
       && words[3] === "Cleared the subject-key repository (it was acme/app2): keys written from now stay bare, and those scoped stay as they are; no key needed moving. brain_info shows the setting; null clears it."
       && words[4].startsWith("Refused: only a key the operator classified `operator` may set the subject-key repository. This key, op-key, is classified agent")
       && words[5] === "Refused: the mapping would move at least 2500 distinct pr: and version: keys in one transaction, past the 2000 keys one mapping takes; nothing is set. Mapping in batches is SMD-4559."
-      && words[6] === "Refused: the mapping would move 1500 distinct pr: and version: keys to 1400 targets in one transaction, past the 2000 keys one mapping takes; nothing is set. Mapping in batches is SMD-4559."
+      && words[6] === "Refused: the mapping would move 1800 distinct pr: and version: keys to 2300 targets in one transaction, 4100 thread locks held to its commit, past the 4000 (two for each of 2000 keys) one mapping takes; nothing is set. Mapping in batches is SMD-4559."
       && words[7] === "Refused: remap_previous moves the keys scoped to the previous repository to the new one, so it needs a repository; a clear leaves scoped keys as they are."
       && words[8] === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly."
       && /reached the brain with none; call with the operator's own key\.$/.test(words[9]),
@@ -9458,6 +9462,21 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
   assert(sv.repo === "acme/app2" && sv.previous === "acme/app" && sv.remapped === 2 && sv.mapped === 2 && sv.setAt === "2026-11-28T06:00:00.000Z" && planted.repo === null && planted.previous === null
       && subjectRepoValid("acme/app") && !subjectRepoValid("acme/..") && !subjectRepoValid("Acme/App"),
     `the value carries the repository now and before held to their shape, a sentence null, and the counts (${JSON.stringify(sv)} ${JSON.stringify([planted.repo, planted.previous])})`);
+  // Review pass 1: remap_previous with the repository standing moves nothing, and says so; a value 153 refuses is quoted
+  // in the text and kept as a token in the value; a setter's name kept as a key's name; padding past 200 characters trimmed.
+  const sameRemap = await setSubjectRepo(core(sameA) as never, P, { repo: "acme/app", remap_previous: true } as never);
+  const sameRemapText = text(say.renderSetSubjectRepo(sameRemap)), sameText = text(say.renderSetSubjectRepo(same));
+  const clearedBad = say.renderSetSubjectRepo({ ok: true, value: { ...(cleared.ok ? cleared.value : {}), previous: "Bad" } } as never);
+  const oauthBy = say.renderSetSubjectRepo({ ok: true, value: { ...(set.ok ? set.value : {}), setBy: "oauth:abc+client" } } as never).structuredContent;
+  const { SPECS } = await import("./core/schemas.ts");
+  const repoArg = (SPECS.set_subject_repo.inputSchema as { repo: { safeParse: (x: unknown) => { success: boolean; data?: unknown } } }).repo;
+  const padded = repoArg.safeParse(`${" ".repeat(150)}Acme/App${" ".repeat(150)}`), tooLong = repoArg.safeParse(" ".repeat(1001));
+  assert(sameRemap.ok && sameRemap.value.remapSkipped === true && same.ok && same.value.remapSkipped === undefined
+      && sameRemapText.endsWith("remap_previous moved nothing: the repository given is the one standing, so it replaced none. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.")
+      && !/remap_previous/.test(sameText) && say.renderSetSubjectRepo(sameRemap).structuredContent.remapSkipped === true
+      && clearedBad.content[0].text.startsWith('Cleared the subject-key repository (it was "Bad")') && clearedBad.structuredContent.previous === "Bad"
+      && oauthBy.setBy === "oauth:abc+client" && padded.success && padded.data === "acme/app" && !tooLong.success,
+    `a remap the standing repository skips said; a refused value quoted, kept a token; an OAuth setter kept; padding trimmed before the rule (${sameRemapText.slice(-60)} | ${clearedBad.content[0].text.slice(0, 50)} | ${String(oauthBy.setBy)} | ${padded.success}/${String(padded.data)})`);
   // The fault's hint: a brain before 153, one with 153 and not 155, a role without the grant.
   const hints = ["function set_subject_repo(text, jsonb, boolean) does not exist",
     "set_subject_repo: migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set",

@@ -176,6 +176,8 @@ export async function fetchedThreads(store: Pick<ThoughtStore, "threadPlaces" | 
 export type SubjectRepoSet = {
   changed: boolean; repo: string | null; previous: string | null; setAt: string | null; setBy: string | null;
   mapped: number; closedAlone: number; unscopable: number; remapped: number; keys: number; thoughts: number; caller: string;
+  /** remap_previous asked with the repository standing given: 155 replaced none, so moved none (review pass 1 of 3b-2). */
+  remapSkipped?: true;
 };
 export type SubjectRepoSetCode = "REFUSED_NOT_OPERATOR" | "SUBJECT_REPO_UNATTRIBUTED" | "SUBJECT_REPO_TOO_MANY_KEYS" | "REFUSED_SUBJECT_REPO_INPUT";
 
@@ -195,5 +197,5 @@ export async function setSubjectRepo(ctx: Ctx, principal: Principal, { repo, rem
   }
   // No action-log row, as set_work_claim_cap: a setting is no search.
   const { ok: _, ...set } = result;
-  return ok({ ...set, caller: principal.name });
+  return ok({ ...set, caller: principal.name, ...(remap_previous === true && !set.changed ? { remapSkipped: true as const } : {}) });
 }

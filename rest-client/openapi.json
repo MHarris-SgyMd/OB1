@@ -6616,7 +6616,7 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "maxLength": 200
+                        "maxLength": 1000
                       },
                       {
                         "type": "null"

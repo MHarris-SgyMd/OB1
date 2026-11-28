@@ -107,12 +107,16 @@ function guard(v: unknown, key = ""): unknown {
   if (typeof v === "string" && key === "judgeKey") return PASS_KEY_CHARS.test(v) ? v : null;
   // A claim's holder (SMD-3598): a key's name — an OAuth principal's `oauth:<sub>+<client>` too — held to no space, so no sentence.
   if (typeof v === "string" && key === "holder") return HOLDER.test(v) ? v : null;
+  // A setting's setter (set_priority_weights, set_work_claim_cap, set_subject_repo): a key's name too (review pass 1 of
+  // SMD-3887 PR 3b-2: the token rule nulled `claude-code@laptop` and an OAuth principal).
+  if (typeof v === "string" && key === "setBy") return HOLDER.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
   if (typeof v === "string" && key === "key" && shapedKey(v)) return v;
-  // set_subject_repo's repository, now and before (SMD-3887 PR 3b-2): held to 153's `<owner>/<repo>`, so no sentence.
-  if (typeof v === "string" && (key === "repo" || key === "previous")) return subjectRepoValid(v) ? v : null;
+  // set_subject_repo's repository, now and before (SMD-3887 PR 3b-2): 153's `<owner>/<repo>`, which carries no sentence,
+  // beside the token any field takes, so another tool's `previous` keeps its word (review pass 1).
+  if (typeof v === "string" && (key === "repo" || key === "previous") && subjectRepoValid(v)) return v;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -2163,9 +2167,15 @@ export function renderReleaseHolderClaims(o: Outcome<HolderRelease, HolderReleas
 // ── set_subject_repo (SMD-3887 PR 3b-2, migrations 153 and 155) ──────────────
 export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCode>): Reply {
   return render(o, (v) => {
-    const name = (r: string | null) => (r === null ? "none (keys stay bare)" : r);
+    // A value 153's rule refuses (a raw write's) is quoted, cut, as brain_info's row quotes it (review pass 1 of 3b-2).
+    const repoText = (r: string) => (subjectRepoValid(r) ? r : JSON.stringify(snipText(r, 160)));
+    const name = (r: string | null) => (r === null ? "none (keys stay bare)" : repoText(r));
+    // remap_previous moves the keys scoped to the repository a setting replaces; the one standing replaces none (155).
+    const noRemap = v.remapSkipped
+      ? " remap_previous moved nothing: the repository given is the one standing, so it replaced none. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous."
+      : "";
     if (!v.changed && v.mapped + v.closedAlone + v.unscopable + v.remapped === 0) {
-      return `Unchanged: the subject-key repository is already ${name(v.repo)}${v.repo !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}, and no key needed moving. Nothing was written.`;
+      return `Unchanged: the subject-key repository is already ${name(v.repo)}${v.repo !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}, and no key needed moving. Nothing was written.${noRemap}`;
     }
     // 155's counts: `mapped` every key moved to a twin written for it and `closedAlone` every one closed beside a twin
     // that stood, a remap's among both; `remapped` how many of those were scoped to the previous repository.
@@ -2174,24 +2184,28 @@ export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCo
       v.closedAlone ? `${v.closedAlone} closed beside a scoped twin that stood already` : "",
       v.unscopable ? `${v.unscopable} too long once scoped, left bare` : "",
     ].filter(Boolean);
-    const from = v.remapped ? `, ${v.remapped} of those moved from ${v.previous ?? "the previous repository"}'s scope` : "";
+    const from = v.remapped ? `, ${v.remapped} of those moved from ${v.previous === null ? "the previous repository" : repoText(v.previous)}'s scope` : "";
     const what = moved.length ? `: ${moved.join("; ")}${from} (${v.keys} key${v.keys === 1 ? "" : "s"} on ${v.thoughts} thought${v.thoughts === 1 ? "" : "s"})` : "; no key needed moving";
     const head = !v.changed ? `The subject-key repository stays ${name(v.repo)}`
-      : v.repo === null ? `Cleared the subject-key repository (it was ${v.previous}): keys written from now stay bare, and those scoped stay as they are`
-      : `Set the subject-key repository to ${v.repo} (before: ${name(v.previous)})`;
-    return `${head}${what}.${v.repo === null ? "" : " A pull request's key takes the repository its own GitHub link names first."} brain_info shows the setting; null clears it.`;
+      : v.repo === null ? `Cleared the subject-key repository (it was ${name(v.previous)}): keys written from now stay bare, and those scoped stay as they are`
+      : `Set the subject-key repository to ${repoText(v.repo)} (before: ${name(v.previous)})`;
+    return `${head}${what}.${v.repo === null ? "" : " A pull request's key takes the repository its own GitHub link names first."} brain_info shows the setting; null clears it.${noRemap}`;
   }, (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may set the subject-key repository, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may set the subject-key repository.")
     : r.code === "SUBJECT_REPO_UNATTRIBUTED"
       ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
     : r.code === "SUBJECT_REPO_TOO_MANY_KEYS"
-      ? `Refused: the mapping would move ${r.targets === null ? `at least ${r.keys}` : `${r.keys}`} distinct pr: and version: keys${r.targets === null ? "" : ` to ${r.targets} targets`} in one transaction, past the ${r.max} keys one mapping takes; nothing is set. Mapping in batches is SMD-4559.`
+      // 155's two bounds (review pass 1 of 3b-2): the keys alone against the cap, or the keys and their targets, a
+      // thread lock apiece, against twice it.
+      ? (r.targets === null
+        ? `Refused: the mapping would move at least ${r.keys} distinct pr: and version: keys in one transaction, past the ${r.max} keys one mapping takes; nothing is set. Mapping in batches is SMD-4559.`
+        : `Refused: the mapping would move ${r.keys} distinct pr: and version: keys to ${r.targets} targets in one transaction, ${r.keys + r.targets} thread locks held to its commit, past the ${2 * r.max} (two for each of ${r.max} keys) one mapping takes; nothing is set. Mapping in batches is SMD-4559.`)
     : r.code === "REFUSED_SUBJECT_REPO_INPUT"
       ? "Refused: remap_previous moves the keys scoped to the previous repository to the new one, so it needs a repository; a clear leaves scoped keys as they are."
     : unknownRefusal(r),
   (v) => ({ changed: v.changed, repo: v.repo, previous: v.previous, setAt: v.setAt, setBy: v.setBy, mapped: v.mapped, closedAlone: v.closedAlone,
-            unscopable: v.unscopable, remapped: v.remapped, keys: v.keys, thoughts: v.thoughts }));
+            unscopable: v.unscopable, remapped: v.remapped, keys: v.keys, thoughts: v.thoughts, ...(v.remapSkipped ? { remapSkipped: true } : {}) }));
 }
 
 /** set_subject_repo's fault: a database before 153 has no such function, one before 155 no link rule, or the server's role lacks the grant. */
