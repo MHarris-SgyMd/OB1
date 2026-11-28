@@ -45,7 +45,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
 import { migrationSha } from "../db/version.mjs";
-import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, reembedKey, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
+import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
 import type { PassCounts } from "../db/config.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
 
@@ -489,7 +489,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "priority", "open items", "deliverables", "validity", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -1319,16 +1319,16 @@ if (!env.MCP_ACCESS_KEYS && !env.MCP_ACCESS_KEY) {
     // A capture-only key (SMD-1298) adds thoughts and reads nothing: it counts
     // as a capturer here and as a writer for the "every key can write" warning,
     // since either kind of leak can put a thought into the brain. A forwarder
-    // (SMD-2284) grants nothing and is no server's caller: it is neither, and
-    // a list of forwarders alone is a server no client can reach. The legacy
-    // single key, set beside the list, is one more client, with write scope.
+    // (SMD-2284) is no server's caller: it is neither, and a list of
+    // forwarders alone is a server no client can reach. The legacy single
+    // key, set beside the list, is one more client, with write scope.
     const clients = keys.filter((k) => k.scope !== "forward");
     const legacyClient = env.MCP_ACCESS_KEY ? 1 : 0;
     const capturers = clients.filter((k) => k.scope !== "read").length + legacyClient;
     add("access keys", "ok",
         `${keys.length} key(s): ${keys.map((k) => `${k.name}(${k.scope})`).join(", ")}`);
     if (clients.length + legacyClient === 0) {
-      add("access keys scope", "fail", "every key is a forwarder — forward scope grants nothing, so no client can authenticate",
+      add("access keys scope", "fail", "every key is a forwarder — a forward-scope key is no caller's, so no client can authenticate",
           "Mint a client key: bun keygen.ts --name laptop --scope write");
     } else if (capturers === 0) {
       add("access keys scope", "warn", "every key is read-only — capture_thought will not be registered for anyone",
@@ -3484,6 +3484,70 @@ if (configFailed) {
         }
 
         /**
+         * Migrations 153 and 155's subject-key repository (SMD-3887 PR 3b-1): whether the server's role reads the
+         * operator's setting, which the subject writer reads for a bare pr: or version: key and the thread read for a
+         * bare key, and what stands. Before 153 a skip. Failures: the table missing where the ledger records 153, its
+         * reader missing beside it, and 155's link rule missing where the ledger records 155; the table or the link
+         * rule missing where the role cannot read the ledger, a warning instead (review passes 1 and 2). Warnings: the
+         * role unable to read the setting, the setting's read failing, a stored value the refusal names, and a
+         * repository set without 155 (a key its GitHub link names would be scoped to the setting's repository).
+         */
+        {
+          const APPLY_153 = "Apply db/migrations/153_subject_repo_scope.sql, then 155_subject_key_links.sql.";
+          const APPLY_155 = "Apply db/migrations/155_subject_key_links.sql.";
+          const sRows = await sql.unsafe(`
+            SELECT to_regclass('public.subject_repo_settings') IS NOT NULL AS has_t,
+                   to_regprocedure('public.subject_repo_setting()') IS NOT NULL AS has_fn,
+                   to_regprocedure('public.ob1_subject_linked_key(text, text)') IS NOT NULL AS has_links,
+                   -- CASE, not OR: the text form raises for a table not there.
+                   CASE WHEN to_regclass('public.subject_repo_settings') IS NULL THEN false ELSE has_table_privilege('public.subject_repo_settings', 'SELECT') END AS can_read`)
+            .then((r) => r as { has_t: boolean; has_fn: boolean; has_links: boolean; can_read: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const sr = Array.isArray(sRows) ? sRows[0] : null;
+          const setting = sr?.has_t && sr.has_fn && sr.can_read
+            ? await sql.unsafe(`SELECT subject_repo_setting() AS s`).then((r) => (r as { s: { repo?: string | null; refused?: string | null } }[])[0]?.s ?? null, (e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+            : null;
+          if (!sr) {
+            add("subject repository", "warn", `could not verify: ${(sRows as Error).message}`, "The check reads subject_repo_settings and its functions in public; the message says why it failed.");
+          } else if (!sr.has_t && ledger.has("153")) {
+            add("subject repository", "fail", "migration 153's subject_repo_settings missing though the ledger records 153; every subject write faults",
+                ledgerRemedy("153", APPLY_153));
+          } else if (!sr.has_t && ledgerPresent && !ledgerRead) {
+            // Missing, and this role cannot read whether the ledger records 153: a warning, the remedy naming both (review pass 2).
+            add("subject repository", "warn", `subject_repo_settings missing, and ${whyUnread}, so whether migration 153 is recorded is unknown; if it is, every subject write faults`,
+                ledgerRemedy("153", APPLY_153));
+          } else if (!sr.has_t) {
+            add("subject repository", "skip", "not checked — subject_repo_settings does not exist (migration 153 not applied); pr: and version: keys stay unscoped");
+          } else if (!sr.has_fn) {
+            // The table without its reader (a partial re-apply): brain_info's row reads unread, a bare key's thread read unscoped (review passes 1, 6).
+            add("subject repository", "fail", "migration 153's subject_repo_setting() missing beside its table: brain_info's row reads unread, and a thread read by a bare pr: or version: key reads it as written, saying so (scopeUnread)",
+                ledgerRemedy("153", APPLY_153));
+          } else if (!sr.has_links && ledger.has("155")) {
+            // Recorded and not there: 155's setter and writer call it, so they fault whether or not a repository is set (review pass 1).
+            add("subject repository", "fail", "migration 155's ob1_subject_linked_key(text, text) missing though the ledger records 155; set_subject_repo, and every write of a bare pr: key once a repository is set, fault",
+                ledgerRemedy("155", APPLY_155));
+          } else if (!sr.has_links && ledgerPresent && !ledgerRead) {
+            // Missing, and this role cannot read whether the ledger records 155 (review pass 2).
+            add("subject repository", "warn", `ob1_subject_linked_key(text, text) missing, and ${whyUnread}, so whether migration 155 is recorded is unknown; if it is, set_subject_repo faults`,
+                ledgerRemedy("155", APPLY_155));
+          } else if (!sr.can_read) {
+            add("subject repository", "warn", "the server's role cannot SELECT subject_repo_settings: a subject write of a bare pr: or version: key faults, and a thread read by one reads it unscoped",
+                "Grant the capture group (SMD-3887): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture (db/README.md, Grants for a capturing role).");
+          } else if (setting instanceof Error) {
+            add("subject repository", "warn", `could not read the setting: ${setting.message}`, "The check calls subject_repo_setting(); the message says why it failed.");
+          } else if (typeof setting?.refused === "string") {
+            add("subject repository", "warn", `the stored repository ${JSON.stringify(String(setting.repo ?? "")).slice(0, 120)} is refused (${setting.refused.slice(0, 200)}): no bare pr: or version: key can be written, and a thread read by one reads it as written, saying so (scopeUnread)`,
+                "An operator key sets it again, or clears it, with SELECT set_subject_repo(<repo or NULL>, <its actor envelope>) (over REST and MCP in SMD-3887 PR 3b-2).");
+          } else if (typeof setting?.repo === "string" && !sr.has_links) {
+            add("subject repository", "warn", `${setting.repo} is set but migration 155 is not applied: a key its GitHub link names for another repository is scoped to ${setting.repo}`,
+                ledgerRemedy("155", APPLY_155));
+          } else {
+            add("subject repository", "ok", typeof setting?.repo === "string"
+              ? `${setting.repo}: a bare pr: or version: key is scoped to it, and a pr: key whose GitHub link names another repository to that one`
+              : "none set: pr: and version: keys stay unscoped; the server's role reads the setting");
+          }
+        }
+
+        /**
          * Forgetting (SMD-1723 PR 2). `forget definer`: 144 made forget_thought a SECURITY DEFINER wrapper over 139's
          * body, its search_path pinned, and revoked it from PUBLIC; a re-applied 139 (CREATE OR REPLACE) puts the body
          * back under that name, running as its caller — the server's role meeting every store's privilege, or none. And whether
@@ -4622,7 +4686,7 @@ if (configFailed) {
         let recorded: Record<string, string> = {};
         try {
           const cfg = await sql`
-            SELECT key, value FROM ob1_config WHERE key IN ('embedding_dim','embedding_model')`;
+            SELECT key, value FROM ob1_config WHERE key IN ('embedding_dim','embedding_model','retag_key')`;
           recorded = Object.fromEntries((cfg as { key: string; value: string }[]).map((r) => [r.key, r.value]));
         } catch (e) {
           // Never swallow this: a silent catch here previously made the whole
@@ -5298,17 +5362,20 @@ if (configFailed) {
          * stale tags row under that key (150). The re-embed and consolidate
          * rows' rule: a pass is unfinished while a row under its key is
          * pending, leased or failed. "Not yet in the pool" is the worker's own
-         * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. No
-         * follower or sleep pass runs it yet (SMD-2298 PR 4), so a live lease
-         * is a run in progress, and pending rows wait for a run: one that
-         * stopped, or a text move's rebuild requeued them (150), which nothing
-         * here tells apart. An earlier key's pool is no worker's and counts as
-         * nothing unfinished. With nothing unfinished, a backlog waiting for a
-         * run is said beside "none unfinished": the lineage row counts its
-         * kinds (review pass 1: an earlier pool hid it for good, and every
-         * pending row read as a run that stopped). Since PR 3b the recorded key
-         * is the tags' target recipe, and a row under another recipe is behind
-         * it: where this server tags captures under another key than the one
+         * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. A live
+         * lease, or a follower's fresh heartbeat for the key (PR 4a-2), is a
+         * run in progress — but a live lease beside the key's follower row
+         * stale or ended is a follower gone, its leases named for release; no
+         * sleep pass runs it yet (PR 4b), so otherwise pending rows wait for a
+         * run: one that stopped, or a text move's rebuild requeued them (150),
+         * which nothing here tells apart. An earlier key's pool with no live
+         * lease and no follower running it is no worker's and counts as nothing
+         * unfinished. With nothing unfinished, a backlog waiting for a run is
+         * said beside "none unfinished": the lineage row counts its kinds
+         * (review pass 1: an earlier pool hid it for good, and every pending
+         * row read as a run that stopped). Since PR 3b the recorded key is the
+         * tags' target recipe, and a row under another recipe is behind it:
+         * where this server tags captures under another key than the one
          * recorded, a line says what follows (each capture behind it; a plain
          * run here refused, the switch the way forward; or the tree that
          * recorded the key named).
@@ -5373,6 +5440,11 @@ if (configFailed) {
               return { prefix: parsed.model !== metaModel ? `OB1_METADATA_MODEL=${shellWord(parsed.model)} ` : "" };
             };
             let unfinished = 0;
+            // The key a follower runs here (the workers row's K, review pass 5), and a re-tag follower's row that is no
+            // longer stamping, under any key: where one is, the workers row says how the follower starts again, and a
+            // one-shot run named here as well would be a second worker.
+            const followerKey = recorded ?? serverKey;
+            const followerGone = (facts.workers?.heartbeats ?? []).some((h) => h.worker === "retag" && !freshBeat(h));
             for (const [key, c] of [...byKey].sort(([a], [b]) => a.localeCompare(b))) {
               if (!passUnfinished(c)) continue;
               c.unpooled = Number((await backlogOf(key)).unpooled);
@@ -5380,9 +5452,38 @@ if (configFailed) {
               c.thoughts = c.succeeded + c.failed + c.claimed + c.pending + c.unpooled;
               const counts = formatPassCounts(c).replace(/ thoughts — /, " thoughts pooled or behind their tags — ");
               const l = leases.get(key) ?? NO_LEASES;
-              if (l.live > 0) {
+              // A follower of this key (SMD-2298 PR 4a-2), as the consolidate row reads one (SMD-2423, SMD-2261 item 7):
+              // running while it holds a live lease or its fresh heartbeat has not ended — between its polls it holds
+              // none. One killed outright leaves its claims' leases live while its row goes stale: the row is the
+              // fresher word, so the follower reads gone, not running.
+              const beat = facts.workers?.heartbeats.find((h) => h.worker === "retag" && h.job === key);
+              const follower = beat && freshBeat(beat) ? beat : undefined;
+              if (beat && !follower && l.live > 0) {
                 unfinished++;
-                const r = runningRow(key, c, `${key}: ${counts} — ${runningWords(l, c)}`);
+                // Under another key than K no start here runs this pool again (review pass 5): its leases lapse, or are
+                // returned; under K, the follower's start reclaims them.
+                add("retag pass", "warn",
+                    `${key}: ${counts} — its follower is not running (the workers row says so), and ${l.live} claim(s) it held keep live leases until ${l.liveUntil ?? "they lapse"} UTC`,
+                    key === followerKey
+                      ? `Start it again as the workers row says: it reclaims them once their leases lapse; the release_stale_leases tool (work_type ${key}, include_live with the worker_id worker_status names) returns them now.`
+                      : `${key} is an earlier key than ${followerKey}, which no start here runs again: the leases lapse on their own, or the release_stale_leases tool (work_type ${key}, include_live with the worker_id worker_status names) returns them now.`);
+                continue;
+              }
+              // A follower still running an earlier key than K — started before a --switch-key elsewhere: it reads the
+              // recorded key only at its start, so it goes on tagging what stands behind K (review pass 5).
+              if (follower && key !== followerKey) {
+                unfinished++;
+                add("retag pass", "warn",
+                    `${key}: ${counts} — a follower still runs ${key} (stamped ${ago(follower.ageS)} ago), not ${followerKey}, the key a follower here runs: what it tags stands behind ${followerKey}`,
+                    `Stop it (its log names it); the workers row then says how the follower under ${followerKey} starts.`);
+                continue;
+              }
+              if (l.live > 0 || follower) {
+                unfinished++;
+                const followerWords = follower
+                  ? `a follower is running this key (stamped ${ago(follower.ageS)} ago${follower.running && follower.waitingMidPass?.length ? ", waiting for the provider mid-pass" : ""}): ${c.pending} pending${follower.running ? "" : " between its polls"}${l.expired ? `, ${l.expired} left by a worker that died, which its next poll reclaims` : ""}`
+                  : "";
+                const r = runningRow(key, c, `${key}: ${counts} — ${l.live > 0 ? runningWords(l, c) : followerWords}`);
                 add("retag pass", r.status, r.detail, r.fix);
                 continue;
               }
@@ -5397,7 +5498,10 @@ if (configFailed) {
               const how = runUnder(key);
               // The flag in a sentence of its own, so the command pastes as it is (review pass 1).
               const failedNote = c.failed ? ` Once their cause is fixed, --retry-failed returns the ${c.failed} failed row(s) to the pool first.` : "";
+              // A follower of this key that stopped or went stale: the workers row names its restart, which finishes the
+              // pass — a one-shot run here as well would be a second worker (the consolidate row's rule).
               const finish = "words" in how ? how.words
+                : beat || followerGone ? `Its follower is not running: start it again as the workers row says; it finishes the pass.${failedNote}`
                 : `Finish it: cd db && ${how.prefix}bun retag.ts --url $DATABASE_URL; ${how.prefix}bun retag.ts --url $DATABASE_URL --status shows where it stands.${failedNote}`;
               const waiting = c.pending > 0
                 ? `${c.pending} pending row(s) wait for a run under this key: one that stopped, or a text move's rebuild requeued them`
@@ -5417,8 +5521,13 @@ if (configFailed) {
               // With no key recorded the count is a first run's, this server's key the target (backlogOf), and the rows
               // behind it by their recipe alone are named (PR 3b review passes 1 and 2).
               const words = `none unfinished; ${behind} thought(s) behind their tags wait for a run${recorded === null ? ` (none has run here: ob1_config.retag_key is unset${Number(b.recipe) > 0 ? `; a first run records ${serverKey}, ${b.recipe} of them behind it by their tags' recipe alone` : ""})` : ""}`;
+              // A follower of the key takes the backlog at its next poll; one stopped, at its restart — not a one-shot run
+              // beside it, a second worker (review pass 1: the line named the run whatever the follower did).
+              const beat = facts.workers?.heartbeats.find((h) => h.worker === "retag" && h.job === key);
               if (behind === 0) add("retag pass", "ok", "none unfinished");
               else if ("words" in how) add("retag pass", "ok", `${words} — ${how.words}`);
+              else if (beat && freshBeat(beat)) add("retag pass", "ok", `${words} — the follower running this key (stamped ${ago(beat.ageS)} ago) pools them at its next poll`);
+              else if (beat || followerGone) add("retag pass", "ok", `${words} — its follower is not running: start it again as the workers row says, and it re-tags them`);
               else add("retag pass", "ok", `${words} — cd db && ${how.prefix}bun retag.ts --url $DATABASE_URL re-tags them`);
             }
             // The server's captures against the target (PR 3b): a capture's tags carry this server's key, and a row under
@@ -5698,6 +5807,7 @@ if (configFailed) {
               const unfitHere = embUnfit === "model";
               const sleepTakes = sleepBeat !== undefined && sleepBeat.reembedJob !== undefined && (sleepRuns || !unfitHere);
               const sleepHere = sleepBeat !== undefined && (sleepBeat.reembedJob !== undefined || unfitHere);
+              const { METADATA_PROMPT_VERSION: retagPromptVersion } = await import("./metadata.ts");
               const fixes = wrong.map((h) => {
                 const name = h.job ?? h.worker;
                 const key = h.key;
@@ -5734,6 +5844,34 @@ if (configFailed) {
                   return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs re-embed here instead${when}, which will not run beside a re-embed follower: it was a reembed.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.${backfill}`;
                 }
                 if ((h.stale || h.ended) && sleepRuns && (h.worker === "extract" || h.worker === "consolidate")) return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs here instead, which will not run beside a follower: the coordinator runs no follower beside it, so retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.`;
+                // A re-tag follower's row, by one rule (SMD-2298 PR 4a-2 review pass 5, a definitions pass over 97 cells, after
+                // three passes patched the exceptions of the last). K is the key a follower runs here: ob1_config.retag_key,
+                // else the one this configuration makes (S), which a first run records. A row under K is the one a start here
+                // rewrites: its refusal's remedy — a refusal on the key under K itself stands no more, the key being K's — then
+                // the start, under K's model where this configuration names another. A row under any other key no start here
+                // rewrites, however it ended: retired, and the follower under K named, running or its start; where this
+                // configuration makes the row's own key, --switch-key beside it. A row a supervisor holds keeps its
+                // supervisor's words (none runs a re-tag follower before PR 4b).
+                if ((h.stale || h.ended) && h.worker === "retag" && !h.restart && h.job !== undefined) {
+                  const S = retagKey(metaModel, retagPromptVersion);
+                  const K = recorded.retag_key || S;
+                  const kParsed = parseRetagKey(K);
+                  const start = `cd db && ${kParsed !== null && kParsed.model !== metaModel ? `OB1_METADATA_MODEL=${shellWord(kParsed.model)} ` : ""}bun retag.ts --url $DATABASE_URL --follow`;
+                  // K a key this tree's follower cannot run (another prompt version, hand-set): the retag pass row's words.
+                  const kRuns = kParsed !== null && kParsed.promptVersion === retagPromptVersion;
+                  const state = h.ended ? `${h.outcome === "failed" ? "ended on a failure" : "stopped"} ${ago(h.ageS)} ago` : `has not stamped for ${ago(h.ageS)}`;
+                  if (h.job === K) {
+                    const kind = h.refused === "key" ? undefined : h.refused;
+                    const startIt = kRuns ? `start it again — ${start}` : `the retag pass row says how ${K}'s pass goes on`;
+                    if (h.ended && h.outcome === "failed" && kind) return `${name} ended ${ago(h.ageS)} ago on its start's refusal (${kind}): ${startRefusalRemedy(kind, "retag")} — its log says more. Then ${startIt}${kind === "lookup" ? "" : "; started before that, it refuses again"}. Retired on purpose: DELETE FROM ob1_config WHERE key = '${key}'.`;
+                    return `${name} ${state}${h.ended && h.outcome === "failed" ? " — its log says why" : ""}: ${startIt}. Retired on purpose: DELETE FROM ob1_config WHERE key = '${key}'.`;
+                  }
+                  const keyRuns = w.heartbeats.some((x) => x.worker === "retag" && x.job === K && freshBeat(x));
+                  const which = recorded.retag_key ? `ob1_config.retag_key, ${K}` : `${K}, the key this configuration makes and a first run records`;
+                  const next = keyRuns ? `the follower under ${K} runs the pass` : kRuns ? `start the follower under ${K} — ${start}` : `the retag pass row says how ${K}'s pass goes on`;
+                  const meant = recorded.retag_key && h.job === S ? ` Or, if ${h.job} is meant, cd db && bun retag.ts --url $DATABASE_URL --switch-key records it and re-tags the corpus under it (a --dry-run first says how many), then start it again.` : "";
+                  return `${name} ${state}, under another key than the one a follower here runs (${which}): no start here rewrites its row, so retire it — DELETE FROM ob1_config WHERE key = '${key}' — and ${next}.${meant}`;
+                }
                 // Held by its supervisor, which runs it again on its own (SMD-3214).
                 const held = heldFix(h, name);
                 if (held !== null) return held;
@@ -5748,6 +5886,10 @@ if (configFailed) {
                 // Held by Linear's rate limit, by its own word (SMD-4133): it waits on its own; the fix is the hour's sum.
                 // A hold already past is said as past, as brain_info's words say it (review pass 1).
                 if (h.limited) return `${name}'s last pass was rate-limited by Linear: ${secondsSince(h, h.limited.until) < 0 ? `it sends no request until ${h.limited.until} (${limitByWords(h.limited)}), then passes again on its own` : `its hold ended at ${h.limited.until} (${limitByWords(h.limited)}), and its next trigger passes`}. Linear allows one user 2,500 requests an hour, shared by every brain and tool under that user: if this recurs, raise OB1_BOARD_SYNC_INTERVAL here or on the others, or give each brain a Linear user of its own (deploy/README.md, "What a pass costs", has the sum).`;
+                // A re-tag follower marks a pass failed for a worker stopped on the provider, or for its shape check's note
+                // gone unanswered, the thoughts behind it recorded failed (SMD-2298 PR 4a-2 review pass 5: said as a worker
+                // stopped, which none had); it carries on either way.
+                if (h.worker === "retag") return `${name}'s last pass met the provider failing — a worker stopped on it after its pauses, or the shape check's note after three refused thoughts went unanswered, those thoughts recorded failed (the retag pass row says how they go back): check the provider; its log says which.`;
                 return h.worker === "board-sync"
                   ? `${name}'s last pass failed — errors in its report, or Linear or the database out of reach: its log says why.`
                   : `${name}'s last pass stopped a worker on the provider still failing after its pauses: check the provider; its log says why.`;

@@ -343,7 +343,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and fifty-four (154) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and fifty-five (155) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -384,7 +384,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -444,7 +444,7 @@ read tool, no update, no delete; `recipes/session-capture-hook`). The column is
 010's record of the scope a key last presented, not a gate; without the widening
 `resolve_agent()` would have refused the row and every capture through such a
 key would have landed without its agent id. Named by ticket for the same reason
-as 044 (SMD-1298). The fourth scope, `forward` (SMD-2284: grants nothing; the MCP
+as 044 (SMD-1298). The fourth scope, `forward` (SMD-2284: no caller's; the MCP
 server's key when it forwards a client's to the REST core), is not added to the
 CHECK: `migrate.ts --reapply` runs 049 again, whose `ADD CONSTRAINT` would then
 fail on a `forward` row. `agents.ts` sends a forwarder's scope as none, so
@@ -2523,6 +2523,40 @@ the core's capture, gain their items, and how a capture whose items were not pro
 (the registry away) gains them. No thought's row is written. A capture through the
 server proposes its own items as it lands.
 
+Migration 155 has a `pr:` subject key take the repository its GitHub link
+names, once an operator names the brain's (SMD-3887 PR 3b-1). On the canary
+on 2026-11-24, 64 of the 85 bare `pr:` subjects stood on texts holding the
+PR's GitHub link with the same number, 56 of them under other repositories;
+153's mapping would have scoped them all to the setting's.
+- **`ob1_subject_linked_key(text, key)`** gives a bare `pr:<n>` key scoped to
+  the repository a `github.com/<owner>/<repo>/pull/<n>` link in the text names
+  for the same number, owner and repository lowercased. It gives nothing for
+  any other host, another number, a number two repositories claim, or any
+  other key.
+- **`set_subject_repo` and `record_thought_subjects`** are 153's, but where
+  marked 155. A key's target is its link's repository first, else the
+  setting's, in the mapping, a remap and the writer alike. A key its link
+  scopes already does not move. The cap counts the keys moved and their
+  targets, two thread locks apiece, and a refusal names both. Each facet's
+  target is read once, from its text at the count, so an edit during the
+  mapping cannot send a key to a target whose lock was not taken first.
+- **A brain mapped under 153 alone** keeps a key its link names under the
+  setting's repository: setting the same repository again moves only bare
+  keys. Two remaps repair it: a remap to a placeholder repository moves every
+  key the setting scoped, a linked one to its link's repository, and a remap
+  back moves the rest home.
+- **With no repository set, a link changes nothing,** as row 13 says.
+
+The `thread` read resolves a bare `pr:` or `version:` key to the setting's
+repository. brain_info gains a Subject repository row, and preflight a
+`subject repository` row: a skip before 153, a failure when a part of 153 or
+155 the ledger records is missing, and warnings when the server's role cannot
+read the setting, when a stored value is refused, or when a repository is set
+without 155. Nothing stored changes on the upgrade, since no brain has a
+repository set yet. 155 is refused by name without 016, 046, 061, 111, 113,
+115, 130 or 153, and a re-apply is a no-op. Covered by test-schema [140] and
+test-upgrade [20cr].
+
 Migration 153 has a `pr:` or `version:` subject key name its repository, on a
 brain whose operator names one (SMD-3887 PR 3a, row 13 of
 `docs/claim-validity.md`). `subject_key_valid` admits `pr:<owner>/<repo>#<n>`
@@ -2578,9 +2612,9 @@ which would stand a repository with no key mapped.
 refusal names. `subject_repo_setting()` gives brain_info the setting without
 raising. `ob1_subject_scoped_key(key, repo)` scopes a bare key.
 
-Nothing changes until an operator sets a repository. The sweep's own reading
-of the setting and of a pull request's URL, a bare key's thread read and the
-operation that sets it over REST and MCP come in PR 3b.
+Nothing changes until an operator sets a repository. A pull request's GitHub
+link and a bare key's thread read came in PR 3b-1 (migration 155, above); the
+operation that sets it over REST and MCP comes in PR 3b-2.
 153 carries `SELECT` on the setting to every role reading or writing
 `thought_facets`, and `INSERT, UPDATE` to one writing `thought_sources` too,
 the structure group's mark: a deliverables writer never sets it. It is refused
@@ -3243,7 +3277,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_chunks` (007) | `SELECT, INSERT, DELETE` |
 | | `thought_audit` (008) | `SELECT, INSERT` — since 055 `ob1_append_thought_event` reads the row it inserts (`INSERT … RETURNING`), and since 060 the audit trigger's check and the projector read the event; the row lacked `SELECT` from 055 to 058 (SMD-2116) |
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
-| | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read will resolve a bare key by it (SMD-3887 PR 3b). 153 carries it to every role reading or writing `thought_facets` |
+| | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
@@ -3275,7 +3309,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `extraction_progress` (093) | `SELECT, INSERT, UPDATE, DELETE` — a long thought's answered windows, kept across a claim that does not finish: read at each claim, upserted per window and per hard stop by 093's functions, deleted at a succeeded release (SMD-2694). Without it the worker keeps no window across a stop and says so once; nothing else is refused |
 | **structure** — a structured pass (`sync-linear.ts`, an ingest adapter's structure step), additionally: the source row and its links (SMD-2216); `graph-centrality.ts --startable` and `--decay-blocked` read the source rows too, through 058's `node_state()` | `thought_sources` (053) | `SELECT, INSERT, UPDATE, DELETE` — `record_thought_source` upserts the row, and on a take deletes the old holder's |
 | | `thought_facets` (053) | `INSERT` — `record_source_links` adds `link` facets, and since 084 `consolidate.ts`'s `record_thought_relation` adds `relation` facets (a consolidation role holds this group for them; without it the pass stores no relations and says so, SMD-1873), and since 111 `record_thought_subject` adds `subject` facets (SMD-3306). Postgres grants INSERT per table, so this group writes any facet kind — links, citations, relations and subjects alike; capture's `SELECT, UPDATE` cover the reads and the closing |
-| | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, the sweep itself in SMD-3887 PR 3b), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
+| | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, for the sweep and every subject pass), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
 | | `board_findings_posted` (087) | `SELECT, INSERT` — board-sync's findings step (`board-findings.ts`, SMD-2681) reads it for the daily cap and to post nothing twice, and inserts a row per ticket pair and word after Linear answers |
 | | `supersession_proposals` (029) | `SELECT` — the proposal queue the findings step posts from (the server group holds it too, but with it UPDATE on `ob1_agent_keys`) |
 | **querylog** — the opt-in query log (`OB1_QUERY_LOG=on`, off by default, SMD-1295); the server writes it only when enabled, and only inserts | `query_log` (034) | `INSERT` |
@@ -6714,9 +6748,11 @@ once for a model gone missing or a call no probe answers): "working,
 consolidate waiting for the provider mid-pass", a warning naming the
 provider, where it read "its passes running" and "its log says which". The
 provider answering clears it, and so does a period's end. A follower's own row
-(`heartbeat:extract:…`, `heartbeat:consolidate:…`, `heartbeat:reembed:…`) carries the word with its
-own name while it waits, and the `workers` and `consolidate pass` rows say
-it. A follower's start wait stays unsaid: its row does not exist until its
+(`heartbeat:extract:…`, `heartbeat:consolidate:…`, `heartbeat:reembed:…`,
+`heartbeat:retag:…`) carries the word with its own name while it waits, and
+the `workers` row and the follower's own pass row (`consolidate pass`,
+`re-embed pass`, `retag pass`) say it. A follower's start wait stays unsaid:
+its row does not exist until its
 first pass begins. Since SMD-4254 the sleep's row carries, beside
 `waitingMidPass` naming `reembed`, `reembedWait` while the scheduler leaves
 re-embed waiting on an outage that made a thought a suspect: `since`, the
@@ -7071,8 +7107,9 @@ bun retag.ts --url … --dry-run          # what a run would do; writes nothing
 bun retag.ts --url … --limit 25         # a trial
 bun retag.ts --url … --retry-failed     # failed rows back into the pool first
 bun retag.ts --url … --switch-key       # a model or prompt version other than ob1_config.retag_key's
+bun retag.ts --url … --follow [SECONDS] # then poll every SECONDS (15 bare), pooling again at each, until a signal
 #   --workers N (1)   --batch N (1)   --ttl SECONDS (900)   --heartbeat SECONDS (60, or a third of the lease)   --timeout SECONDS (OB1_LLM_TIMEOUT's)   --job <retag:model@pN>
-#   exits 0 clean · 1 rows failed, leased or pending · 2 usage, configuration or the provider's refusal · 130 a signal
+#   exits 0 clean (a follower stopped by a signal too, once past its start wait) · 1 rows failed, leased or pending · 2 usage, configuration or the provider's refusal · 130 a signal (a second, at once)
 ```
 
 The tags' re-run path (SMD-2298), the last of the lineage kinds to get one. The
@@ -7102,10 +7139,12 @@ tags row at the text, the mark cleared, even when the tags came out the same
 is failed naming the rule, nothing sent; an answer that is not tags, or a 400,
 413 or 422, is failed and nothing written (but a 400 or 422 to three thoughts
 in a row, none answered between, is the request's shape and stops the run,
-exit 2), as is a thought whose metadata is null or no JSON object, before any
-call; a tag key the row holds and the answer leaves out is cleared (a list to
-`[]`, the type keys to null); a provider error is read by `claim-loop.ts`'s rule; an
-edit meanwhile (`STALE_READ`) puts the thought back in the pool. The recorded
+exit 2 — a follower first sends a short note in the same shape, and stops
+only if it is refused too), as is a thought whose metadata is null or no JSON
+object, before any call; a tag key the row holds and the answer leaves out is
+cleared (a list to `[]`, the type keys to null); a provider error is read by
+`claim-loop.ts`'s rule; an edit meanwhile (`STALE_READ`) puts the thought back
+in the pool. The recorded
 key is the tags' target recipe (PR 3b, every run, as re-embed's model is): a
 tags row made under another model or prompt version is behind it, so a first
 run, or a `--switch-key` to a new model or prompt version, re-tags the corpus
@@ -7123,8 +7162,14 @@ passes (PR 4a-1): an `onPass` that also hands over the abort of each worker's
 tags call in hand (the thought set back to the queue, nothing written), the
 admit gate before the pool and each claim, session settings for its own
 connections, `banner` and `summary` false, and `onStart`, told the start went
-through or a refusal by its kind. Not yet: `--follow` (PR 4a-2) and the sleep
-pass (PR 4b). test-live [29] drives it against a stub chat endpoint.
+through or a refusal by its kind. `--follow [SECONDS]` (PR 4a-2) polls after
+the first pass, on the shared follower helpers (SMD-2636): the model probed
+before any write, a provider that does not answer at start waited for, a
+database outage waited out, an outage mid-pass waited out on its heartbeat
+(`heartbeat:retag:<job>`, which preflight's workers and `retag pass` rows
+read), and the backlog pooled again at every pass — no capture trigger feeds
+the pool. Not yet: the sleep pass (PR 4b). test-live [29] drives it against a
+stub chat endpoint.
 
 ## Extensions
 
@@ -8427,7 +8472,7 @@ too — so each long-running worker stamps a **heartbeat** after every pass,
 whether or not the pass found work (`db/pass-stamp.ts`): `sync-linear.ts --trigger`,
 a pass at its start and at each of the coordinator's triggers (SMD-3476),
 and the `--follow` of `extract-entities.ts`, `consolidate.ts` and
-`reembed.ts` (SMD-2679) — and
+`reembed.ts` (SMD-2679), and of `retag.ts` (SMD-2298) — and
 `sleep.ts --follow`, as `heartbeat:sleep`, at least every minute whether
 asleep or awake, its followers stamping through it (SMD-1794). A one-shot run
 stamps nothing, so it leaves no row to go stale, and neither does a dry run or
@@ -8435,8 +8480,8 @@ an audit.
 
 One `ob1_config` row per worker and job — `heartbeat:board-sync`,
 `heartbeat:extract:qwen2.5:7b@p2`, `heartbeat:consolidate:qwen2.5:7b@p3`,
-`heartbeat:reembed:qwen3-embedding:4b@1024` — whose
-value names the `job` (a claim worker's, as given — the restart works that
+`heartbeat:reembed:qwen3-embedding:4b@1024`, `heartbeat:retag:qwen2.5:7b@p1` —
+whose value names the `job` (a claim worker's, as given — the restart works that
 pool), `every_s` (the worker's interval, at least a minute), whether a pass is
 `running`, the last pass's `outcome`, whether the worker has `ended`, and, for
 extraction, the last judged block's malformed answers and whether they passed
