@@ -1,5 +1,5 @@
 // The 2026-07-28 listen streams this server holds (SMD-4347, docs/mcp-listen-streams.md): whether it holds them at
-// all, how many, and what the entry's stop needs of them.
+// all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's.
 //
 // A client opens `subscriptions/listen`, a POST whose answer is a stream that stays open. This server sends no
 // notification on it. Holding it is the point: a restart of this server ends the stream, and a client that sees its
@@ -58,7 +58,8 @@ export interface ListenStreams {
   /**
    * The callers whose streams are held, each by its name and the digest the REST core's whoami gave for it, once
    * each: the app's (SMD-4493). What is asked of the REST core, to learn whether each still stands. A stream whose
-   * caller came with no digest, from a REST core older than that, is not among them: nothing can be asked of it.
+   * caller came with no digest, from a REST core older than that, or with what is none, is not among them: nothing
+   * can be asked of it. A caller is listed until its stream is closed, the stop's own word for it said or not.
    */
   held: () => { name: string; digest: string }[];
   /**

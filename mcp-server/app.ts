@@ -423,7 +423,7 @@ const closingFrame = (id: unknown): Uint8Array =>
  * drops them (SMD-4493 PR 2c-1, review pass 1: read plainly, a body under two marks, which the handler reads and
  * holds a stream for, gave the frame no id).
  */
-const listenIdOf = (body: string | null): string | number | null => refusalTarget(body ? body.replace(/^﻿+/, "") : body).id;
+const listenIdOf = (body: string | null): string | number | null => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body).id;
 
 /**
  * The MCP server for one request: the tools the caller's operations name,
@@ -650,8 +650,9 @@ export function createMcpApp(deps: McpDeps): Hono {
    * took the stream out of the set, which no row held; without that line an entry kept eight objects for every
    * stream it had held). `listen.unsaid` says the set's size, which a row holds to the streams open (review pass 2:
    * the flag put back beside the set passed every row, the set never emptied).
-   * Made here and handed plain values and the stream's own controller: a function made in the route would keep that request's scope, its body with
-   * it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB bodies kept 90 MiB).
+   * Made here and handed plain values and the stream's own controller: a function made in the route would keep that
+   * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
+   * bodies kept 90 MiB). Of the request it keeps the listen's id alone, a second copy beside the SDK's (SMD-4493).
    */
   const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; id: unknown; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
