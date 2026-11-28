@@ -186,6 +186,7 @@ case "$1 \${2:-}" in
     if [ "$4" = "$M" ]; then [ "$3" = ${NEW_SHA} ] || bad; [ "$(state onmain)" = yes ]
     else [ "$3 $4" = "$L ${NEW_SHA}" ] || bad; [ "$(state ancestor)" = yes ]; fi ;;
   "log --first-parent") repo; [ "$*" = "log --first-parent --oneline --no-decorate $L..${NEW_SHA}" ] || bad
+    [ "$(state log)" != fails ] || { echo "fatal: bad revision '$L..${NEW_SHA}'" >&2; exit 128; }
     n="$(state merges)"; [ "$L" != ${NEW_SHA} ] || n=0; [ "$n" = 0 ] || seq 1 "$n" | awk '{ printf "%07x Merge pull request %d\\n", $1, $1 }' ;;
   "diff --no-renames") repo; [ "$*" = "diff --no-renames --name-only --diff-filter=A $L ${NEW_SHA} -- db/migrations" ] || bad
     [ "$(state added)" = none ] || echo "db/migrations/155_last.sql" ;;
@@ -197,6 +198,7 @@ case "$1 \${2:-}" in
     [ "$(state add)" != fails ] || { echo "fatal: '$T' is a missing but already registered worktree;" >&2; exit 128; }
     mkdir -p "$T/db/migrations" "$T/deploy"; echo "// fake" > "$T/db/migrate.ts"
     cp "$S/fake-up.sh" "$T/deploy/canary.sh"
+    [ "$(state add)" != closed ] || chmod 700 "$T/deploy"
     echo "Preparing worktree (detached HEAD 9ba3766)" >&2; echo "HEAD is now at 9ba3766 Merge" ;;
   *) bad ;;
 esac
@@ -214,7 +216,8 @@ type Settings = {
   upfail?: "" | "refuse2" | "midway1" | "held1";
   newstamp?: string;         // the stamp canary.sh's up leaves
   tree?: "absent" | "present" | "unreadable" | "closed-dir" | "dirty" | "stale" | "notgit" | "dangling"; // the target's tree before the run
-  add?: "ok" | "fails";      // git worktree add
+  add?: "ok" | "fails" | "closed"; // git worktree add: closed makes a tree with a directory others cannot enter
+  log?: "ok" | "fails";      // git log
   fetch?: "ok" | "fails";
   ancestor?: "yes" | "no";   // whether the target contains the canary's commit
   onmain?: "yes" | "no";     // whether the target is on main
@@ -262,7 +265,7 @@ let n = 0;
 /** The stub runtime's state for a run, in a sandbox of its own. */
 function sandbox(settings: Settings): { dir: string; bin: string; trees: string; envFile: string; s: Required<Omit<Settings, "stamps" | "stopped" | "env" | "noHome" | "live" | "project">> & Settings } {
   const s = {
-    start: OLD, behind: "none", upfail: "", newstamp: NEW, tree: "absent", add: "ok", fetch: "ok", ancestor: "yes", onmain: "yes", merges: "2", added: "one",
+    start: OLD, behind: "none", upfail: "", newstamp: NEW, tree: "absent", add: "ok", log: "ok", fetch: "ok", ancestor: "yes", onmain: "yes", merges: "2", added: "one",
     deploystat: "some", migrations: "some", names: "ok", runtime: "up", twins: "no", api: "there", postgres: "there", dbname: "openbrain", reads: "ok", readsAfter: "ok",
     census: "ok", dump: "ok", moves: "no", top: "155_last.sql", thoughtsAfter: "4290", broker: "unset", answersAt: "1", workdir: "set", umask: "077", ...settings,
   } as const;
@@ -275,7 +278,7 @@ function sandbox(settings: Settings): { dir: string; bin: string; trees: string;
     put(`svc.${svc}`, svc === "postgres" ? "none" : s.stamps?.[svc] ?? s.start);
     put(`run.${svc}`, s.stopped?.includes(svc) ? "false" : "true");
   }
-  for (const k of ["start", "behind", "upfail", "newstamp", "tree", "add", "fetch", "ancestor", "onmain", "merges", "added", "deploystat", "migrations", "names", "runtime", "twins", "dbname", "reads", "readsAfter", "census", "dump", "moves", "top", "thoughtsAfter", "answersAt", "workdir"] as const) put(k, s[k]);
+  for (const k of ["start", "behind", "upfail", "newstamp", "tree", "add", "log", "fetch", "ancestor", "onmain", "merges", "added", "deploystat", "migrations", "names", "runtime", "twins", "dbname", "reads", "readsAfter", "census", "dump", "moves", "top", "thoughtsAfter", "answersAt", "workdir"] as const) put(k, s[k]);
   put("gen", "0");
   put("project", `${s.project ?? "open-brain"}-canary`);
   put("mainref", s.mainref ?? "origin/main");
@@ -534,7 +537,8 @@ T(async () => { await refused("a runtime that does not answer", { runtime: "down
 T(async () => { await refused("canary.sh cannot name the canary", { names: "fails" }, ["9ba376633"], "canary.sh could not name the canary"); });
 T(async () => { await refused("the remote cannot be fetched", { fetch: "fails" }, ["9ba376633"], "origin could not be fetched (git's reason above)"); });
 T(async () => { await refused("the remote cannot be fetched, for a plan", { fetch: "fails" }, ["--plan", "9ba376633"], "origin could not be fetched"); });
-T(async () => { await refused("a target with no migration", { migrations: "none" }, ["9ba376633"], "holds no migration under db/migrations"); });
+T(async () => { await refused("commits git cannot list", { log: "fails" }, ["9ba376633"], "main's commits between the two could not be listed (git's reason above)");
+refused("a target with no migration", { migrations: "none" }, ["9ba376633"], "holds no migration under db/migrations"); });
 T(async () => { await refused("a tree others cannot read", { tree: "unreadable" }, ["9ba376633"], /is not readable by others \(.*db\/migrate\.ts, for one\)/); });
 T(async () => { await refused("a tree with a directory others cannot enter", { tree: "closed-dir" }, ["9ba376633"], /is not readable by others \(.*canary-9ba3766\/deploy, for one\)/); });
 T(async () => { await refused("a tree with changes", { tree: "dirty" }, ["9ba376633"], "has changes"); });
@@ -587,7 +591,8 @@ T(async () => {
 });
 
 // ── A stop from step 4 on, before the up: the canary is as it was ────────────
-T(async () => { await halted("a tree git will not make", { add: "fails" }, ["9ba376633"], "git could not make", { tree: false, dumps: 0 }); });
+T(async () => { await halted("a tree this run made that others cannot read", { add: "closed" }, ["9ba376633"], /canary-9ba3766 is not readable by others \(.*\/deploy, for one\)/, { tree: true, dumps: 0 });
+halted("a tree git will not make", { add: "fails" }, ["9ba376633"], "git could not make", { tree: false, dumps: 0 }); });
 T(async () => { await halted("a dump that fails", { dump: "fails" }, ["9ba376633"], "the dump failed or came out empty, and was removed", { tree: true, dumps: 0 }); });
 T(async () => { await halted("an empty dump", { dump: "empty" }, ["9ba376633"], "the dump failed or came out empty, and was removed", { tree: true, dumps: 0 }); });
 T(async () => { await halted("a dump cut short", { dump: "partial" }, ["9ba376633"], "the dump failed or came out empty, and was removed", { tree: true, dumps: 0 }); });
@@ -783,6 +788,12 @@ if (git) {
     { code: 2, says: "has changes; nothing was changed.", ups: 0, dumps: 0 }); });
   T(async () => { held("real git: a tree made under umask 077", await real("closed", c1, {}, [m2], ({ trees, clone }) => { const t = join(trees, `canary-${m2.slice(0, 7)}`); g(clone, "worktree", "add", "-q", "--detach", t, m2); chmodSync(join(t, "deploy"), 0o700); }),
     { code: 2, says: /is not readable by others \(.*\/deploy, for one\)/, ups: 0, dumps: 0 }); });
+  T(async () => {
+    // The one refusal the real canary.sh never brings about: its `names` answering without a canary's line. The
+    // clone's canary.sh is put aside for one that does.
+    held("a canary.sh whose names prints no canary", await real("nonames", c1, {}, ["--plan", m2], ({ clone }) => { writeFileSync(join(clone, "deploy", "canary.sh"), "#!/bin/bash\necho 'stable    open-brain'\n", { mode: 0o755 }); }),
+      { code: 2, says: "canary.sh names printed no canary for", ups: 0, dumps: 0 });
+  });
   T(async () => {
     held("real git: a remote that cannot be fetched", await real("nofetch", c1, {}, ["--plan", m2], ({ clone }) => { g(clone, "remote", "set-url", "origin", join(G, "no-such.git")); }), { code: 2, says: "origin could not be fetched (git's reason above); nothing was changed.", ups: 0, dumps: 0 });
   });
