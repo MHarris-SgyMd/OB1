@@ -4284,6 +4284,70 @@ provider stub embeds by bag of words, and the probe thoughts are seeded with
 its vectors, so a thought is near its own text and far from the others. Its
 wrong-model mode scores a thought's own text at about 30%.
 
+### Upgrading the canary to a newer commit of main
+
+A plain `up` brings the canary level with the checkout it is run from. When
+that checkout is to be a newer commit of main, `canary-upgrade.sh` (SMD-4605)
+does what goes around the `up`:
+
+```bash
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --plan main      # read and say only: what main's head brings
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env 9ba376633        # upgrade to that commit
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --from 0d9509268 9ba376633   # …only if the canary still runs 0d9509268
+```
+
+In order, with nothing changed before step 4:
+
+1. **Reads what the canary runs** (its api's commit stamp) and resolves the
+   target: a commit, or `main` for main's head as fetched now. A canary
+   already there is exit 0.
+2. **Refuses** a target that does not contain the canary's commit (a
+   rollback: its database may hold migrations the older tree lacks), one that
+   is not on `origin/main` (`--main` names another branch), and, with
+   `--from`, a canary that runs something else. `--from` is for a command
+   written at one time and run at another: on a host where several sessions
+   work, the canary may have moved between the two.
+3. **Says what the target brings:** main's first-parent commits between the
+   two, the migrations added, and whether `deploy/` changed. `--plan` ends
+   here.
+4. **Makes the tree** the canary is built from: a detached worktree at the
+   target, `canary-<first 7 of the commit>`, beside the tree the canary runs
+   from now (`--trees DIR` names another place). It is made under umask 022
+   whatever the caller's, since the images copy its modes and their
+   processes read it as another user. A tree already there must be at the
+   target, without changes and readable by others.
+5. **Dumps the canary's database** (`pg_dump -Fc`, mode 0600) to
+   `~/.local/share/open-brain/backups` (`--backups DIR`, or under
+   `XDG_DATA_HOME` where that is set).
+6. **Runs that tree's `canary.sh up --no-refresh`** with the env file: the
+   canary's own rows are kept.
+7. **Checks:** the api, the MCP server and the coordinator each say the
+   target; the ledger's highest migration is the tree's last; no fewer
+   thoughts than before; and, where the canary is on the host's slot broker
+   (its coordinator holds `OB1_SLOT_BROKER_URL`), that the broker answers its
+   relay again. One that does not hold is named, and the exit is 1.
+
+- **A census.** `--sql FILE` runs a read on the canary's database before the
+  upgrade and after it, and shows its output: the rows this upgrade's
+  migration or pass touches, counted. `--sql-var NAME=VALUE` hands it a psql
+  variable. A read that fails says so and stops nothing.
+- **The canary is found as `canary.sh` finds it:** by the env file, through
+  `canary.sh names`. `--runtime` is handed on.
+- **Left to each upgrade:** the census, and a look at `.env.example` between
+  the two commits for a setting the canary's own env file should gain. Step 3
+  says whether `deploy/` changed.
+- **The tree the canary ran from before is left where it is.** Remove it
+  with `git worktree remove` once nothing uses it.
+- **Exit status** is `canary.sh`'s: 0 done or nothing to do, 1 a step failed
+  or a check did not hold, 2 a usage error or a refusal before anything
+  changed.
+
+`deploy/test-canary-upgrade.ts` runs it against a stub runtime and a stub
+git: each refusal with nothing made, the tree's and the dump's modes under a
+caller's umask of 077 and of 022, the dump before the `up`, and each check
+after it. The real `canary.sh names` runs there, and the real `canary.sh` is
+handed the arguments the script gives the target tree's.
+
 ## The typed-decision tier
 
 The Jev spikes — a reranker, a question router, extraction gates — each need a

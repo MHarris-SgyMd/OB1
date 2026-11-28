@@ -349,6 +349,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/github-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-tier-sh.ts
+  nodb .                 deploy/test-canary-upgrade.ts
   nodb server-portable    test-server.ts
   nodb server-portable    test-auth.ts
   nodb server-portable    test-rest.ts
