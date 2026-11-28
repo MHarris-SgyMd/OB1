@@ -4875,6 +4875,55 @@ tool's own list would need a name of its own. A new read is added there with wha
 | 2026-10-14 | SMD-2888 | SMD-2540 | plain absent; ticket_rows absent |
 | 2026-11-02 | SMD-2908 | SMD-1853 | plain absent; filter 4 |
 
+## Does the agenda weigh what a ticket gates? (SMD-4589)
+
+`eval-priority-gates.ts`, its rules in `priority-gates.ts`. The seven prompts above ask what matters. One asks what
+holds other work up, and none turns on what a ticket holds up. On 2026-11-27 both brains listed a ticket blocking
+three Medium spikes ahead of two blocking the High agent runner, because the unblocks term counts what an item blocks
+and never reads it (`docs/priority.md`, "Weighing what an item gates"). These four cases are the number for that.
+
+```bash
+bun eval-priority-gates.ts --self-check                       # the cases, the score, the record; no database
+../db/with-postgres.sh bun eval-priority-gates.ts --seeded    # the four boards on a throwaway Postgres; keyless
+```
+
+**The cases.** Each is a small board of its own, planted as board-sync would plant it, and an order over the tickets
+that can be started. The order is the maintainer's, asked case by case on 2026-11-28 with no rule in view. It is
+written as tiers: tickets of one tier are not ordered.
+
+| Case | The board | The gold |
+| --- | --- | --- |
+| `same-level` | Three Highs. A blocks three Mediums; B and C each block one High | B and C, then A |
+| `low-to-critical` | A Low is the only blocker of a Critical; a High and a Medium block nothing | The Low, the High, the Medium |
+| `true-and-soft-link` | Three Mediums. T gates a High; F is linked to a High but only as "nice to do first"; N blocks nothing | T, then F and N |
+| `date-or-level` | Two Mediums. P blocks a Medium due tomorrow; Q blocks an undated High | P, then Q |
+
+**The score.** Of the pairs a gold orders, how many the agenda lists in that order; a pair is scored inside its case.
+Where the gold orders two tickets the agenda would tie, the one the gold puts first holds the later key, so the last
+tie-break never hands the gold its order.
+
+**The record.** `RECORDED` holds the agenda's order of each case on main as the cases were written, and `--seeded`
+fails when a run differs. A PR that changes the agenda's order replaces the line it moves, so its gain is in its diff.
+
+### Results, 2026-11-28: main gives 2 of the 8 pairs
+
+| Case | Pairs | The agenda's order | Why |
+| --- | --- | --- | --- |
+| `same-level` | 0 of 2 | A, B, C | A blocks three and takes +0.2; B and C block one and take +0.1 |
+| `low-to-critical` | 1 of 3 | High, Medium, Low | The Low stays at its own level; the one pair it gets is High over Medium |
+| `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate |
+| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides |
+
+Two golds differ from what `docs/priority.md` decided the same week, and the eval keeps the gold:
+
+* `date-or-level` puts the blocker of a ticket due tomorrow first. The decided key reads the level of what a ticket
+  gates before its date, which gives Q first. SMD-4594, which builds the key, will meet this case as decided or the
+  decision is revisited; that is the maintainer's.
+* `low-to-critical` wants the Low first. Only the lift gives that, and it is decided as a weight that is off by
+  default (SMD-4601).
+
+`true-and-soft-link` cannot be met until a link can be marked as not a gate (SMD-4595).
+
 ## A day's board, replayed (SMD-3669)
 
 `board-replay.ts` rebuilds the project's Linear board as it stood at a moment and asks the agenda as of then. A

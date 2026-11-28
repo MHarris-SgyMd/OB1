@@ -218,7 +218,9 @@ Each stage reads only what is stated by then, and a key is empty while its input
 5. **SMD-4600**, the tally, the workability test and the size bin.
 6. **SMD-4601**, the lift as a weight, off by default, with its guards and gold (D7).
 
-SMD-3662's eval gains prompts whose gold order turns on what an item blocks before any default changes; it has one prompt on blocking today and none of that kind.
+Before any default changes, each of these is measured on four gate cases beside SMD-3662's eval (`evals/priority-gates.ts`, SMD-4589 PR 2): small boards whose gold order, the maintainer's of 2026-11-28, turns on what a ticket blocks. Main's agenda gives 2 of the 8 pairs the gold orders, and its order is recorded, so the ticket that moves it records the new one.
+
+Two of the four golds differ from the decisions above, and the eval keeps the gold. `date-or-level` puts the blocker of a ticket due the next day ahead of the blocker of an undated High, where D2 reads the level before the date. `low-to-critical` puts a Low blocker of a Critical ticket first, which only D7's lift gives, and that is off by default. SMD-4594 and SMD-4601 each meet its case as decided, or the decision is revisited; which is the maintainer's.
 
 ### What this section will amend when it is built
 
