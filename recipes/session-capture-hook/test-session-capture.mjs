@@ -1516,16 +1516,18 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   // (review pass 2: sparing the label sent the value) — a second capitalised word among them, so a label of two words or
   // a capitalised value (review pass 3: reading the second word as prose sent the value), and a value of letters alone or
   // of hex alone; and a camel-case word (review pass 4: unpinned). A base64 key's line still takes a capitalised word, as
-  // on main,
-  // one opening with a hex character too (review pass 2: a hex test with no end anchor read it as a hex line); SMD-2127's
-  // key-blob cases above are unchanged.
+  // on main, one opening with a hex character too (review pass 2: a hex test with no end anchor read it as a hex line);
+  // SMD-2127's key-blob cases above are unchanged.
   const hexLed = "a" + SEEDED.slice(1);
-  const stillBlock = [`key:\n${bareHex}\na1b2c3\nend`, `key:\n${bareHex}\nA1B2C3\nend`, `key:\nffee0a\n${bareHex}\nend`, `Valid through 2026\n${bareHex}\nok`,
-    `key:\n${bareHex}\n${bareHex}\nPlease rotate`, `key:\n${bareHex}\nCAFE2026 is the build`, `key:\n${bareHex}\nSeed2 follows`, `creds:\n${bareHex}\nQ7mxk2Wd9Lp4\ndone`,
-    `creds:\n${bareHex}\nQwErTyUiOp\ndone`, `key:\n${bareHex}\nQUIDAQAB0123456789QUIDAQAB0123456789\nend`, `API Key\n${bareHex}\nPassword\nQ7mxk2Wd9Lp4`, `key:\n${bareHex}\nPassword Q7mxk2Wd9Lp4`,
-    `Secret\n${bareHex}\nTotp JBSWY3DPEHPK3PXP`, `Password\nQ7mxk2Wd9Lp4\nToken\n${bareHex}`, `Client Id\n${bareHex}\nClient Secret\nQ7mxk2Wd9Lp4`, `key:\n${bareHex}\nRoot Password Q7mxk2Wd9Lp4`,
-    `Password Q7mxk2Wd9Lp4\nPrivate Token\n${bareHex}`, `key:\n${bareHex}\nPassword\nSunshine`, `key:\n${bareHex}\nPlease Rotate it`, `key:\n${bareHex}\nPassword QwErTyUiOp`, `key:\n${bareHex}\nPassword deadbeef1234`, `key:\n${bareHex}\nGitHub rotate it`,
-    `key:\n${SEEDED}\nPlease rotate it.`, `key:\n${hexLed}\nPlease rotate it.`].map((t) => redactSecrets(t).blocks.length);
+  const stillBlock = [
+    `key:\n${bareHex}\na1b2c3\nend`, `key:\n${bareHex}\nA1B2C3\nend`, `key:\nffee0a\n${bareHex}\nend`, `Valid through 2026\n${bareHex}\nok`, `key:\n${bareHex}\n${bareHex}\nPlease rotate`,
+    `key:\n${bareHex}\nCAFE2026 is the build`, `key:\n${bareHex}\nSeed2 follows`, `creds:\n${bareHex}\nQ7mxk2Wd9Lp4\ndone`, `creds:\n${bareHex}\nQwErTyUiOp\ndone`,
+    `key:\n${bareHex}\nQUIDAQAB0123456789QUIDAQAB0123456789\nend`,
+    `API Key\n${bareHex}\nPassword\nQ7mxk2Wd9Lp4`, `key:\n${bareHex}\nPassword Q7mxk2Wd9Lp4`, `Secret\n${bareHex}\nTotp JBSWY3DPEHPK3PXP`, `Password\nQ7mxk2Wd9Lp4\nToken\n${bareHex}`,
+    `Client Id\n${bareHex}\nClient Secret\nQ7mxk2Wd9Lp4`, `key:\n${bareHex}\nRoot Password Q7mxk2Wd9Lp4`, `Password Q7mxk2Wd9Lp4\nPrivate Token\n${bareHex}`,
+    `key:\n${bareHex}\nPassword\nSunshine`, `key:\n${bareHex}\nPlease Rotate it`, `key:\n${bareHex}\nPassword QwErTyUiOp`, `key:\n${bareHex}\nPassword deadbeef1234`, `key:\n${bareHex}\nGitHub rotate it`,
+    `key:\n${SEEDED}\nPlease rotate it.`, `key:\n${hexLed}\nPlease rotate it.`,
+  ].map((t) => redactSecrets(t).blocks.length);
   assert(loneKeys.every((k) => k.prompt && k.outcome && k.blocks === 0) && stillBlock.every((n) => n === 1),
     `a 64-hex key alone on its line beside a capitalised word with no key-shaped run beyond it is blanked and sent, in a prompt and the outcome, the gate passing; any other key-shaped run beside it, and a label of one word or two before a value, is still a block (SMD-4588) (${JSON.stringify([loneKeys, stillBlock])})`);
 }

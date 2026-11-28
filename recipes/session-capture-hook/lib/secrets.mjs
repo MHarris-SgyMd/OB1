@@ -301,15 +301,14 @@ const blockLine = (run) => /^[A-Za-z0-9+/=]+$/.test(run) && (run.length >= 32 ||
  * the hit's own line can be that block line, so a word beside a key alone on
  * its line is taken: a camel-case word, a capitalised word beside a base64
  * key's line. Beside a line of hex alone, a capitalised word with no key-shaped
- * run beyond it — such as a lower-case word, a word with punctuation, an
- * all-caps word, a run under four characters, or nothing — is not (SMD-4588).
+ * run beyond it is not (SMD-4588, `growBlock`).
  */
 const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) && (/[0-9]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
-/** A line of hex alone, in any case, an `0x` before it or not. */
+/** A line of hex alone, in any case, an `0x` or `0X` before it or not. */
 const hexLine = (run) => /^(?:0x)?[0-9a-f]+$/i.test(run);
 /** A capitalised word — a capital, then lower case only: the sentence-opening word a hex key's line meets in prose (SMD-4588). */
 const capitalisedWord = (run) => /^[A-Z][a-z]+$/.test(run);
-/** Whether the next run on, beyond a capitalised word in the direction of growth, is key-shaped — a capitalised word too: then main's growth went on past the word, and the word is taken (SMD-4588 review pass 3). */
+/** Whether the next run on, beyond a capitalised word in the direction of growth, is key-shaped — a capitalised word too: then the growth before SMD-4588 went on past the word, and the word is taken (SMD-4588 review pass 3). */
 const keyAfter = (n) => !!n && contiguousKey(n.run);
 /**
  * A key-material span grown over the block it sits in. The hit's own
@@ -350,8 +349,8 @@ function growBlock(text, at, end) {
     // password, a short base64 run — is taken as before (review pass 1: a rule taking only hex of the key's case sent a
     // password pasted under the key), and so is a word a key-shaped run follows, a capitalised word included — a label
     // before its value (`Password⏎<pw>`, `Client Secret⏎<v>`, `Password⏎Sunshine`; review passes 2 and 3: sparing the
-    // label sent the value main's span blanked). So the span is main's less at most that one word at each end: every run
-    // main's growth takes is key-shaped, so it took such a word and stopped there.
+    // label sent the value the span had blanked). So the span is the one before SMD-4588 less at most that one word at
+    // each end: every run that growth took is key-shaped, so it took such a word and stopped there.
     let full = anchored;
     const next = (from, to) => {
       const ws = up ? /\s+$/.exec(text.slice(0, from)) : /^\s+/.exec(text.slice(to));
