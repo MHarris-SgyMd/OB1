@@ -4889,12 +4889,13 @@ bun eval-priority-gates.ts --self-check                       # the cases, the s
 
 **The cases.** Each is a small board of its own, planted as board-sync would plant it, and an order over the tickets
 that can be started. The order is the maintainer's, asked case by case on 2026-11-28 with no rule in view. It is
-written as tiers: tickets of one tier are not ordered.
+written as tiers: tickets of one tier are not ordered, and a gold orders only what was asked. In `low-to-critical`
+the question was where the Low goes, so the High and the Medium share a tier.
 
 | Case | The board | The gold |
 | --- | --- | --- |
 | `same-level` | Three Highs. A blocks three Mediums; B and C each block one High | B and C, then A |
-| `low-to-critical` | A Low is the only blocker of a Critical; a High and a Medium block nothing | The Low, the High, the Medium |
+| `low-to-critical` | A Low is the only blocker of a Critical; a High and a Medium block nothing | The Low, then the High and the Medium |
 | `true-and-soft-link` | Three Mediums. T gates a High; F is linked to a High but only as "nice to do first"; N blocks nothing | T, then F and N |
 | `date-or-level` | Two Mediums. P blocks a Medium due tomorrow; Q blocks an undated High | P, then Q |
 
@@ -4903,16 +4904,17 @@ Where the gold orders two tickets the agenda would tie, the one the gold puts fi
 tie-break never hands the gold its order.
 
 **The record.** `RECORDED` holds the agenda's order of each case on main as the cases were written, and `--seeded`
-fails when a run differs. A PR that changes the agenda's order replaces the line it moves, so its gain is in its diff.
+fails when a run differs. A PR that changes the agenda's order replaces the line it moves, and nothing else in the
+eval's code: the record's score is computed, so its gain is in that one line's diff and in the run's table.
 
-### Results, 2026-11-28: main gives 2 of the 8 pairs
+### Results, 2026-11-28: main gives 1 of the 7 pairs
 
-| Case | Pairs | The agenda's order | Why |
-| --- | --- | --- | --- |
-| `same-level` | 0 of 2 | A, B, C | A blocks three and takes +0.2; B and C block one and take +0.1 |
-| `low-to-critical` | 1 of 3 | High, Medium, Low | The Low stays at its own level; the one pair it gets is High over Medium |
-| `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate |
-| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides |
+| Case | Pairs | The agenda's order | Why | What a read needs to meet it |
+| --- | --- | --- | --- | --- |
+| `same-level` | 0 of 2 | A, B, C | A blocks three and takes +0.2; B and C block one and take +0.1 | SMD-4594, the key |
+| `low-to-critical` | 0 of 2 | High, Medium, Low | The Low stays at its own level | SMD-4601, the lift, and it turned on |
+| `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate | SMD-4595, a mark on a link |
+| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | A decision: see below |
 
 Two golds differ from what `docs/priority.md` decided the same week, and the eval keeps the gold:
 

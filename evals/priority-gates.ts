@@ -14,7 +14,8 @@
  * view and no recommendation (the maintainer, 2026-11-28), not computed from
  * the decided key. Two of the four differ from what docs/priority.md decided
  * that week: `low-to-critical` wants a Low blocker of a Critical ticket first,
- * which only the lift (D7, off by default) gives, and `date-or-level` puts the
+ * which only the lift (D7, off by default) gives (the High and the Medium
+ * beside it share a tier: their order was not asked), and `date-or-level` puts the
  * blocker of a ticket due tomorrow ahead of the blocker of an undated High,
  * where the key (D2) reads the level before the date. That is what a gold is
  * for: a read built on the decision earns its score here, and where it does
@@ -56,8 +57,8 @@ export type GateCase = {
   statements: readonly Statement[];
   /** The operator's order over the tickets that can be started, as tiers, best first; within a tier no order is asked. */
   gold: readonly (readonly string[])[];
-  /** What the case needs that no read can see yet, if anything: the ticket that builds it. */
-  waitsOn?: string;
+  /** What a read needs before it can give the gold's order: the ticket that builds it, or the decision it turns on. */
+  needs: string;
 };
 
 const LEVEL = { Low: 1, Medium: 2, High: 3, Urgent: 4 } as const;
@@ -86,6 +87,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [],
     gold: [["sl-b", "sl-c"], ["sl-a"]],
+    needs: "SMD-4594",
   },
   {
     key: "low-to-critical",
@@ -97,8 +99,8 @@ export const CASES: readonly GateCase[] = [
       blocked("lc-c", "ZG-124", "Urgent", "Run the restore drill before the audit", "Waits for the staging key.", ["ZG-123"]),
     ],
     statements: [{ issue: "ZG-124", level: 5 }],
-    gold: [["lc-l"], ["lc-h"], ["lc-m"]],
-    waitsOn: "SMD-4601",
+    gold: [["lc-l"], ["lc-h", "lc-m"]],
+    needs: "SMD-4601",
   },
   {
     key: "true-and-soft-link",
@@ -112,7 +114,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [],
     gold: [["ts-t"], ["ts-f", "ts-n"]],
-    waitsOn: "SMD-4595",
+    needs: "SMD-4595",
   },
   {
     key: "date-or-level",
@@ -125,6 +127,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [{ issue: "ZG-144", level: 2, dueInDays: 1 }],
     gold: [["dl-p"], ["dl-q"]],
+    needs: "a decision: the key as decided reads the level first",
   },
 ];
 
@@ -134,21 +137,31 @@ export const GATE_ITEMS: readonly Item[] = CASES.flatMap((c) => c.items);
 /** The issue of an item's key, across the cases. */
 export const issueOf = (key: string): string | undefined => GATE_ITEMS.find((it) => it.key === key)?.issue?.identifier;
 
-/**
- * The registration: a hash of every case's asks, items (a board item by its issue's fields, as priority.ts registers
- * one), statements and gold. Pinned so a case cannot move under a recorded order: a change is a new registration and
- * a new RECORDED (the self-check fails until this line moves with it).
- */
-export const GATES_REGISTERED = "c35ebea184fff5cf";
-
-export function gatesHash(cases: readonly GateCase[] = CASES): string {
-  const registered = cases.map((c) => ({ ...c, items: c.items.map((it) => ({ ...it, text: null })) }));
-  return createHash("sha256").update(JSON.stringify(registered)).digest("hex").slice(0, 16);
-}
-
 /** The issues an item's own issue says it blocks, and those it says block it, as Linear returns each side. */
 export const blocksOf = (it: Item): string[] => (it.issue?.relations?.nodes ?? []).map((n) => n.relatedIssue?.identifier).filter((x): x is string => typeof x === "string");
 export const blockedByOf = (it: Item): string[] => (it.issue?.inverseRelations?.nodes ?? []).map((n) => n.issue?.identifier).filter((x): x is string => typeof x === "string");
+
+/**
+ * The registration: a hash of every case's asks, items, statements, gold and need. An item is registered by what the
+ * case states of it (its key, issue, title, body, stated priority, status, and the links it holds from each side),
+ * not by its rendered text nor by every field priority.ts's helper gives a Linear issue: a field board-sync's fetch
+ * gains moves no registration here. Pinned so a case cannot move under a recorded order: a change is a new
+ * registration and a new RECORDED (the self-check fails until this line moves with it).
+ */
+export const GATES_REGISTERED = "fde7e540ce89baca";
+
+/** What a case states of an item: the registered fields. */
+export function registeredItem(it: Item): Record<string, unknown> {
+  return {
+    key: it.key, issue: it.issue?.identifier ?? null, title: it.issue?.title ?? null, body: it.issue?.description ?? null,
+    priority: it.issue?.priorityLabel ?? null, status: it.issue?.state?.type ?? null, blocks: blocksOf(it), blockedBy: blockedByOf(it),
+  };
+}
+
+export function gatesHash(cases: readonly GateCase[] = CASES): string {
+  const registered = cases.map((c) => ({ ...c, items: c.items.map(registeredItem) }));
+  return createHash("sha256").update(JSON.stringify(registered)).digest("hex").slice(0, 16);
+}
 
 /** What is wrong with the cases: a repeated key or issue, a link leaving its case, a gold naming a blocked or unknown ticket, a statement on no ticket. Empty when sound. */
 export function gateProblems(cases: readonly GateCase[] = CASES): string[] {
@@ -215,8 +228,9 @@ export function orderLine(order: readonly string[], gold: readonly (readonly str
 /**
  * The agenda's order of each case's gold tickets on main when the cases were written (2026-11-28, at migration 155,
  * before SMD-4594): the unblocks term counts, so `same-level` lists the ticket blocking three first, and every other
- * pair falls to the level or to the key. 2 of the 8 pairs the gold orders. A PR that changes the agenda's order
- * replaces the line it moves and names its ticket here.
+ * pair falls to the level or to the key. Its score is recordedScore's, computed and never written down here. A PR
+ * that changes the agenda's order replaces the line it moves and names its ticket in this comment; nothing else in
+ * the eval's code moves with it.
  */
 export const RECORDED: Readonly<Record<string, string>> = {
   "same-level": "sl-a sl-b sl-c",
@@ -248,9 +262,9 @@ export function recordedScore(cases: readonly GateCase[] = CASES, recorded: Read
   return { cases: per, right, pairs };
 }
 
-export function renderGates(rows: readonly { key: string; order: string; score: CaseScore; waitsOn?: string }[]): string {
+export function renderGates(rows: readonly { key: string; order: string; score: CaseScore; needs: string }[]): string {
   const w = Math.max(...rows.map((r) => r.key.length), 4);
   const lines = [`${"case".padEnd(w)}  pairs  first  the read's order`];
-  for (const r of rows) lines.push(`${r.key.padEnd(w)}  ${`${r.score.right}/${r.score.pairs}`.padEnd(5)}  ${(r.score.first ? "yes" : "no").padEnd(5)}  ${r.order}${r.waitsOn ? `   (needs ${r.waitsOn})` : ""}`);
+  for (const r of rows) lines.push(`${r.key.padEnd(w)}  ${`${r.score.right}/${r.score.pairs}`.padEnd(5)}  ${(r.score.first ? "yes" : "no").padEnd(5)}  ${r.order}   (needs ${r.needs})`);
   return lines.join("\n");
 }

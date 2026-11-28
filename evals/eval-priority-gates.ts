@@ -43,7 +43,13 @@ async function selfCheck(): Promise<void> {
   const restated = CASES.map((c) => (c.statements.length ? { ...c, statements: c.statements.map((s) => ({ ...s, level: 0 })) } : c));
   assert(gatesHash(restated) !== gatesHash(), "a statement changed is another registration");
   const retexted = CASES.map((c) => ({ ...c, items: c.items.map((it) => ({ ...it, text: `${it.text} (rendered another way)` })) }));
-  assert(gatesHash(retexted) === gatesHash(), "a board item is registered by its issue's fields, not by its rendered text");
+  assert(gatesHash(retexted) === gatesHash(), "a board item is registered by what the case states of it, not by its rendered text");
+  const refetched = CASES.map((c) => ({ ...c, items: c.items.map((it) => ({ ...it, issue: { ...it.issue!, url: "https://example.invalid/moved", updatedAt: "2027-01-01T00:00:00.000Z" } })) }));
+  assert(gatesHash(refetched) === gatesHash(), "a field the case does not state (the issue's url, its clock) moves no registration");
+  const relabelled = CASES.map((c, i) => (i === 0 ? { ...c, items: c.items.map((it, j) => (j === 0 ? { ...it, issue: { ...it.issue!, priorityLabel: "Low" } } : it)) } : c));
+  assert(gatesHash(relabelled) !== gatesHash(), "a ticket's stated priority changed is another registration");
+  assert(gatesHash(CASES.map((c, i) => (i === 0 ? { ...c, needs: "nothing" } : c))) !== gatesHash() && CASES.every((c) => c.needs.length > 0), "every case says what a read needs to meet it, and that is registered");
+  assert(JSON.stringify(CASES[1].gold) === JSON.stringify([["lc-l"], ["lc-h", "lc-m"]]), "low-to-critical asks only what the operator answered: the Low first; the High and the Medium share a tier");
   assert(CASES.length === 4 && CASES.map((c) => c.key).join(" ") === "same-level low-to-critical true-and-soft-link date-or-level", "the four cases the operator ordered, in the order asked");
   assert(GATE_ITEMS.length === CASES.reduce((n, c) => n + c.items.length, 0) && GATE_ITEMS.every((it) => it.issue && it.writer === "board-sync"), "every item is a board item, planted as board-sync's");
   assert(issueOf("sl-a") === "ZG-111" && issueOf("nope") === undefined, "an item's issue is found by its key");
@@ -91,10 +97,13 @@ async function selfCheck(): Promise<void> {
   assert(recordDrift({ "same-level": ["sl-b", "sl-c", "sl-a"] }, [first]).some((d) => d.includes("same-level")), "a case whose order moved is named");
   assert(recordDrift({}, [], { gone: "x" }).some((d) => d.includes("not a case")), "a recorded order for no case is named");
   assert(CASES.every((c) => { const listed = RECORDED[c.key].replace(" | ", " ").split(" ").filter(Boolean).sort().join(" "); return listed === [...c.gold.flat()].sort().join(" "); }), "each recorded order holds its case's gold tickets, each once");
+  // The record's score is computed, never pinned here: a PR that records a new order changes RECORDED alone.
   const rec = recordedScore();
-  assert(rec.pairs === 8 && rec.right === 2, `main's agenda, as recorded, gives 2 of the 8 pairs the gold orders (${rec.right}/${rec.pairs})`);
-  assert(rec.cases["same-level"].right === 0 && !rec.cases["same-level"].first, "as recorded, the ticket blocking three leads the two blocking a High: the count decides");
-  assert(renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2, first: false }, waitsOn: "SMD-1" }]).includes("1/2") && renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2, first: false }, waitsOn: "SMD-1" }]).includes("needs SMD-1"), "the table gives a case's pairs and the ticket it waits on");
+  const asked = CASES.reduce((n, c) => n + scoreCase([], c.gold).pairs, 0);
+  assert(rec.pairs === asked && rec.right >= 0 && rec.right <= rec.pairs && Object.keys(rec.cases).length === CASES.length, `the record scores every pair the golds order, ${rec.right} of ${rec.pairs} as recorded`);
+  assert(recordedScore(CASES, Object.fromEntries(CASES.map((c) => [c.key, c.gold.flat().join(" ")]))).right === asked, "a record in the gold's own order would score every pair");
+  assert(recordedScore(CASES, Object.fromEntries(CASES.map((c) => [c.key, [...c.gold].reverse().flat().join(" ")]))).right === 0, "a record in the gold's order reversed would score none");
+  assert(renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2, first: false }, needs: "SMD-1" }]).includes("1/2") && renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2, first: false }, needs: "SMD-1" }]).includes("needs SMD-1"), "the table gives a case's pairs and what it needs");
 
   report();
 }
@@ -157,7 +166,7 @@ async function seeded(): Promise<void> {
 
   console.log(`priority gates, seeded: ${CASES.length} cases, ${GATE_ITEMS.length} tickets, registration ${gatesHash()}\n`);
   for (const c of CASES) console.log(`${c.key}: ${c.asks}\n  gold: ${c.gold.map((t) => t.join(" = ")).join(" > ")}\n`);
-  const rows = CASES.map((c) => ({ key: c.key, order: orderLine(orders[c.key] ?? [], c.gold), score: scoreCase(orders[c.key] ?? [], c.gold), waitsOn: c.waitsOn }));
+  const rows = CASES.map((c) => ({ key: c.key, order: orderLine(orders[c.key] ?? [], c.gold), score: scoreCase(orders[c.key] ?? [], c.gold), needs: c.needs }));
   console.log(renderGates(rows));
   const right = rows.reduce((n, r) => n + r.score.right, 0), pairs = rows.reduce((n, r) => n + r.score.pairs, 0);
   const rec = recordedScore();
