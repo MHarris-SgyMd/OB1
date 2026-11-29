@@ -18,12 +18,20 @@ import { oneLine } from "./text.ts";
 import { shownText } from "./guard.ts";
 
 /**
+ * The most a session's bundle may weigh. The worker bundles its whole branch, history and all (brief.ts): this repo's is
+ * about 184 MiB in 2026-11, so the cap leaves room to grow while bounding what one run can write to the runner's disk.
+ */
+export const BUNDLE_CAP = 1 << 30;
+
+/**
  * Copy the session's bundle to `dest`, in the run's own directory, once: the source opened without following a link
  * (and without blocking on a fifo), a regular file, read from that one open file; `dest` made new, owner-only, never
  * through a link. Everything after reads the copy, so a process the session left behind can't swap the bundle between
- * the runner's verify, its import and what it keeps. Whatever was at `dest` is taken out first.
+ * the runner's verify, its import and what it keeps. Whatever was at `dest` is taken out first. A file over `cap` is
+ * refused before any byte is written, and the copy stops at it too (a file that grows while it is read): a sparse file the
+ * session made costs it nothing, and copied whole it would fill the disk the stable brain shares.
  */
-export function copyBundleIn(src: string, dest: string): BundleResult {
+export function copyBundleIn(src: string, dest: string, cap = BUNDLE_CAP): BundleResult {
   try {
     rmSync(dest, { force: true });
   } catch (e) {
@@ -36,11 +44,19 @@ export function copyBundleIn(src: string, dest: string): BundleResult {
     return { ok: false, problem: `the bundle can't be opened as a plain file (no symlink): ${String((e as Error)?.message ?? e).slice(0, 160)}` };
   }
   try {
-    if (!fstatSync(from).isFile()) return { ok: false, problem: "the bundle path is not a regular file" };
+    const st = fstatSync(from);
+    if (!st.isFile()) return { ok: false, problem: "the bundle path is not a regular file" };
+    if (st.size > cap) return { ok: false, problem: `the bundle is ${st.size} bytes, over the runner's cap of ${cap}` };
     const to = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
       const buf = Buffer.alloc(1 << 20);
-      for (let n = readSync(from, buf); n > 0; n = readSync(from, buf)) writeSync(to, buf, 0, n);
+      let total = 0;
+      for (let n = readSync(from, buf); n > 0; n = readSync(from, buf)) {
+        total += n;
+        if (total > cap) throw new Error(`the bundle grew past the runner's cap of ${cap} bytes while it was read`);
+        // writeSync may write less than asked: write the rest until the chunk is whole.
+        for (let off = 0; off < n; ) off += writeSync(to, buf, off, n - off);
+      }
     } finally {
       closeSync(to);
     }

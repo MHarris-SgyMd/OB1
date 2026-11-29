@@ -412,7 +412,7 @@ export async function selfCheck(): Promise<number> {
       ok(record.head === preResume && note(record, "one ref"), "the resume is not taken, and the note says why");
     });
 
-    await section("a branch the bare repository won't set is an environment failure, with nothing handed on", async () => {
+    await section("a branch the bare repository won't set ends the run before its gate, with nothing handed on", async () => {
       // A ref one level under the branch's name, planted during the resume, makes the branch's own ref impossible to write.
       const { result, record } = await runScenario({
         worker: {
@@ -421,7 +421,7 @@ export async function selfCheck(): Promise<number> {
         },
         review: { report: "Finding: do X." },
       });
-      ok(result.outcome === "env-failure" && result.publishable === null && note(record, "couldn't be set to the commit to gate"), "the run ends as an environment failure, before its gate, and hands nothing on");
+      ok(result.outcome === "work-failure" && result.publishable === null && note(record, "couldn't be set to the commit to gate"), "the run ends as a work failure (the worker session had started), before its gate, and hands nothing on");
     });
 
     await section("findings with budget but no session id to resume by are listed open, and the note says why", async () => {
@@ -553,7 +553,7 @@ export async function selfCheck(): Promise<number> {
       });
       ok(result.gatePassed === true, "the gate passes on the kept pre-resume branch");
       ok(workerSessions(record) === 2, "the resume ran");
-      ok(note(record, "resume's bundle was unusable"), "the stale first-run bundle is not reused — the resume falls back");
+      ok(note(record, "the resumed worker wrote no bundle") && result.publishable?.workerReport === WORKED, "the stale first-run bundle is not reused — the resume falls back, said as no bundle written, with the first run's report");
     });
 
     // SMD-4490: Claude Code ends a session it could not finish with a result too. The shapes below are the result's

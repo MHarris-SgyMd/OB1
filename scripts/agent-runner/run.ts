@@ -18,7 +18,7 @@
  * could not finish with a result too, and that result's text is the API's or Claude Code's, never a report.
  */
 
-import { renameSync, rmSync } from "node:fs";
+import { lstatSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
@@ -271,6 +271,16 @@ export type ResumeTake = { taken: true; head: string } | { taken: false; why: st
 export function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
   const { dir, bundlePath, bareRepo, branch, head, git } = o;
   const unusable = (why: string): ResumeTake => ({ taken: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
+  // A resumed worker that wrote no bundle took the way out, or left the findings: said so, not as a bad bundle. The
+  // run keeps the reviewed commit and lists the findings open, as it has since cut 2b; whether a resume's way out
+  // should hand the ticket back instead, as the resume brief says, is 3b-2b's to decide (docs, "Cuts").
+  let wrote = true;
+  try {
+    lstatSync(bundlePath);
+  } catch {
+    wrote = false;
+  }
+  if (!wrote) return { taken: false, why: "the resumed worker wrote no bundle", report: false };
   const kept = bundleFile(dir);
   const staged = `${kept}.resume`;
   const copied = copyBundleIn(bundlePath, staged);
@@ -454,9 +464,10 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref planted meanwhile.
   const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
-  // The runner's own repository refusing its own write is the environment's failure, not the work's: nothing is gated or
-  // handed on from a branch the hand-back would name wrongly.
-  if (set.code !== 0) return finish("review", "env-failure", `${refOf(branch)} couldn't be set to the commit to gate (${trunc(set.stderr)})`, false);
+  // Nothing is gated or handed on from a branch the hand-back would name wrongly. Any failure once the worker session has
+  // started is a work failure (docs, "On a failure"): an environment failure keeps the label, and a write that fails
+  // every run would then take the ticket, and spend a run on it, at every tick.
+  if (set.code !== 0) return finish("review", "work-failure", `${refOf(branch)} couldn't be set to the commit to gate (${trunc(set.stderr)})`, false);
 
   // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
   // is recorded before the gate reads it, so a record at step gate always names what was gated.

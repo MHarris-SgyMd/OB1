@@ -9,7 +9,7 @@
 
 import type { Gql } from "../../db/linear-api.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
-import { REASON_CAP, REASONS_SAID, prePublishCheck, sayReasons, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
+import { REASON_CAP, REASONS_SAID, entityNotFound, prePublishCheck, sayReasons, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
 import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
@@ -162,7 +162,8 @@ export async function selfCheck(): Promise<number> {
   await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Canceled", type: "canceled" } } }).check(); return !r.ok && r.reason.includes("was closed (Canceled)") && "closed" in r && r.closed === true; }, "a ticket closed meanwhile is said closed, so the caller releases it and leaves it as the person left it");
   await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Backlog", type: "backlog" } } }).check(); return !r.ok && r.reason.includes("no longer on the board") && !("closed" in r); }, "a ticket off the board but open (unlabelled) is not said closed");
   await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-10", title: "t", description: null, state: { name: "Done", type: "completed" } } }).check(); return !r.ok && !("closed" in r) && r.reason.includes("no longer on the board"); }, "another issue answered closed is not taken for this one's state");
-  await ok(async () => { const r = await world({ nodes: [], textFails: true }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a ticket off the board whose text can't be read (deleted) is still a reason, not a read left owed");
+  await ok(async () => { const r = await world({ nodes: [], textFails: true }).check(); return !r.ok && r.reason.includes("was deleted") && "closed" in r && r.closed === true; }, "a ticket off the board that Linear says isn't found was deleted: said closed, so its claim is released and nothing on Linear touched");
+  await ok(() => entityNotFound("Linear GraphQL error: Entity not found: Issue") && entityNotFound('Linear returned HTTP 400 Bad Request: {"errors":[{"message":"Entity not found: Issue"}]}') && !entityNotFound("Linear returned HTTP 503 Service Unavailable: Entity not found") && !entityNotFound('Linear returned HTTP 500 Internal Server Error: {"errors":[{"message":"Entity not found: Issue"}]}') && !entityNotFound("fetch failed: Entity not found") && !entityNotFound('Linear returned HTTP 400 Bad Request: {"errors":[{"message":"Argument Validation Error"}]}'), "Linear's not-found is read in both forms it comes in, and nothing else is taken for it");
   await ok(async () => { try { await world({ textFails: true }).check(); return false; } catch { return true; } }, "a text read that fails for a ticket still on the board throws: the publish is left owed");
   await ok(async () => { try { await world({ nodes: [], textFails: "transport" }).check(); return false; } catch { return true; } }, "off the board, a text read that fails for any reason but \"not found\" throws too: a closed ticket is off the board, and only its state tells it from an unlabelled one");
   await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })] }).check(); return !r.ok && r.reason.includes("assigned"); }, "a ticket assigned meanwhile is handed to a person");
@@ -206,6 +207,8 @@ export async function selfCheck(): Promise<number> {
     const wc = `wc_${"1".repeat(30)}\u200b${"2".repeat(34)}`;
     const shapes = [wc, `lin_api_${"A".repeat(40)}`, `sk-ant-api03-${"x".repeat(40)}`, "a".repeat(64), "https://user:s3cret@example.com/x", `ghs_${"c".repeat(20)}\u200b${"d".repeat(20)}`];
     const said = sayReasons(shapes.map((x) => `a live claim by codex (${x})`));
+    const beside = sayReasons([`OB_KEY_${"e".repeat(64)}_x`, `https://bot:p@ss@word@example.com/`, `commit ${"c0ffee12".repeat(5)}`]);
+    if (beside.includes("e".repeat(64)) || beside.includes("word@example") || !beside.includes("c0ffee12".repeat(5))) return false;
     return !said.includes("1".repeat(30)) && !said.includes("2".repeat(34)) && !said.includes("d".repeat(20)) && !said.includes("A".repeat(40)) && !said.includes("x".repeat(40)) && !said.includes("a".repeat(64)) && !said.includes("s3cret") && !said.includes("c".repeat(20)) && !said.includes("\u200b");
   }, "maskSecrets takes out hidden code points first, so a zero-width space can't keep a token whole, and masks Linear and Anthropic keys, URL credentials and long hex too");
   await ok(() => sayReasons(["same", "same", "other"]) === "same; other", "identical reasons are said once");

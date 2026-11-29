@@ -177,7 +177,7 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
    * The review session (decision 10) reads the diff.
    * The runner then resumes the worker session once with the findings, when at least $1 of its $10 is left, and takes its new bundle the same way. With less left, the findings all go into the PR body as open.
 7. **Gate** (below), on the imported branch. A failure ends the run without publishing.
-8. **Before publishing:**
+8. **Before publishing** (the reads of the ticket and its work first, then the renewal: `publish` runs them in that order):
    * Renew the claim with the record's lease. Publish only on a renewal that succeeded with no `ticketClosed` and no lapse left unresolved. Read each other reply as CLAUDE.md step 4 says:
      * A reply that says the claim had lapsed, or couldn't tell, means listing the ticket's claims first. Another claim made or renewed meanwhile hands the ticket to a person.
      * A retryable refusal leaves the publish owed: `CLAIM_UNATTRIBUTED` while the agent registry is away, or a transport error.
@@ -345,10 +345,12 @@ Each its own PR, in order:
        * **3b-2b, `publish` on the live run:** on the gate-pass path, with `live-run.ts --execute --publish`, the gated commit passed to `publish`, which pushes it by id. A run left owed is handed back until 3b-3 retries it. Found by 3b-2a's reviews, for it to settle:
          * `--publish` refuses a config without `githubAppBotUserId`: commits under the placeholder are never published as the App's.
          * Before claiming, a ticket whose run branch (`branchFor`, fixed by the ticket and title) is already on GitHub is skipped, naming it: an earlier run's branch left after its PR closed can't be fast-forwarded, so the push would be refused only after the whole run. 3b-3's reconcile deletes a closed run's branch.
-         * A publish whose result says `closed` (the precheck or the renewal found the ticket closed) releases the claim and leaves the ticket as the person left it, not handed back to Backlog.
+         * A publish whose result says `closed` (the precheck or the renewal found the ticket closed, or the precheck found it deleted) releases the claim and leaves the ticket as the person left it, not handed back to Backlog.
          * A precheck's reason holds other people's text (claim labels, branch names): it goes to the run's record. The Linear comment and the claim's release reason carry the runner's own words, and a release reason stays under the brain's 500 characters (`release_claim` refuses a longer one).
          * The PR title, the diff stat for `buildPrBody`, and a line in the body when a resume was not taken (its commit discarded) or made no commit.
-         * Whether Linear's GitHub automation moves or assigns a ticket when the App's draft PR opens: if it does, a retry's precheck hands the ticket over. Waits on SMD-4573 (the gate reads every commit, byte-exact) and SMD-4574 (the bare repository holds `main` alone), found by 3b-1's review pass 5: until both land, a published branch could carry what the gate never saw.
+         * Whether Linear's GitHub automation moves or assigns a ticket when the App's draft PR opens: if it does, a retry's precheck hands the ticket over.
+         * A resume that takes the way out (writes no bundle): the resume brief tells the worker the runner hands the ticket back with its reason, while `run.ts` keeps the reviewed commit, lists the findings open and publishes it (as it has since cut 2b). One of them changes, on the maintainer's word.
+         * Until 3b-3 retries an owed publish, an owed publish hands the ticket back as a work failure, never an environment failure: with the label kept, a lasting outage would rerun the ticket at every tick. Waits on SMD-4573 (the gate reads every commit, byte-exact) and SMD-4574 (the bare repository holds `main` alone), found by 3b-1's review pass 5: until both land, a published branch could carry what the gate never saw.
      * **3b-3, reconcile:** step 0's reconcile of published, dead and owed runs ("Reconciling open runs"). A retried publish needs what the first try had in memory (the brief's title and description, where the move left the ticket, the worker's report and open findings, the PR title), so 3b-2b or 3b-3 keeps them in the run's record. It caps the retries of an owed publish: a push GitHub answers 403 (an archived repo, a suspended App) leaves no ref line, so the client reads it as one to retry.
 
      A live publish needs the App (SMD-4089) and its fence ("Before it can run", item 6).

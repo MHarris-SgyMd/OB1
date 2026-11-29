@@ -10,9 +10,9 @@
  *     step 1) holds, counting none of the run's own work (its claim, its branch and a worktree on it at the gated
  *     commit, the App's open PR from it).
  *
- * A ticket found closed answers `closed`; any other reason hands the ticket to a person (publish.ts `precheck`). A read
- * that fails leaves the publish owed, to be tried again, and so do claims that can't be read, which are the brain's
- * outage, not someone's work; only Linear's "not found" for a ticket off the board is an answer. The readers are
+ * A ticket found closed, or deleted, answers `closed`; any other reason hands the ticket to a person (publish.ts
+ * `precheck`). A read that fails leaves the publish owed, to be tried again, and so do claims that can't be read, which
+ * are the brain's outage, not someone's work; only Linear's "not found" for a ticket off the board is an answer. The readers are
  * facts.ts's and the rules select.ts's, so the selection and this check read the same facts the same way:
  * `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
  */
@@ -106,8 +106,8 @@ export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
 /** The input the reasons are judged on: the ticket as the brief carried it and as it reads now, and the run's own work. */
 export type ReasonInput = { briefed: Briefed; leftIn: LeftIn; own: OwnWork; row: Ticket | null; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts };
 
-/** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed one is said `closed` instead). */
-const offBoard = (id: string): string => `${id} is no longer on the board: unlabelled, closed, or moved out of the initiative`;
+/** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed or deleted one is said `closed` instead). */
+const offBoard = (id: string): string => `${id} is no longer on the board: unlabelled, or moved out of the initiative`;
 
 /** The reasons the ticket itself gives, from the board row and its text read again; the row is on the board. */
 export function ticketReasons(input: Omit<ReasonInput, "own" | "facts"> & { row: Ticket }): string[] {
@@ -163,15 +163,16 @@ const HIDDEN_ALL = new RegExp(HIDDEN_TEXT.source, "gu");
 /**
  * Secrets' shapes masked in text other people wrote: the hidden code points taken out first (a zero-width space inside
  * a token would hide it from the patterns), then a claim token (`wc_`), GitHub's tokens, a Linear key, an Anthropic
- * key, a URL's credentials, and any long run of hex (a brain key is 64).
+ * key, a URL's credentials (all of its user part, an `@` in a password included), and any run of 48 or more hex digits
+ * whatever is beside it (a brain key is 64; a commit id is 40, and is left).
  */
 export function maskSecrets(text: string): string {
   const plain = text.replace(/\s+/g, " ").replace(HIDDEN_ALL, "");
   return scrubToken(maskTokens(plain), null)
     .replace(/lin_(?:api|oauth)_[A-Za-z0-9]{8,}/g, "lin_…")
     .replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "sk-ant-…")
-    .replace(/(\/\/)[^\s/@:]+:[^\s/@]+@/g, "$1…@")
-    .replace(/\b[0-9a-fA-F]{48,}\b/g, "…");
+    .replace(/(\/\/)[^\s/]*@/g, "$1…@")
+    .replace(/(?<![0-9a-fA-F])[0-9a-fA-F]{48,}(?![0-9a-fA-F])/g, "…");
 }
 
 /** At most this many reasons are said, each at most REASON_CAP characters: their text holds other people's (claim labels, branch names). */
@@ -190,8 +191,13 @@ export function sayReasons(reasons: string[]): string {
   return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
 
-/** Linear's answer for an issue that doesn't exist (deleted), as db/linear-api.ts `strict` throws it. */
-const ENTITY_NOT_FOUND = /^Linear GraphQL error: .*\bEntity not found\b/i;
+/**
+ * Linear's answer for an issue that doesn't exist (deleted), in both forms db/linear-api.ts throws it: as a GraphQL
+ * error (`strict`), or with HTTP 400 and the error in the body, as db/board-findings.ts reads it.
+ */
+export function entityNotFound(message: string): boolean {
+  return /^Linear GraphQL error: .*\bEntity not found\b/i.test(message) || (/^Linear returned HTTP 400\b/.test(message) && /"message"\s*:\s*"Entity not found/i.test(message));
+}
 
 /** The ticket's title, description and state, read fresh by its identifier. */
 const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description state { name type } } }`;
@@ -217,9 +223,11 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
     text = await strict<IssueText>(deps.gql, ISSUE_TEXT_QUERY, { id });
   } catch (e) {
     // A text read that fails is an outage, so the publish is left owed: a closed ticket is off the board too, and only
-    // its state, read again later, tells it from an unlabelled one. Only Linear's own "not found" (a deleted ticket, off
-    // the board) is an answer.
-    if (row !== null || !ENTITY_NOT_FOUND.test((e as Error)?.message ?? "")) throw e;
+    // its state, read again later, tells it from an unlabelled one. Only Linear's own "not found" for a ticket off the
+    // board is an answer: the ticket was deleted, which is as final as closed. Its claim is released and nothing on
+    // Linear touched (there is nothing to move).
+    if (row !== null || !entityNotFound((e as Error)?.message ?? "")) throw e;
+    return { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true };
   }
   const issue = text?.issue && text.issue.identifier === id ? text.issue : null;
   if (issue?.state && SETTLED_STATE_TYPES.includes(issue.state.type)) return { ok: false, reason: sayReasons([`${id} was closed (${issue.state.name})`]), closed: true };

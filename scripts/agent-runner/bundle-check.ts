@@ -8,10 +8,11 @@
  *   bun scripts/agent-runner/bundle-check.ts --self-check
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copyBundleIn, importBundle, verifyBundle } from "./bundle.ts";
+import { BUNDLE_CAP, copyBundleIn, importBundle, verifyBundle } from "./bundle.ts";
 import { BriefTicket, buildReviewBrief, fence } from "./brief.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -93,6 +94,19 @@ export async function selfCheck(): Promise<number> {
       }
       ok(!threw && !dr.ok, "a directory at the destination is a refusal, never a throw");
       ok(!copyBundleIn(join(fixture, "dir-dest"), join(fixture, "copy-3.bundle")).ok, "a source that isn't a regular file is refused");
+      // A file of several MiB (more than one read's buffer) is copied whole.
+      const big = join(fixture, "big.bin");
+      writeFileSync(big, randomBytes(3 * 1024 * 1024 + 123));
+      const bigCopy = join(fixture, "big-copy.bin");
+      ok(copyBundleIn(big, bigCopy).ok && readFileSync(bigCopy).equals(readFileSync(big)), "a file larger than one read's buffer is copied whole, byte for byte");
+      // A sparse file over the cap costs the session nothing: it is refused before a byte is written.
+      const sparse = join(fixture, "sparse.bundle");
+      writeFileSync(sparse, "");
+      truncateSync(sparse, 64 * 1024 * 1024);
+      const sparseDest = join(fixture, "sparse-copy.bundle");
+      const sr = copyBundleIn(sparse, sparseDest, 1024 * 1024);
+      ok(!sr.ok && (sr.problem ?? "").includes("over the runner's cap") && !existsSync(sparseDest), "a file over the cap is refused, and nothing is written");
+      ok(BUNDLE_CAP >= 512 * 1024 * 1024, "the cap leaves room for a whole-history bundle of this repo (about 184 MiB)");
     });
 
     section("verifyBundle refuses every other shape", () => {
