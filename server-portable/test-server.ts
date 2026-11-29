@@ -7834,6 +7834,37 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && (logged[0][1] as Record<string, unknown>).include_blocked === true && (logged[0][1] as Record<string, unknown>).include_started === true,
       `each flag reaches its own argument, and one log row carries the scope, the limit and the items (${JSON.stringify(a)}; ${JSON.stringify(logged)})`);
   }
+  // 156 (SMD-4594): what a row gates. The store's reader takes `gates` and `score_rank`, absent as null (a brain before
+  // 156) and a malformed one as a fault; the line of a row ranked ahead of its score names the item it blocks, with
+  // its level, its due time and how far on it is, and a row at or behind its score's place says nothing of it.
+  {
+    const { normaliseAgenda } = await import("./store.ts");
+    const answer = (items: unknown[]) => ({ items, total: items.length, unknown: 0, left_out: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, board_sync: null, claims_read: true, claims_live: 0,
+                                            now: "2027-01-01T00:00:00Z", order: "priority" });
+    const item = (rank: number, key: string, more: Record<string, unknown>) => ({
+      rank, kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", owner: null, effective: 3.1,
+      level: 3, inherited_from: null, due_at: null, due_from: null, urgency: 0, overdue: false, unblocks: 1, terms: [{ term: "level", value: 3 }, { term: "unblocks", value: 0.1, count: 1 }], winner: null,
+      claimed: null, lapsed_claim: null, blockers: [], ...more });
+    const read = normaliseAgenda(answer([
+      item(1, "SMD-2", { gates: { key: "SMD-20", level: 3, due_at: null, hops: 1 }, score_rank: 2 }),
+      item(2, "SMD-3", { gates: { key: "SMD-31\n- injected", level: 5, due_at: "2027-01-02T12:00:00Z", hops: 2 }, score_rank: 3 }),
+      item(3, "SMD-1", { gates: { key: "SMD-11", level: 2, due_at: null, hops: 1 }, score_rank: 1 }),
+      item(4, "SMD-4", { gates: null, score_rank: 4 }),
+      item(5, "SMD-5", {}),
+    ]), "agenda");
+    const lines = text(say.renderAgenda({ ok: true, value: read } as never)).split("\n");
+    const bad = (more: Record<string, unknown>) => { try { normaliseAgenda(answer([item(1, "SMD-9", more)]), "agenda"); return "read"; } catch (e) { return (e as Error).message; } };
+    const refused = [bad({ gates: { key: "SMD-1", level: 0, due_at: null, hops: 1 } }), bad({ gates: { key: "SMD-1", level: 3, due_at: null, hops: 0 } }), bad({ gates: { key: 7, level: 3, due_at: null, hops: 1 } }),
+                     bad({ gates: "SMD-1" }), bad({ gates: { key: "SMD-1", level: 3, due_at: 5, hops: 1 } }), bad({ score_rank: 0 }), bad({ score_rank: "x" })];
+    assert(JSON.stringify(read.items.map((i) => [i.gates?.key ?? null, i.gates?.level ?? null, i.gates?.dueAt ?? null, i.gates?.hops ?? null, i.scoreRank]))
+             === '[["SMD-20",3,null,1,2],["SMD-31\\n- injected",5,"2027-01-02T12:00:00.000Z",2,3],["SMD-11",2,null,1,1],[null,null,null,null,4],[null,null,null,null,null]]'
+           && refused.every((m) => /^agenda answered /.test(m)) && !refused.join().includes("SMD-1"),
+      `the reader takes what a row gates and its score's place, absent as null, and refuses a level of 0, no hops, a key or a due time of another type, a gate that is no object and a place that is no rank (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
+    assert(/^1\. ticket SMD-2 .* \[ahead of its score \(place 2 by score\) because it blocks "SMD-20", high \(3\)\]$/.test(lines[1])
+           && /\[ahead of its score \(place 3 by score\) because it gates "SMD-31 - injected", critical \(5\), due [^;\]]+, 2 links on\]$/.test(lines[2])
+           && !/ahead of its score/.test(lines[3]) && !/ahead of its score/.test(lines[4]) && !/ahead of its score/.test(lines[5]) && lines.filter((l) => /^\d+\. /.test(l)).length === 5,
+      `a row ranked ahead of its score names the item it blocks, its level, its due time and how far on, the key quoted on one line; a row at or behind its score's place, or gating nothing, says nothing of it (${lines.slice(1, 4).map((l) => l.slice(-110)).join(" | ")})`);
+  }
   // 129 (SMD-4192): the order. The store's reader takes an answer without one as priority (a brain before 129), reads
   // due, and refuses any other; the text says which order it lists in; a due read on a brain before 129 is told so.
   {

@@ -244,9 +244,12 @@ function definedIn(file: string): string[] {
  * no entry: 149 defines nothing else, so no restore has to run it first.
  * 155 is 153's set_subject_repo and record_thought_subjects with a GitHub
  * link's repository first (SMD-3887 PR 3b-1), and carries 153: a restore
- * re-runs 130 and 153 (153 carries 130), then 155.
+ * re-runs 130 and 153 (153 carries 130), then 155. 156 is 137's ten-argument
+ * agenda ordering by what an item gates (SMD-4594), and carries 137: a
+ * restore re-runs 129 and 137 (137 carries 129, for its nine-argument
+ * wrapper), then 156.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -24636,6 +24639,220 @@ console.log("\n[140] Migration 155: a pr: subject key takes the repository its G
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[140]%'`);
   }
   assert((await one<{ c: number }>(`SELECT count(*)::int AS c FROM subject_repo_settings WHERE ended_at IS NULL`)).c === 0, "the section leaves no repository standing");
+}
+
+console.log("\n[141] Migration 156: the agenda weighs what an item gates — among items of one level plus urgency, after the sooner own due time and ahead of the unblocks step, by the highest counted level and then the soonest due time of one open item behind it; the 2026-11-27 case reads the runner's blockers first once the runner is High, scores unchanged; level and date from one item; a two-hop Critical read; a level 0 walked through and passing nothing; a settled item neither; a ring never reads itself; with nothing gated the order is 137's; ob1_gated_keys equals a walk of each ticket apart on a random board; the shape; 137's body re-applied puts the count back; a re-apply a no-op (SMD-4594)");
+{
+  const file = files.find((f) => /^\d{3}_agenda_gated_key\.sql$/.test(f)) ?? "no NNN_agenda_gated_key.sql";
+  const the137 = files.find((f) => /^\d{3}_agenda_unblocks_order\.sql$/.test(f)) ?? "no NNN_agenda_unblocks_order.sql";
+  // [124] re-applied 137's ten-argument agenda: put this file's back first.
+  await reapply(file.slice(0, 4));
+  const NOW = "2027-03-10T15:00:00Z";
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('ag141-op', 'operator')`);
+  const OP = { name: "ag141-op", scope: "write" };
+  type Gate = { key: string; level: number; due_at: string | null; hops: number };
+  type Ag = { items: { key: string; kind: string; rank: number; score_rank: number; effective: number; unblocks: number; gates: Gate | null }[]; total: number };
+  const ticket = async (issue: string, project: string, links: [string, string][] = [], st = "backlog") => {
+    const content = `${issue} — [141] ${issue}\nbody`;
+    let id = "";
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [JSON.stringify({ name: "ag141-op" })]);
+      id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb) RETURNING id`,
+        [content, JSON.stringify({ source: "linear", issue, status: st, status_type: st, project, labels: [], linear_updated_at: "2027-03-01T00:00:00Z" })])).rows[0].id;
+    });
+    await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, 'text/markdown')`, [id, issue, content]);
+    if (links.length) await db.query(`SELECT record_source_links($1::uuid, 'linear', $2::text::jsonb)`, [id, JSON.stringify(links.map(([relation, target]) => ({ relation, target })))]);
+  };
+  const blocks = (...targets: string[]): [string, string][] => targets.map((t) => ["blocks", t]);
+  const put = (issue: string, level: number, due: string | null = null) =>
+    db.query(`SELECT assert_priority('ticket', $1, $2::int, $3::timestamptz, NULL, NULL, NULL, NULL, false, $4::jsonb)`, [issue, level, due, JSON.stringify(OP)]);
+  const agenda = async (project: string, o: { order?: string; blocked?: boolean; weights?: object } = {}) =>
+    (await db.query<{ a: Ag }>(`SELECT agenda($1::jsonb, NULL, 100, $2, false, false, $3::jsonb, $4::timestamptz, false, $5) AS a`,
+      [JSON.stringify({ project }), o.blocked ?? false, o.weights ? JSON.stringify(o.weights) : null, NOW, o.order ?? "priority"])).rows[0].a;
+  const line = (a: Ag) => a.items.map((i) => `${i.key}:${i.effective}`).join(" ");
+  const gate = (a: Ag, key: string) => { const g = a.items.find((i) => i.key === key)?.gates; return g ? `${g.key}:${g.level}:${g.due_at ? new Date(g.due_at).toISOString().slice(0, 10) : "-"}:${g.hops}` : "none"; };
+  const places = (a: Ag) => a.items.map((i) => `${i.key}=${i.rank}/${i.score_rank}`).join(" ");
+  const TOMORROW = "2027-03-11T12:00:00Z", NEXT_MONTH = "2027-04-20T12:00:00Z";
+
+  // The shape: one ob1_gated_keys, plpgsql and STABLE; the ten-argument agenda's body orders by the level plus urgency,
+  // the own due time, the gated level and due time, the score, the count, and its comment says so, naming this file.
+  const fns = (await db.query<{ n: string; src: string; c: string | null; l: string; v: string; a: string }>(
+    `SELECT p.proname AS n, p.prosrc AS src, obj_description(p.oid, 'pg_proc') AS c, l.lanname AS l, p.provolatile::text AS v, pg_get_function_identity_arguments(p.oid) AS a
+       FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+      WHERE s.nspname = 'public' AND ((p.proname = 'agenda' AND p.pronargs = 10) OR p.proname = 'ob1_gated_keys') ORDER BY 1`)).rows;
+  const ag10 = fns.find((f) => f.n === "agenda"), gk = fns.filter((f) => f.n === "ob1_gated_keys");
+  assert(gk.length === 1 && gk[0].l === "plpgsql" && gk[0].v === "s" && gk[0].a === "p_keys text[], p_depth integer, p_inferred boolean" && /SMD-4594/.test(gk[0].c ?? "")
+      && !!ag10 && /p\.base DESC, \(p\.s->>'due_at'\)::timestamptz ASC NULLS LAST,\s+\(p\.gate->>'level'\)::int DESC NULLS LAST, \(p\.gate->>'due_at'\)::timestamptz ASC NULLS LAST,\s+\(p\.s->>'effective'\)::numeric DESC,\s+COALESCE\(\(p\.s->>'unblocks'\)::int, 0\) DESC,\s+p\.c->>'kind', p\.c->>'key'\) AS rank/.test(ag10.src)
+      && /then what it gates \(ob1_gated_keys/.test(ag10.c ?? "") && /137 \(SMD-4264\) and \d{3} \(SMD-4594\)/.test(ag10.c ?? "") && ag10.l === "plpgsql" && ag10.v === "s",
+    `one ob1_gated_keys (plpgsql, STABLE, keys, depth, inferred); the ten-argument agenda orders by the level plus urgency, the own due time, the gated level and due time, the score, the count, and its comment says so (${gk.length}; ${(ag10?.c ?? "").slice(-60)})`);
+
+  // The 2026-11-27 case. GKA-1 blocks three Medium spikes; GKA-2 and GKA-3 each block the runner. All three High.
+  const A = "Agenda [141] a";
+  for (const k of ["GKA-11", "GKA-12", "GKA-13", "GKA-20"]) { await ticket(k, A); await put(k, 2); }
+  await ticket("GKA-1", A, blocks("GKA-11", "GKA-12", "GKA-13")); await ticket("GKA-2", A, blocks("GKA-20")); await ticket("GKA-3", A, blocks("GKA-20"));
+  for (const k of ["GKA-1", "GKA-2", "GKA-3"]) await put(k, 3);
+  const before = await agenda(A);
+  // The runner Medium, as the board was: the key ties all three at Medium, and the unblocks step keeps the first place.
+  assert(line(before) === "GKA-1:3.2 GKA-2:3.1 GKA-3:3.1" && places(before) === "GKA-1=1/1 GKA-2=2/2 GKA-3=3/3" && gate(before, "GKA-2") === "GKA-20:2:-:1",
+    `with the runner Medium the key ties the three and the step decides, every row at its score's place (${line(before)} | ${places(before)})`);
+  await put("GKA-20", 3);
+  const after = await agenda(A);
+  assert(line(after) === "GKA-2:3.1 GKA-3:3.1 GKA-1:3.2" && places(after) === "GKA-2=1/2 GKA-3=2/3 GKA-1=3/1"
+      && gate(after, "GKA-2") === "GKA-20:3:-:1" && gate(after, "GKA-3") === "GKA-20:3:-:1" && gate(after, "GKA-1") === "GKA-11:2:-:1",
+    `with the runner High its two blockers come first, the scores unchanged at 3.1, 3.1 and 3.2, each row naming the item read and the place its score gave (${line(after)} | ${places(after)} | ${gate(after, "GKA-2")})`);
+
+  // What is weighed. Mediums, each on its own:
+  //   GKB-1 blocks a Low that blocks 13 stating nothing (count 14, 2.2)   GKB-2 blocks one High (2.1)
+  //   GKB-3 blocks an item stating nothing that blocks a Critical (two hops)
+  //   GKB-4 blocks a stated None that blocks an Urgent: walked through, and the None passes nothing
+  //   GKB-5 blocks a settled ticket that blocks a Critical: not walked through   GKB-6 blocks nothing
+  //   GKB-7 blocks a High with no date and a Low due tomorrow; GKB-8 a High due next month: one item gives both halves
+  const B = "Agenda [141] b";
+  const lows = Array.from({ length: 13 }, (_, i) => `GKB-${200 + i}`);
+  for (const k of lows) await ticket(k, B);
+  await ticket("GKB-20", B, blocks(...lows)); await put("GKB-20", 1);
+  await ticket("GKB-21", B); await put("GKB-21", 3);
+  await ticket("GKB-31", B); await put("GKB-31", 5); await ticket("GKB-30", B, blocks("GKB-31"));
+  await ticket("GKB-41", B); await put("GKB-41", 4); await ticket("GKB-40", B, blocks("GKB-41")); await put("GKB-40", 0);
+  // The settled ticket and the Critical behind it sit in another project: the Critical is startable, and would lead this list.
+  await ticket("GKB-51", "Agenda [141] x"); await put("GKB-51", 5); await ticket("GKB-50", "Agenda [141] x", blocks("GKB-51"), "completed");
+  await ticket("GKB-71", B); await put("GKB-71", 3); await ticket("GKB-72", B); await put("GKB-72", 1, TOMORROW);
+  await ticket("GKB-81", B); await put("GKB-81", 3, NEXT_MONTH);
+  await ticket("GKB-1", B, blocks("GKB-20")); await ticket("GKB-2", B, blocks("GKB-21")); await ticket("GKB-3", B, blocks("GKB-30"));
+  await ticket("GKB-4", B, blocks("GKB-40")); await ticket("GKB-5", B, blocks("GKB-50")); await ticket("GKB-6", B);
+  await ticket("GKB-7", B, blocks("GKB-71", "GKB-72")); await ticket("GKB-8", B, blocks("GKB-81"));
+  for (let i = 1; i <= 8; i++) await put(`GKB-${i}`, 2);
+  const b = await agenda(B);
+  const bGates = ["GKB-1", "GKB-2", "GKB-3", "GKB-4", "GKB-5", "GKB-6", "GKB-7", "GKB-8"].map((k) => gate(b, k)).join(" ");
+  assert(bGates === "GKB-20:1:-:1 GKB-21:3:-:1 GKB-31:5:-:2 GKB-41:4:-:2 none none GKB-71:3:-:1 GKB-81:3:2027-04-20:1",
+    `each blocker reads the one item behind it with the highest counted level: a Low over 13 stating nothing, a Critical two hops on, an Urgent past a stated None, nothing past a settled ticket, the undated High and not the Low's date (${bGates})`);
+  // By the gated level: the Critical, the Urgent, then the three Highs (the dated one first, then by the step and the
+  // key), then the Low for all its 14, then the two gating nothing: GKB-5, which still unblocks one, and GKB-6.
+  assert(line(b) === "GKB-3:2.1 GKB-4:2.1 GKB-8:2.1 GKB-7:2.1 GKB-2:2.1 GKB-1:2.2 GKB-5:2 GKB-6:2",
+    `a Medium blocking 13 behind one Low ranks below a Medium blocking one High; a two-hop Critical leads; of two gating a High the one whose High is dated first (${line(b)})`);
+  // GKB-5 blocks only a settled ticket: it unblocks nothing, and the Critical behind it is not read.
+  assert(b.items.find((i) => i.key === "GKB-5")?.unblocks === 0 && b.items.find((i) => i.key === "GKB-1")?.unblocks === 14 && places(b).startsWith("GKB-3=1/"),
+    `the count still counts: 14 behind the Low, none past the settled ticket (${places(b)})`);
+  // depth 1: the two-hop reads are gone, so GKB-3 and GKB-4 gate nothing stated and fall behind every stated gate.
+  const b1 = await agenda(B, { weights: { depth: 1 } });
+  assert(gate(b1, "GKB-3") === "none" && gate(b1, "GKB-4") === "none" && line(b1).startsWith("GKB-8:2.1 GKB-7:2.1 GKB-2:2.1 GKB-1:2.1"),
+    `the key reads to the walk's depth: at depth 1 the two-hop Critical and Urgent are not read (${line(b1)})`);
+  // due: nothing here is dated, so the undated follow priority's chain, the key in it.
+  assert(line(await agenda(B, { order: "due" })) === line(b), "under due the same chain orders the undated");
+
+  // The own due time before the key, and before the step. All Medium, due inside the week (+0.2):
+  //   GKC-1 due in five days, blocking nothing; GKC-2 due in six, blocking a High; GKC-3 due in six, blocking three stating nothing.
+  const C = "Agenda [141] c";
+  await ticket("GKC-21", C); await put("GKC-21", 3);
+  for (const k of ["GKC-31", "GKC-32", "GKC-33"]) await ticket(k, C);
+  await ticket("GKC-1", C); await ticket("GKC-2", C, blocks("GKC-21")); await ticket("GKC-3", C, blocks("GKC-31", "GKC-32", "GKC-33"));
+  await put("GKC-1", 2, "2027-03-15T12:00:00Z"); await put("GKC-2", 2, "2027-03-16T12:00:00Z"); await put("GKC-3", 2, "2027-03-16T12:00:00Z");
+  const c = await agenda(C);
+  assert(line(c) === "GKC-1:2.2 GKC-2:2.3 GKC-3:2.4" && places(c) === "GKC-1=1/3 GKC-2=2/2 GKC-3=3/1" && line(await agenda(C, { order: "due" })) === line(c),
+    `inside one urgency window the sooner own due time comes before what an item gates and before the unblocks step, under both orders (${line(c)} | ${places(c)})`);
+
+  // A ring, its tickets blocked and so listed only when asked: none reads itself. GKD-1 and GKD-2 block each other,
+  // GKD-2 the higher; GKD-3 blocks GKD-1.
+  const D = "Agenda [141] d";
+  await ticket("GKD-1", D, blocks("GKD-2")); await ticket("GKD-2", D, blocks("GKD-1")); await ticket("GKD-3", D, blocks("GKD-1"));
+  await put("GKD-1", 2); await put("GKD-2", 4); await put("GKD-3", 2);
+  const d = await agenda(D, { blocked: true });
+  assert(gate(d, "GKD-1") === "GKD-2:4:-:1" && gate(d, "GKD-2") === "GKD-1:2:-:1" && gate(d, "GKD-3") === "GKD-2:4:-:2",
+    `on a ring a ticket reads the best of the others, never itself (${["GKD-1", "GKD-2", "GKD-3"].map((k) => gate(d, k)).join(" ")})`);
+
+  // With nothing gated at a stated level and nothing dated, the order is 137's: every row at its score's place, and
+  // 137's body gives the same list.
+  const E = "Agenda [141] e";
+  for (const [k, n] of [["GKE-1", 3], ["GKE-2", 5], ["GKE-3", 1], ["GKE-4", 0]] as [string, number][]) {
+    const kids = Array.from({ length: n }, (_, i) => `${k}0${i + 1}`);
+    for (const kid of kids) await ticket(kid, E);
+    await ticket(k, E, blocks(...kids)); await put(k, 2);
+  }
+  const e = await agenda(E);
+  await reapply(the137.slice(0, 4));
+  const e137 = await agenda(E), b137 = await agenda(B), a137 = await agenda(A);
+  await reapply(file.slice(0, 4));
+  assert(line(e) === "GKE-2:2.2 GKE-1:2.2 GKE-3:2.1 GKE-4:2" && e.items.every((i) => i.rank === i.score_rank && i.gates === null) && line(e137) === line(e),
+    `with nothing gated at a stated level the order is 137's, every row at its score's place (${line(e)} | 137: ${line(e137)})`);
+  // 137's body re-applied (the mechanism's own mutant, held here): the count leads again, and no row says what it gates.
+  assert(line(a137) === "GKA-1:3.2 GKA-2:3.1 GKA-3:3.1" && line(b137).startsWith("GKB-1:2.2 ") && a137.items.every((i) => i.gates === undefined && i.score_rank === undefined)
+      && line(await agenda(A)) === line(after),
+    `137's body put the count first again and names no gate; this file re-applied reads what is gated (${line(a137)} | ${line(b137).slice(0, 40)})`);
+
+  // ob1_gated_keys against a walk of each ticket apart, on a random board with rings, links both ways round, links
+  // to tickets the brain does not hold, settled tickets, stated Nones and dates that tie. The walk here is the plain
+  // reading: breadth first to the depth, never to or through a settled ticket, the ticket itself left out.
+  {
+    let s = 20261129;
+    const rnd = () => { s = (s * 1664525 + 1013904223) % 4294967296; return s / 4294967296; };
+    const pick = (n: number) => Math.floor(rnd() * n);
+    const N = 40, R = "Agenda [141] r", DUES = [TOMORROW, "2027-03-20T12:00:00Z", NEXT_MONTH];
+    type T = { key: string; settled: boolean; level: number | null; due: string | null; held: boolean };
+    const nodes: T[] = [];
+    for (let i = 1; i <= N; i++) {
+      const r = rnd();
+      nodes.push({ key: `GKR-${i}`, settled: rnd() < 0.15, level: r < 0.25 ? null : r < 0.35 ? 0 : 1 + pick(5), due: rnd() < 0.3 ? DUES[pick(DUES.length)] : null, held: true });
+    }
+    const ghosts = ["GKR-901", "GKR-902"];
+    for (const g of ghosts) nodes.push({ key: g, settled: false, level: null, due: null, held: false });
+    const edges = new Set<string>(), links = new Map<string, [string, string][]>();
+    const add = (holder: string, rel: string, target: string) => { links.set(holder, [...(links.get(holder) ?? []), [rel, target]]); };
+    for (let n = 0; n < N * 2; n++) {
+      const x = nodes[pick(N)].key, y = nodes[pick(N + (rnd() < 0.1 ? ghosts.length : 0))].key;
+      if (x === y) { add(x, "blocks", x); continue; }
+      if (rnd() < 0.5) { add(x, "blocks", y); edges.add(`${x}>${y}`); } else { add(x, "blocked_by", y); edges.add(`${y}>${x}`); }
+    }
+    for (const [x, y] of [[1, 2], [2, 3], [3, 1]]) { add(`GKR-${x}`, "blocks", `GKR-${y}`); edges.add(`GKR-${x}>GKR-${y}`); }
+    for (const n of nodes.filter((x) => x.held)) {
+      await ticket(n.key, R, [...new Map((links.get(n.key) ?? []).map((l) => [l.join(">"), l])).values()], n.settled ? "completed" : "backlog");
+      if (n.level !== null) await put(n.key, n.level, n.due);
+    }
+    const by = new Map(nodes.map((n) => [n.key, n])), out = new Map<string, string[]>();
+    for (const edge of edges) { const [x, y] = edge.split(">"); out.set(x, [...(out.get(x) ?? []), y]); }
+    const t = (x: string | null) => (x === null ? Infinity : Date.parse(x));
+    const walk = (cand: string, depth: number): Gate | null => {
+      const dist = new Map<string, number>([[cand, 0]]);
+      let front = [cand];
+      for (let hop = 1; hop <= depth; hop++) {
+        const next: string[] = [];
+        for (const f of front) for (const y of out.get(f) ?? []) { if (dist.has(y) || by.get(y)?.settled) continue; dist.set(y, hop); next.push(y); }
+        front = next;
+      }
+      let best: Gate | null = null;
+      for (const [k, hops] of dist) {
+        const n = by.get(k);
+        if (k === cand || !n || n.level === null || n.level === 0) continue;
+        const g = { key: k, level: n.level, due_at: n.due, hops };
+        if (!best || g.level > best.level || (g.level === best.level && (t(g.due_at) < t(best.due_at)
+            || (t(g.due_at) === t(best.due_at) && (g.hops < best.hops || (g.hops === best.hops && g.key < best.key)))))) best = g;
+      }
+      return best;
+    };
+    const open = nodes.filter((n) => n.held && !n.settled).map((n) => n.key);
+    let differ = 0, gated = 0, twoHop = 0, first = "";
+    for (const depth of [1, 2, 3, 5]) {
+      const rows = (await db.query<{ key: string; gate_key: string; gate_level: number; gate_due: string | Date | null; gate_hops: number }>(
+        `SELECT key, gate_key, gate_level, gate_due, gate_hops FROM ob1_gated_keys($1::text[], $2, false)`, [`{${open.join(",")}}`, depth])).rows;
+      const got = new Map(rows.map((r) => [r.key, r]));
+      for (const cand of open) {
+        const w = walk(cand, depth), g = got.get(cand);
+        if (w) gated++;
+        if (w && w.hops > 1) twoHop++;
+        const same = w ? !!g && g.gate_key === w.key && Number(g.gate_level) === w.level && Number(g.gate_hops) === w.hops && (w.due_at === null ? g.gate_due === null : g.gate_due !== null && new Date(g.gate_due).getTime() === Date.parse(w.due_at)) : !g;
+        if (!same) { differ++; first ||= `${cand} at depth ${depth}: walk ${JSON.stringify(w)}, read ${JSON.stringify(g ?? null)}`; }
+      }
+    }
+    assert(differ === 0 && gated > 40 && twoHop > 10 && edges.size > 60,
+      `ob1_gated_keys reads what a walk of each ticket apart reads, at depths 1, 2, 3 and 5: ${open.length} open tickets, ${edges.size} links, ${gated} gates read, ${twoHop} of them past the first link (${differ} differ${first ? `; ${first}` : ""})`);
+    // Nothing asked, a depth of none, a key the brain does not hold: no row, no error.
+    const none = (await db.query<{ c: number }>(`SELECT (SELECT count(*) FROM ob1_gated_keys('{}'::text[], 3, false))::int + (SELECT count(*) FROM ob1_gated_keys(ARRAY['GKR-1'], 0, false))::int
+                                                        + (SELECT count(*) FROM ob1_gated_keys(ARRAY['GKR-7777', NULL], 3, false))::int + (SELECT count(*) FROM ob1_gated_keys(NULL, 3, false))::int AS c`)).rows[0].c;
+    assert(none === 0, `no keys, a depth of 0, an unheld key and a NULL each read nothing (${none})`);
+  }
+
+  // A re-apply is a no-op: the same reads.
+  await reapply(file.slice(0, 4));
+  assert(line(await agenda(A)) === line(after) && line(await agenda(B)) === line(b) && line(await agenda(C, { order: "due" })) === line(c), "a re-apply is a no-op: the same reads under both orders");
 }
 
 // The suite's total is published to the wiki's Test-counts page on a push to

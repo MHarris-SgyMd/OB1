@@ -2992,6 +2992,11 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     // A due time no urgency term states (past the week, or a level 0): said, so the due order's lead is seen (SMD-4192 review pass 1);
     // a level 0's past date said past, as 122 never calls it overdue (review pass 3).
     i.dueAt && !i.overdue && i.urgency === 0 ? `${Date.parse(i.dueAt) <= Date.parse(now) ? "was due" : "due"} ${dueText(i.dueAt)}` : null,
+    // SMD-4594: the list does not follow its scores (docs/priority.md, D6), so a row what it gates moved up names the item read.
+    // A gated item's key is a link's target, another system's free text (053): quoted and cut.
+    i.gates && i.scoreRank !== null && i.rank < i.scoreRank
+      ? `ahead of its score (place ${i.scoreRank} by score) because it ${i.gates.hops === 1 ? "blocks" : "gates"} ${quoted(i.gates.key, 80)}, ${levelText(i.gates.level)}${i.gates.dueAt ? `, due ${dueText(i.gates.dueAt)}` : ""}${i.gates.hops > 1 ? `, ${i.gates.hops} links on` : ""}`
+      : null,
     i.claimed.length ? `claimed by ${i.claimed.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.claimed)}` : null,
     i.lapsedClaim.length ? `lapsed claim by ${i.lapsedClaim.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.lapsedClaim)}: check before starting` : null,
     // A blocker's identity is free text in another system (053): quoted and cut, as a title is.

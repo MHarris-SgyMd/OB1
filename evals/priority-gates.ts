@@ -32,8 +32,8 @@
  * between two cases, and the reads order an item by its own facts and what
  * it blocks.
  *
- * The record. RECORDED holds, per case, the order main's agenda gave when the
- * cases were written, before any read weighs what an item gates. `--seeded`
+ * The record. RECORDED holds, per case, the order the agenda gives: main's
+ * when the cases were written, and since then each line a ticket moved. `--seeded`
  * fails when a run differs, so the PR that changes the agenda's order records
  * the new one beside the ticket that moved it, and the gain is in its diff.
  * The cases themselves are pinned by GATES_REGISTERED: a ticket, a statement,
@@ -229,14 +229,15 @@ export function orderLine(order: readonly string[], gold: readonly (readonly str
 }
 
 /**
- * The agenda's order of each case's gold tickets on main when the cases were written (2026-11-28, at migration 155,
- * before SMD-4594): the unblocks term counts, so `same-level` lists the ticket blocking three first, and every other
- * pair falls to the level or to the key. Its score is recordedScore's, computed and never written down here. A PR
+ * The agenda's order of each case's gold tickets. Three lines are main's when the cases were written (2026-11-28, at
+ * migration 155): every pair there falls to the level or to the key. `same-level` is SMD-4594's (2026-11-29, migration
+ * 156, the gated key): the two tickets that block a High now come before the one blocking three Mediums, where the
+ * count had put that one first ("sl-a sl-b sl-c"). Its score is recordedScore's, computed and never written down here. A PR
  * that changes the agenda's order replaces the line it moves and names its ticket in this comment; nothing else in
  * the eval's code moves with it.
  */
 export const RECORDED: Readonly<Record<string, string>> = {
-  "same-level": "sl-a sl-b sl-c",
+  "same-level": "sl-b sl-c sl-a",
   "low-to-critical": "lc-h lc-m lc-l",
   "true-and-soft-link": "ts-f ts-t ts-n",
   "date-or-level": "dl-q dl-p",
