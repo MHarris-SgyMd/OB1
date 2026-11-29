@@ -342,6 +342,13 @@ export async function selfCheck(): Promise<number> {
       const r = await publish(m.input, m.deps);
       ok(!r.published && r.handToPerson, "not published, handed to a person");
       ok(!m.seq.includes("renew") && !m.seq.includes("push"), "no renew, no push");
+      // A check's reason can carry other people's text: the result carries it scrubbed and capped, whatever the check did.
+      const hostile = makePublish(root, { precheck: false });
+      const token = `wc_${"c".repeat(64)}`;
+      const gh = `ghp_${"d".repeat(36)}`;
+      hostile.input.precheck = async () => ({ ok: false, reason: `a live claim by codex (${token} ${gh} ${"x".repeat(5000)})` });
+      const h = await publish(hostile.input, hostile.deps);
+      ok(h.handToPerson && !h.reason.includes(token) && !h.reason.includes(gh) && h.reason.length < 2100, "a check's reason is scrubbed of tokens and capped");
     });
 
     await section("publish: the precheck THROWS — owed, not thrown (never-throws contract)", async () => {

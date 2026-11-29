@@ -91,6 +91,12 @@ export async function selfCheck(): Promise<number> {
       const wrong = bundleAt("wrong.bundle", "main");
       const wr = verifyBundle(input(wrong));
       ok(!wr.ok && wr.problem?.includes("not the run's branch"), "a bundle whose one ref isn't the run's branch is refused");
+
+      // The agent names the refs: a name with a control character or a bidi override is shown escaped in the problem.
+      if (git(["-C", work, "branch", "x\u202eevil", "HEAD"]).code !== 0) throw new Error("couldn't make the oddly named branch");
+      const odd = bundleAt("odd.bundle", "x\u202eevil");
+      const or = verifyBundle(input(odd));
+      ok(!or.ok && !(or.problem ?? "").includes("\u202e") && (or.problem ?? "").includes("<U+202E>"), "an agent's ref name is shown escaped in the problem, never raw");
     });
 
     section("importBundle lands the branch in the bare repository", () => {

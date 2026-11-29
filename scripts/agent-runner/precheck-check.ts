@@ -9,7 +9,7 @@
 
 import type { Gql } from "../../db/linear-api.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
-import { prePublishCheck, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
+import { REASON_CAP, REASONS_SAID, prePublishCheck, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
 import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
@@ -18,7 +18,10 @@ const OWN = "claim-own";
 const BRANCH = "agent/smd-9-fix-the-thing";
 const HEAD = "c".repeat(40);
 const BOT = "ob1-agent-runner[bot]";
-const OWN_WORK: OwnWork = { claimId: OWN, branch: BRANCH, head: HEAD, bot: BOT };
+const SINCE = "2026-11-29T00:00:00.000Z";
+const OWN_WORK: OwnWork = { claimId: OWN, branch: BRANCH, head: HEAD, bot: BOT, since: SINCE };
+/** A merged or closed PR from the run's branch, by `author`, opened at `at`. */
+const ended = (author: string, at: string) => ({ author, createdAt: at });
 const BRIEFED: Briefed = { identifier: "SMD-9", title: "Fix the thing", description: "## Problem\nbroken\n## Verify\n- it works" };
 const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
 
@@ -78,17 +81,25 @@ export async function selfCheck(): Promise<number> {
   await ok(() => reasons({ facts: withPr("OB1-Agent-Runner[bot]") }).length === 0, "the App's own draft PR from the branch (its reply lost) is not someone's work, whatever the login's case");
   await ok(() => says(reasons({ facts: withPr("someone") }), "open PR 7 by someone") && says(reasons({ facts: withPr(BOT, "agent/smd-9-other") }), "open PR 7"), "a PR from the branch by anyone else, or the App's from another branch, is");
   await ok(() => {
-    const merged = facts({ branches: [{ name: BRANCH, sha: HEAD }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: [HEAD] } });
-    const closed = facts({ branches: [{ name: BRANCH, sha: HEAD }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [HEAD] } });
-    const alongside = facts({ branches: [{ name: BRANCH, sha: HEAD }], openPrs: [{ number: 8, title: "t", body: "", head: BRANCH, author: BOT }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: true, merged: false, closedHeads: [HEAD] } });
-    return says(reasons({ facts: merged }), `a PR of the run's gated commit, from its branch ${BRANCH}, was merged or closed`) && says(reasons({ facts: closed }), "was merged or closed") && says(reasons({ facts: alongside }), "was merged or closed");
-  }, "a PR of the run's gated commit that a person merged or closed is a reason, an open one beside it or not: a retry opens no second one");
+    const own = (prs: { open: boolean; merged: boolean }, extra: Partial<Facts> = {}) => facts({ branches: [{ name: BRANCH, sha: HEAD }], ...extra }, { claims: [claim()], truncated: false }, { [BRANCH]: { ...prs, closedHeads: [], ended: [ended(BOT, "2026-11-29T01:00:00Z")] } });
+    const alongside = own({ open: true, merged: false }, { openPrs: [{ number: 8, title: "t", body: "", head: BRANCH, author: BOT }] });
+    return says(reasons({ facts: own({ open: false, merged: true }) }), `the App's PR for this run, from ${BRANCH}, was merged or closed`) && says(reasons({ facts: own({ open: false, merged: false }) }), "was merged or closed") && says(reasons({ facts: alongside }), "was merged or closed");
+  }, "the App's PR for this run, merged or closed, is a reason, an open one beside it or not: a retry opens no second one");
   await ok(() => {
-    // Branch names are the ticket's and title's: an earlier run's PR from the same name, closed or merged at its own
-    // commit before this run, is not this run's.
-    const earlier = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: ["e".repeat(40), "f".repeat(40)] } });
-    return reasons({ facts: earlier }).length === 0;
-  }, "an earlier run's merged or closed PR from the same branch name is no reason");
+    // A person pushed onto the draft and closed it: its head is no longer the gated commit, but it is still this run's PR.
+    const moved = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: ["d".repeat(40)], ended: [ended(BOT.toUpperCase(), "2026-11-29T02:00:00Z")] } });
+    return says(reasons({ facts: moved }), "was merged or closed");
+  }, "the App's PR for this run is told by its author and time, not its head: one a person pushed onto, then closed, still stops a retry");
+  await ok(() => {
+    // Branch names are the ticket's and title's: an earlier run's PR from the same name, opened before this run, is not this run's.
+    const earlier = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: ["e".repeat(40)], ended: [ended(BOT, "2026-11-01T00:00:00Z")] } });
+    const someone = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [HEAD], ended: [ended("someone", "2026-11-29T03:00:00Z")] } });
+    return reasons({ facts: earlier }).length === 0 && reasons({ facts: someone }).length === 0;
+  }, "an earlier run's PR from the same branch name, or a person's closed PR from it, is not the App's PR for this run");
+  await ok(() => {
+    const odd = (at: string, since = SINCE) => prePublishReasons({ briefed: BRIEFED, leftIn: "In Progress", own: { ...OWN_WORK, since }, row: row(), fresh: { title: BRIEFED.title, description: BRIEFED.description }, rules: RULES, facts: facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [], ended: [ended(BOT, at)] } }) });
+    return says(odd("not a time"), "was merged or closed") && says(odd("2026-11-01T00:00:00Z", "not a time"), "was merged or closed");
+  }, "an opening time or a run start that can't be read counts the App's PR as this run's: it errs to a person");
   await ok(() => {
     const tree = (sha: string): Facts => facts({ worktrees: [{ path: "/home/x/src/repo-draft", branch: BRANCH, sha }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: true, merged: false, closedHeads: [] } });
     return reasons({ facts: tree(HEAD) }).length === 0 && says(reasons({ facts: tree("d".repeat(40)) }), "worktree /home/x/src/repo-draft");
@@ -161,13 +172,29 @@ export async function selfCheck(): Promise<number> {
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10", assignee: { id: "u1" } }), node()] }).check(); return r.ok; }, "the board's row for this ticket is the one read, not another labelled ticket's");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10" })] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a board holding only other tickets is this one gone from it");
   await ok(async () => { const r = await world({ branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check(); return !r.ok && r.reason.includes("not nobody's work: branch michaelharris/smd-9-by-hand"); }, "a branch for the ticket pushed meanwhile is handed to a person");
-  const retry = { branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\n`, openPrs: [{ number: 7, title: "[core] Fix the thing (SMD-9)", body: "", head: { ref: BRANCH }, user: { login: BOT } }], branchPrs: [{ state: "open", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }] };
+  const pr = (state: string, merged_at: string | null, sha: string, login: string, created_at: string) => ({ state, merged_at, head: { sha }, base: { ref: "main" }, user: { login }, created_at });
+  const retry = { branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\n`, openPrs: [{ number: 7, title: "[core] Fix the thing (SMD-9)", body: "", head: { ref: BRANCH }, user: { login: BOT } }], branchPrs: [pr("open", null, HEAD, BOT, "2026-11-29T01:00:00Z")] };
   await ok(async () => (await world(retry).check()).ok, "a retry after its own push and draft PR landed publishes: its branch and the App's PR are its own work");
-  await ok(async () => { const r = await world({ ...retry, branchPrs: [{ state: "closed", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }], openPrs: [] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "a retry whose own PR a person closed is handed to a person");
+  await ok(async () => { const r = await world({ ...retry, branchPrs: [pr("closed", null, HEAD, BOT, "2026-11-29T01:00:00Z")], openPrs: [] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "a retry whose own PR a person closed is handed to a person");
   // The run's branch is looked up by name: a claim label naming no branch, and the branch deleted on GitHub, still find its PR.
   const unlabelled = () => json({ claims: [claim({ label: "agent-runner@mac" })], truncated: false });
-  await ok(async () => { const r = await world({ claims: unlabelled(), branchPrs: [{ state: "closed", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "the run's own branch is looked up by name, whatever its claim's label says, even once deleted");
-  await ok(async () => (await world({ claims: unlabelled(), branchPrs: [{ state: "closed", merged_at: "2026-11-01T00:00:00Z", head: { sha: "e".repeat(40) }, base: { ref: "main" } }] }).check()).ok, "an earlier run's merged PR from the branch name lets a fresh run publish");
+  await ok(async () => { const r = await world({ claims: unlabelled(), branchPrs: [pr("closed", null, HEAD, BOT, "2026-11-29T01:00:00Z")] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "the run's own branch is looked up by name, whatever its claim's label says, even once deleted");
+  await ok(async () => (await world({ claims: unlabelled(), branchPrs: [pr("closed", "2026-11-02T00:00:00Z", "e".repeat(40), BOT, "2026-11-01T00:00:00Z")] }).check()).ok, "an earlier run's merged PR from the branch name lets a fresh run publish");
+  await ok(async () => { const r = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Done", type: "completed" } } }).check(); return !r.ok && "closed" in r && r.closed === true; }, "a ticket closed between the board read and the text read is said closed too");
+  await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })], tier: "canary" }).check(); return !r.ok && r.reason.includes("assigned"); }, "a reason the ticket gives answers at once, with no read of its work: a claims outage doesn't hold it back");
+  await ok(async () => {
+    const w = world({ nodes: [node({ assignee: { id: "u1" } })] });
+    await w.check();
+    return !w.sent.some((x) => x.url.includes("/v1/claims") || x.url.includes("api.github.com"));
+  }, "and it asks the brain and GitHub nothing");
+  await ok(async () => {
+    const token = `wc_${"a".repeat(64)}`;
+    const gh = `ghp_${"b".repeat(36)}`;
+    const label = `@mharris [click](https://evil.example/x) ${token} ${gh} ‮${"z".repeat(600)}`;
+    const many = Array.from({ length: 50 }, (_, i) => claim({ id: `c${i}`, holder: "codex", label }));
+    const r = await world({ claims: json({ claims: [claim(), ...many], truncated: false }) }).check();
+    return !r.ok && !r.reason.includes(token) && !r.reason.includes(gh) && !r.reason.includes("‮") && r.reason.includes("<U+202E>") && r.reason.includes("and 44 more") && r.reason.length < (REASONS_SAID + 1) * (REASON_CAP + 2);
+  }, "other agents' claim labels in the reasons are shown safe: tokens masked, hidden characters escaped, each capped, the rest counted");
   const threw = async (w: ReturnType<typeof world>, has: string): Promise<boolean> => {
     try {
       await w.check();

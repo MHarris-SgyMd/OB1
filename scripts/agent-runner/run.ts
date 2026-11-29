@@ -18,7 +18,7 @@
  * could not finish with a result too, and that result's text is the API's or Claude Code's, never a report.
  */
 
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { importBundle, refOf, verifyBundle } from "./bundle.ts";
@@ -235,6 +235,49 @@ function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, bra
   return { ok: true, problem: null };
 }
 
+/** Where a resume's bundle is imported: the branch itself is never written by the resume. */
+export const RESUME_REF = "refs/runner/resume";
+
+/** Whether the resume was taken, and its commit; else why not, and whether its report still speaks for the branch. */
+export type ResumeTake = { taken: true; head: string } | { taken: false; why: string; report: boolean };
+
+/**
+ * Take the resumed worker's bundle, or say why not. Its one ref is verified as the first bundle's was, then imported
+ * with fsck into a staging ref (RESUME_REF), never the branch. It is taken only when its commit is new and builds on
+ * the reviewed one, and once its bundle is kept beside the record (copied under a temporary name, then renamed over the
+ * first run's). Nothing here writes the branch: the run sets it to whichever commit it gates. The staging ref is
+ * dropped on every path.
+ */
+export function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
+  const { dir, bundlePath, bareRepo, branch, head, git } = o;
+  const unusable = (why: string): ResumeTake => ({ taken: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
+  const v = verifyBundle({ bundlePath, bareRepo, branch, git });
+  if (!v.ok) return unusable(v.problem ?? "");
+  const drop = () => git(["-C", bareRepo, "update-ref", "-d", "--no-deref", RESUME_REF]);
+  drop();
+  try {
+    const fetched = git(["-C", bareRepo, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", bundlePath, `+${refOf(branch)}:${RESUME_REF}`]);
+    if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
+    const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${RESUME_REF}^{commit}`]);
+    const resumed = r.stdout.trim();
+    if (r.code !== 0 || !COMMIT_ID.test(resumed)) return unusable("its ref doesn't resolve to a commit");
+    if (resumed === head) return { taken: false, why: "the resumed worker made no new commit", report: true };
+    if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
+    const kept = bundleFile(dir);
+    const staged = `${kept}.resume`;
+    try {
+      cpSync(bundlePath, staged);
+      renameSync(staged, kept);
+    } catch (e) {
+      rmSync(staged, { force: true });
+      return unusable(`it couldn't be kept beside the record: ${(e as Error)?.message ?? e}`);
+    }
+    return { taken: true, head: resumed };
+  } finally {
+    drop();
+  }
+}
+
 /** The textual diff of the imported commit over the base, with the gate's own flags (gate.ts checkDiff): --text, no external diff, no textconv. */
 function takeDiff(git: GitRun, bareRepo: string, base: string, head: string): { ok: boolean; text: string; problem: string | null } {
   const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, head]);
@@ -354,52 +397,41 @@ export async function run(input: RunInput): Promise<RunResult> {
   let workerReport = w.report;
   let findingsFixed = false;
   const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
-  if (decision.resume && w.init && typeof w.init.sessionId === "string") {
+  const sessionId = w.init && typeof w.init.sessionId === "string" ? w.init.sessionId : null;
+  if (decision.resume && sessionId !== null) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
     const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the way
     // out) then fails verify and falls back, instead of the stale bundle passing and the findings counting as fixed.
     rmSync(bundlePath, { force: true });
-    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: w.init.sessionId });
+    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    if (r2End.kind === "finished") {
-      // The branch's ref is set back to `head` as a plain ref first, so the resume's import (a fast-forward from it) can't
-      // write through a symbolic ref planted since the first import.
-      git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
-      const re = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
-      const head2 = re.ok ? resolveHead(git, bareRepo, branch) : null;
-      if (re.ok && head2 === head) {
-        // A resume that commits nothing fixed nothing: its findings stay open, and its report (why it left them) is kept.
-        workerReport = r2.report || w.report;
-        updateRecord(dir, (r) => { r.notes.push("the resumed worker made no new commit; findings listed open"); });
-      } else if (re.ok && head2 !== null) {
-        head = head2;
-        const diff2 = takeDiff(git, bareRepo, base, head);
-        if (diff2.ok) writeDiff(dir, diff2.text);
-        else updateRecord(dir, (r) => { r.notes.push(`the resumed commit's diff couldn't be taken (${diff2.problem}); the kept diff is the first run's`); });
-        workerReport = r2.report || w.report;
-        findingsFixed = true;
-      } else if (re.ok) {
-        updateRecord(dir, (r) => { r.notes.push(`the resume's import left ${refOf(branch)} unresolvable; keeping the pre-resume commit, findings listed open`); });
-      } else {
-        updateRecord(dir, (r) => { r.notes.push(`the resume's bundle was unusable (${trunc(re.problem ?? "")}); keeping the pre-resume commit, findings listed open`); });
-      }
+    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { taken: false, why: `the resumed worker ${r2End.why}`, report: false };
+    if (take.taken) {
+      head = take.head;
+      findingsFixed = true;
+      workerReport = r2.report || w.report;
+      const diff2 = takeDiff(git, bareRepo, base, head);
+      if (diff2.ok) writeDiff(dir, diff2.text);
+      const taken = head;
+      updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}${diff2.ok ? "" : `; its diff couldn't be taken (${diff2.problem}), so the kept diff is the first run's`}`); });
     } else {
-      updateRecord(dir, (r) => { r.notes.push(`the resumed worker ${r2End.why}; keeping the pre-resume commit, findings listed open`); });
+      // A resume that finished but committed nothing keeps its report: it says why the findings were left.
+      if (take.report) workerReport = r2.report || w.report;
+      updateRecord(dir, (r) => { r.notes.push(`${take.why}; keeping the pre-resume commit, findings listed open`); });
     }
-    // A resume not taken leaves `head` the pre-resume commit, which the gate reads. Its import may still have moved the
-    // branch's ref (the import landed, then the bundle's copy failed), so put the ref back: the branch in the bare
-    // repository, which the hand-back names, is then the commit gated.
-    if (!findingsFixed && resolveHead(git, bareRepo, branch) !== head) {
-      const back = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
-      if (back.code !== 0) updateRecord(dir, (r) => { r.notes.push(`${refOf(branch)} couldn't be put back at the pre-resume commit (${trunc(back.stderr)}); it may hold the resume's ungated commit`); });
-    }
+  } else if (decision.resume) {
+    updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (the worker's session gave no id to resume it by)`); });
   } else if (findings.length > 0) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (no budget to resume: $${decision.leftover.toFixed(2)} left)`); });
   } else if (reviewed) {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
   }
   const reviewFindings = findings.map((summary) => ({ summary, fixed: findingsFixed }));
+  // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
+  // plain ref, never through a symbolic ref planted meanwhile.
+  const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
+  if (set.code !== 0) updateRecord(dir, (r) => { r.notes.push(`${refOf(branch)} couldn't be set to the commit gated (${trunc(set.stderr)})`); });
 
   // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
   // is recorded before the gate reads it, so a record at step gate always names what was gated.

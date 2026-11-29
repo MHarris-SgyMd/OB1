@@ -302,7 +302,7 @@ export async function readOpenPrs(fetchImpl: Fetch, cfg: Config, token: string |
 }
 
 /** A pull request as a branch's lookup reads it. */
-type PrRow = { state: string; merged_at: string | null; head: { sha: string }; base: { ref: string } };
+type PrRow = { state: string; merged_at: string | null; head: { sha: string }; base: { ref: string }; user?: { login?: string } | null; created_at?: string };
 
 /**
  * The pull requests whose head is `branch` in this repo's owner's account, read page by page: whether any is open,
@@ -325,6 +325,7 @@ export async function readBranchPrs(fetchImpl: Fetch, cfg: Config, token: string
         open: rows.some((r) => r.state === "open"),
         merged: intoDefault.some((r) => r.merged_at),
         closedHeads: intoDefault.map((r) => r.head.sha),
+        ended: rows.filter((r) => r.state !== "open").map((r) => ({ author: typeof r.user?.login === "string" ? r.user.login : "", createdAt: typeof r.created_at === "string" ? r.created_at : "" })),
       };
     }
   }

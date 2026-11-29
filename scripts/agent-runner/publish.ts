@@ -64,6 +64,9 @@ export type PrBodyInput = {
  */
 const scrubDetail = (s: string): string => scrubToken(maskTokens(s), null);
 
+/** The most of a pre-publish check's reason a result carries (precheck.ts's own cap is lower; this holds for any check). */
+const PRECHECK_CAP = 2000;
+
 /** A thrown value as a short one-line string for an owed step's `why`; `scrubDetail` is still applied before it is recorded. */
 const errText = (e: unknown): string => rawText((e as Error)?.message ?? e).slice(0, 160);
 
@@ -329,7 +332,8 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   } catch (e) {
     return owedPublish(`the pre-publish check threw: ${errText(e)}`);
   }
-  if (!pre.ok) return mk({ handToPerson: true, reason: `pre-publish check failed: ${pre.reason}` });
+  // The check's reason can carry other people's text (a claim label, a branch name): scrubbed and capped like every other.
+  if (!pre.ok) return mk({ handToPerson: true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason).slice(0, PRECHECK_CAP))}` });
 
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;

@@ -290,6 +290,34 @@ export async function selfCheck(): Promise<number> {
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0, "with the resumed run's report, and the findings fixed, none open");
     });
 
+    await section("a resume whose commit rewrites the reviewed one is not taken; the staging ref never outlives the run", async () => {
+      let preResume = "";
+      const firstAct = commitAndBundle("v1\n");
+      const amend = ({ root, branch: b, bundlePath }: ActCtx): void => {
+        writeFileSync(join(root, "f.txt"), "v1 rewritten\n");
+        git(["-C", root, "add", "f.txt"]);
+        if (git(["-C", root, "commit", "-q", "--amend", "-m", "[core] work (SMD-9)"]).code !== 0) throw new Error("amend failed");
+        if (git(["-C", root, "bundle", "create", bundlePath, b]).code !== 0) throw new Error("bundle create failed");
+      };
+      const { result, record, bare, branch } = await runScenario({
+        worker: { first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 }, resume: { act: amend, report: "rewrote it", cost: 3 } },
+        review: { report: "Finding: do X." },
+      });
+      ok(result.gatePassed === true && record.head === preResume && note(record, "doesn't build on the reviewed one"), "the rewritten commit is refused: the reviewed one is gated, and a note says why");
+      ok(git(["-C", bare, "rev-parse", "--verify", "--quiet", refOf(branch)]).stdout.trim() === preResume, "the branch holds the commit gated");
+      ok(git(["-C", bare, "rev-parse", "--verify", "--quiet", "refs/runner/resume"]).code !== 0, "the resume's staging ref is gone");
+      const taken = await runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+        review: { report: "Finding: do X." },
+      });
+      ok(note(taken.record, `the resume was taken: ${taken.record.head}`) && git(["-C", taken.bare, "rev-parse", "--verify", "--quiet", "refs/runner/resume"]).code !== 0, "a resume taken says so, naming its commit, and leaves no staging ref");
+    });
+
+    await section("findings with budget but no session id to resume by are listed open, and the note says why", async () => {
+      const { result, record } = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, sessionId: null } }, review: { report: "Finding: do X." } });
+      ok(result.gatePassed === true && workerSessions(record) === 1 && note(record, "gave no id to resume it by") && !note(record, "no budget"), "no resume ran, and the note names the missing session id, not the budget");
+    });
+
     await section("a resume that commits nothing fixed nothing: its findings stay open", async () => {
       // The resumed worker disagrees and re-bundles the same commit: the import succeeds, but no finding was addressed.
       const rebundle = ({ root, branch: b, bundlePath }: ActCtx): void => {

@@ -15,6 +15,7 @@
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { GitRun } from "./gate.ts";
 import { oneLine } from "./text.ts";
+import { shownText } from "./guard.ts";
 
 export type BundleInput = {
   /** The bundle the session wrote, in the run's temp directory. */
@@ -61,8 +62,9 @@ export function verifyBundle(input: BundleInput): BundleResult {
   const heads = git(["-C", bareRepo, "bundle", "list-heads", bundlePath]);
   if (heads.code !== 0) return { ok: false, problem: `git bundle list-heads failed: ${oneLine(heads.stderr)}` };
   const refs = heads.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "").map((l) => l.split(/\s+/)[1] ?? "");
-  if (refs.length !== 1) return { ok: false, problem: `the bundle must hold exactly one ref; it holds ${refs.length}${refs.length ? `: ${refs.join(", ")}` : ""}` };
-  if (refs[0] !== refOf(branch)) return { ok: false, problem: `the bundle's ref is ${refs[0]}, not the run's branch ${refOf(branch)}` };
+  // The ref names are the agent's: shown escaped and capped, so a name can't carry a control character or a wall of text into a note.
+  if (refs.length !== 1) return { ok: false, problem: `the bundle must hold exactly one ref; it holds ${refs.length}${refs.length ? `: ${shownText(refs.slice(0, 3).join(", "), 200)}${refs.length > 3 ? ", …" : ""}` : ""}` };
+  if (refs[0] !== refOf(branch)) return { ok: false, problem: `the bundle's ref is ${shownText(refs[0], 120)}, not the run's branch ${refOf(branch)}` };
 
   return { ok: true, problem: null };
 }
