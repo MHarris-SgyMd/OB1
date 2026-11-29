@@ -20,7 +20,8 @@
 # exception goes below the rule that excludes its file; and a Dockerfile
 # copies each excepted file by its name, so its build fails for one this file
 # keeps out. scripts/check-consistency.ts check 57 refuses a wildcard in an
-# exception, and an exception no Dockerfile names.
+# exception, an exception for anything but one tracked file, and one that no
+# Dockerfile names.
 
 # Never ship dependency trees — the image installs its own from bun.lock.
 **/node_modules
