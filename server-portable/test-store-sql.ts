@@ -1562,9 +1562,9 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
   const bill = await part("older", "we bill monthly", "we bill annually now", "revises");
   const pilot = await part("older", "the pilot is open", "the pilot closed", "resolves");
   const back = await part("newer", "the pilot closed", "the pilot is open", "corrects");
-  const none = await store.settledPartsAmong([older.id, newer.id, bare.id], 5);
+  const none = await store.settledPartsAmong([older.id, newer.id, bare.id], 5, true);
   await accept(cap); await accept(bill); await accept(back);
-  const got = await store.settledPartsAmong([older.id, newer.id, bare.id], 5);
+  const got = await store.settledPartsAmong([older.id, newer.id, bare.id], 5, true);
   const mine = got[older.id], row = mine?.parts[0];
   assert(Object.keys(none).length === 0 && Object.keys(got).sort().join() === [older.id, newer.id].sort().join() && mine !== undefined && mine.total === 2 && mine.parts.map((p) => p.id).join() === [bill, cap].join()
          && !mine.parts.some((p) => p.id === pilot) && got[newer.id]?.total === 1 && got[newer.id]?.parts[0]?.id === back && got[newer.id]?.parts[0]?.otherIs === "older" && got[newer.id]?.parts[0]?.other.id === older.id,
@@ -1573,10 +1573,17 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
          && row.other.head === "on: we bill annually now; the cap is 60 seats; the pilot closed" && /^\d{4}-\d{2}-\d{2}T/.test(row.other.created_at ?? "") && /^\d{4}-\d{2}-\d{2}T/.test(row.judgedAt ?? "") && /^\d{4}-\d{2}-\d{2}T/.test(row.acceptedAt ?? "")
          && row.holderEdited === false && row.shownByInText === true && !("place" in row) && !("holder_id" in row),
     `…mapped: the statement and the words that show it, the word and its group, the other thought with its first words and time, the part's two times as ISO instants, and the two flags (${JSON.stringify({ ...row, other: undefined })?.slice(0, 170)})`);
+  // Review pass 1: asked for no words, as a page asks, the read gives the same parts in the same order and count, and
+  // neither the other thought's words nor its head: the statement selects neither, so that text stays in Postgres.
+  const lean = await store.settledPartsAmong([older.id, newer.id, bare.id], 5, false);
+  const strip = (r: typeof got) => JSON.stringify(Object.fromEntries(Object.entries(r).map(([id, v]) => [id, { total: v.total, parts: v.parts.map((part) => ({ ...part, shownBy: null, other: { ...part.other, head: null } })) }])));
+  assert(JSON.stringify(lean) === strip(got) && strip(got) !== JSON.stringify(got) && lean[older.id]?.parts.every((part) => part.shownBy === null && part.other.head === null && part.statement !== "") === true
+         && !JSON.stringify(lean).includes("annually") && JSON.stringify(got).includes("annually"),
+    `asked for no words, the read gives each part as it gives it with them, less the other thought's words and its first words, which no row carries (${lean[older.id]?.parts.length} of ${lean[older.id]?.total})`);
   // As many of each thought as asked, the total whatever is shown; an id that is no uuid is passed over, and
   // nothing asked reads nothing.
   // A read that throws here is the row's failure, not the suite's end: the id that is no uuid must not reach Postgres.
-  const read = (ids: string[], per: number) => store.settledPartsAmong(ids, per).catch((e: Error) => ({ threw: { total: -1, parts: [] as { id: string }[], message: e.message } }) as Record<string, { total: number; parts: { id: string }[] }>);
+  const read = (ids: string[], per: number) => store.settledPartsAmong(ids, per, true).catch((e: Error) => ({ threw: { total: -1, parts: [] as { id: string }[], message: e.message } }) as Record<string, { total: number; parts: { id: string }[] }>);
   const one = await read(["not-a-uuid", older.id], 1);
   assert(one[older.id]?.parts.length === 1 && one[older.id]?.parts[0].id === bill && one[older.id]?.total === 2 && Object.keys(one).length === 1
          && Object.keys(await read([], 5)).length === 0 && Object.keys(await read(["not-a-uuid"], 5)).length === 0,
@@ -1584,7 +1591,7 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
   // A brain without the read: the store throws, naming it. The label's reader takes that as not read (core/settled.ts).
   await admin6`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
   let missing = "";
-  try { await store.settledPartsAmong([older.id], 5); } catch (e) { missing = (e as Error).message; }
+  try { await store.settledPartsAmong([older.id], 5, false); } catch (e) { missing = (e as Error).message; }
   await admin6`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
   assert(/settled_parts_on\(.*\) does not exist/.test(missing) && (await read([older.id], 5))[older.id]?.total === 2,
     `on a brain without the read the store throws, naming the function, and reads again once it is back (${missing.slice(0, 80)})`);

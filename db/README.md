@@ -5546,8 +5546,9 @@ decision and the pending proposals are the ticket's later cuts.
   so on each of the three lines, and the rest of the line stands. The sweep
   (`db/rebuild.ts --orphans`, the sleep scheduler) and preflight look for
   four kinds' orphaned lineage rows, and neither a proposal's nor a part's:
-  a rebuild of one of its thoughts deletes one. `brain_info` and the
-  dashboard say nothing of parts: the review surfaces bring them (PR 3).
+  a rebuild of one of its thoughts deletes one. `brain_info`, the status
+  page and preflight's `settled parts` row count the queue (PR 3a-3;
+  `server-portable/README.md`).
 - **Grants.** `rebuild_derived` reads the table once a thought's walk holds
   a part's lineage row, and locks and updates a pending part whose text has
   moved: a role that runs it (`db/rebuild.ts`, the sleep scheduler's sweep)
@@ -5729,31 +5730,63 @@ PR 3c): what a read of a thought shows of its accepted parts.
 - **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
   that holds one, the accepted parts that stand on it: the first `per` of each
   (3 by default, 1 to 50), with `total`, how many stand in all.
-  - **A part stands on its holder** while the holder's text still holds the
-    statement as whole words (156's `ob1_quote_place`, the pass's own rule: no
-    letter or digit on either side), read as the part's identity reads one:
-    case and white space folded, as the listing reads a quote. A statement
-    edited out of its thought, or left by an edit inside a longer word or
-    number ("The count is 5" in "the count is 52"), is on no read; its row
-    stays, and the listing shows it with its quote said gone. A pending, stale
-    or rejected part is on no read.
+  - **A part stands on its holder** while the holder's text still says the
+    statement as whole words (156's `ob1_quote_place`, the rule the pass's
+    check applies to a quote: no letter or digit on either side), both read as
+    the part's identity reads a statement: case and white space folded, as
+    the listing reads a quote. A statement edited out of its thought, or left
+    by an edit inside a longer word or number ("The count is 5" in "the count
+    is 52"), is on no read; its row stays, and the listing shows it with its
+    quote said gone. A pending, stale or rejected part is on no read.
+  - **Standing is read from the words at each read.** Nothing acts on an
+    accepted part when its text moves, so a statement that left the text and
+    is in it again is shown settled again, by the judgement made before it
+    left. What an edit does to a decided part is 151's open question.
+  - **The read counts parts.** A part is one pair's judgement: a statement
+    that several later thoughts each show settled is a row for each, in
+    `total` and among the first `per` alike.
+  - **What is looked for is the run the pass stored.** The pass takes an
+    emphasis mark at a run's edge in with the run, so a run cut at an
+    underscore inside a name (`_max is 3` from `x_max is 3`) stands against a
+    letter: no read finds it, though its thought never moved. SMD-4529
+    replaces that search.
   - **Each row** is the part's own words (the statement, the words that show
     it, the writer's word and its group) and the other thought of the pair,
     which holds those words: which of the pair it is, its id, capture time,
-    trust and first 200 characters. `holder_edited` says the holder's text
+    trust and first 500 characters, the length the reads title a thought
+    from. `holder_edited` says the holder's text
     has moved since the part was judged, and `shown_by_in_text` whether the
     other thought still holds the words that show it, read the same way.
-  - **The order is the text's.** `place` is where the statement first begins
-    in the holder's text, from 1. Where only the fold finds it, it is its
-    place in the folded text, which orders it and is no offset. Ties by id.
+  - **The order is the text's.** `place` is where the holder's folded text
+    first says the folded statement, from 1: one scale for every part of a
+    thought, which orders them and is no offset into the text as written.
+    Ties by id. (Review pass 1 of PR 3c-1: a part found as written was placed
+    by its offset in the text and one found through the fold by its offset in
+    the folded text, so an edit of capitals inside one statement could put it
+    before the statement the text says first.)
+  - **A holder is read once.** Its text is folded and fingerprinted once a
+    read, however many parts it holds, and the other thought's text is read
+    for the rows returned alone. Measured in turn with the body that did both
+    for each part, on the same machine and hour: a page of ten took 0.8 times
+    as long and two hundred 0.7 times.
+  - **The statement is planned once a connection.** The function sets
+    `plan_cache_mode` to `force_generic_plan` for itself. Left to the session,
+    a connection whose first calls ask one thought, as `fetch` does, plans it
+    again at every call for good. On PostgreSQL 16, 2,000 calls in one
+    session, five runs in turn on a busy machine: a thought that holds none
+    cost 0.09 to 0.22 ms a call against 0.014 to 0.020, seven to eleven
+    times, and one that holds parts 0.22 to 0.55 against 0.17 to 0.23, 1.2 to
+    2.4 times. At ten to a thousand thoughts the two forms run alike (0.99 to
+    1.05 times in one session).
 - **`settled_parts_accepted_holder_idx`** on `(holder_id)`, for accepted rows
   alone: a read asks by the page of thoughts it returns. Measured on 30,000
   parts over 3,000 thoughts of about 1,100 characters, 14,000 of them
   accepted: a page of ten thoughts takes 1.8 ms through it and 4.2 ms without.
   A page of ten that hold none, which is most pages, takes 0.13 ms against
-  2.6 ms. (Measured with the word-edge rule of review pass 1, which costs a
-  page of ten about 0.2 ms: the plain substring it replaced read 1.6 ms on the
-  same run.)
+  2.6 ms. (Measured with the word-edge rule of PR 3a-1's review pass 1, which
+  costs a page of ten about 0.2 ms: the plain substring it replaced read
+  1.6 ms on the same run. And before PR 3c-1's own review pass reshaped the
+  read, above.)
 - **`fetch` carries them** (PR 3c-1; `server-portable/README.md`), and the
   search and list pages mark them (PR 3c-2), through the one read the
   server's store makes (`server-portable/parts-on.ts`). The validity read

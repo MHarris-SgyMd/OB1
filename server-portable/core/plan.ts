@@ -48,13 +48,23 @@ export const BOARD_LIMIT = 100;
  * longest, comes to about 55,500. Every cap here is applied in
  * the core, so REST and MCP still give one record, and each cut is counted in the `trimmed` gap.
  * - HIT_TEXT_BUDGET: the knowledge's text, shared across the hits, each at least HIT_TEXT_MIN, cut to its head;
- * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own;
+ * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own,
+ *   its settled parts among them, each statement to HIT_STATEMENT;
  * - BOARD_SHOWN: the open tickets listed, the rest counted; BOARD_TITLE: a title's characters;
  * - OTHERS_TITLED: the settled and unknown-type tickets listed with their titles, the rest by key and status.
  */
 export const HIT_TEXT_BUDGET = 1_200;
 export const HIT_TEXT_MIN = 100;
-export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3 } as const;
+export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3, settled: 1 } as const;
+/**
+ * A settled part's statement on a knowledge hit, in characters (SMD-4446 PR 3c-2, review pass 1). A hit's parts rode
+ * the budget uncut and uncounted: three a hit, each statement up to 2,000 characters in REST's value and 160 on the
+ * text's line. One part a hit now, the rest counted in `settledMore` and in the `trimmed` gap's labels, its
+ * statement to this many characters. Measured on the shapes test-server holds: three long parts on each of the
+ * default 8 hits add about 2,000 characters to the reply (17,700 against 15,650), and on each of 20, in the largest
+ * shape, about 5,000 (60,800 against 55,800).
+ */
+export const HIT_STATEMENT = 80;
 /**
  * The lists a thought's metadata and a board line carry (review pass 2: an importer's 30 topics on every hit made a
  * reply of 220,703 characters, and 12 blockers on every open ticket 59,058): a hit's topics, people and action items,
@@ -110,7 +120,9 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     const claimed = capped(h.claimed, h.claimedMore ?? 0, HIT_LABELS.claimed);
     const relations = capped(h.relations, h.relationsMore ?? 0, HIT_LABELS.relations);
     const priority = capped(h.priority, h.priorityMore ?? 0, HIT_LABELS.priority);
-    trimmed.labels += claimed.cut + relations.cut + priority.cut;
+    // A hit that carries no settled field at all (a record from before the label) keeps none.
+    const settled = h.settled === undefined ? undefined : capped(h.settled, h.settledMore ?? 0, HIT_LABELS.settled);
+    trimmed.labels += claimed.cut + relations.cut + priority.cut + (settled?.cut ?? 0);
     // The metadata lists the block prints, each to its first few (a copy: the thought's own metadata is untouched).
     const metadata: Record<string, unknown> = { ...(h.metadata ?? {}) };
     for (const [k, n] of Object.entries(HIT_META)) {
@@ -129,6 +141,7 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     return {
       ...rest, metadata, content: headOf(h.content, share), contentChars,
       claimed: claimed.list, claimedMore: claimed.more, relations: relations.list, relationsMore: relations.more, priority: priority.list, priorityMore: priority.more,
+      ...(settled ? { settled: settled.list === null ? null : settled.list.map((part) => (part.statement.length > HIT_STATEMENT ? { ...part, statement: `${headOf(part.statement, HIT_STATEMENT - 1)}…` } : part)), settledMore: settled.more } : {}),
       ...(unchecked.length ? { unreviewedUnchecked: unchecked } : {}),
     };
   });

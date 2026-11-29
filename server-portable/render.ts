@@ -46,7 +46,8 @@ import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/w
 import type { ThreadResult, ThreadShown } from "./core/threads.ts";
 import { subjectKeyValid } from "./subject.ts";
 import type { RelationShown, RelationsResult } from "./core/relations.ts";
-import type { SettledShown } from "./core/settled.ts";
+import type { SettledMark } from "./core/settled.ts";
+import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
@@ -270,6 +271,8 @@ const relationsField = (relations: readonly RelationShown[] | null | undefined) 
   Array.isArray(relations) ? relations.map((r) => ({ id: r.id, relation: r.relation, otherIs: r.otherIs, other: { id: r.other.id, trust: r.other.trust, created_at: r.other.created_at, supersededBy: r.other.supersededBy }, confidence: r.confidence, judgedAt: r.judgedAt, stale: r.stale })) : null;
 const relationsFields = (h: { relations?: readonly RelationShown[] | null; relationsMore?: number }) =>
   ({ relations: relationsField(h.relations), relationsMore: h.relationsMore ?? 0 });
+/** A part's group where it is one this server knows (PART_GROUP_WORDS' own keys, review pass 1: two literals stood here), else null. */
+const knownGroup = (g: string | null): PartGroup | null => (g !== null && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 /**
  * A result's settled parts as a typed field (SMD-4446 PR 3c-2): each part's id, group and word, which of its pair the
  * thought that shows it is, that thought's id, trust, time and superseding thought, when the part was accepted and
@@ -277,10 +280,10 @@ const relationsFields = (h: { relations?: readonly RelationShown[] | null; relat
  * word this server does not know is not given. Null when the parts were not read, and from a REST core older than
  * this MCP server.
  */
-const settledField = (settled: readonly SettledShown[] | null | undefined) =>
-  Array.isArray(settled) ? settled.map((p) => ({ id: p.id, group: p.group === "no_longer_holds" || p.group === "done_or_settled" ? p.group : null, word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
+const settledField = (settled: readonly SettledMark[] | null | undefined) =>
+  Array.isArray(settled) ? settled.map((p) => ({ id: p.id, group: knownGroup(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
     by: { id: p.by.id, trust: p.by.trust, created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince === true, shownByInText: p.shownByInText === true })) : null;
-const settledFields = (h: { settled?: readonly SettledShown[] | null; settledMore?: number }) =>
+const settledFields = (h: { settled?: readonly SettledMark[] | null; settledMore?: number }) =>
   ({ settled: settledField(h.settled), settledMore: h.settledMore ?? 0 });
 
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
@@ -899,10 +902,6 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
       // 059: a row prefer_current demoted says by what and why.
       const demotion = demotedLine(t);
       if (demotion) parts.push(demotion);
-      // SMD-4446 PR 3c-2: the statements of its text a later record settled, each named with the thought that
-      // shows it by its place on the page or its id: a label, so the rank above is unchanged.
-      const settled = settledWords(t.settled, t.settledMore ?? 0, onPage);
-      if (settled) parts.push(`⚠ Settled in part: ${settled}`);
       // SMD-2540: the tickets it names that moved since it was written; a
       // label, so the rank above is unchanged.
       const moved = movedWords(movedField(t.moved), t.movedNotRead ?? 0);
@@ -931,6 +930,12 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
       // SMD-1724: outside text says so, in the block, before the text.
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
+      // SMD-4446 PR 3c-2: the statements of its text a later record settled, each named with the thought that shows
+      // it by its place on the page or its id: a label, so the rank above is unchanged. After who wrote the text and
+      // the notice, where the keyword and list pages print it: the line quotes the result's own text (review pass 1:
+      // it stood above both, so an outside text's words came before the notice that they are outside text).
+      const settled = settledWords(t.settled, t.settledMore ?? 0, t.id, onPage);
+      if (settled) parts.push(`⚠ Settled in part: ${settled}`);
       if (t.matchedNeedles.length) parts.push(`Contains: ${t.matchedNeedles.join(", ")}`);
       // SMD-2510: each metadata value on its one line, as the text is fenced.
       const topics = metaList(m.topics, TAG_MAX), people = metaList(m.people, TAG_MAX), actions = metaList(m.action_items, ACTION_MAX);
@@ -1010,6 +1015,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     notes.push(...unreviewedNotes(marks));
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
     if (data.some((t) => t.settled === null)) notes.push(SETTLED_UNREAD);
+    if (anySettledEdited(data)) notes.push(SETTLED_EDITED_KEY);
     if (anyStale(data)) notes.push(STALE_KEY);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
@@ -1070,7 +1076,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
       // SMD-4446 PR 3c-2: the statements of its text a later record settled, the line search_thoughts prints.
-      const settled = settledWords(t.settled, t.settledMore ?? 0, onPage);
+      const settled = settledWords(t.settled, t.settledMore ?? 0, t.id, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
       // SMD-3599: who holds a ticket it names, the line search_thoughts prints.
       const held = claimedWords(t.claimed, t.claimedMore ?? 0, t.claimedNotRead ?? 0);
@@ -1095,7 +1101,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${data.some((t) => t.settled === null) ? `\n${SETTLED_UNREAD}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${data.some((t) => t.settled === null) ? `\n${SETTLED_UNREAD}` : ""}${anySettledEdited(data) ? `\n${SETTLED_EDITED_KEY}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
@@ -1119,7 +1125,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         // SMD-2726: its judged relations, after the claims.
         const related = relationsWords(t.relations, t.relationsMore ?? 0, t.id, onPage);
         // SMD-4446 PR 3c-2: the statements of its text a later record settled, after the superseded mark.
-        const settled = settledWords(t.settled, t.settledMore ?? 0, onPage);
+        const settled = settledWords(t.settled, t.settledMore ?? 0, t.id, onPage);
         const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
@@ -1143,7 +1149,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${data.some((t) => t.settled === null) ? `\n${SETTLED_UNREAD}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${data.some((t) => t.settled === null) ? `\n${SETTLED_UNREAD}` : ""}${anySettledEdited(data) ? `\n${SETTLED_EDITED_KEY}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -1192,19 +1198,38 @@ const SETTLED_UNREAD = "Settled parts could not be read: a result without a `⚠
 const SETTLED_QUOTE = 160;
 /** What settled a statement, by its group, as a page's line says it; a group this server does not know is said settled. */
 const SETTLED_SAID: Record<PartGroup, string> = { no_longer_holds: "no longer holds", done_or_settled: "is done or settled" };
+/** What a part marked edited since judged means, once a reply that shows one, as the relations' key is said. */
+const SETTLED_EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
+/** Whether a page shows a part whose thought was edited since it was judged, which its reply keys once. */
+const anySettledEdited = (data: readonly { settled?: readonly SettledMark[] | null }[]) => data.some((t) => t.settled?.some((p) => p.editedSince));
 /**
- * A result's settled parts in words (SMD-4446 PR 3c-2): each statement of its text a later record settled, between
- * « and » on the line (snipText reads it as one line and cuts it), what settled it by its group, and the thought that
- * shows it, named by its place on the page or
- * its id. Never that thought's words or title: a label must not carry outside text into a read filtered to keep it
- * out, as the relations line names another thought (SMD-2726, review pass 1). Where that thought's text no longer
- * holds the words that showed it, the line says so. Empty with none, or when they were not read (the page's note says that).
+ * A part's marks on a page's line, as a relation's are said (review pass 1: the line said neither of the first two,
+ * which the core reads): the result's text edited since the part was judged; the thought that shows it superseded,
+ * by this result or by another named by its place on the page, else its id; and that thought's text no longer
+ * holding the words that showed it.
  */
-function settledWords(settled: readonly SettledShown[] | null | undefined, more: number, onPage: ReadonlyMap<string, string>): string {
+const settledMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, string>) =>
+  [p.editedSince ? "edited since judged" : "",
+    p.by.supersededBy === null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
+    p.shownByInText ? "" : "its text no longer holds the words that showed it"].filter(Boolean).join("; ");
+/**
+ * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
+ * between « and » on the line (snipText reads it as one line and cuts it, and the text's own guillemets are shown as
+ * single ones, as the listing shows them: review pass 1, a statement's own mark closed the quote and forged a second
+ * part); what settled it by its group; the thought that shows it, named by its place on the page, else `ID` and its
+ * id, as the relations line names one; and the part's marks. Never that thought's words or title: a label must not
+ * carry outside text into a read filtered to keep it out (SMD-2726, review pass 1). A slot a part, not a statement:
+ * a statement several thoughts each show settled is quoted once for each (SMD-4619). Then how many more stand, and
+ * where the words that show each are read: a fetch of this thought, to fetch's first PARTS_ON_FETCH. Empty with
+ * none, or when they were not read (the page's note says that).
+ */
+function settledWords(settled: readonly SettledMark[] | null | undefined, more: number, self: string, onPage: ReadonlyMap<string, string>): string {
   if (!settled || settled.length === 0) return "";
-  const said = settled.map((p) =>
-    `«${snipText(p.statement, SETTLED_QUOTE)}» ${p.group === "no_longer_holds" || p.group === "done_or_settled" ? SETTLED_SAID[p.group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? p.by.id}${p.shownByInText ? "" : " (whose text no longer holds the words that showed it)"}`);
-  return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""} — fetch shows each with the words that show it`;
+  const said = settled.map((p) => {
+    const group = knownGroup(p.group), marks = settledMarks(p, self, onPage);
+    return `«${ownMarks(snipText(p.statement, SETTLED_QUOTE))}» ${group ? SETTLED_SAID[group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
+  });
+  return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
 }
 /** What a stale mark means, once per reply that shows one (review pass 1: the page's lines said it with no key). */
 const STALE_KEY = "A relation marked edited since judged was judged on a text that has changed since: its word may no longer hold — read both thoughts before relying on it.";
@@ -2645,9 +2670,11 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // SMD-2726: a related thought of outside text has its title marked as this one's is (review pass 1).
   const relations = Array.isArray(v.relations) ? { relations: v.relations.map((r) => r.other.trust === "ingested" && r.other.title !== undefined ? { ...r, other: { ...r.other, title: `[ingested] ${r.other.title}` } } : r) } : {};
   // SMD-4446 PR 3c: the accepted parts standing on it, counted before its title, the last of the marks; the thought
-  // that shows each has its title marked where it is outside text, as a related thought's is.
+  // that shows each has its title marked where it is outside text, as a related thought's is, and its words, which
+  // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
+  // the parts' listing prints them (review pass 1: they came with no word on or before them that said so).
   const parts = Array.isArray(v.settled) ? v.settled.length + (v.settledMore ?? 0) : 0;
-  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" && p.by.title !== undefined ? { ...p, by: { ...p.by, title: `[ingested] ${p.by.title}` } } : p) } : {};
+  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" ? { ...p, shownBy: `${INGESTED_NOTICE}\n\n${p.shownBy}`, by: { ...p.by, title: `[ingested] ${p.by.title}` } } : p) } : {};
   return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : v.settled === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(v.settled === null ? { settledNote: SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
@@ -3238,6 +3265,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     if (k.hits.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     if (k.hits.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
     if (k.hits.some((t) => t.settled === null)) notes.push(SETTLED_UNREAD);
+    if (anySettledEdited(k.hits)) notes.push(SETTLED_EDITED_KEY);
     if (anyStale(k.hits)) notes.push(STALE_KEY);
     notes.push(...knowledgeMarkNotes);
     // A hit cut to its head says so under its text, and how to read the whole (SMD-4191).
