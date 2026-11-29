@@ -2,6 +2,7 @@
 # Install or upgrade the session hook's fixed copy — session-capture.mjs and lib/, together — from a commit of the
 # checkout this script sits in (SMD-4607). It installs files, never settings: the hook a harness runs is printed by
 # `--print-hook` and pasted by you (README, step 4). Run `install.sh --help` for the flags.
+if [ -z "${BASH_VERSION:-}" ]; then echo "install.sh: run it with bash, not sh; the installed copy is untouched" >&2; exit 2; fi
 set -euo pipefail
 
 usage() {
@@ -12,34 +13,38 @@ Usage: install.sh [--ref <commit>] [--dir <path>] [--bun <path>] [--plan | --ver
 Installs session-capture.mjs and lib/ from <commit> of this checkout into <path>, replacing the copy there whole.
 
   --ref <commit>     what to install (default origin/main); it must be on origin/main unless --allow-unmerged
-  --dir <path>       the installed copy (default ~/.local/share/open-brain/session-capture)
-  --bun <path>       the runtime that checks the copy (default: bun on PATH)
-  --plan             say what would happen, and change nothing
-  --verify           compare the installed copy with <commit> file by file, and change nothing
+  --dir <path>       the installed copy (default $XDG_DATA_HOME/open-brain/session-capture, or
+                     ~/.local/share/open-brain/session-capture)
+  --bun <path>       the runtime that checks the copy (default: bun on PATH, else node)
+  --plan             say what would happen, and leave the installed copy alone
+  --verify           compare the installed copy with <commit>, entry by entry, and leave it alone
   --allow-unmerged   install a commit that is not on origin/main (a branch under test)
-  --no-fetch         use the refs this checkout has; don't fetch origin first
+  --no-fetch         use the refs this checkout has; don't fetch origin first (every mode fetches by default)
   --no-check         don't run the installed copy's --check at the end
 
-The new copy is built beside the old, and swapped in only once its --version says the version <commit>'s
-metadata.json names and its files equal <commit>'s. The old copy is kept as <path>.bak-<date>-v<its version>,
-and the script prints how to put it back. The hook's command must name <path>/session-capture.mjs.
+The new copy is built beside the old, and swapped in only once its files equal <commit>'s and its --version says
+the version <commit>'s metadata.json names. The old copy is kept as <path>.bak-<date>-v<its version>, and the
+script prints how to put it back. <path> must be a copy of the hook (session-capture.mjs and lib/ alone) or not
+exist yet. The hook's command must name <path>/session-capture.mjs: print it from there with --print-hook.
 
-Exit: 0 done, or nothing to do; 2 refused before any change; 1 failed (the message says what changed).
+Exit: 0 done, or nothing to do; 2 refused, the installed copy untouched; 1 failed (the message says where each
+copy is).
 EOF
 }
 
-REF=origin/main
-DIR=$HOME/.local/share/open-brain/session-capture
+REF=
+DIR=
 BUN=
 MODE=install
 UNMERGED=0
 FETCH=1
 CHECK=1
+need() { if [ "$1" -lt 2 ]; then echo "install.sh: $2 needs a value" >&2; usage >&2; exit 2; fi; }
 while [ $# -gt 0 ]; do
   case $1 in
-    --ref) [ $# -ge 2 ] || { usage >&2; exit 2; }; REF=$2; shift 2 ;;
-    --dir) [ $# -ge 2 ] || { usage >&2; exit 2; }; DIR=$2; shift 2 ;;
-    --bun) [ $# -ge 2 ] || { usage >&2; exit 2; }; BUN=$2; shift 2 ;;
+    --ref) need $# "$1"; REF=$2; shift 2 ;;
+    --dir) need $# "$1"; DIR=$2; shift 2 ;;
+    --bun) need $# "$1"; BUN=$2; shift 2 ;;
     --plan) MODE=plan; shift ;;
     --verify) MODE=verify; shift ;;
     --allow-unmerged) UNMERGED=1; shift ;;
@@ -50,11 +55,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-refuse() { echo "install.sh: $*; nothing changed" >&2; exit 2; }
+refuse() { echo "install.sh: $*; the installed copy is untouched" >&2; exit 2; }
 fail() { echo "install.sh: $*" >&2; exit 1; }
+q() { printf '%q' "$1"; }
 
-DIR=${DIR%/}
-[ -n "$DIR" ] || refuse "--dir is empty"
+# --dir: absolute, no trailing slash, never a link, never the checkout or a directory around it.
+if [ -z "$DIR" ]; then
+  [ -n "${HOME:-}" ] || [ -n "${XDG_DATA_HOME:-}" ] || refuse "HOME is unset: give --dir"
+  DIR=${XDG_DATA_HOME:-$HOME/.local/share}/open-brain/session-capture
+fi
+case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
+while [ "$DIR" != / ] && [ "${DIR%/}" != "$DIR" ]; do DIR=${DIR%/}; done
+case ${DIR##*/} in ''|.|..) refuse "--dir must name a directory of its own, not '$DIR'" ;; esac
+case $DIR in *$'\n'*) refuse "--dir has a line break in it" ;; esac
+if [ -L "$DIR" ]; then refuse "$DIR is a link: give the directory it points to"; fi
+
 # The script's directory with every link resolved, as git names the checkout's top: a checkout reached through a
 # link (macOS's /var is /private/var) would otherwise leave the recipe's path unstripped.
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -62,53 +77,79 @@ REPO=$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null) || refuse "$HERE is
 REL=${HERE#"$REPO"/}
 [ "$REL" != "$HERE" ] || refuse "cannot place $HERE inside its checkout $REPO"
 STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
+PARENT=${DIR%/*}
+REALDIR=$DIR
+if [ -d "$PARENT" ]; then REALDIR=$(cd "$PARENT" && pwd -P)/${DIR##*/}; fi
+case $REALDIR/ in "$REPO"/*) refuse "$DIR is inside the checkout $REPO" ;; esac
+case $REPO/ in "$REALDIR"/*) refuse "$DIR holds the checkout $REPO" ;; esac
 
-if [ -z "$BUN" ]; then BUN=$(command -v bun || true); fi
-if [ -z "$BUN" ] || [ ! -x "$BUN" ]; then refuse "no bun to run the hook ('${BUN:-not on PATH}'); give one with --bun <path>"; fi
-
+# origin/main by its full name: a local branch or tag called origin/main would otherwise win.
+MAIN=refs/remotes/origin/main
 if [ "$FETCH" = 1 ]; then
   git -C "$REPO" fetch --quiet origin || refuse "git fetch origin failed (--no-fetch uses the refs you have)"
 fi
-SHA=$(git -C "$REPO" rev-parse --verify --quiet "$REF^{commit}") || refuse "no commit '$REF' in $REPO"
+case $REF in
+  ''|origin/main) REF=origin/main; SHA=$(git -C "$REPO" rev-parse --verify --quiet "$MAIN^{commit}") || refuse "this checkout has no origin/main" ;;
+  *) SHA=$(git -C "$REPO" rev-parse --verify --quiet "$REF^{commit}") || refuse "no commit '$REF' in $REPO" ;;
+esac
 SHORT=$(git -C "$REPO" rev-parse --short "$SHA")
 if [ "$UNMERGED" = 0 ]; then
-  git -C "$REPO" rev-parse --verify --quiet origin/main >/dev/null || refuse "this checkout has no origin/main to check '$REF' against (--allow-unmerged skips the check)"
-  git -C "$REPO" merge-base --is-ancestor "$SHA" origin/main || refuse "'$REF' ($SHORT) is not on origin/main (--allow-unmerged installs it anyway)"
+  git -C "$REPO" rev-parse --verify --quiet "$MAIN" >/dev/null || refuse "this checkout has no origin/main to check '$REF' against (--allow-unmerged skips the check)"
+  git -C "$REPO" merge-base --is-ancestor "$SHA" "$MAIN" || refuse "'$REF' ($SHORT) is not on origin/main (--allow-unmerged installs it anyway)"
 fi
 
 VERSION=$(git -C "$REPO" show "$SHA:$REL/metadata.json" 2>/dev/null | sed -n 's/^  "version": "\([^"]*\)",*$/\1/p') || VERSION=
-printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || refuse "$SHORT's $REL/metadata.json names no version"
-FILES=$(git -C "$REPO" ls-tree -r --name-only "$SHA" -- "$REL/session-capture.mjs" "$REL/lib")
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "$SHORT's $REL/metadata.json names no one version"
+FILES=$(git -c core.quotePath=false -C "$REPO" ls-tree -r --name-only "$SHA" -- "$REL/session-capture.mjs" "$REL/lib")
 printf '%s\n' "$FILES" | grep -qx "$REL/session-capture.mjs" || refuse "$SHORT has no $REL/session-capture.mjs"
 printf '%s\n' "$FILES" | grep -q "^$REL/lib/" || refuse "$SHORT has no $REL/lib/"
-COUNT=$(printf '%s\n' "$FILES" | wc -l | tr -d ' ')
+if printf '%s\n' "$FILES" | grep -q '^"'; then refuse "$SHORT's $REL/lib/ has a file name git quotes (a control character in it)"; fi
+# Every entry a copy of the commit holds — its files and the directories they sit in — one per line, sorted.
+WANT=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
+  f=${f#"$REL"/}; echo "$f"
+  while [ "${f%/*}" != "$f" ]; do f=${f%/*}; echo "$f"; done
+done | LC_ALL=C sort -u)
 
-# Whether a directory holds exactly the commit's files, byte for byte; with `say`, each difference is printed.
+# Whether a directory holds exactly the commit's entries, its files byte for byte and no link; with `say`, each
+# difference is printed.
 same() {
-  local d=$1 say=${2:-} ok=0 f n
+  local d=$1 say=${2:-} ok=0 f have
+  have=$(cd "$d" && find . -mindepth 1 | sed 's#^\./##' | LC_ALL=C sort)
+  if [ "$have" != "$WANT" ]; then
+    ok=1
+    if [ -n "$say" ]; then
+      LC_ALL=C comm -13 <(printf '%s\n' "$WANT") <(printf '%s\n' "$have") | sed 's/^/extra: /'
+      LC_ALL=C comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$have") | sed 's/^/missing: /'
+    fi
+  fi
   while IFS= read -r f; do
-    if ! git -C "$REPO" show "$SHA:$f" | cmp -s - "$d/${f#"$REL"/}"; then
+    local p=$d/${f#"$REL"/}
+    if [ -L "$p" ] || [ ! -f "$p" ] || ! git -C "$REPO" show "$SHA:$f" | cmp -s - "$p"; then
       ok=1; [ -z "$say" ] || echo "differs: ${f#"$REL"/}"
     fi
   done <<< "$FILES"
-  n=$(find "$d" -type f | wc -l | tr -d ' ')
-  if [ "$n" != "$COUNT" ]; then ok=1; [ -z "$say" ] || echo "holds $n files where $SHORT has $COUNT"; fi
   return $ok
 }
-versionOf() { "$BUN" "$1/session-capture.mjs" --version < /dev/null 2>/dev/null | sed -n 's/^session-capture \([0-9][0-9.]*\)$/\1/p' || true; }
+hookShaped() { local e; for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case ${e##*/} in session-capture.mjs|lib) ;; *) return 1 ;; esac; done; }
 
 if [ "$MODE" = verify ]; then
   [ -d "$DIR" ] || fail "$DIR is not there"
-  if same "$DIR" say; then echo "$DIR equals $SHORT ($REF, $VERSION): $COUNT files"; exit 0; fi
+  if same "$DIR" say; then echo "$DIR equals $SHORT ($REF, $VERSION)"; exit 0; fi
   fail "$DIR differs from $SHORT ($REF, $VERSION)"
 fi
 
-CURRENT=
+if [ -z "$BUN" ]; then BUN=$(command -v bun || command -v node || true); fi
+if [ -z "$BUN" ] || [ ! -x "$BUN" ]; then refuse "no runtime to run the hook ('${BUN:-neither bun nor node on PATH}'); give one with --bun <path>"; fi
+versionOf() { "$BUN" "$1/session-capture.mjs" --version < /dev/null 2>/dev/null | sed -n 's/^session-capture \([0-9][0-9.]*\)$/\1/p' || true; }
+runCheck() { "$BUN" "$DIR/session-capture.mjs" --check < /dev/null || fail "$1, but its --check failed: the files stay; read its output above"; }
+
+CURRENT="" BACKUP=""
 if [ -e "$DIR" ]; then
   [ -d "$DIR" ] || refuse "$DIR is not a directory"
+  hookShaped "$DIR" || refuse "$DIR holds more than a copy of the hook (session-capture.mjs and lib/): is --dir right?"
   if same "$DIR"; then
     echo "$DIR already equals $SHORT ($REF, $VERSION): nothing to install"
-    [ "$MODE" = install ] && [ "$CHECK" = 1 ] && exec "$BUN" "$DIR/session-capture.mjs" --check < /dev/null
+    if [ "$MODE" = install ] && [ "$CHECK" = 1 ]; then runCheck "nothing to install"; fi
     exit 0
   fi
   CURRENT=$(versionOf "$DIR")
@@ -116,32 +157,64 @@ if [ -e "$DIR" ]; then
   if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then refuse "$BACKUP exists already: look at it, and move it aside or delete it first"; fi
 fi
 NEXT="$DIR.next-$$"
-[ ! -e "$NEXT" ] || refuse "$NEXT exists already"
+LOCK="$DIR.lock"
+if [ -e "$NEXT" ] || [ -L "$NEXT" ]; then refuse "$NEXT exists already"; fi
 
-echo "▸ from:    $REPO, $REF = $SHORT, hook $VERSION ($COUNT files: session-capture.mjs and lib/)"
-echo "▸ into:    $DIR (${CURRENT:+now $CURRENT}${CURRENT:-${BACKUP:+now a copy that names no version}}${BACKUP:-a first install})"
-[ -z "${BACKUP:-}" ] || echo "▸ keeping: the copy there as $BACKUP"
+echo "▸ from:    $REPO, $REF = $SHORT, hook $VERSION ($(printf '%s\n' "$FILES" | wc -l | tr -d ' ') files: session-capture.mjs and lib/)"
+if [ -n "$BACKUP" ]; then
+  echo "▸ into:    $DIR (now ${CURRENT:-a copy that names no version})"
+  echo "▸ keeping: the copy there as $BACKUP"
+else
+  echo "▸ into:    $DIR (a first install)"
+fi
 echo "▸ checked: by $BUN"
-if [ "$MODE" = plan ]; then echo "▸ --plan: nothing changed"; exit 0; fi
+if [ "$MODE" = plan ]; then echo "▸ --plan: the installed copy is untouched"; exit 0; fi
 
-trap 'rm -rf "$NEXT"' EXIT
-mkdir -p "$(dirname "$DIR")" "$NEXT"
-git -C "$REPO" archive "$SHA" "$REL/session-capture.mjs" "$REL/lib" | tar -x -C "$NEXT" --strip-components="$STRIP"
+# One run at a time: the lock is a directory, made or refused in one step.
+mkdir -p "$PARENT" 2>/dev/null || refuse "cannot make $PARENT"
+mkdir "$LOCK" 2>/dev/null || refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"
+STAGE=build
+KEEPNEXT=0
+cleanup() {
+  local rc=$?
+  if [ "$STAGE" = swap ] && [ ! -e "$DIR" ] && [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
+    if mv "$BACKUP" "$DIR"; then echo "install.sh: stopped during the swap: the old copy is back in $DIR" >&2
+    else echo "install.sh: stopped during the swap: nothing is in $DIR; the old copy is $BACKUP and the new $NEXT" >&2; rmdir "$LOCK" 2>/dev/null || true; exit 1; fi
+  fi
+  if [ "$STAGE" != swapped ] && [ "$KEEPNEXT" = 0 ] && [ -e "$DIR" ]; then rm -rf "$NEXT"; fi
+  rmdir "$LOCK" 2>/dev/null || true
+  exit $rc
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkdir "$NEXT" 2>/dev/null || fail "cannot make $NEXT: nothing replaced"
+git -C "$REPO" archive "$SHA" "$REL/session-capture.mjs" "$REL/lib" | tar -x -C "$NEXT" --strip-components="$STRIP" \
+  || fail "unpacking $SHORT into $NEXT failed (a full disk?): nothing replaced"
 # The copy is compared here, before the swap: `git archive` follows .gitattributes, so an export-ignore or export-subst
 # line drops or rewrites a file. The renames below move these very files, so no compare is needed after them.
 same "$NEXT" say || fail "the copy built from $SHORT differs from it (an export-ignore or export-subst in .gitattributes?): nothing replaced"
 GOT=$(versionOf "$NEXT")
 [ "$GOT" = "$VERSION" ] || fail "the new copy says '${GOT:-no version}' where $SHORT's metadata.json says $VERSION: nothing replaced"
 
-if [ -n "${BACKUP:-}" ]; then mv "$DIR" "$BACKUP"; fi
-if ! mv "$NEXT" "$DIR"; then
-  if [ -n "${BACKUP:-}" ]; then mv "$BACKUP" "$DIR" && fail "the swap failed: the old copy is back in $DIR"; fi
-  fail "the swap failed: nothing installed in $DIR"
+# Each rename only into a name still free: mv into an existing directory would move inside it.
+STAGE=swap
+if [ -n "$BACKUP" ]; then
+  if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then fail "$BACKUP appeared during the run: nothing replaced"; fi
+  mv "$DIR" "$BACKUP" || fail "moving $DIR aside failed: nothing replaced"
 fi
-trap - EXIT
+if [ -e "$DIR" ] || [ -L "$DIR" ] || ! mv "$NEXT" "$DIR"; then
+  if [ -n "$BACKUP" ] && [ ! -e "$DIR" ] && mv "$BACKUP" "$DIR"; then STAGE=failed; fail "the swap failed: the old copy is back in $DIR"; fi
+  STAGE=failed KEEPNEXT=1
+  fail "the swap failed: the new copy is $NEXT${BACKUP:+, the old $BACKUP}, and $DIR is as the failure left it"
+fi
+STAGE=swapped
+
 echo "▸ $DIR is now hook $VERSION ($SHORT), its files equal to the commit's"
-[ -z "${BACKUP:-}" ] || echo "▸ the old copy is $BACKUP; to put it back:  mv '$DIR' '$DIR.bad' && mv '$BACKUP' '$DIR'"
-echo "▸ the hook's command must name $DIR/session-capture.mjs (README step 4: --print-hook prints it)"
-if [ "$CHECK" = 1 ]; then
-  "$BUN" "$DIR/session-capture.mjs" --check < /dev/null || fail "installed, but its --check failed: the files stay; read its output above"
+if [ -n "$BACKUP" ]; then
+  echo "▸ the old copy is $BACKUP; to put it back:  mv $(q "$DIR") $(q "$DIR.rolled-back-$(date +%Y%m%d-%H%M%S)") && mv $(q "$BACKUP") $(q "$DIR")"
 fi
+echo "▸ the hook's command must name $DIR/session-capture.mjs: print it with  $(q "$BUN") $(q "$DIR/session-capture.mjs") --print-hook claude-code  (or codex)"
+if [ "$CHECK" = 1 ]; then runCheck "installed"; fi
