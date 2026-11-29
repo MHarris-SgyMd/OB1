@@ -15,24 +15,36 @@ export type PartGroup = keyof typeof PART_GROUP_WORDS;
 
 /**
  * How many characters of a text the listing gives either side of a quote (156's p_context, which admits 0 to 500).
- * The readers pass it and print by it: a context shorter than this reached its text's edge, and is not marked as cut.
+ * Whether a context was cut from a longer text is the listing's to say (PartQuote's `moreBefore` and `moreAfter`):
+ * a reader that told it from the context's length marked one that reached its text's edge as cut (review pass 1).
  */
 export const PART_CONTEXT = 120;
 
 /**
  * One of a part's two quotes, as its thought holds it now. `text` is the row's own: its thought's characters as the
- * pass read them. `inText`: the thought's text still holds it, read as the part's identity reads a statement (case
- * and white space folded). `before` and `after`: up to PART_CONTEXT characters either side of its first place in the
- * text, where the text holds the row's characters exactly; null where it holds them only as the fold reads them, or
- * not at all.
+ * pass read them. `inText`: the thought's text still holds it as whole words, no letter or digit on either side (the
+ * pass's own rule for a quote, 156's ob1_quote_place), read as the part's identity reads a statement (case and white
+ * space folded). `before` and `after`: up to PART_CONTEXT characters either side of its first place in the text,
+ * where the text holds the row's characters exactly; null where it holds them only as the fold reads them, or not at
+ * all. `moreBefore` and `moreAfter`: the text goes on beyond that context; false where the context reaches the
+ * text's edge, and where there is none.
  */
-export type PartQuote = { text: string; inText: boolean; before: string | null; after: string | null };
+export type PartQuote = { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean };
 
-/** One thought of a part's pair as it is now: `head` its first 200 characters, `edited` whether its text has moved since the part was judged. */
-export type PartSide = { id: string; created_at: string | null; head: string; edited: boolean };
+/**
+ * One thought of a part's pair as it is now: `head` its first 200 characters, `edited` whether its text has moved
+ * since the part was judged, `trust` the word its text was written under (`ingested`: outside text, which a listing
+ * marks before it prints the text, SMD-1724; null where none is recorded), and `supersededBy` the first thought that
+ * supersedes it, by capture time, as the proposals' listing names one (094); null when none does.
+ */
+export type PartSide = { id: string; created_at: string | null; head: string; edited: boolean; trust: string | null; supersededBy: string | null };
 
-/** The whole-thought proposal on a part's pair (029 holds one a pair): `supersedingId` the thought an accept made stand, null unless accepted. */
-export type PartWhole = { id: string; status: string; verdict: string; supersedingId: string | null };
+/**
+ * The whole-thought proposal on a part's pair (029 holds one a pair): `supersedingId` the thought an accept made
+ * stand, null unless accepted; `byPass` a rejection that is the pass's own settle (067's marker on the note), which
+ * no reviewer made.
+ */
+export type PartWhole = { id: string; status: string; verdict: string; supersedingId: string | null; byPass: boolean };
 
 /**
  * One row of migration 156's listing: a settled part (151), with its two quotes as its thoughts hold them now. The
@@ -70,9 +82,11 @@ const text = (v: unknown): string | null => (v == null ? null : String(v));
 /** list_settled_parts's row → SettledPart. */
 export function normalisePart(r: Record<string, unknown>): SettledPart {
   const quote = (name: "statement" | "shown_by"): PartQuote =>
-    ({ text: String(r[name]), inText: r[`${name}_in_text`] === true, before: text(r[`${name}_before`]), after: text(r[`${name}_after`]) });
+    ({ text: String(r[name]), inText: r[`${name}_in_text`] === true, before: text(r[`${name}_before`]), after: text(r[`${name}_after`]),
+       moreBefore: r[`${name}_more_before`] === true, moreAfter: r[`${name}_more_after`] === true });
   const side = (name: "older" | "newer"): PartSide =>
-    ({ id: String(r[`${name}_id`]), created_at: isoTimestampOrNull(r[`${name}_created_at`]), head: String(r[`${name}_head`] ?? ""), edited: r[`${name}_edited`] === true });
+    ({ id: String(r[`${name}_id`]), created_at: isoTimestampOrNull(r[`${name}_created_at`]), head: String(r[`${name}_head`] ?? ""), edited: r[`${name}_edited`] === true,
+       trust: text(r[`${name}_trust`]), supersededBy: text(r[`${name}_superseded_by`]) });
   const name = text(r.reviewed_by);
   const agentRecorded = r.reviewed_by_agent === true;
   return {
@@ -92,7 +106,8 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
     shownBy: quote("shown_by"),
     older: side("older"),
     newer: side("newer"),
-    whole: r.whole_id == null ? null : { id: String(r.whole_id), status: String(r.whole_status), verdict: String(r.whole_verdict), supersedingId: text(r.whole_superseding_id) },
+    whole: r.whole_id == null ? null
+      : { id: String(r.whole_id), status: String(r.whole_status), verdict: String(r.whole_verdict), supersedingId: text(r.whole_superseding_id), byPass: r.whole_by_pass === true },
   };
 }
 
@@ -114,9 +129,11 @@ export async function listParts(sql: SQL, opts: { status?: PartStatus | null; li
     rows = (await sql`
       SELECT id, status, holder, statement, shown_by, word, word_group, reason, judge_key, judged_at, reviewed_at, review_note,
              reviewed_by, reviewed_by_agent, reviewed_by_kind, reviewed_by_kind_now,
-             older_id, older_created_at, older_head, older_edited, newer_id, newer_created_at, newer_head, newer_edited,
-             statement_in_text, statement_before, statement_after, shown_by_in_text, shown_by_before, shown_by_after,
-             whole_id, whole_status, whole_verdict, whole_superseding_id, page_key, remaining
+             older_id, older_created_at, older_head, older_edited, older_trust, older_superseded_by,
+             newer_id, newer_created_at, newer_head, newer_edited, newer_trust, newer_superseded_by,
+             statement_in_text, statement_before, statement_after, statement_more_before, statement_more_after,
+             shown_by_in_text, shown_by_before, shown_by_after, shown_by_more_before, shown_by_more_after,
+             whole_id, whole_status, whole_verdict, whole_superseding_id, whole_by_pass, page_key, remaining
         FROM list_settled_parts(${opts.status === undefined ? "pending" : opts.status}::text, ${opts.limit ?? null}::int, ${opts.judgeKey ?? null}::text,
                                 ${a?.judgedAt ?? null}::timestamptz, ${a?.id ?? null}::uuid, ${PART_CONTEXT}::int)`) as Record<string, unknown>[];
   } catch (e) {
