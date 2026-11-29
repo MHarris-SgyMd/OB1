@@ -56,9 +56,10 @@ export type ClaimsRead = { claims: Claim[]; truncated: boolean } | { unreadable:
 
 /**
  * The pull requests whose head is one branch: whether any is open, and of those into DEFAULT_BRANCH, whether any
- * merged and the head commits of the merged and closed ones. Null when there is none.
+ * merged and the head commits of the merged and closed ones. Null when there is none. `ended` gives when each merged
+ * or closed one, into any base, was opened: precheck.ts tells by it which were opened since the run began.
  */
-export type BranchPrs = { open: boolean; merged: boolean; closedHeads: string[] };
+export type BranchPrs = { open: boolean; merged: boolean; closedHeads: string[]; ended?: { createdAt: string }[] };
 
 /**
  * The branch this repo's work lands on. A PR merged or closed into another branch (a stacked PR, or one GitHub
