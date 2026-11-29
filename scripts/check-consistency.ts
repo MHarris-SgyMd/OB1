@@ -676,7 +676,7 @@
  *      added or deleted anywhere runs them on a pull request that runs code
  *      jobs; and each is a file git tracks that a tracked Dockerfile names,
  *      in a line that is no comment, so that a COPY fails its build for a
- *      file the rules keep out, which this check does not read them to tell
+ *      file the rules keep out: this check reads no rule to tell
  *      (SMD-2435 PR 3c-3). Its probe pins what it refuses and passes
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
@@ -12520,7 +12520,7 @@ checkMapLists();
 // BuildKit's client walks a build context to send it, and leaves an excluded
 // folder unentered only when it can tell no exception reaches inside: when no
 // exception holds a pattern character, and none's path leads through the
-// folder (fsutil's filter.go: onlyPrefixExcludeExceptions, set off by one
+// folder (fsutil's filter.go: onlyPrefixExcludeExceptions, turned off by one
 // exception with any of patternChars, a trailing `/*` or `/**` aside). Two
 // exceptions of the root's held a `*`, so the build of each Dockerfile that
 // copied by wildcard, four of the five built from the root, entered all 275
@@ -12539,29 +12539,25 @@ checkMapLists();
 // a folder or of a wildcard takes what the context holds, and a line gone
 // wrong would leave a file out of the image in silence. A word of any line
 // but a comment counts, of any tracked Dockerfile, cleaned as the exception's
-// path is but for a slash before it, which there begins a path in the image:
-// no COPY line is parsed, which this check's first form did, and read a
-// dozen shapes wrongly.
+// path is but for a slash at either end: one before it begins a path in the
+// image. No COPY line is parsed, which this check's first form did, and read
+// a dozen shapes wrongly.
 const IGNORE_FILE = ".dockerignore";
 /** What fsutil's filter.go reads as a pattern in an exception, off Windows (its patternChars). */
 const IGNORE_PATTERN_CHAR = /[*?[\]^\\]/;
 /** The files this check reads as Dockerfiles: `Dockerfile` and `<name>.Dockerfile`, as every one in the tree is named. */
 const DOCKERFILE_NAME = /(?:^|\/)(?:Dockerfile|[^/]+\.Dockerfile)$/;
-
 /** A path as Docker cleans one in an ignore file: `./`, `//` and `..` resolved, a slash at either end cut. */
 const contextPath = (said: string): string => posix.normalize(said).replace(/^\//, "").replace(/\/$/, "");
-
 /** An ignore file's exceptions: each `!` line as written, trimmed, and its path cleaned, the space after the `!` cut. */
 function ignoreExceptions(ignore: string): { said: string; path: string }[] {
   return ignore.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("!")).map((said) => ({ said, path: contextPath(said.slice(1).trim()) }));
 }
-
-/** The paths a Dockerfile's words can name: the words of every line but a comment, parted at white space and commas, the double quotes and brackets of a JSON form and a continuation's backslash cut, each cleaned as a path but for a leading slash, which there begins a path in the image. */
+/** The paths a Dockerfile's words can name: the words of every line but a comment, parted at white space and commas, the double quotes and brackets of a JSON form and a continuation's backslash cut, each cleaned as a path but for a slash at either end: one before it begins a path in the image. */
 function dockerfilePaths(text: string): string[] {
   return text.split("\n").filter((l) => !l.trim().startsWith("#")).flatMap((l) => l.split(/[\s,]+/)).map((w) => posix.normalize(w.replace(/^[["]+/, "").replace(/["\]\\]+$/, "")));
 }
-
-/** What is wrong with the root ignore file's exceptions, given the files git tracks and the text of each tracked Dockerfile (null: no such file). */
+/** What is wrong with the root ignore file's exceptions (null: no such file), given the files git tracks and the text of each tracked Dockerfile. */
 function ignoreProblems(ignore: string | null, tracked: ReadonlySet<string>, dockerfiles: readonly string[]): string[] {
   if (ignore === null) return ["is not there, or git does not track it — check 57 holds its exceptions (SMD-2435)"];
   const named = new Set(dockerfiles.flatMap(dockerfilePaths));
@@ -12573,15 +12569,14 @@ function ignoreProblems(ignore: string | null, tracked: ReadonlySet<string>, doc
     return [];
   });
 }
-
-function checkIgnoreExceptions(): void {
+function checkIgnoreExceptions() {
   const DF = "FROM x\n   #see a/note.ts, no source\nCOPY a/cfg.mjs \\\n     a/in-one.ts\ta/in-two.ts ./\nCOPY ./c/deep/z.ts c//deep/../deep/y.ts ./deep\nCOPY [\"a/first.ts\",\"a/json.ts\", \"a/last.ts\",\"./\"]\nCOPY a/glued.ts\\\n  ./\nRUN bun build a/run.ts\nCMD [\"bun\", \"/a/in-three.ts\"]\n";
   const T = ["a/in-one.ts", "a/in-two.ts", "a/in-three.ts", "a/cfg.mjs", "a/note.ts", "a/run.ts", "a/first.ts", "a/json.ts", "a/last.ts", "a/glued.ts", "a/{x}.ts", "a/#y.ts", "b/x.ts", "c/deep/z.ts", "c/deep/y.ts"];
   const OK = "a/*.ts\nc\n!a/in-one.ts\n!a/in-two.ts\n!c/deep/z.ts\n!c/deep/y.ts\n";
   const holds = (said: string, char: string) => `${said} holds ${char}: an exception with a pattern character`;
   const untracked = (said: string) => `${said} names no file git tracks`;
   const unnamed = (said: string) => `${said} lets in a file no Dockerfile names`;
-  // [why, the ignore file, the tracked files, the Dockerfiles' texts, what each problem says]: none for a pass.
+  // [why, the ignore file, the tracked files, the Dockerfiles' texts, what each problem it reports says, in order]: none for a pass.
   const cases: [string, string | null, string[], string[], string[]][] = [
     ["each exception a tracked file that a COPY names: on a continued line, after a tab, behind a ./, a doubled slash or a ..", OK, T, [DF], []],
     ["an exception with a star", "a/*.ts\n!a/in-*.ts\n", T, [DF], [holds("!a/in-*.ts", "*")]],
@@ -12611,7 +12606,7 @@ function checkIgnoreExceptions(): void {
   const misread = [...["Dockerfile", "a/Dockerfile", "a/x.Dockerfile"].filter((f) => !DOCKERFILE_NAME.test(f)), ...["a/Dockerfile.md", "a/Dockerfile.dev", "a/xDockerfile", "a/dockerfile", "a/.Dockerfile", "a/Dockerfile.dockerignore", "a/x.Dockerfile/y"].filter((f) => DOCKERFILE_NAME.test(f))];
   if (misread.length) fail(SELF, `check 57's DOCKERFILE_NAME no longer reads these names as written: ${misread.join(", ")} — Dockerfile and <name>.Dockerfile are Dockerfiles, and no other (SMD-2435)`);
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
-  // A tracked path that is a file here: one deleted and not staged, or a link to a folder, is not read.
+  // The text of a tracked path that is a file here: one deleted and not staged, or a link to a folder, is not read.
   const text = (rel: string) => (statSync(join(ROOT, rel), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(ROOT, rel), "utf8") : null);
   const dockerfiles = tracked.filter((rel) => DOCKERFILE_NAME.test(rel)).map(text).filter((t): t is string => t !== null);
   for (const msg of ignoreProblems(tracked.includes(IGNORE_FILE) ? text(IGNORE_FILE) : null, new Set(tracked), dockerfiles)) fail(IGNORE_FILE, msg);
