@@ -584,7 +584,7 @@ export function createMcpApp(deps: McpDeps): Hono {
     max: streams.max,
     perCaller: streams.perCaller,
     callers: [...listening].map(([name, open]) => ({ name, open })).sort((a, b) => b.open - a.open || (a.name < b.name ? -1 : 1)),
-    // The pass that asks whether each caller still stands (SMD-4493): when one was last answered, and since when none has been.
+    // The pass that asks whether each caller still stands (SMD-4493): when a request of one was last answered, and since when one has had none.
     pass: streams.passed(),
   });
   /**

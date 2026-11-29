@@ -75,8 +75,9 @@ export interface ListenStreams {
    */
   unasked: () => number;
   /**
-   * What keyed /health says of the pass (listen-pass.ts): when one was last answered whole, and since when none
-   * has been. The pass's, set as it is made; null where no pass is, as in an app that holds no stream.
+   * What keyed /health says of the pass (listen-pass.ts): when the REST core last answered a request of one, and
+   * since when one has had a request with no answer. The pass's, set as it is made; null where no pass is, as in
+   * an app that holds no stream.
    */
   passed: () => { answered: string | null; unanswered_since: string | null } | null;
 }

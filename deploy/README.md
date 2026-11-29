@@ -2226,7 +2226,8 @@ The MCP server writes one line as that begins, on its stderr (`docker logs` of
 listen pass: the REST core did not say which callers stand (<cause>): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s
 ```
 
-and one as it ends, `listen pass: answered again, after N s with no answer`.
+and one as it ends, `listen pass: answered again, N s after it first had no
+answer`.
 The cause is one of:
 
 | `<cause>` | What it is, and what to do |
@@ -2235,23 +2236,36 @@ The cause is one of:
 | `503: the agent registry not read` | The database is away, or the registry's tables are held by a lock. Behind a pooler in statement mode the read never answers: it is a transaction |
 | `401: the forwarder's key refused, …` | `OB1_FORWARDER_KEY` is no forward key of `api`'s `MCP_ACCESS_KEYS`, or was revoked in the registry. Every caller's request is refused meanwhile too: mend the key |
 | `404: this REST core has no such route, …` | `api` is a release from before SMD-4493: upgrade it with `mcp` |
-| `413: …`, a bare status, or `a 200 that does not give each caller asked back with its standing` | Not the stack's own answer to this server: something between `mcp` and `api`. A 413 is also one caller's name past the route's bound on a body, and that caller's streams are never ended by a pass |
+| `413: …`, or `a 200 that does not give each caller asked back with its standing` | Not the stack's own answer to this server: something between `mcp` and `api`. A 413 is also one caller's name past the route's bound on a body, and that caller's streams are never ended by a pass |
+| a bare status, as `500` | `api`'s own answer of that status. A 500 is a fault in `api`, an unreadable key list among them: its log says which. A 400, 403 or 405 is a request the route does not take, as `mcp` and `api` of two releases may make |
 
 These lines go to no collector, and are lost with the container when it is
-recreated. `listen`'s `pass` says since when (below), where keyed `/health`
-shows `listen` at all: with the REST core away, or the forwarder's key refused,
-it answers `ok` with no record. A metric says how long in every case:
-`ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label, 0 while
-each request of a pass has an answer, while no stream is held, and from the
-end of the stop's drain (`ob1_mcp_listen_pass_unanswered_seconds` in the
-profile's Prometheus, by the rule its other names follow; not measured
-there). No alert rule and no panel reads it yet. Where a pass
-asks in more than one request and only some have no answer, the line says how
-many, and those callers' streams alone are kept. A time with no stream held
-ends an outage with no line. A stream held for a caller that the REST core's
-`whoami` gave no digest for, as one from before SMD-4493 gives none, is never
-asked of: one line says so while any is held (`listen pass: N listen streams
-held for a caller …`).
+recreated. An outage lasts until a pass is answered: its cause is the first
+one met, and is not said again if it changes; and a time with no stream held,
+when nothing is asked, neither ends it nor adds a line. `listen`'s `pass` says
+since when (below), where keyed `/health` shows `listen` at all: with the REST
+core away, or the forwarder's key refused, it answers `ok` with no record.
+
+Where the server sends metrics, one says how long in every case:
+`ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label, counted
+from the pass that first had no answer (`ob1_mcp_listen_pass_unanswered_seconds`
+in the profile's Prometheus, by the rule its other names follow; not measured
+there). It reads 0 once a pass is answered, while no caller holds a stream to
+ask of, and from the end of the stop's drain; a server restarted while the
+REST core is away holds no stream, and reads 0. Because it falls to 0 whenever
+no stream is held, its most over some minutes is what to read: above three
+minutes, three passes have gone unanswered with a stream held. No alert rule
+and no panel reads it.
+
+Where a pass asks in more than one request and only some have no answer, the
+line says so: `listen pass: the REST core did not say whether some callers
+stand, in N of its M requests (<cause>): their listen streams are kept
+meanwhile, …`. A fourth line, `listen pass: failed, <an error's name>; made
+again in 60 s`, is a fault of this server's own, written at each pass that
+throws. A stream held for a caller that the REST core's `whoami` gave no
+digest for, as one from before SMD-4493 gives none, is never asked of: one
+line says so while any is held (`listen pass: N listen streams held for a
+caller …`).
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
 up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured
@@ -2282,9 +2296,10 @@ bounds (`max` for the server and `perCaller` for one caller) and `callers`, one
 `{ name, open }` for each caller that holds a stream, the most first and equal
 counts in name order; `open` is their sum. And `pass`, of the asking above:
 `answered`, when the REST core last answered a request of a pass, and
-`unanswered_since`, set while a request of one has no answer; both are null
-before the first pass, and `unanswered_since` is null while no stream is held,
-no pass asking then. It rides on the brain's record,
+`unanswered_since`, when the pass was made that first had a request with no
+answer, set until a pass is answered; both are null before the first pass.
+It stands through a time with no stream held, nothing being asked then. It
+rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
 reading: with the REST core away (that request's line is `error`, `FAILED`),
 with the key not cleared within the deadline, and for a key that may not read

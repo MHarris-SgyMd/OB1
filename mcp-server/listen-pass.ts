@@ -40,8 +40,8 @@ export type PassRest = { call: (name: "callers_standing", input: { callers: Pair
 
 /**
  * What keyed /health says of the pass: `answered`, when the REST core last answered a request of one; and
- * `unanswered_since`, since when a request of one has had no answer, null while each has one and while nothing is
- * asked.
+ * `unanswered_since`, when the pass was made that first had a request with no answer, until a pass is answered
+ * whole. It stands through a time with no stream held, when nothing is asked.
  */
 export type PassView = { answered: string | null; unanswered_since: string | null };
 
@@ -55,7 +55,7 @@ export interface ListenPass {
   start: () => void;
   /** Stops the timer: the entry's, as its stop's drain ends. */
   stop: () => void;
-  /** The seconds since a request of a pass first had no answer, 0 while each has one and while nothing is asked: what the entry's metric reads. */
+  /** The seconds since the pass that first had a request with no answer, 0 once a pass is answered whole and while there is no caller to ask of: what the entry's metric reads. */
   unansweredS: () => number;
 }
 
@@ -127,18 +127,17 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
   const once = async (): Promise<PassResult> => {
     const nothing = { asked: 0, answered: 0, ended: 0 };
     if (stopped()) return nothing;
+    const madeAt = now();
     // Streams held for callers no digest was given for, by a REST core from before SMD-4493 or one that gave what is
     // none: they cannot be asked of, and are kept. Said once for as long as any is held.
     const unasked = streams.unasked();
     if (unasked > 0 && !unaskedSaid) warn(`listen pass: ${unasked} listen stream${unasked === 1 ? "" : "s"} held for a caller the REST core's whoami gave no digest for (a REST core from before SMD-4493 gives none): not asked of, and kept until the stream's own end`);
     unaskedSaid = unasked > 0;
     const requests = requestsOf(streams.held());
-    if (requests.length === 0) {
-      // No caller to ask of. An outage that was under way is over as far as a pass can tell, with nothing said: one
-      // met when streams are held again is said as it begins, and its time counted from then.
-      unansweredSince = null;
-      return nothing;
-    }
+    // No caller to ask of: nothing is asked, and an outage under way stays one until a pass is answered. (Review
+    // pass 1 ended it here, unsaid; with streams coming and going while the registry was away its beginning was then
+    // said again each time, and the entry's metric never passed a second: review pass 2.)
+    if (requests.length === 0) return nothing;
     const toEnd: Pair[] = [];
     let [answered, why] = [0, ""];
     for (const asked of requests) {
@@ -165,10 +164,10 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     const ended = toEnd.length > 0 ? streams.end(toEnd) : 0;
     if (answered > 0) answeredAt = now();
     if (answered === requests.length) {
-      if (unansweredSince !== null) warn(`listen pass: answered again, after ${Math.round((now() - unansweredSince) / 1000)} s with no answer`);
+      if (unansweredSince !== null) warn(`listen pass: answered again, ${Math.max(0, Math.round((now() - unansweredSince) / 1000))} s after it first had no answer`);
       unansweredSince = null;
     } else if (unansweredSince === null) {
-      unansweredSince = now();
+      unansweredSince = madeAt;
       warn(answered === 0
         ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
         : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): their listen streams are kept meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`);
@@ -191,6 +190,6 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
     },
-    unansweredS: () => (unansweredSince === null ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
+    unansweredS: () => (unansweredSince === null || streams.held().length === 0 ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
   };
 }
