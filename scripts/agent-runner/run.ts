@@ -286,8 +286,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then resume once if there is budget.
   updateRecord(dir, (r) => { r.step = "review"; });
   // Keep git from launching background maintenance on the bare repo: an auto-gc or `git maintenance run --auto` after the
-  // import's fetch would repack objects while the review checkout's clone reads them, failing it
-  // intermittently (the bare repo is persistent and crosses the thresholds as runs accumulate). Clear any ref this
+  // import's fetch would repack objects while the review checkout's clone reads them, failing it intermittently
+  // (the bare repo is persistent and crosses the thresholds as runs accumulate). Clear any ref this
   // ticket's branch left from an earlier run too (the branch name is deterministic), so this run's bundle imports cleanly
   // rather than as a non-fast-forward of the stale branch; the earlier run's bundle is kept, so nothing is lost, and the
   // resume's import is a fast-forward.

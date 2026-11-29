@@ -90,6 +90,7 @@ export const SWEEP_PENDING = "ob1-sweep-pending";
  * the first sweep of a repository made by `clone --bare` before SMD-4574. Without it, every ref is a stray (sweepBareRepo).
  */
 export const RUNNER_MADE = "ob1-runner-made";
+const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
 
 /**
  * The instant `gc --prune=` is given, to the second: a second before the sweep's start, rounded down
@@ -116,8 +117,8 @@ function flock(fd: number, op: number): number {
  * and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
  * import, a fetch, a clone or another sweep in flight. The kernel holds it: an exclusive flock on `repo.git.lock`
  * beside the repository, which the kernel drops when its process ends, however it ends, so no lock outlives its holder
- * and none is taken over by hand. The file holds the holder's pid for the refusal's words alone. Refused at once when
- * held; `release` is safe to call twice.
+ * and none is taken over by a pid's word. The file holds the holder's pid for the refusal's words alone. Refused at
+ * once when held; `release` is safe to call twice.
  */
 export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string } {
   const path = `${bareRepo}.lock`;
@@ -168,22 +169,24 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
 }
 
 /**
- * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only they
- * reached. Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare repository made before
- * SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's unpushed work among
- * them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was the
- * checkout's local main, which may have carried unpushed commits, and an `agent/` branch there may be the checkout's.
- * The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle is kept beside its
- * record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches back.
+ * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only the
+ * deleted refs reached. Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare
+ * repository made before SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's
+ * unpushed work among them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at
+ * all: its `main` was the checkout's local main, which may have carried unpushed commits, and an `agent/` branch there
+ * may be the checkout's. The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle
+ * is kept beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches
+ * back.
  *
  * With nothing to delete, no sweep pending and RUNNER_MADE there, it reads and does nothing else. Otherwise, with `apply`
  * false (`--plan`) it refuses, naming what a sweep would delete, and writes nothing. With `apply` it writes SWEEP_PENDING
  * first, deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never
- * pruned), and prunes what is older than the sweep's start. Then it checks: no stray ref, and no object left that no ref
- * reaches (`fsck --unreachable`), before it writes RUNNER_MADE and removes SWEEP_PENDING. A run that fails or is stopped
- * partway leaves the file, and the next run finishes the sweep. The caller holds lockBareRepo. The per-run clones take
- * `main` alone through git's transport whatever is here (clone.ts CLONE_MAIN). `now` is the sweep's start (a test
- * gives its own). Returns how many refs it deleted, or a problem.
+ * pruned) and the commit-graph and multi-pack-index caches, and prunes what is older than the sweep's start second
+ * (pruneDate). Then it checks: no stray ref, and no object left that no ref reaches (`fsck --unreachable`), before it
+ * writes RUNNER_MADE and removes SWEEP_PENDING. A run that fails or is stopped partway leaves SWEEP_PENDING, and the
+ * next run finishes the sweep. The caller holds lockBareRepo. The per-run clones take `main` alone through git's
+ * transport whatever is here (clone.ts CLONE_MAIN). `now` is the sweep's start (a test gives its own). Returns how many
+ * refs it deleted, or a problem.
  */
 export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now = Date.now()): { ok: true; deleted: number } | { ok: false; problem: string } {
   const started = now;
@@ -246,8 +249,6 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   return { ok: true, deleted: found.length };
 }
 
-const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
-
 /** Write one of the bare repository's marker files, owner-only; a problem, not a throw, if it can't be written. */
 function writeMark(path: string, text: string): string | null {
   try {
@@ -278,18 +279,19 @@ export function ensureBareRepo(git: GitRun, bareRepo: string, mainCheckout: stri
     if (mine) return { ok: false, problem: mine };
   }
   // The bare repository's config, every scope, against the allowlist the push reads it by (github.ts): a config-based hook,
-  // an fsmonitor or a proxy planted there would otherwise run or apply at this fetch and the bundle import after it.
+  // an fsmonitor or a proxy planted there would otherwise run or apply at the sweep and the fetch below, and the bundle
+  // import after them.
   const keys = git(["-C", bareRepo, "config", "--show-scope", "--name-only", "--list"]);
   if (keys.code !== 0) return { ok: false, problem: `reading the bare repo's config failed: ${keys.stderr.trim()}` };
   const risky = repoConfigProblems(keys.stdout);
   if (risky.length) return { ok: false, problem: `the bare repo's config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
   const swept = sweepBareRepo(git, bareRepo, sweep);
   if (!swept.ok) return swept;
-  // Fetch the checkout's main into the bare repo's own main, so the base is the maintainer's current origin/main.
+  // Fetch the checkout's origin/main into the bare repo's own main, so the base is the maintainer's current origin/main.
   const fetched = git(["-C", bareRepo, "fetch", "--quiet", "--no-tags", mainCheckout, "refs/remotes/origin/main:refs/heads/main"]);
-  // --quiet leaves a refused update without a word: the usual one is a main here that the checkout's origin/main is not ahead of.
   // A problem after a sweep says what the sweep did, since its deletions are not undone.
   const after = swept.deleted ? ` (before this, the sweep deleted ${swept.deleted} stray ref(s) and pruned the objects only they reached)` : "";
+  // --quiet leaves a refused update without a word: the usual one is a main here that the checkout's origin/main is not ahead of.
   if (fetched.code !== 0) return { ok: false, problem: `fetch main into the bare repo failed: ${fetched.stderr.trim() || `git said nothing (exit ${fetched.code}); ${bareRepo}'s main may not be an ancestor of ${mainCheckout}'s origin/main`}${after}` };
   const rev = git(["-C", bareRepo, "rev-parse", "main"]);
   if (rev.code !== 0 || !/^[0-9a-f]{40}$/.test(rev.stdout.trim())) return { ok: false, problem: `the bare repo has no main to build on: ${rev.stderr.trim()}${after}` };

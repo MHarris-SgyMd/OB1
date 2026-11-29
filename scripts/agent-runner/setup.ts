@@ -425,8 +425,10 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
 }
 
 /**
- * `setup.ts checkout`: reads the runner's config for the main checkout, brings the runner's bare repository to its
- * origin/main (the one source the install clones), and makes or moves the install: to `commit`, or to that main.
+ * `setup.ts checkout`: reads the runner's config for the main checkout, makes the runner's bare repository if it is
+ * missing, sweeps it and brings it to the checkout's origin/main (live-run.ts ensureBareRepo; the one source the
+ * install clones), and makes or moves the install: to `commit`, or to that main. It holds the bare repository's lock
+ * for both (live-run.ts lockBareRepo), and says first how many refs a sweep deleted.
  * It then says what the probe stamp makes of the install as it now is.
  * Every path is the caller's, so the self-check runs it whole on a temp directory.
  */
