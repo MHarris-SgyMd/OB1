@@ -26524,7 +26524,7 @@ if (want("29")) {
     /**
      * How the shape note is answered (PR 4a-2 review pass 2): a status, prose, held 4 s then tags, or a 400 after 1.5 s;
      * `noteSeen` resolves once it is sent, which the thoughts "[29] N3 down" (answered 503 while `n3Down`) and "[29] N4
-     * ok" wait for, so they meet the provider while the note is out.
+     * ok" wait for, so they meet the provider while the note is out, and the in-hand case (PR 4b-1), to abort it then.
      */
     let noteAnswer: number | "prose" | "hold" | "late400" | null = null;
     /** A held note's request cut by its caller before the stub answered (SMD-2298 PR 4b-1 review pass 1). */
@@ -27263,7 +27263,7 @@ if (want("29")) {
       const piDone = await race(pi);
       SPECIAL.delete("[29] H long");
       assert(hSeen && hAborted === 1 && noteCut && hThree && !hMarked && hFailed && notesSent() - notesH === 2 && hAfterOk && piDone.code === 0 && !/the shape check's note was not answered/.test(piDone.err),
-        `the shape note is a call in hand: abortInHand aborts and counts it, said nowhere; the follower carries on and the next refusal asks again (${hSeen}; ${hAborted} aborted, cut ${noteCut}, pass marked ${hMarked}; ${notesSent() - notesH} note(s); ${hFailed}/${hAfterOk}; ${piDone.code})`);
+        `the shape note is a call in hand: abortInHand aborts and counts it, its request cut, said nowhere, no pass marked; the follower carries on and the next refusal asks again (${hSeen}; ${hAborted} aborted, cut ${noteCut}, pass marked ${hMarked}; ${notesSent() - notesH} note(s); ${hFailed}/${hAfterOk}; ${piDone.code})`);
       // The egress gate's deny default, its allow list a topic the thoughts carry, the endpoint not local: the note is
       // judged under the metadata of the thought it stands for, so it is sent, answered, and the follower carries on
       // (review pass 2: under empty metadata the gate refused it).

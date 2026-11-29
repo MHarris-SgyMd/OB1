@@ -667,7 +667,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const limitReached = (): boolean => LIMIT > 0 && taken.size + claiming.n >= LIMIT;
   const outage = new ProviderOutage(undefined, undefined, true);
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
-  /** Each worker's tags call for the thought it holds, and a follower's shape note (PR 4b-1), behind abortInHand (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1). */
+  /**
+   * Each worker's tags call for the thought it holds, and a follower's shape note (PR 4b-1), behind abortInHand
+   * (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1).
+   */
   const inCall = inHandCalls(() => detach.aborted || stopping);
   // At the first stop a call waiting for a slot goes back to the pool rather than the stop waiting out others' calls
   // (SMD-3379 PR 2b-1).
@@ -724,7 +727,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     if (!gate.allowed) return unknown(`the egress policy refused it: ${gate.reason}`);
     calls++;
     // A call in hand as a thought's is (SMD-2298 PR 4b-1, from PR 4a-2's review pass 2): abortInHand counts and aborts it,
-    // as the hard stop and the pass's halt do. An abort is the caller's, said nowhere and marking no pass: nothing known.
+    // and the hard stop and the pass's halt abort it too. An abort is the caller's, said nowhere and marking no pass:
+    // nothing known.
     const call = inCall.begin(workerId);
     let answer: Record<string, unknown> | Error;
     try {
