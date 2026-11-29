@@ -345,8 +345,8 @@ jobs:
       # refusals of its first three steps with nothing made, the stops after
       # them with what was left, the tree's and the dump's modes under a
       # caller's umask of 077 and of 022, the dump before the up, a failed
-      # up and the same command again, a Ctrl-C, and the checks after it.
-      # canary.sh's own `names` runs for real there, and in one row the real
+      # up and the same command again, a signal, and the checks after the up.
+      # canary.sh's own `names` runs for real there, and in one case the real
       # canary.sh is handed the arguments the script gives the target
       # tree's, so a flag canary.sh drops fails here.
       - name: canary-upgrade.sh against a stub runtime, a stub git and git

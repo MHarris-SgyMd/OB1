@@ -92,8 +92,8 @@ MINOR, with an upgrade line. Two things sit outside it:
   image: `deploy/compose.host-ports.yaml`, the edge (`deploy/edge/`), the
   federated coordinator (`deploy/federated/`), the scripts under `deploy/`
   (`canary.sh` and its `canary-env.py`, `canary-upgrade.sh`, `tier.sh`,
-  `instance.ts`, `smoke.sh`)
-  and the `db/` scripts the migrator does not carry.
+  `instance.ts`, `smoke.sh`) and the `db/` scripts the migrator does not
+  carry.
 - **Vendored code**: `integrations/`, `extensions/` and the `recipes/` servers,
   which no image carries.
 

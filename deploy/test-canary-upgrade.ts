@@ -6,12 +6,12 @@
  * (and `podman`), `git`, `sleep` and `rm` first on PATH and nothing else of the caller's environment. The first
  * three log each call. The git stub and the runtime stub's ps, inspect and exec arms answer only a call of the
  * exact shape they know, for the repository or the tree it must be asked of; any other is refused and recorded,
- * and fails every row held to `sound`, even where the script silences the stub's complaint: all but the rows for
- * a usage error, which must make no call at all. (Its compose arm, which the real canary.sh calls, answers any
- * call.) The tree `git worktree add` "makes" holds a canary.sh that records what it was handed and
- * moves the stub's services to the target. So each row reads what the script did and did not do without a
- * container, a repository or a brain: the checkout the suite runs in need hold no .git. Every sandbox's path
- * holds a space.
+ * and fails every row held to `sound`, even where the script silences the stub's complaint. The rows for a usage
+ * error are not held to it: all but `--help`'s hold instead that no call is made at all. (Its compose arm, which
+ * the real canary.sh calls, answers any call.) The tree `git worktree add` "makes" holds a canary.sh that records
+ * what it was handed and moves the stub's services to the target. So each row reads what the script did and did
+ * not do without a container, a repository or a brain: the checkout the suite runs in need hold no .git. Every
+ * sandbox's path holds a space.
  *
  * Part 2, real git. The same stub runtime, and a scratch repository made here with the git on PATH: merges on
  * main, tags, a renamed migration, a side branch, a hook. It holds what a stub cannot: that git's own answers (a
@@ -33,8 +33,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The stubs and the trees they make are written under the usual umask, whatever the caller's: the script's own
-// umask is each row's setting.
+// The stubs and the trees they make are written under the usual umask, whatever the caller's: the umask the script
+// is run under is each row's setting.
 process.umask(0o022);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -315,8 +315,8 @@ type Settings = {
   top?: string;              // …and after it
   thoughtsAfter?: string;
   beat?: "none" | "up" | "down" | "absent" | "hangs"; // the coordinator's row: its relay's word, or no row of this container's, or a read that stays
-  hostname?: "ok" | "none" | "odd"; // the host name the coordinator's container gives: none, or one no row could be asked by
   beatAt?: string;           // the read at which the row says so
+  hostname?: "ok" | "none" | "odd"; // the host name the coordinator's container gives: none, or one no row could be asked by
   workdir?: "set" | "unset" | "orphan"; // whether the api names the tree it runs from (orphan: one whose directory's parent is gone)
   mainref?: string;          // the branch the stub git takes for main
   umask?: string;            // the caller's
@@ -343,7 +343,7 @@ async function spawned(cmd: string[], opts: { env: Record<string, string>; cwd?:
 }
 let n = 0;
 
-/** The stub runtime's state for a run, in a sandbox of its own whose path holds a space. */
+/** The stubs' state for a run, in a sandbox of its own whose path holds a space. */
 function sandbox(settings: Settings): { dir: string; bin: string; trees: string; envFile: string; s: Settings & { umask: string; tree: string } } {
   const s = {
     start: OLD, behind: "none", upfail: "", newstamp: NEW, tree: "absent", add: "ok", gitfail: "", fetch: "ok", ancestor: "yes", onmain: "yes", merges: "2", added: "one",
@@ -394,7 +394,11 @@ function finish(r: { exitCode: number; stdout: string; stderr: string }, began: 
 }
 
 type Signal = "INT" | "TERM" | "HUP";
-/** How the script is run: under the caller's umask, its two streams as one. With `interrupt`, the whole process group is sent that signal once a stub says it hangs (with `alone`, the script's own process and no other); with `twice`, again once the script's `rm` has begun. */
+/**
+ * How the script is run: under the caller's umask, its two streams as one. With `interrupt`, the whole process group
+ * is sent that signal once a stub says it hangs (with `alone`, the script's own process and no other); with `twice`,
+ * again once the script's `rm` has begun.
+ */
 async function script(path: string, argv: string[], opts: { env: Record<string, string>; cwd: string; umask: string; dir: string; interrupt?: Signal; twice?: boolean; alone?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const cmd = ["/bin/bash", "-c", `umask ${opts.umask}; exec /bin/bash "$0" "$@" 2>&1`, path, ...argv];
   if (!opts.interrupt) return spawned(cmd, opts);
@@ -404,7 +408,7 @@ async function script(path: string, argv: string[], opts: { env: Record<string, 
   for (let i = 0; i < 300 && !existsSync(join(opts.dir, "hanging")); i++) await Bun.sleep(50);
   ok(existsSync(join(opts.dir, "hanging")), "the stub reached the point where it hangs, for the signal to land in");
   if (opts.twice) writeFileSync(join(opts.dir, "slowrm"), "");
-  // The script is the group's leader: perl and the two bashes before it each exec the next.
+  // The script is the group's leader: perl and the bash before it each exec the next.
   Bun.spawnSync(["/bin/bash", "-c", `kill -${opts.interrupt} -- "${opts.alone ? "" : "-"}$0"`, String(p.pid)]);
   if (opts.twice) {
     for (let i = 0; i < 200 && !existsSync(join(opts.dir, "in-rm")); i++) await Bun.sleep(25);
@@ -418,7 +422,10 @@ async function script(path: string, argv: string[], opts: { env: Record<string, 
   return { exitCode, stdout, stderr };
 }
 
-/** One run of the real script against the stub runtime and the stub git; `args` may name @S@ for the sandbox, @ENV@ for the env file. */
+/**
+ * One run of the real script against the stub runtime and the stub git; `args` may name @S@ for the sandbox, @ENV@
+ * for the env file.
+ */
 function run(settings: Settings, args: string[], opts: { interrupt?: Signal; twice?: boolean; alone?: boolean; before?: (dir: string) => void } = {}): Promise<Run> {
   started++;
   const p = (async () => {
@@ -456,7 +463,7 @@ function run(settings: Settings, args: string[], opts: { interrupt?: Signal; twi
   return p;
 }
 /** The same sandbox again, as an operator runs a command again: its state as the first run left it, but for `edit`. */
-function again(first: Run, args: string[], edit: Record<string, string> = {}, opts: { interrupt?: Signal } = {}): Promise<Run> {
+function again(first: Run, args: string[], edit: Record<string, string> = {}): Promise<Run> {
   started++;
   const p = (async () => {
     for (const [f, v] of Object.entries(edit)) writeFileSync(join(first.dir, f), `${v}\n`);
@@ -465,7 +472,7 @@ function again(first: Run, args: string[], edit: Record<string, string> = {}, op
     rmSync(join(first.dir, "hanging"), { force: true });
     const argv = args.map((a) => a.replaceAll("@S@", first.dir).replaceAll("@ENV@", first.envFile));
     const began = performance.now();
-    const r = await script(SCRIPT, argv, { env: first.env, cwd: first.dir, umask: "077", dir: first.dir, interrupt: opts.interrupt });
+    const r = await script(SCRIPT, argv, { env: first.env, cwd: first.dir, umask: "077", dir: first.dir });
     return finish(r, began, first.dir, first.trees, first.tree, first.backups, first.envFile, first.env);
   })();
   runs.push(p.catch(() => undefined));
@@ -513,7 +520,10 @@ async function refused(name: string, settings: Settings, args: string[], says: s
   unchanged(name, r, settings.tree !== undefined && settings.tree !== "absent");
   return r;
 }
-/** What a stop from step 4 on, before the up, holds beside its sentence: exit 1, "This run changed nothing of the canary's", and exactly what was left named. */
+/**
+ * What a stop from step 4 on, before the up, holds beside its sentence: exit 1, "This run changed nothing of the
+ * canary's", and exactly what was left named.
+ */
 function stopped(name: string, r: Run, left: { tree: boolean; dumps: number }, treeWas: boolean): void {
   ok(r.code === 1 && r.out.includes(UNCHANGED) && !r.out.includes("nothing was changed") && ups(r) === 0, `${name}: exit 1, it says this run changed nothing of the canary's, and not that nothing was changed`);
   const wantLeft = `${left.tree ? ` the tree ${r.tree}, which this run made;` : ""}${left.dumps ? ` the dump ${join(r.backups, dumps(r)[0] ?? "?")};` : ""}`;
@@ -657,7 +667,7 @@ T(async () => {
 T(() => row("a stamp of seven digits after the up, fewer than the nine the script prints", { newstamp: "v2.2.0-771-g9ba3766" }, ["9ba376633"], { code: 0, says: "▸ api runs v2.2.0-771-g9ba3766\n", ups: 1 }));
 T(() => row("a stamp after the up that names another commit", { newstamp: "v2.2.0-800-gcae917404" }, ["9ba376633"], { code: 1, says: "open-brain-canary's api does not run 9ba376633 (its stamp: v2.2.0-800-gcae917404)", ups: 1 }));
 T(() => refused("a stamp that names no commit", { start: "unknown" }, ["9ba376633"], "open-brain-canary's stamp, unknown, names no commit"));
-// git would resolve these; `git describe` never gives them, so a shell's OB1_GIT_SHA did, and they name no build.
+// git would resolve this one; `git describe` never gives it, so a shell's OB1_GIT_SHA did, and it names no build.
 T(() => refused("a stamp that is a branch's name", { start: "origin/main" }, ["9ba376633"], "open-brain-canary's stamp, origin/main, names no commit"));
 T(() => refused("an api with no stamp", { stamps: { api: "" } }, ["9ba376633"], "carries no commit stamp"));
 T(async () => {
@@ -697,8 +707,12 @@ T(async () => {
   ok(r.out.includes("--redo adds nothing here: not every service runs the target yet") && !r.out.includes("is run again (--redo)"), "it says --redo adds nothing, and upgrades");
 });
 T(() => row("the api at the target, the GUI behind", { start: NEW, stamps: { app: OLD } }, ["9ba376633"], { code: 0, says: "to go: app", ups: 1 }));
-// canary.sh recreates the api, the MCP server and the GUI together: one of them at a newer commit than the api is
-// an upgrade to that commit that failed there, and the target would take it back.
+T(async () => {
+  const r = held("a canary at the target whose GUI is in a restart loop", await run({ start: NEW, topBefore: "155_last.sql" }, [...BASE, "9ba376633"], { before: (dir) => writeFileSync(join(dir, "run.app"), "restarting\n") }), { code: 0, says: "to go: app", ups: 1 });
+  ok(!r.out.includes("nothing to upgrade"), "it is not called already there");
+});
+// canary.sh recreates the api first, so no one failed up leaves a service ahead of it. A service at a newer commit
+// than the target (one recreated from another tree) is not taken back all the same.
 T(async () => {
   const r = await refused("a service at a newer commit than the target", { stamps: { mcp: "v2.2.0-800-gcae917404" } }, ["9ba376633"], "9ba376633 does not contain the commit open-brain-canary's mcp runs, cae917404 (its stamp: v2.2.0-800-gcae917404): that would be a rollback for it");
   ok(!r.calls.some((c) => /psql/.test(c)), "…before the database is read");
@@ -760,7 +774,7 @@ T(async () => {
 T(async () => {
   const r = await row("canary.sh up refuses", { upfail: "refuse2", beat: "down" }, ["9ba376633"], { code: 1, says: "canary.sh up exited 2: its lines above say what it left", ups: 1, dumps: 1 });
   ok(r.out.includes(`The tree is ${r.tree} and the dump is ${join(r.backups, dumps(r)[0])}`) && r.out.includes("open-brain-canary's api does not run 9ba376633") && !r.out.includes("done:"), "the exit is 1, not canary.sh's 2; the tree and the dump are named; the checks say the canary still runs the old commit");
-  ok(!r.out.includes("the tree it ran from before") && r.state("beatreads") === "1", "the tree it still runs from is not called the one it ran from before, and the coordinator's row is read once, with no wait");
+  ok(!r.out.includes("the tree it ran from before") && r.state("beatreads") === "1", "the tree it still runs from is not called the one it ran from before, and the coordinator's row is read once");
 });
 
 // ── A plan ───────────────────────────────────────────────────────────────────
@@ -883,6 +897,8 @@ if (!ROOT_USER) {
     stopped(name, got, { tree: true, dumps: 0 }, false);
   });
 }
+
+// ── A usage error ────────────────────────────────────────────────────────────
 T(async () => {
   const r = await run({}, ["--env-file", "@S@/none.env", "9ba376633"]);
   // canary.sh would refuse the same file a moment later: this is the script's own refusal, before it asks canary.sh.
@@ -1027,10 +1043,6 @@ T(async () => {
 T(() => row("a service built from the target and not running", { behind: "stopped-mcp" }, ["9ba376633"], { code: 1, says: "open-brain-canary's mcp is built from 9ba376633 and is not running (its state: exited)", ups: 1 }));
 T(() => row("the GUI in a restart loop after the up", { behind: "restarting-app" }, ["9ba376633"], { code: 1, says: "open-brain-canary's app is built from 9ba376633 and is not running (its state: restarting)", ups: 1 }));
 T(async () => {
-  const r = held("a canary at the target whose GUI is in a restart loop", await run({ start: NEW, topBefore: "155_last.sql" }, [...BASE, "9ba376633"], { before: (dir) => writeFileSync(join(dir, "run.app"), "restarting\n") }), { code: 0, says: "to go: app", ups: 1 });
-  ok(!r.out.includes("nothing to upgrade"), "it is not called already there");
-});
-T(async () => {
   const r = await row("Postgres stopped after the up", { behind: "stopped-postgres", beat: "up" }, ["9ba376633"], { code: 1, says: "the canary's thoughts could not be counted", ups: 1 });
   ok(r.state("beatreads") === "" && !r.out.includes("has not stamped its row") && r.out.includes("the ledger's highest migration is unread"), "the coordinator's row is not asked of a database that does not answer, and is not called missing");
 });
@@ -1140,7 +1152,10 @@ if (git) {
   const short = (c: string) => c.slice(0, 9);
   const treeOf = (trees: string, c: string) => join(trees, `canary-${c.slice(0, 7)}`);
 
-  /** One run against a clone of the scratch repository: the canary starts at `from`, its services stamped as canary.sh would. */
+  /**
+   * One run against a clone of the scratch repository: the canary starts at `from`, its services stamped as
+   * canary.sh would.
+   */
   const real = (from: string, settings: Settings, args: string[], before?: (r: { dir: string; trees: string; clone: string }) => void): Promise<Run & { clone: string }> => {
     started++;
     const p = (async () => {
@@ -1202,10 +1217,11 @@ if (git) {
       const t = treeOf(trees, m2); g(clone, "worktree", "add", "-q", "--detach", t, m2); mkdirSync(join(t, "private"), { mode: 0o700 });
       for (let i = 0; i < 3000; i++) writeFileSync(join(t, "private", `f${i}`), "x\n", { mode: 0o600 });
     }), { code: 0, says: "a plan only: nothing was changed", ups: 0 });
-    ok(performance.now() - began < 20_000 && r.code === 0, `…within 20 s, which a question a path does not allow on a Mac (part 1 counts the one call) (${Math.round(performance.now() - began)} ms)`);
+    ok(performance.now() - began < 20_000 && r.code === 0, `…within 20 s, which one question of git for each path does not allow on a Mac (part 1 counts the one call) (${Math.round(performance.now() - began)} ms)`);
   });
   T(async () => {
-    // A small repository abbreviates to seven digits: the stamp after the up holds fewer than the nine the script prints.
+    // A small repository abbreviates to seven digits: the stamp after the up holds fewer than the nine the script
+    // prints.
     const r = held("real git: a seven-digit stamp", await real(c1, {}, [m4]), { code: 0, says: `done: open-brain-canary runs ${short(m4)}`, ups: 1 });
     ok(/▸ api runs v1\.1-2-g[0-9a-f]{7}\n/.test(r.out), `the after-check takes a stamp of seven digits for the target's commit (${describe(m4)})`);
   });
@@ -1278,7 +1294,7 @@ if (git) {
   });
 }
 
-// The rows, several at once: as many as the machine has processors, eight at most.
+// The rows, several at once: as many as the machine has processors, eight at most, or the fewer OB1_TEST_LANES names.
 const t0 = performance.now();
 {
   const lanes = Math.max(1, Math.min(8, navigator.hardwareConcurrency || 4, Number(process.env.OB1_TEST_LANES) || 8));

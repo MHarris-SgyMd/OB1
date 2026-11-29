@@ -172,9 +172,8 @@ halt() { echo "$1. This run changed nothing of the canary's.$(left)" >&2; exit 1
 # A Ctrl-C, a TERM or a HUP: said, with what was left, and 130. STEP says where; a dump half written is removed.
 STEP="steps 1 to 3"
 DUMPING=0
-TREE_THERE=0
-SHORT=""
 # How canary.sh's up is run again, for each message that points there.
+SHORT=""
 rerun() { echo "this command again with --redo and $SHORT as TARGET runs canary.sh up from the target's tree again, making the tree where it is not there; it needs the canary's api container still there and its Postgres up. Without them, the way is that tree's own \`canary.sh up --no-refresh\`, with the same --env-file, under umask 022"; }
 # $1 is the status of the command that had just ended when the signal was answered.
 interrupted() {
@@ -199,8 +198,6 @@ interrupted() {
   exit 130
 }
 trap 'interrupted $?' INT TERM HUP
-# The umask is set step by step in this shell, never in a subshell around a command: a subshell would die of a
-# TERM or HUP at once, where this shell waits for the command to end and then says what was left.
 # The first line of what a command prints, or nothing where it fails. Read whole, then cut: under pipefail a `head`
 # that stops early can fail the pipe that feeds it.
 first() { local all; all="$("$@")" || return 0; printf '%s\n' "${all%%$'\n'*}"; }
@@ -272,9 +269,9 @@ want_top="$(git -C "$REPO" ls-tree --name-only "$TO" db/migrations/ | sed -n 's|
 pg=""
 db=""
 q() { "$RUNTIME" exec "$pg" psql -U postgres -d "$db" -tAc "$1"; }
-# Step 7's checks, also made of a canary that is already there. `bad` is 1 where one does not hold.
+# Step 7's checks, also made of a canary that is already there. `bad` is 1 where one does not hold, or the up failed.
 bad=0
-checks() {  # checks <thoughts before, or nothing to compare with>
+checks() {  # checks <thoughts before, or nothing to compare with> [once: the coordinator's row is read one time]
   local s b st after top version host beat tries
   pg="$(box postgres)"
   db="$([ -z "$pg" ] || "$RUNTIME" exec "$pg" printenv POSTGRES_DB 2>/dev/null || true)"
@@ -341,8 +338,8 @@ if [ -n "$FROM" ] && { [ "$LIVE" != "$TO" ] || [ "$live" != "${live%-dirty}" ]; 
   [ "$from" = "$LIVE" ] || refuse "$CANARY runs $live, not $FROM: it moved since this command was written"
 fi
 git -C "$REPO" merge-base --is-ancestor "$LIVE" "$TO" || refuse "$SHORT does not contain $CANARY's commit, ${LIVE:0:9}: that would be a rollback, or the canary runs a commit that is not main's"
-# …nor for a service that runs another commit than the api: one that an upgrade to a newer commit recreated
-# before it failed.
+# …nor for a service that runs another commit than the api. canary.sh recreates the api first, so no one failed
+# up leaves a service ahead of it; whatever did (a service recreated from another tree) is not taken back.
 for s in $SERVICES; do
   [ "$s" != api ] || continue
   st="$(setting "$(box "$s")" OB1_GIT_SHA)"
@@ -378,6 +375,7 @@ say "first-parent commits between them, $count:"
 [ "$count" -le 40 ] || echo "    … and $((count - 40)) more"
 if [ -n "$added" ]; then say "migrations it adds:"; printf '%s\n' "$added" | sed 's|^db/migrations/|    |'; else say "no migration added between the two: the target's last is $want_top"; fi
 say "deploy/ between the two:${deploy:- no change}"
+TREE_THERE=0
 if [ -e "$TREE" ] || [ -L "$TREE" ]; then
   TREE_THERE=1
   problem="$(tree_problem)"
@@ -399,6 +397,8 @@ if [ "$PLAN" = 1 ]; then say "a plan only: nothing was changed"; exit 0; fi
 # 4. The tree the canary is built from, where it is not there already.
 if [ "$TREE_THERE" = 0 ]; then
   STEP="step 4, the tree"
+  # The umask is set step by step in this shell, never in a subshell around a command: a subshell would die of a
+  # TERM or HUP at once, where this shell waits for the command to end and then says what was left.
   umask 022
   git -C "$REPO" worktree add --detach "$TREE" "$TO" || {
     # git can fail after it has made the tree (a hook that fails): what is there then is this run's.

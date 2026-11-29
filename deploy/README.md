@@ -4303,12 +4303,12 @@ canary, the trees and the dumps, and exits 2:
 
 1. **Finds the canary** as `canary.sh names` gives it for the env file, reads
    what it runs (its api's commit stamp), fetches main's remote and resolves
-   the target: a sha, any name git resolves in that checkout, or `main` for
-   main's head as fetched. Where the api, the MCP server, the coordinator and
-   the GUI (where the canary has one) all run the target from a clean tree,
-   there is nothing to upgrade: step 7's checks are made of it, and that is
-   all. An api at the target beside a service that is not, or that is
-   stopped, is an upgrade that did not finish, and is gone on with.
+   the target: a sha, any name git resolves in the script's checkout, or
+   `main` for main's head as fetched. Where the api, the MCP server, the
+   coordinator and the GUI (where the canary has one) all run the target from
+   a clean tree, there is nothing to upgrade: step 7's checks are made of it,
+   and that is all. An api at the target beside a service that is not, or
+   that is stopped, is an upgrade that did not finish, and is gone on with.
 2. **Refuses** a target that does not contain the commit the api's stamp
    names, or any other service's (a rollback; a service other than the api
    whose stamp names no commit there is not held), one that `origin/main`
@@ -4346,14 +4346,15 @@ canary, the trees and the dumps, and exits 2:
    not handed on, so the stamp is the tree's own.
 7. **Checks:** the api, the MCP server, the coordinator and the GUI (where
    the canary has one) are each in the running state, which a container
-   between two restarts is not, each built from the target's clean tree; the ledger's highest migration is the target's last;
-   there are no fewer thoughts than before; and the coordinator has stamped
-   its row (`heartbeat:coordinator`) as this container. Where that row says
-   it holds a relay to the host's slot broker, the broker must answer it.
-   The row is one not ended and under three minutes old, past which the
-   brain itself calls it stale, read up to thirty times two seconds apart,
-   and once where the canary was already there or the `up` failed. A canary
-   already there has no earlier count of thoughts to compare.
+   between two restarts is not, each built from the target's clean tree; the
+   ledger's highest migration is the target's last; there are no fewer
+   thoughts than before; and the coordinator has stamped its row
+   (`heartbeat:coordinator`) as this container. Where that row says it holds
+   a relay to the host's slot broker, the broker must answer it. The row is
+   one not ended and under three minutes old, past which the brain itself
+   calls it stale, read up to thirty times two seconds apart, and once where
+   the canary was already there or the `up` failed. A canary already there
+   has no earlier count of thoughts to compare.
 
 - **Where it stops, it says what it left.** From step 4 until the `up`, a
   stop (git will not make the tree, the dump fails, the canary moved) says
@@ -4365,15 +4366,14 @@ canary, the trees and the dumps, and exits 2:
   dump. Step 7's checks still run, to say where the canary stands, and the
   exit is 1 whatever `canary.sh`'s was (130 aside). `canary.sh`'s own lines
   say how to go on. Where they say to re-run `up`, that is this command with
-  `--redo` and the same commit as the target (`main` may have moved since),
-  or the target tree's own `canary.sh up`. With `--redo` the tree is checked
-  and the database dumped again first, so the canary's api container must
-  still be there and its Postgres up; without them, the way is that tree's
-  own `canary.sh up --no-refresh`, with the same `--env-file`, under umask
-  022. Without `--redo`, a canary whose services already run the target has
-  nothing to upgrade.
-- **A Ctrl-C, a TERM or a HUP** is said and exits 130; before and during the
-  `up`, with the tree and the dump this run left. Before the `up` this run
+  `--redo` and the same commit as the target (`main` may have moved since).
+  With `--redo` the tree is checked and the database dumped again first, so
+  the canary's api container must still be there and its Postgres up;
+  without them, the way is the target tree's own `canary.sh up --no-refresh`,
+  with the same `--env-file`, under umask 022. Without `--redo`, a canary
+  whose services already run the target has nothing to upgrade.
+- **A Ctrl-C, a TERM or a HUP** is said, before and during the `up` with the
+  tree and the dump this run left, and exits 130. Before the `up` this run
   has changed nothing of the canary's, and a dump half written is removed.
   During the `up`, `canary.sh` answers a Ctrl-C itself and its lines say
   what it left; no check is made after. During the checks, they are cut
@@ -4386,7 +4386,7 @@ canary, the trees and the dumps, and exits 2:
   upgrade and after it, and shows its output: the rows this upgrade's
   migration or pass touches, counted. `--sql-var NAME=VALUE` hands it a psql
   variable. The session is read-only (`default_transaction_read_only`), which
-  FILE itself could turn off. One that fails says so and stops nothing.
+  FILE itself could turn off. A census that fails says so and stops nothing.
   None is run for a plan, or of a canary already there.
 - **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`.
   `--runtime` is handed on, and so are `--stable-project` and
@@ -4419,7 +4419,7 @@ a migration renamed between the two commits, a side branch, a plain
 directory inside the repository's own checkout where the tree would be, a
 tree reached by a link, a tree git refuses to make. The real
 `canary.sh names` runs in every run past the argument checks but one, and
-in the first row the real `canary.sh` is handed the arguments the script
+in the first case the real `canary.sh` is handed the arguments the script
 gives the target tree's.
 
 ## The typed-decision tier
