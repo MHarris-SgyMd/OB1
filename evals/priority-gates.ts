@@ -62,16 +62,15 @@ export type GateCase = {
   needs: string;
 };
 
-const LEVEL = { Low: 1, Medium: 2, High: 3, Urgent: 4 } as const;
-type Stated = keyof typeof LEVEL;
-const ticket = (key: string, issue: string, priority: Stated, title: string, body: string, blocks: string[] = []): Item =>
-  board(key, { issue, status: "Backlog", status_type: "backlog", priority }, title, body, 5, { level: LEVEL[priority] }, blocks);
-const blocked = (key: string, issue: string, priority: Stated, title: string, body: string, by: string[]): Item =>
-  board(key, { issue, status: "Backlog", status_type: "backlog", priority }, title, body, 5, { level: LEVEL[priority] }, [], by);
+type Stated = "Low" | "Medium" | "High" | "Urgent";
+/** A backlog ticket five days old. It states no `facts`: those are the gold's side in priority.ts, and here the gold is the case's own. */
+const ticket = (key: string, issue: string, priority: Stated, title: string, body: string, blocks: string[] = [], by: string[] = []): Item =>
+  board(key, { issue, status: "Backlog", status_type: "backlog", priority }, title, body, 5, {}, blocks, by);
+const blocked = (key: string, issue: string, priority: Stated, title: string, body: string, by: string[]): Item => ticket(key, issue, priority, title, body, [], by);
 
 /**
  * In each case the ticket the gold puts first holds the LATER key of the pair it must beat, so the agenda's last
- * tie-break (kind, then key) never hands the gold its order.
+ * tie-breaks (the count of what it blocks, equal in each such pair, then kind and key) never hand the gold its order.
  */
 export const CASES: readonly GateCase[] = [
   {
@@ -175,7 +174,7 @@ export function gateProblems(cases: readonly GateCase[] = CASES): string[] {
   if (new Set(cases.map((c) => c.key)).size !== cases.length) out.push("a case key is used twice");
   for (const c of cases) {
     const issues = new Set(c.items.map((it) => it.issue?.identifier));
-    // By the issue's own links, which are registered: an item's facts are the gold's side in priority.ts and state no link here.
+    // By the issue's own links, which are registered.
     const startable = new Set(c.items.filter((it) => blockedByOf(it).length === 0).map((it) => it.key));
     for (const it of c.items) {
       if (!it.issue) { out.push(`case ${c.key}: ${it.key} is not a board item`); continue; }
@@ -241,6 +240,9 @@ export const RECORDED: Readonly<Record<string, string>> = {
   "date-or-level": "dl-q dl-p",
 };
 
+/** The tickets a recorded line lists, in its order: what stands before the bar. */
+export const recordedOrder = (line: string): string[] => line.split(" | ")[0].split(" ").filter(Boolean);
+
 /** Where a run's order differs from the record, case by case; empty when it matches. */
 export function recordDrift(orders: Readonly<Record<string, readonly string[]>>, cases: readonly GateCase[] = CASES, recorded: Readonly<Record<string, string>> = RECORDED): string[] {
   const out: string[] = [];
@@ -258,7 +260,7 @@ export function recordedScore(cases: readonly GateCase[] = CASES, recorded: Read
   const per: Record<string, CaseScore> = {};
   let right = 0, pairs = 0;
   for (const c of cases) {
-    const s = scoreCase((recorded[c.key] ?? "").split(" | ")[0].split(" ").filter(Boolean), c.gold);
+    const s = scoreCase(recordedOrder(recorded[c.key] ?? ""), c.gold);
     per[c.key] = s; right += s.right; pairs += s.pairs;
   }
   return { cases: per, right, pairs };

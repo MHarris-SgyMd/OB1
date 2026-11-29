@@ -29,7 +29,7 @@ import { createAssert, refuseHeldDatabase, resetSchema } from "../db/test-suppor
 import { SqlStore } from "../server-portable/store-sql.ts";
 import { dayFrom, OPERATOR, plantFacts, plantRows, seedRow, STUB_DIM, STUB_MODEL } from "./priority.ts";
 import {
-  CASES, GATE_ITEMS, GATES_REGISTERED, RECORDED, gateProblems, gatesHash, issueOf, orderLine, recordDrift, recordedScore, renderGates, scoreCase,
+  CASES, GATE_ITEMS, GATES_REGISTERED, RECORDED, gateProblems, gatesHash, issueOf, orderLine, recordDrift, recordedOrder, recordedScore, renderGates, scoreCase,
   type GateCase,
 } from "./priority-gates.ts";
 
@@ -93,7 +93,7 @@ async function selfCheck(): Promise<void> {
   assert(orderLine(["a", "q", "b"], two) === "a b | c" && orderLine(["c", "b", "a"], two) === "c b a" && orderLine([], two) === " | a b c", "an order is written as the gold tickets listed, then those left out after a bar");
 
   // The record.
-  assert(recordDrift(Object.fromEntries(CASES.map((c) => [c.key, RECORDED[c.key].split(" | ")[0].split(" ").filter(Boolean)]))).length === 0, "the recorded orders read back as themselves");
+  assert(recordDrift(Object.fromEntries(CASES.map((c) => [c.key, recordedOrder(RECORDED[c.key])]))).length === 0, "the recorded orders read back as themselves");
   assert(recordDrift({}).length === CASES.length, "a run that lists nothing differs from the record in every case");
   assert(recordDrift({ "same-level": ["sl-b", "sl-c", "sl-a"] }, [first]).some((d) => d.includes("same-level")), "a case whose order moved is named");
   assert(recordDrift({}, [], { gone: "x" }).some((d) => d.includes("not a case")), "a recorded order for no case is named");
@@ -104,7 +104,8 @@ async function selfCheck(): Promise<void> {
   assert(rec.pairs === asked && rec.right >= 0 && rec.right <= rec.pairs && Object.keys(rec.cases).length === CASES.length, `the record scores every pair the golds order, ${rec.right} of ${rec.pairs} as recorded`);
   assert(recordedScore(CASES, Object.fromEntries(CASES.map((c) => [c.key, c.gold.flat().join(" ")]))).right === asked, "a record in the gold's own order would score every pair");
   assert(recordedScore(CASES, Object.fromEntries(CASES.map((c) => [c.key, [...c.gold].reverse().flat().join(" ")]))).right === 0, "a record in the gold's order reversed would score none");
-  assert(renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2 }, needs: "SMD-1" }]).includes("1/2") && renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2 }, needs: "SMD-1" }]).includes("needs SMD-1"), "the table gives a case's pairs and what it needs");
+  const table = renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2 }, needs: "SMD-1" }]);
+  assert(table.includes("1/2") && table.includes("needs SMD-1"), "the table gives a case's pairs and what it needs");
 
   report();
 }
