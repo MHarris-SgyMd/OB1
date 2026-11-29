@@ -94,7 +94,6 @@ export const SWEEP_PENDING = "ob1-sweep-pending";
 export const RUNNER_MADE = "ob1-runner-made";
 const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
 
-
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;

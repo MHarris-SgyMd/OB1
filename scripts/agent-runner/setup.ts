@@ -466,13 +466,14 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   if (made.tidyRan && made.tidyProblem === null) lines.push(`  Tidied: ${made.tidied} other ref(s) deleted, and the objects no ref reaches pruned: it holds main alone (SMD-4513).`);
   else if (made.tidied) lines.push(`  ${made.tidied} other ref(s) deleted before the tidy stopped (SMD-4513).`);
   if (made.changed.length) lines.push(`  The move changed ${made.changed.length} probed file(s): ${made.changed.join(", ")}.`);
-  // A tidy that failed leaves the move made: said, and the stamp still read, so the probed files' news isn't lost.
+  // A diff or a tidy that failed leaves the move made: said, and the stamp still read, so the probed files' news isn't lost.
+  if (made.changedProblem !== null) lines.push(`✗ ${made.changedProblem}`);
   if (made.tidyProblem !== null) lines.push(`✗ ${made.tidyProblem}`);
   // Whether the stamp still covers it is read from the files, not from this one move: an earlier move may have gone unswept.
   const report = stampReport(io.state, made.path, null);
   for (const l of report.lines) lines.push(`  ${l.ok ? "✓" : "✗"} stamp: ${l.text}`);
   if (!report.ok) lines.push(`  Run the probes from ${made.path} before a run.`);
-  return { ok: made.tidyProblem === null, lines };
+  return { ok: made.changedProblem === null && made.tidyProblem === null, lines };
 }
 
 /**
@@ -663,7 +664,21 @@ export function selfCheck(): number {
       const notRepo = join(root, "state-not-a-repo");
       mkdirSync(join(notRepo, INSTALL_DIR), { recursive: true });
       const refusedDir = makeInstall(git, notRepo, src, c1);
-      ok(!refusedDir.ok && refusedDir.problem.includes("not a checkout"), "a directory there that is no checkout is refused");
+      ok(!refusedDir.ok && refusedDir.problem.includes("not a repository of its own"), "a directory there that is no checkout is refused");
+      // An install inside another repository, its own .git gone: git would find the outer one.
+      const outer = join(root, "outer");
+      git(["init", "--quiet", outer]);
+      writeFileSync(join(outer, "kept.txt"), "kept\n");
+      // It ignores the state directory, as a home directory's repository may: its status reads clean from inside.
+      writeFileSync(join(outer, ".gitignore"), "state/\n");
+      git(["-C", outer, "add", "kept.txt", ".gitignore"]);
+      git(["-C", outer, "commit", "--quiet", "-m", "outer"]);
+      git(["-C", outer, "branch", "keep-me"]);
+      const outerRefs = refsIn(outer);
+      const nested = join(outer, "state");
+      mkdirSync(join(nested, INSTALL_DIR), { recursive: true });
+      const refusedNested = makeInstall(git, nested, src, c1);
+      ok(!refusedNested.ok && refusedNested.problem.includes("not a repository of its own") && refusedNested.problem.includes("git finds") && refsIn(outer) === outerRefs && outerRefs.includes("refs/heads/keep-me") && readFileSync(join(outer, "kept.txt"), "utf8") === "kept\n", "an install whose own .git is gone, inside another repository, is refused before anything is written there");
       const short = makeInstall(git, join(root, "state-short"), src, c1.slice(0, 12));
       ok(!short.ok && short.problem.includes("full commit id") && !existsSync(join(root, "state-short")), "a commit id that isn't whole is refused before anything is made");
       // A first make whose commit the source doesn't have: the install it made is removed, so the next try is a first make again.
@@ -684,6 +699,7 @@ export function selfCheck(): number {
       mkdirSync(stuckDir, { recursive: true });
       writeFileSync(join(stuckDir, "f"), "");
       chmodSync(stuckDir, 0o500);
+      const asRoot = process.getuid?.() === 0;
       let stuck: ReturnType<typeof makeInstall> | string;
       try {
         stuck = makeInstall(git, stuckState, src, c1);
@@ -693,7 +709,8 @@ export function selfCheck(): number {
         // Writable again wherever it is, so the temp directory can be removed: a make that took it in renamed it into the install.
         for (const d of [stuckDir, join(stuckState, INSTALL_DIR, "locked")]) if (existsSync(d)) chmodSync(d, 0o700);
       }
-      ok(typeof stuck !== "string" && !stuck.ok && stuck.problem.includes("couldn't be removed") && !existsSync(join(stuckState, INSTALL_DIR)), `a leftover that can't be removed is a problem, not a throw (${typeof stuck === "string" ? stuck : stuck.ok ? "ok" : stuck.problem.slice(0, 80)})`);
+      // Root removes it whatever its mode, so there the row only asks that nothing threw.
+      ok(typeof stuck !== "string" && (asRoot || (!stuck.ok && stuck.problem.includes("couldn't be removed") && !existsSync(join(stuckState, INSTALL_DIR)))), `a leftover that can't be removed is a problem, not a throw${asRoot ? " (as root, which can remove it: only that nothing threw)" : ""} (${typeof stuck === "string" ? stuck : stuck.ok ? "ok" : stuck.problem.slice(0, 80)})`);
       // A first make stopped partway (a signal mid-fetch): it leaves its INSTALL_MAKING, an empty repository with its origin, and no install.
       const leftState = join(root, "state-leftover");
       const leftMaking = join(leftState, INSTALL_MAKING);
@@ -810,6 +827,11 @@ export function selfCheck(): number {
       ok(!cmdStopped.ok && cmdStopped.lines[0].includes(`(moved from ${c1})`) && said(cmdStopped).includes("1 other ref(s) deleted before the tidy stopped") && said(cmdStopped).includes("The move changed 1 probed file(s)") && said(cmdStopped).includes("pruning the install failed") && said(cmdStopped).includes("stamp:"), "a tidy that fails after a move fails the command, and still says the move, the probed file it changed, the refs it deleted, why it stopped, and the stamp");
       const cmdFinished = checkout({ ...io, commit: c1 });
       ok(cmdFinished.ok && said(cmdFinished).includes("Tidied: 0 other ref(s) deleted") && !existsSync(join(cmdInstall, ".git", TIDY_PENDING)), "the next `checkout` finishes that tidy, and says so");
+      // A move whose diff of the probed files fails: the move stands, said with the failure and the stamp.
+      const cmdDiffFails: GitRun = (args) => (args.includes("diff") ? { code: 1, stdout: "", stderr: "diff failed (the test)" } : git(args));
+      const cmdNoDiff = checkout({ ...io, git: cmdDiffFails, commit: c3 });
+      ok(!cmdNoDiff.ok && cmdNoDiff.lines[0].includes(`(moved from ${c1})`) && said(cmdNoDiff).includes("couldn't be read: diff failed (the test)") && said(cmdNoDiff).includes("stamp:") && git(["-C", cmdInstall, "rev-parse", "HEAD"]).stdout.trim() === c3, "a move whose diff of the probed files fails stands, and the command says the move, the failure and the stamp, and fails");
+      checkout({ ...io, commit: c1 });
       const kept = makeInstall(git, cmdState, join(cmdState, "repo.git"), side);
       ok(!kept.ok && kept.problem.includes("not a commit of main") && git(["-C", cmdInstall, "rev-parse", "HEAD"]).stdout.trim() === c1 && existsSync(join(cmdInstall, "notes.txt")), "a refused move leaves a checkout that was there, clean, as it was");
       const noConfig = checkout({ ...io, runnerDir: join(root, "no-runner-dir"), commit: null });

@@ -14,7 +14,7 @@
  * Nothing here is hashed into the probe stamp (profile.ts's PROFILE_FILES), and nothing hashed imports it.
  */
 
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { isObject, shownText } from "./guard.ts";
@@ -77,7 +77,7 @@ export function copyClaude(state: string, source: string, version: string): Clau
 }
 
 export type InstallResult =
-  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; tidyRan: boolean; tidied: number; tidyProblem: string | null }
+  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; changedProblem: string | null; tidyRan: boolean; tidied: number; tidyProblem: string | null }
   | { ok: false; problem: string };
 
 /**
@@ -106,7 +106,9 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * refs it deleted, and `tidyRan` says whether one ran (one left pending, finished, among them). A tidy that fails leaves
  * the move made, and says why in `tidyProblem`; the next make or move finishes it.
  * `changed` names each probed file that differs between the commit it was on and the one it is on now: any there
- * means the probe sweep must run again from it. `from` is null for a checkout just made.
+ * means the probe sweep must run again from it; `changedProblem` says, the move made, when that couldn't be read.
+ * `from` is null for a checkout just made. An install that is not its own repository's top is refused before anything
+ * is written: git looks upward, so one whose `.git` is gone or broken would be read as the repository it sits in.
  */
 export function makeInstall(git: GitRun, state: string, source: string, commit: string): InstallResult {
   if (!/^[0-9a-f]{40}$/.test(commit)) return { ok: false, problem: `${shownText(commit, 60)} is not a full commit id` };
@@ -115,6 +117,9 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   let from: string | null = null;
   let work = path;
   if (existsSync(path)) {
+    // A home directory under git, say: the move, the tidy's ref deletions and its prune would land there.
+    const top = git(["-C", path, "rev-parse", "--show-toplevel"]);
+    if (top.code !== 0 || realOf(top.stdout.trim()) !== realOf(path)) return fail(`${path} is there and is not a repository of its own${top.code === 0 ? ` (git finds ${shownText(top.stdout.trim())})` : ""}: look at it, remove it, and run \`setup.ts checkout\` again`, top.stderr);
     const head = git(["-C", path, "rev-parse", "HEAD"]);
     // Not removed here: it may be anything. A clone stopped partway before SMD-4513 left one with no commit.
     if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) return fail(`${path} is there and is not a checkout at a commit (a make stopped partway before SMD-4513 leaves one so): look at it, remove it, and run \`setup.ts checkout\` again`, head.stderr);
@@ -159,15 +164,26 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     }
   }
   let changed: string[] = [];
+  let changedProblem: string | null = null;
   if (from !== null && from !== commit) {
+    // The move is made by now: a diff that fails is said beside it, and the tidy still runs.
     const diff = git(["-C", path, "diff", "--name-only", from, commit, "--", ...PROFILE_FILES]);
-    if (diff.code !== 0) return fail("the probed files' changes couldn't be read", diff.stderr);
-    changed = diff.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+    if (diff.code !== 0) changedProblem = `${path} is at ${commit}, but the probed files' changes since ${from} couldn't be read: ${shownText(diff.stderr, 300)}`;
+    else changed = diff.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
   }
   // After the checkout, so a commit the install was on and leaves is pruned with the rest when nothing else reaches it.
   const tidied = tidyInstall(git, path, source);
   const tidyProblem = tidied.problem === null ? null : `${path} is at ${commit}, but ${tidied.problem}. The next \`setup.ts checkout\` finishes it`;
-  return { ok: true, path, commit, from, changed, tidyRan: tidied.ran, tidied: tidied.deleted, tidyProblem };
+  return { ok: true, path, commit, from, changed, changedProblem, tidyRan: tidied.ran, tidied: tidied.deleted, tidyProblem };
+}
+
+/** `path` with its links resolved (macOS's `/var` is `/private/var`), or as given when it can't be. */
+function realOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 /** Removes `path`, whatever it holds: null, or why it couldn't be (a file the runner's user can't remove), as a problem rather than a throw. */
