@@ -227,7 +227,9 @@ export interface RetagOptions {
   /**
    * Called once as the pass begins, with its stop (db/lease.ts's PassStop) and its InHandAbort (SMD-2298 PR 4a-1): the
    * caller aborts each worker's tags call in hand, and the thought goes to the back of the queue (setBackAborted),
-   * the worker going on with its next claim — the sleep scheduler's, while a live call wants the model server.
+   * the worker going on with its next claim — the sleep scheduler's, while a live call wants the model server. A
+   * follower's shape note is in hand too (PR 4b-1): aborted, the thoughts that wait on it stay failed, each answered
+   * already, and the next refusal asks again.
    */
   onPass?: (stop: PassStop, abortInHand: InHandAbort) => void;
   /**
@@ -665,7 +667,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const limitReached = (): boolean => LIMIT > 0 && taken.size + claiming.n >= LIMIT;
   const outage = new ProviderOutage(undefined, undefined, true);
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
-  /** Each worker's tags call for the thought it holds, behind abortInHand (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1). */
+  /**
+   * Each worker's tags call for the thought it holds, and a follower's shape note (PR 4b-1), behind abortInHand
+   * (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1).
+   */
   const inCall = inHandCalls(() => detach.aborted || stopping);
   // At the first stop a call waiting for a slot goes back to the pool rather than the stop waiting out others' calls
   // (SMD-3379 PR 2b-1).
@@ -698,15 +703,16 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
    * outage, an abort or the gate stopped the follower):
    * - "refused": the note met a 400 or 422, as the thoughts did — the request's shape;
    * - "taken": it was answered at all — tags, or prose, as a thought's prose answer resets the streak;
-   * - "unknown": anything else — an outage, a timeout, another status, a throw, an abort (a stop, or another worker's
-   *   outage halting the pass) — which stops nothing and leaves the streak, so the next refusal asks again. It is
-   *   said, and the pass stamped failed: a follower whose every note goes unanswered fails each refused thought, and
-   *   its row says so (review pass 3).
+   * - "unknown": anything else — an outage, a timeout, another status, a throw, an abort (a stop, another worker's
+   *   outage halting the pass, or the caller's abortInHand) — which stops nothing and leaves the streak, so the next
+   *   refusal asks again. It is said, and the pass stamped failed — a follower whose every note goes unanswered fails
+   *   each refused thought, and its row says so (review pass 3) — but for a stop's abort or the caller's, which are
+   *   theirs (PR 4b-1).
    * The gate judges it as the call it stands for — the thought's subject, its text included, which a `marker:` term
    * reads (review pass 3: under the note's own text such an allow list refused every note, and the follower never
    * stopped); only the note's own text is sent.
    */
-  async function shapeOf(row: Row): Promise<ShapeVerdict> {
+  async function shapeOf(row: Row, workerId: string): Promise<ShapeVerdict> {
     const subject: EgressSubject = { kind: "retag", ...(actorName ? { actor: actorName } : {}), metadata: row.metadata as Record<string, unknown>, content: row.content };
     const unknown = (why: string): ShapeVerdict => {
       // A stop that aborted the note is the stop's: nothing to say, no pass to mark (review pass 4).
@@ -720,7 +726,18 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     const gate = mayLeaveBox(subject, cfg.chat, cfg.egress);
     if (!gate.allowed) return unknown(`the egress policy refused it: ${gate.reason}`);
     calls++;
-    const answer = await extractMetadata(SHAPE_NOTE, subject, cfg, halt.signal).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    // A call in hand as a thought's is (SMD-2298 PR 4b-1, from PR 4a-2's review pass 2): abortInHand counts and aborts it,
+    // and the hard stop and the pass's halt abort it too. An abort is the caller's, said nowhere and marking no pass:
+    // nothing known.
+    const call = inCall.begin(workerId);
+    let answer: Record<string, unknown> | Error;
+    try {
+      answer = await extractMetadata(SHAPE_NOTE, subject, cfg, AbortSignal.any([halt.signal, onHardStop.signal, call.abort.signal]))
+        .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    } finally {
+      inCall.end(workerId);
+    }
+    if (call.aborted) return "unknown";
     if (answer instanceof Error) return unknown(answer.message.split("\n")[0]);
     const mark = answer.metadata_extraction_failed;
     if (typeof mark !== "string") return "taken";
@@ -772,7 +789,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
         // A follower asks the shape first (SHAPE_NOTE): three long thoughts in a row are no reason to hold it down. A
         // one-shot run stops, as before: the operator re-runs it (review pass 1).
         if (FOLLOW) {
-          const verdict = await (shapeCheck ??= shapeOf(row).finally(() => { shapeCheck = null; }));
+          const verdict = await (shapeCheck ??= shapeOf(row, workerId).finally(() => { shapeCheck = null; }));
           if (verdict === "taken") shapeStreak = 0;
           // Stopped only where the note was refused as the thoughts were and the streak still stands when it comes back:
           // a thought answered meanwhile reset it (review pass 2), and a stop or another worker's stop reads first.
