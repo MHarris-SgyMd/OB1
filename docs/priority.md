@@ -121,7 +121,7 @@ home-maintenance's `maintenance_tasks` row becomes an open item when it's create
 
 ## Weighing what an item gates (SMD-4589)
 
-**Decided by the maintainer on 2026-11-27 and 2026-11-28. None of it is built.** Until the tickets under "The path" land, every read behaves as the sections above say: the unblocks term counts, and the agenda's tie falls to the count. This section records what was decided, what stands behind it, and what was tried and turned down.
+**Decided by the maintainer on 2026-11-27, 2026-11-28 and 2026-11-29. None of it is built.** Until the tickets under "The path" land, every read behaves as the sections above say: the unblocks term counts, and the agenda's tie falls to the count. This section records what was decided, what stands behind it, and what was tried and turned down.
 
 ### The case
 
@@ -142,8 +142,13 @@ On 2026-11-27 both dogfood brains listed SMD-2301 first of the Highs at 3.2, ahe
 | D9 | **The scarce resource is the maintainer's review and merge time.** A size, where one is stated, estimates review cost. | 11-28 |
 | D10 | **A goal is a parent ticket, a project or a capability record, by circumstance.** A read takes a goal's date or level from whichever carries it. | 11-28 |
 | D11 | SMD-4086, SMD-4088 and SMD-4089 were raised to High: each blocks SMD-4087, and a blocker is not stated below what it blocks. | 11-28 |
+| D12 | **A gated date that is near is urgency in the blocker's own score,** as the blocker's own due time would be, through the windows the score already has. It was decided for a ticket that directly blocks a dated one. Further back along a chain, whether the date itself is read or the start-by time worked back from it (the date less the chain) is not decided; at one link the two agree. The key (D2) is unchanged; the near date reaches the order ahead of it, through the score. For this one term it revises D6's "no score moves" and the Urgency row, whose borrowed due time needs a hand-set `due_ref` today where D12 reads it from the blocks link; it stays one hop unless the open point is decided otherwise. It reaches search's blend and the weekly digest. | 11-29 |
+| D13 | **The lift becomes the default once its guards hold.** D7 kept it off by default; the gold for a Low blocker of a Critical ticket puts that blocker first, which only the lift gives. It ships off, and the PR that shows every guard holding turns it on. | 11-29 |
+| D14 | **Sizes are included.** A ticket that is not typical states a size (small or large), by the agent that files or plans it, and the agenda reads it inside one score. Each stated size is still scored against the outcome. | 11-29 |
 
-D5 and D6 together fix where the key sits. The agenda will compare, in order: the level plus the item's own urgency; the item's own due time; the gated level; the gated due time, from the same blocked item; the unblocks step; the count; kind and key. The other reading of "one score", the key after the whole score with the step inside it, was run and leaves the case unchanged, since 3.2 against 3.1 is the step itself.
+D5 and D6 together fix where the key sits. The agenda will compare, in order: the level plus the item's urgency, its own or (D12) from a near date on what it blocks; the item's own due time; the gated level; the gated due time, from the same blocked item; the unblocks step; the count; kind and key. The other reading of "one score", the key after the whole score with the step inside it, was run and leaves the case unchanged, since 3.2 against 3.1 is the step itself.
+
+D12 came from the gold. Asked on 2026-11-28 to order a blocker of a Medium ticket due the next day and a blocker of an undated High, with no rule in view, the maintainer put the first ahead. D2's key reads the level before the date and gives the other order. Asked on 2026-11-29 how far a gated date should outrank a gated level, the maintainer chose urgency in the score over two forms that kept it an order key: a near date ahead of the level, and any date ahead of it. So a date far off lends no urgency: the gated level decides as D2 says, and the date only orders two blockers that gate the same level.
 
 ### The worked example
 
@@ -186,7 +191,7 @@ Three rounds of research read each practice against its sources. The first two a
 | Pull; a limit on work in progress | Elsewhere | An admission rule for a reader of the agenda. Added to every score it changes no order |
 | Theory of constraints | Elsewhere | Its constraint is a resource or a policy, never a work item. Naming the constraint (D9) and measuring it are taken; ranking items by it is not |
 | Kanban's classes of service | Elsewhere | A pull preference with a share of capacity for each class. Three of the four are already the level, the due time and the default |
-| Shortest first; cost of delay over duration | Under test, inside one score | Proven for one worker with known durations. As three bins (small, unsized, large) it held; as a ratio across levels a small Medium passed the large High runner, against D1 |
+| Shortest first; cost of delay over duration | Taken, as three bins inside one score (D14) | Proven for one worker with known durations. As three bins (small, unsized, large) it held; as a ratio across levels a small Medium passed the large High runner, against D1 |
 | A number for cost of delay on each item | Unsustainable | Pairwise scoring of 14 requirements took about an hour and its users found it tedious (Karlsson and Ryan, 1997) |
 | Three-point estimates; a sampled criticality index | Unsustainable | Three judgements an item, and a term that differs between two reads of one board |
 | Critical ratio; slack | Merits | No result says it is best, and in one study it left about twice as many jobs late as due-date order |
@@ -199,7 +204,7 @@ Three rounds of research read each practice against its sources. The first two a
 The target was run on a scratch database before it was recorded, as a query over the agenda's output. These are open, and each is in the ticket that builds the part.
 
 - **The lift is not yet guardable.** One asserted link to an Urgent item put a Medium at 4.0, above every High, and review after the fact was the only protection. A Low's own due time rode at the lifted level. Restating the gated item's level lifted a blocker over an operator's deliberate Low.
-- **A derived date inside the score contradicts D2.** A blocker of an item due the next day passed a blocker of an undated High. The start-by time is an order key, after the gated level.
+- **A derived date inside the score stacked with the unblocks step, and one added link bought it.** The head of a chain to a dated item read 3.5 where a peer whose own due time was the next day read 3.4, and a ticket linked into a dated chain after the date was stated took the full +0.4 at once. These are the guards D12 needs. The same run showed a blocker of an item due the next day passing a blocker of an undated High, which was first written here as contradicting D2; it is the order the gold asks for, and D12 decides it.
 - **A blocks link takes the blocked item off the default agenda,** so a blocked High or Critical is only a count. The agenda has to name it.
 - **The key does not see co-blockers.** 128 open tickets have two or more open blockers. An item whose gated tickets all stay held by another blocker can pass one that frees a ticket outright.
 - **The walk back from a goal has no rule for a cycle,** and nothing reports tickets that block each other in a ring.
@@ -214,17 +219,17 @@ Each stage reads only what is stated by then, and a key is empty while its input
 1. **SMD-4594**, the key in the agenda as D2, D5 and D6 fix it, read exactly and named on the row.
 2. **SMD-4595**, a finding where a blocker is stated below what it blocks, and an optional "not a gate" mark on a link.
 3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer; **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
-4. **SMD-4599**, the start-by time, and a goal's date from a parent, a project or a capability record (D8, D10).
-5. **SMD-4600**, the tally, the workability test and the size bin.
-6. **SMD-4601**, the lift as a weight, off by default, with its guards and gold (D7).
+4. **SMD-4599**, a gated near date as urgency in the score, with its guards; the start-by time further back along a chain; and a goal's date from a parent, a project or a capability record (D8, D10, D12).
+5. **SMD-4600**, the tally, the workability test and the size bin (D14).
+6. **SMD-4601**, the lift as a weight with its guards and gold, shipped off and made the default once the guards hold (D7, D13).
 
 Before any default changes, each of these is measured on four gate cases beside SMD-3662's eval (`evals/priority-gates.ts`, SMD-4589 PR 2): small boards whose gold order, the maintainer's of 2026-11-28, turns on what a ticket blocks. The order main's agenda gives each case is recorded there, so the ticket that moves it records the new one; `evals/README.md` holds the dated results.
 
-Two of the four golds differ from the decisions above, and the eval keeps the gold. `date-or-level` puts the blocker of a ticket due the next day ahead of the blocker of an undated High, where D2 reads the level before the date. `low-to-critical` puts a Low blocker of a Critical ticket first, which only D7's lift gives, and that is off by default. SMD-4594 and SMD-4601 each meet its case as decided, or the decision is revisited; which is the maintainer's.
+Two of the four golds differed from the decisions as first made, and the eval keeps the gold. `date-or-level` puts the blocker of a ticket due the next day ahead of the blocker of an undated High, where D2's key reads the level before the date; D12 was decided to meet it, and SMD-4599 builds it. `low-to-critical` puts a Low blocker of a Critical ticket first, which only D7's lift gives, and D7 kept it off by default; D13 was decided to meet it, and SMD-4601 turns the lift on once its guards hold.
 
 ### What this section will amend when it is built
 
-Nothing above this section changes until then. SMD-4594 amends decision 5's "Instead of" entry, which lists a lexicographic order as declined, and "The agenda's tie on a score" below, whose order of ties it extends. SMD-4601, if its weight is ever turned on, amends "Level first": the level of what an item gates may set its level, while the count and the added terms still only order inside one.
+Nothing above this section changes until then. SMD-4594 amends decision 5's "Instead of" entry, which lists a lexicographic order as declined, and "The agenda's tie on a score" below, whose order of ties it extends. SMD-4599 amends the weights table's Urgency row, whose borrowed due time is one hop by a hand-set `due_ref` today, and the sentence that no score moves. SMD-4601, when its guards hold and the lift becomes the default, amends "Level first": the level of what an item gates may set its level, while the count and the added terms still only order inside one.
 
 ## What this reverses or amends
 
@@ -255,7 +260,7 @@ Nothing above this section changes until then. SMD-4594 amends decision 5's "Ins
 - **Inheritance through mentions.** A thought that only mentions an urgent project doesn't inherit from it. Only explicit links do (parent, spec, the tickets a thought is about). Whether mentions should count waits for SMD-3662's numbers.
 - **The weights' final values.** The table above is a starting point. SMD-3662 tunes it, and SMD-3667 holds it as settings.
 - **Recurrence.** A recurring task's next due time (home-maintenance's `frequency_days`) belongs to the open item (SMD-3665), not to the assertion.
-- **Inside the key (SMD-4589).** What a blocked item with no stated level passes; whether the walk goes through a level-0 item; how deep the workability test reads; which goal supplies a date or level when an item has more than one (D10); whether a start-by time ever enters the score. Each is settled in the ticket that builds the part.
+- **In the build (SMD-4589).** What a blocked item with no stated level passes; whether the walk goes through a level-0 item; how deep the workability test reads; which goal supplies a date or level when an item has more than one (D10); what withholds derived urgency from a link added after a date was stated, what keeps it from stacking past an item's own date, and whether a blocker more than one link back reads the gated date or the start-by time (D12). Each is settled in the ticket that builds the part.
 - **Forgetting.** An assertion's reason is text and may hold personal data. `forget_thought` (SMD-1723) has to reach the assertions on a forgotten item. SMD-3663 names the rows, and SMD-1723 builds the reach.
 
 ## Related
