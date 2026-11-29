@@ -4916,7 +4916,8 @@ eval's code: the record's score is computed, so its gain is in that one line's d
 | `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate | SMD-4594 and SMD-4595: the key, and a mark on a link |
 | `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | SMD-4599: a gated near date as urgency in the score |
 
-Two golds differed from what `docs/priority.md` had decided the same week, and the eval keeps the gold:
+Two golds differed from what `docs/priority.md` had decided the same week, and the eval keeps the gold. Both were
+decided the day after these results, and neither is built, so the table above stands:
 
 * `date-or-level` puts the blocker of a ticket due tomorrow first. The decided key reads the level of what a ticket
   gates before its date, which gives Q first. The maintainer decided the difference on 2026-11-29 (D12): a gated date
