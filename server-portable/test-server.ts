@@ -1134,12 +1134,14 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   catalogParts = true;
   failRelease = /FROM settled_parts/;
   const partsReleaseFailed = await readDatabaseFacts(fake);
+  const { partUndecidedSql } = await import("./consolidate-decide.ts");
+  const { KNOWN_TABLES } = await import("./brain-info.ts");
   failRelease = null;
   catalogParts = false;
   assert(facts.settledParts === null && !("settledParts" in facts.unread)
       && JSON.stringify(withParts.settledParts) === JSON.stringify({ pending: 3, stale: 1, oldestPendingS: 172805 }) && JSON.stringify(leanParts.settledParts) === JSON.stringify(withParts.settledParts)
-      && /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'\)/.test(partsCatalog)
-      && partsSent.length === 2 && partsSent.every((t) => /WHERE s\.status IN \('pending', 'stale'\)/.test(t) && /min\(s\.judged_at\) FILTER \(WHERE s\.status = 'pending'\)/.test(t))
+      && /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'/.test(partsCatalog)
+      && partsSent.length === 2 && partsSent.every((t) => t.includes(`WHERE ${partUndecidedSql("s")}`) && /min\(s\.judged_at\) FILTER \(WHERE s\.status = 'pending'\)/.test(t))
       && oddParts.settledParts === null && oddParts.unread.settledParts?.reason === "error" && /not a count/.test(oddParts.unread.settledParts.message) && oddParts.proposals?.pending === 6
       && hiddenParts.settledParts === null && hiddenParts.unread.settledParts?.reason === "invisible" && /schema vault/.test(hiddenParts.unread.settledParts.message) && hiddenSent === 0
       && partsReleaseFailed.settledParts === null && partsReleaseFailed.unread.settledParts?.reason === "error" && partsReleaseFailed.proposals?.pending === 6,
@@ -1724,6 +1726,18 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
       && /^Settled parts: +no table — migration 151 is not applied$/m.test(readText)
       && /^Settled parts: +\? \(settled_parts not readable by this role\)$/m.test(partsLost) && /^Not read: +settledParts — not readable by this role: permission denied for table settled_parts$/m.test(partsLost),
     `the table's Settled parts row stands under the Proposals row and says the queue, the record carrying its counts; no table before 151; ? and a Not read entry where the role may not read it (${partsTable[partsAt]} | ${line(readText, "Settled parts")} | ${line(partsLost, "Settled parts")})`);
+  // Review pass 1. A record from a core built before the row has no such fact: the table leaves the row out and
+  // stands, where it threw for every row; a record that says null still says why.
+  const { settledParts: _noSuchFact, ...olderDatabase } = partsInfo.database as Record<string, unknown>;
+  const olderTable = (() => { try { return renderBrainInfo({ ...partsInfo, database: olderDatabase } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; } })();
+  assert(!olderTable.some((l) => l.startsWith("Settled parts:") || l.startsWith("threw")) && olderTable.some((l) => l.startsWith("Proposals:")) && olderTable.length === partsTable.length - 1
+      && olderTable.join("\n") === partsTable.filter((_, i) => i !== partsAt).join("\n"),
+    `a record with no settled parts fact, as a core built before the row sends one, gives the table without that row and every other row as it was (${olderTable.length} of ${partsTable.length} lines; ${olderTable[0].slice(0, 60)})`);
+  // The tables the read asks after are one list: the statement's keys and its IN list are KNOWN_TABLES, each name once.
+  const catalogKeys = [...partsCatalog.matchAll(/'(\w+)', (?:to_regclass\('\1'\) IS NOT NULL|EXISTS \(SELECT 1 FROM pg_attribute a\s+WHERE a\.attrelid = to_regclass\('\1'\))/g)].map((m) => m[1]);
+  const catalogIn = (/c\.relname IN \(([^)]*)\)/.exec(partsCatalog)?.[1] ?? "").split(",").map((n) => n.trim().replace(/^'|'$/g, ""));
+  assert(catalogKeys.length === KNOWN_TABLES.length && [...catalogKeys].sort().join() === [...KNOWN_TABLES].sort().join() && [...catalogIn].sort().join() === [...KNOWN_TABLES].sort().join() && new Set(KNOWN_TABLES).size === KNOWN_TABLES.length,
+    `the catalog statement asks whether each known table resolves, and where each is, of one list: its keys and its IN list are KNOWN_TABLES, ${KNOWN_TABLES.length} names each once (${catalogKeys.length}, ${catalogIn.length})`);
   // The census's row: one whose wanted edges are not its thoughts less its threads lost members to its join — a
   // thoughts table earlier on the role's search_path — and is an error, not every thread unlinked (review pass 3).
   {
@@ -10050,7 +10064,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   assert(partRows[0].status === "skip" && partRows[0].detail === "not checked — settled_parts does not exist (migration 151 not applied)" && partRows[0].fix === undefined
       && partRows[1].status === "warn" && partRows[1].detail === "could not verify: permission denied for table settled_parts"
       && partRows[1].fix === "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role)."
-      && partRows[2].status === "warn" && partRows[2].fix === "A migration or a long transaction may hold settled_parts; run preflight again once it has finished."
+      && partRows[2].status === "warn" && partRows[2].fix === "A migration or a long transaction may hold settled_parts, or the count outran the statement cap; run preflight again once it has finished."
       && partRows[3].status === "warn" && /search_path/.test(partRows[3].fix ?? "") && partRows[4].status === "warn" && /^The whole read's time ran out/.test(partRows[4].fix ?? "")
       && partRows[5].status === "warn" && partRows[5].detail === "could not verify: boom" && partRows[5].fix === "The check reads settled_parts; the message says why it failed."
       && partRows[6].status === "ok" && partRows[6].detail === partLines[5] && partRows[6].fix === undefined && partRows[7].status === "ok" && partRows[7].detail === partLines[6]
@@ -10105,11 +10119,12 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const loggedParts: string[] = [];
   const realError = console.error;
   console.error = (l: unknown) => { loggedParts.push(String(l)); };
-  let failed: Awaited<ReturnType<typeof settledOf>>, failedAfter: Awaited<ReturnType<typeof settledOf>>;
+  // A label that throws is this row's failure, not the suite's end (review pass 1: nothing caught it).
+  let failed: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", failedAfter: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw";
   try {
     failed = await settledOf(partsStore(Object.assign(new Error("function settled_parts_on(uuid[], integer) does not exist"), { errno: "42883" })), [{ id: O }]);
     failedAfter = await settledOf(partsStore({ [O]: { total: 1, parts: [on] } }, Object.assign(new Error("permission denied for table thoughts"), { errno: "42501" })), [{ id: O }]);
-  } finally { console.error = realError; }
+  } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(failed === null && failedAfter === null && loggedParts.length === 2
       && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts"),
     `a read that fails, on a brain without the function or a role without a table, gives null, not read, and the log says why once a read (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
@@ -10120,13 +10135,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // The reply's marks: how many parts stand before the title, after the others' marks; the thought that shows a part
   // marked where it is outside text; a read that failed said in the title and a note; a thought with none as it was.
   const fetchedBase = { id: O, title: "A title", text: "The text.", url: "https://example.test/t", metadata: {} };
-  const reply = (v: Record<string, unknown>) => JSON.parse(renderFetch({ ok: true, value: { ...fetchedBase, ...v } } as never).content[0].text) as { title: string; text: string; settled?: { by: { title: string } }[] | null; settledNote?: string };
+  const reply = (v: Record<string, unknown>) => JSON.parse(renderFetch({ ok: true, value: { ...fetchedBase, ...v } } as never).content[0].text) as { title: string; text: string; settled?: { shownBy: string; statement: string; by: { title: string } }[] | null; settledNote?: string };
   const fetchedMarked = reply({ ...settledResult(labelled, O) }), plainFetch = reply({}), unread = reply({ settled: null }), fetchedOutside = reply({ metadata: { trust: "ingested" }, ...settledResult(labelled, O) });
   assert(fetchedMarked.title === "[settled in part: 5] A title" && fetchedMarked.text === "The text." && fetchedMarked.settled?.length === 2 && !fetchedMarked.settled[0].by.title.startsWith("[ingested]") && fetchedMarked.settled[1].by.title.startsWith("[ingested] ")
+      // Review pass 1: the words of a thought of outside text carry the notice before them, as that thought's own text
+      // does at fetch; an operator's thought's words, and the fetched thought's own statement, come as they are.
+      && fetchedMarked.settled[0].shownBy === "the exporter shipped on Thursday" && fetchedMarked.settled[1].shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday`
+      && fetchedMarked.settled[1].statement === "the count stands at 40" && JSON.stringify(fetchedMarked).split(INGESTED_NOTICE).length === 2 && hit!.settled[1].shownBy === "the exporter shipped on Thursday"
       && !("settledNote" in fetchedMarked) && plainFetch.title === "A title" && !("settled" in plainFetch) && !("settledNote" in plainFetch)
       && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === "Whether a statement of this thought is settled could not be read (for instance, a brain before migration 157, or a server role without SELECT on settled_parts): it may hold one."
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
-    `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
+    `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
 
   // The pages (PR 3c-2): the label without a word of the other thought; the line each of the three pages prints; the
   // note where the parts were not read; and a value that carries no statement.

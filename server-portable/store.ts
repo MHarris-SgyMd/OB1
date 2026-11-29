@@ -3254,7 +3254,7 @@ export interface ThoughtStore {
   /**
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
    * of each in the order its text says them and how many stand in all: migration 157's read (parts-on.ts; SMD-4446
-   * PR 3c). A part stands on its thought while the text still holds the statement. The reads use it to SHOW a
+   * PR 3c). A part stands on its thought while the text still says the statement as whole words. The reads use it to SHOW a
    * thought's parts: it labels, and ranks nothing. Empty when nothing is given or none holds a part. Throws on a
    * schema before 157 or for a role that may not read the parts: the label's reader (core/settled.ts) takes that
    * as not read, and the read it labels goes on.

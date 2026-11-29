@@ -2851,15 +2851,17 @@ else {
   const insertParts = async (values: string[]) => ((await claims.unsafe(`
     INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
     VALUES ${values.join(", ")} RETURNING id::text AS id`)) as { id: string }[]).map((r) => r.id);
-  const queueParts = await insertParts([handPart(ids[0], ids[1], "a pending statement", "pending", "3 days"), handPart(ids[0], ids[1], "a stale statement", "stale", "10 days"),
+  // Two pending parts, the younger named first: the row's age is the older one's (review pass 1: with one pending
+  // part, the newest's age passed for the oldest's).
+  const queueParts = await insertParts([handPart(ids[0], ids[1], "a younger pending statement", "pending", "1 day"), handPart(ids[0], ids[1], "a pending statement", "pending", "3 days"), handPart(ids[0], ids[1], "a stale statement", "stale", "10 days"),
     handPart(ids[1], ids[2], "a rejected statement", "rejected", "20 days"), handPart(ids[1], ids[2], "an accepted statement", "accepted", "30 days")]);
   const partsQueued = await run(SQL_ENV);
   await claims.unsafe(`DELETE FROM settled_parts WHERE id IN (${queueParts.map((id) => `'${id}'`).join(", ")})`);
   const partsEmptied = await run(SQL_ENV);
   const PARTS_LIST = "cd db && bun consolidate.ts --url $DATABASE_URL --parts";
-  assert(queueParts.length === 4 && partsBase.pending === 0 && partsBase.stale === 0
-      && row(partsQueued.out, "settled parts").trimEnd().endsWith(`  1 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
-      && /^\s*✓\s+settled parts\s+1 pending, /m.test(partsQueued.out) && /^\s*✓\s+settled parts\s+none pending\s*$/m.test(partsEmptied.out),
+  assert(queueParts.length === 5 && partsBase.pending === 0 && partsBase.stale === 0
+      && row(partsQueued.out, "settled parts").trimEnd().endsWith(`  2 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
+      && /^\s*✓\s+settled parts\s+2 pending, /m.test(partsQueued.out) && /^\s*✓\s+settled parts\s+none pending\s*$/m.test(partsEmptied.out),
     `the settled parts row counts the pending with the oldest pending part's age and the stale beside them, not a decided part and not an older stale one's age, ok — a queue, not a fault; with none it says so (${row(partsQueued.out, "settled parts").trim().slice(0, 240)} | ${row(partsEmptied.out, "settled parts").trim()})`);
   await claims`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.8, 'stub reason', 0.9, ${CONS}, NULL)`;
   const consBoth = await run(SQL_ENV);

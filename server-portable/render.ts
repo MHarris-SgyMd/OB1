@@ -2645,9 +2645,11 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // SMD-2726: a related thought of outside text has its title marked as this one's is (review pass 1).
   const relations = Array.isArray(v.relations) ? { relations: v.relations.map((r) => r.other.trust === "ingested" && r.other.title !== undefined ? { ...r, other: { ...r.other, title: `[ingested] ${r.other.title}` } } : r) } : {};
   // SMD-4446 PR 3c: the accepted parts standing on it, counted before its title, the last of the marks; the thought
-  // that shows each has its title marked where it is outside text, as a related thought's is.
+  // that shows each has its title marked where it is outside text, as a related thought's is, and its words, which
+  // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
+  // the parts' listing prints them (review pass 1: they came with no word on or before them that said so).
   const parts = Array.isArray(v.settled) ? v.settled.length + (v.settledMore ?? 0) : 0;
-  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" && p.by.title !== undefined ? { ...p, by: { ...p.by, title: `[ingested] ${p.by.title}` } } : p) } : {};
+  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" ? { ...p, ...(p.shownBy !== undefined ? { shownBy: `${INGESTED_NOTICE}\n\n${p.shownBy}` } : {}), by: { ...p.by, ...(p.by.title !== undefined ? { title: `[ingested] ${p.by.title}` } : {}) } } : p) } : {};
   return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : v.settled === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(v.settled === null ? { settledNote: SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>

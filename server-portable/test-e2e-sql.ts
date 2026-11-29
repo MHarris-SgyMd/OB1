@@ -1226,10 +1226,6 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql.close();
 }
 
-// ── The opt-in query log (034, SMD-1295), through the real handlers ──────────
-// The flag is on for the suite (set at boot). A search records one row with the
-// query and the ids it returned; a fetch of a returned id records an action row
-// the export join ties back to that search.
 console.log("\n[9c] fetch shows the accepted settled parts standing on a thought (SMD-4446 PR 3c): each statement a later record settled, in the order the text says them, with the words that show it and the thought they are from; the title says how many; a pending or rejected part, and a statement edited out of its thought, on no read; the thought that shows a part marked where it is outside text; a brain without the read says the parts were not read, and fetch goes on");
 {
   const sql = new SQL({ url: URL_, max: 1 });
@@ -1268,16 +1264,20 @@ console.log("\n[9c] fetch shows the accepted settled parts standing on a thought
   const mine = await fetched(older), theirs = await fetched(newer);
   const [ship, count] = mine.v.settled ?? [];
   assert(!("settled" in before.v) && !before.v.title.includes("settled") && mine.v.settled?.length === 2 && !("settledMore" in mine.v) && !("settledNote" in mine.v)
-      && ship.id === pShip && ship.statement === "we ship the exporter by Friday" && ship.shownBy === "the exporter shipped on Thursday" && ship.word === "implements" && ship.group === "done_or_settled"
+      // Review pass 1: the newer thought is outside text, so its words come under the ingested notice, as its own text does.
+      && ship.id === pShip && ship.statement === "we ship the exporter by Friday" && ship.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && ship.word === "implements" && ship.group === "done_or_settled"
       && ship.otherIs === "newer" && ship.by.id === newer && ship.by.trust === "ingested" && /^\[ingested\] .* - on-thought newer: the exporter shipped on Thursday/.test(ship.by.title ?? "") && ship.by.supersededBy === null
       && typeof ship.acceptedAt === "string" && ship.editedSince === false && ship.shownByInText === true
       && count.id === pCount && count.group === "done_or_settled" && !mine.v.settled.some((p) => p.id === pReview || p.id === pRota),
-    `with nothing accepted, fetch carries no part; then the accepted parts of its thought, in the order the text says them and not the order they were recorded in, each with its statement, the words that show it, its word and group, and the thought they are from, marked as outside text; a pending and a rejected part on no read (${mine.v.settled?.length}: ${ship?.id === pShip}/${count?.id === pCount})`);
-  assert(mine.v.title.startsWith("[settled in part: 2] ") && /on-thought older/.test(mine.v.title) && mine.v.text.startsWith("on-thought older: we ship the exporter by Friday") && !mine.raw.includes("\x1b")
-      && JSON.stringify(mine.sc) === JSON.stringify(mine.v)
+    `with nothing accepted, fetch carries no part; then the accepted parts of its thought, in the order the text says them and not the order they were recorded in, each with its statement, the words that show it under the ingested notice, its word and group, and the thought they are from, marked as outside text; a pending and a rejected part on no read (${mine.v.settled?.length}: ${ship?.id === pShip}/${count?.id === pCount})`);
+  assert(mine.v.title.startsWith("[settled in part: 2] ") && /on-thought older/.test(mine.v.title) && mine.v.text.startsWith("on-thought older: we ship the exporter by Friday")
+      && JSON.stringify(mine.sc) === JSON.stringify(mine.v) && mine.raw.split(INGESTED_NOTICE).length === 3
       && theirs.v.settled?.length === 1 && theirs.v.settled[0].id === pBack && theirs.v.settled[0].otherIs === "older" && theirs.v.settled[0].by.id === older && theirs.v.settled[0].by.trust !== "ingested"
-      && theirs.v.settled[0].by.title?.startsWith("[ingested]") === false && theirs.v.settled[0].group === "no_longer_holds" && /\[settled in part: 1\] /.test(theirs.v.title),
-    `the title says how many parts stand, the text is the thought's own, no escape sequence reaches the reply, and the structured value is the reply's; the newer thought's own part names the older as the one that shows it, unmarked (${mine.v.title.slice(0, 40)} | ${theirs.v.title.slice(0, 60)})`);
+      && theirs.v.settled[0].by.title?.startsWith("[ingested]") === false && theirs.v.settled[0].group === "no_longer_holds" && /\[settled in part: 1\] /.test(theirs.v.title)
+      // The newer thought's own part is shown by the operator's thought: those words come as they are. The notice stands
+      // in its reply once, before its own text.
+      && theirs.v.settled[0].shownBy === "the rota is Ana's" && theirs.raw.split(INGESTED_NOTICE).length === 2 && theirs.v.text.startsWith(INGESTED_NOTICE),
+    `the title says how many parts stand, the text is the thought's own, the notice stands once before each of the outside thought's two quotes and nowhere else, and the structured value is the reply's; the newer thought's own part names the older as the one that shows it, unmarked, its words as they are (${mine.v.title.slice(0, 40)} | ${theirs.v.title.slice(0, 60)})`);
 
   // An edit elsewhere in the text: the parts stand and say their thought has moved. An edit that takes a statement
   // out: that part is on no read, and the title counts the one left.
@@ -1290,17 +1290,24 @@ console.log("\n[9c] fetch shows the accepted settled parts standing on a thought
   const unshown = await fetched(older);
   assert(elsewhere.v.settled?.length === 2 && elsewhere.v.settled.every((p) => p.editedSince === true)
       && out.v.settled?.length === 1 && out.v.settled[0].id === pShip && out.v.title.startsWith("[settled in part: 1] ")
-      && unshown.v.settled?.length === 1 && unshown.v.settled[0].shownByInText === false && unshown.v.settled[0].shownBy === "the exporter shipped on Thursday" && /on-thought newer: the exporter went out early/.test(unshown.v.settled[0].by.title ?? ""),
+      // The rewrite of the newer thought is this session's, which declares no trust: that thought is no longer outside
+      // text, so the part's words, its old characters, come unmarked. The mark follows the thought's trust as it is
+      // now (SMD-4618 asks whether it should follow the trust the quote was read under).
+      && unshown.v.settled?.length === 1 && unshown.v.settled[0].shownByInText === false && unshown.v.settled[0].shownBy === "the exporter shipped on Thursday" && unshown.v.settled[0].by.trust !== "ingested"
+      && unshown.v.settled[0].by.title?.startsWith("[ingested]") !== true && out.v.settled?.[0]?.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && /on-thought newer: the exporter went out early/.test(unshown.v.settled[0].by.title ?? ""),
     `a text edited elsewhere keeps its parts, each saying it has moved since; a statement edited out of its thought is on no read, and the title counts what is left; the words that show a part edited out of the other thought are still given, and said to be no longer in it (${elsewhere.v.settled?.length} → ${out.v.settled?.length}; ${unshown.v.settled?.[0]?.shownByInText})`);
 
-  // A brain without the read: fetch goes on, and says the parts were not read.
+  // A brain without the read: fetch goes on, and says the parts were not read. A fetch that faults here is the row's
+  // failure, not the suite's end, and the file is applied again whatever it did (review pass 1: the reply was parsed
+  // with nothing to catch it, so the change this row is there for ended the suite with no tally and the read dropped).
   await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
-  const pre157 = await fetched(older);
-  await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) });
+  let pre157: Awaited<ReturnType<typeof fetched>> | null = null, pre157Threw = "";
+  try { pre157 = await fetched(older); } catch (e) { pre157Threw = (e as Error).message; }
+  finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const back = await fetched(older);
-  assert(pre157.v.settled === null && pre157.v.title.startsWith("[settled parts not read] ") && /^Whether a statement of this thought is settled could not be read \(for instance, a brain before migration 157/.test(pre157.v.settledNote ?? "")
+  assert(pre157 !== null && pre157.v.settled === null && pre157.v.title.startsWith("[settled parts not read] ") && /^Whether a statement of this thought is settled could not be read \(for instance, a brain before migration 157/.test(pre157.v.settledNote ?? "")
       && pre157.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
-    `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre157.v.title.slice(0, 40)})`);
+    `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre157 ? pre157.v.title.slice(0, 40) : `the fetch faulted: ${pre157Threw.slice(0, 120)}`})`);
 
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid)`;
   await sql.close();
@@ -1416,6 +1423,10 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
   await sql.close();
 }
 
+// ── The opt-in query log (034, SMD-1295), through the real handlers ──────────
+// The flag is on for the suite (set at boot). A search records one row with the
+// query and the ids it returned; a fetch of a returned id records an action row
+// the export join ties back to that search.
 console.log("\n[10] query log: a search and its follow-up fetch, recorded and joined (SMD-1295)");
 {
   const qlog = new SQL({ url: URL_, max: 1 });

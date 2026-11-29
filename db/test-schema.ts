@@ -25018,8 +25018,8 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
 
   try {
     // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
-    // comment, its two sentinels, and the index: the holder, for accepted rows alone.
-    const meta = await one<{ d: boolean; v: string; cols: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v,
+    // comment, its three sentinels, its own plan-cache setting, and the index: the holder, for accepted rows alone.
+    const meta = await one<{ d: boolean; v: string; cols: string; cfg: string | null }>(`SELECT p.prosecdef AS d, p.provolatile AS v, array_to_string(p.proconfig, ',') AS cfg,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
     const body = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).s);
@@ -25030,12 +25030,17 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
         && /ON (public\.)?settled_parts USING btree \(holder_id\) WHERE \(status = 'accepted'(::text)?\)$/.test(index)
         // The read asks the index's own terms: the status and the holder, and nothing that would read the rest of the table.
         && /WHERE s\.status = 'accepted' AND s\.holder_id = ANY\(p_ids\)/.test(body)
-        // Review pass 1: where a text says a quote is 156's helper, the pass's own rule, asked four times and position()
-        // never; and the two CTEs that carry a place are kept whole, so the helper is asked once a part.
-        && body.split("ob1_quote_place(").length === 5 && !/position\(/.test(body) && /texts AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body)
+        // PR 3a-1's review pass 1: where a text says a quote is 156's helper, position() never. PR 3c-1's review pass 1:
+        // it is asked once a part of the holder's folded text, the one scale every place is on, and twice of the other
+        // thought's for the rows returned; a holder's text is folded and fingerprinted once, in a CTE kept whole, as the
+        // one that carries the place is; the other thought's head is the reads' 500 characters; and the statement is
+        // planned once a connection, the function's own setting.
+        && body.split("ob1_quote_place(").length === 4 && !/position\(/.test(body) && /holders AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body) && !/texts AS/.test(body)
+        && /ob1:a-holder-is-read-once/.test(body) && body.split("content_fingerprint_of(").length === 2 && body.split("regexp_replace(h.content").length === 2 && !/exact_at/.test(body)
+        && /ob1_quote_place\(h\.folded, lower\(btrim\(regexp_replace\(m\.statement/.test(body) && /left\(x\.content, 500\)/.test(body) && meta.cfg === "plan_cache_mode=force_generic_plan"
         // â€¦and gives its rows in one order: by thought, then where its text says each, then the part's id.
         && /ORDER BY g\.holder_id, g\.place, g\.id;\s*END\s*$/.test(body),
-      `one settled_parts_on, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the two sentinels, the index on the holder for accepted rows, the read asking by that index's terms, and its rows in one order (${meta.d}/${meta.v}; ${index.slice(-70)})`);
+      `one settled_parts_on, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the three sentinels, a holder's text folded and fingerprinted once, every place on the folded scale, its own plan-cache setting, the index on the holder for accepted rows, the read asking by that index's terms, and its rows in one order (${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
 
     type Row = {
       holder_id: string; id: string; statement: string; shown_by: string; word: string; word_group: string; other_is: string; other_id: string; other_created_at: Date | string | null;
@@ -25084,8 +25089,10 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
         && ship.id === pShip && ship.statement === "The exporter ships on Friday" && ship.shown_by === "the exporter shipped on Thursday" && ship.word === "implements" && ship.word_group === "done_or_settled"
         && ship.other_is === "newer" && ship.other_id === N1 && ship.other_trust === "ingested" && ship.other_head === "[142] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday; the budget went to 12k"
         && ship.other_created_at !== null && ship.judged_at !== null && ship.accepted_at !== null && ship.holder_edited === false && ship.shown_by_in_text === true && Number(ship.total) === 2
-        && theirs[0].id === pNewer && theirs[0].other_is === "older" && theirs[0].other_id === O1 && theirs[0].other_trust === null && theirs[0].word_group === "no_longer_holds" && Number(theirs[0].total) === 1,
-      `with none accepted, none on any read; then the accepted parts alone, a pending and a rejected one on none: each with its own words, its word and group, the other thought of the pair (which it is, its trust, its first words), its times, and how many stand on its thought; a newer holder's part names the older as the other (${none.length} â†’ ${mine.length} + ${theirs.length})`);
+        && theirs[0].id === pNewer && theirs[0].other_is === "older" && theirs[0].other_id === O1 && theirs[0].other_trust === null && theirs[0].word_group === "no_longer_holds" && Number(theirs[0].total) === 1
+        // Review pass 1: whether a NEWER holder's text has moved is read against the newer fingerprint (no row read it).
+        && theirs[0].holder_edited === false && theirs[0].shown_by_in_text === true,
+      `with none accepted, none on any read; then the accepted parts alone, a pending and a rejected one on none: each with its own words, its word and group, the other thought of the pair (which it is, its trust, its first words), its times, and how many stand on its thought; a newer holder's part names the older as the other, and its own text is not said edited (${none.length} â†’ ${mine.length} + ${theirs.length})`);
 
     // The order is the text's: the exporter (said first) before the count, though the count's row is the older; a
     // statement the text says twice stands at its first place.
@@ -25105,7 +25112,7 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
     // total says how many stand whatever is shown.
     const per = async (n: number | null | undefined) => { const r = await on([O1], n); return `${r.length}/${r[0] ? Number(r[0].total) : 0}`; };
     const BULK_O = await cap(`[142] bulk: ${Array.from({ length: 52 }, (_, i) => `item ${String(i + 1).padStart(2, "0")} stands;`).join(" ")}`, 92);
-    const BULK_N_TEXT = `[142] bulk, later: every item was closed. ${"z".repeat(220)}`;
+    const BULK_N_TEXT = `[142] bulk, later: every item was closed. ${"z".repeat(520)}`;
     const BULK_N = await cap(BULK_N_TEXT, 93);
     await db.query(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
                     SELECT $1::uuid, $2::uuid, 'older', 'item ' || lpad(g::text, 2, '0') || ' stands', 'every item was closed', 'resolves', '[142] bulk', 'fp-o', 'fp-n', $3::text,
@@ -25115,10 +25122,11 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
     assert((await per(undefined)) === "3/3" && (await per(null)) === "3/3" && (await per(2)) === "2/3" && (await per(1)) === "1/3" && (await per(0)) === "1/3" && (await per(-4)) === "1/3"
         && bulk.length === 50 && Number(bulk[0].total) === 52 && bulk[0].statement === "item 01 stands" && bulk[49].statement === "item 50 stands"
         && two.filter((r) => r.holder_id === O1).length === 2 && two.filter((r) => r.holder_id === BULK_O).length === 2 && two.filter((r) => r.holder_id === BULK_O).every((r) => Number(r.total) === 52)
-        // Three of a thought that holds fifty-two, by default and for NULL; the other thought's first 200 characters; the row's own two times.
-        && (await on([BULK_O])).length === 3 && (await on([BULK_O], null)).length === 3 && bulk[0].other_head === BULK_N_TEXT.slice(0, 200) && bulk[0].other_head.length === 200
+        // Three of a thought that holds fifty-two, by default and for NULL; the other thought's first 500 characters,
+        // the length the reads title a thought from (review pass 1: 200); the row's own two times.
+        && (await on([BULK_O])).length === 3 && (await on([BULK_O], null)).length === 3 && bulk[0].other_head === BULK_N_TEXT.slice(0, 500) && bulk[0].other_head.length === 500
         && new Date(String(bulk[0].judged_at)).toISOString() === "2026-10-01T00:00:00.000Z" && new Date(String(bulk[0].accepted_at)).toISOString() === "2026-10-02T00:00:00.000Z",
-      `three parts of a thought by default and for NULL, as many as asked from one to fifty and one below one, each thought counted apart; the total says how many stand whatever is shown; the other thought's first 200 characters, and the part's own two times, judged and accepted (${await per(undefined)}, ${await per(2)}, ${await per(0)}; ${bulk.length} of ${bulk[0]?.total})`);
+      `three parts of a thought by default and for NULL, as many as asked from one to fifty and one below one, each thought counted apart; the total says how many stand whatever is shown; the other thought's first 500 characters, and the part's own two times, judged and accepted (${await per(undefined)}, ${await per(2)}, ${await per(0)}; ${bulk.length} of ${bulk[0]?.total})`);
 
     // What is asked: a thought with none, an id that is no thought, NULL and an empty list give no row; an id asked
     // twice gives its parts once; a NULL among the ids is passed over.
@@ -25147,12 +25155,25 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
         && out.map((r) => r.id).join() === [pShip, pReview].join() && out.every((r) => Number(r.total) === 2 && r.holder_edited === true) && kept.status === "accepted" && kept.listed === 1,
       `a text edited elsewhere keeps its parts, each saying its thought has moved; a statement edited out of its thought is on no read and is not counted, while its row stays accepted and the listing still has it, its quote said gone (${elsewhere.length} â†’ ${out.length} of ${out[0]?.total})`);
 
+    // Review pass 1: standing is read from the words at each read. A statement that left its thought and is in it
+    // again is shown again, by the judgement made before it left: nothing acted on the accepted part meanwhile. Then
+    // out once more, for the rows below.
+    await edit(O1, "[142] The exporter ships on Friday. A new line. The count stands at 40. The review is open. The budget is 10k. A line added later.");
+    const back = await on([O1], 50);
+    await edit(O1, "[142] The exporter ships on Friday. The count was taken again. The review is open. The budget is 10k. A line added later.");
+    assert(back.map((r) => r.id).join() === [pShip, pCount, pReview].join() && back.every((r) => Number(r.total) === 3 && r.holder_edited === true) && (await on([O1], 50)).length === 2,
+      `a statement that left its thought and is in it again is shown settled again, by the judgement made before it left, its thought said to have moved; out again, it is on no read (${out.length} â†’ ${back.length} â†’ 2)`);
+
     // The other thought's side. Its words in other capitals and spacing are still its words, as the fold reads
     // them; edited out, the row says so, and the part still stands on its holder.
     await edit(N1, "[142] THE EXPORTER   shipped on thursday; the count is 52 now; the review closed on Monday; the budget went to 12k");
-    const shownFolded = (await on([O1], 50))[0];
+    const shownFolded = (await on([O1], 50))[0], newerFolded = (await on([N1], 50))[0];
     await edit(N1, "[142] the exporter went out early; the count is 52 now; the review closed on Monday; the budget went to 12k");
-    const shown = await on([O1], 50);
+    const shown = await on([O1], 50), newerMoved = (await on([N1], 50))[0];
+    // Review pass 1: N1 holds a part of its own (pNewer). Its text in other capitals and spacing has not moved; with
+    // other words it has, and the part says so, read against the NEWER fingerprint.
+    assert(newerFolded?.id === pNewer && newerFolded.holder_edited === false && newerMoved?.id === pNewer && newerMoved.holder_edited === true && newerMoved.shown_by_in_text === true,
+      `a part the newer thought holds says its thought has moved once that text's words change, and not for capitals and spacing alone (${newerFolded?.holder_edited} â†’ ${newerMoved?.holder_edited})`);
     assert(shownFolded.id === pShip && shownFolded.shown_by_in_text === true && shown.length === 2 && shown[0].id === pShip && shown[0].shown_by_in_text === false && shown[0].shown_by === "the exporter shipped on Thursday" && shown[1].shown_by_in_text === true
         && shown[0].other_head.startsWith("[142] the exporter went out early"),
       `the words that show a part in other capitals and spacing are still in the other thought, as the fold reads them; edited out of it, the part still stands on its holder, with the words as its row keeps them, said to be no longer in that text, and the other thought's first words as they are now (${shown[0].shown_by_in_text}, ${shown[1].shown_by_in_text})`);
@@ -25193,6 +25214,19 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
     const shownW = await on([WO], 10);
     assert(shownW.length === 2 && shownW.find((r) => r.id === pMoved)?.shown_by_in_text === false && shownW.find((r) => r.id === pTested)?.shown_by_in_text === true,
       `the words that show a part are read as whole words too: showing words an edit ran on into a longer number are no longer in the other text, and others still are (${shownW.map((r) => r.shown_by_in_text).join("/")})`);
+
+    // Review pass 1: every place is on one scale, the folded text's. A part found as written was placed by its offset
+    // in the text and one found through the fold by its offset in the folded text: with thirty spaces before the
+    // first statement and the second edited in capitals alone, the second (folded place 36) came before the first
+    // (47 as written), and a read of one showed the lamp where the text says the gate first.
+    const SO = await cap(`[142] one scale.${" ".repeat(30)}The gate is shut. The lamp is lit.`, 100), SN = await cap("[142] the gate was opened and the lamp put out", 101);
+    const pGate = await part(SO, SN, "older", "The gate is shut", "the gate was opened", "updates"), pLamp = await part(SO, SN, "older", "The lamp is lit", "the lamp put out", "updates");
+    await decide(pGate, "accept"); await decide(pLamp, "accept");
+    await edit(SO, `[142] one scale.${" ".repeat(30)}The gate is shut. the LAMP is lit.`);
+    const scaled = await on([SO], 50), scaledOne = await on([SO], 1);
+    assert(scaled.map((r) => r.id).join() === [pGate, pLamp].join() && scaled.every((r) => r.holder_edited === false && Number(r.total) === 2)
+        && Number(scaled[0].place) === "[142] one scale. ".length + 1 && Number(scaled[1].place) === "[142] one scale. the gate is shut. ".length + 1 && scaledOne.length === 1 && scaledOne[0].id === pGate,
+      `every part of a thought is placed on one scale, the folded text's: a statement found as written after a long run of white space still comes before one an edit of capitals left to the fold, and a read of one shows the text's first (${scaled.map((r) => r.place).join(", ")}; ${scaledOne[0]?.id === pGate})`);
 
     // ...and in the other thought's text alone: the holder's own text saying the same words does not keep them shown.
     const HO = await cap("[142] The valve is open. The valve was shut, they said.", 98), HN = await cap("[142] The valve was shut in May", 99);

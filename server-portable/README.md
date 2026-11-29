@@ -1135,16 +1135,26 @@ results, in the same order, with the same scores.
   - **Each part** carries its id; its `group` (`no_longer_holds` or `done_or_settled`; null for a group this server
     doesn't know) and the writer's `word`; `statement`, the thought's own words; `shownBy`, the words that show it;
     and `by`, the thought they are from: its id, title, `trust`, time and `supersededBy`. An outside text's title is
-    marked `[ingested]`.
+    marked `[ingested]`, and in the tool's reply its words stand under the ingested notice, as its own text does when
+    it is fetched (review pass 1). REST's answer gives the words as they are, with `by.trust`.
   - **`otherIs`** says whether that thought is the older or the newer of the pair. **`acceptedAt`** is when a
     reviewer accepted the part.
   - **`editedSince`** says the thought's text has moved since the part was judged, with the statement still in it.
     **`shownByInText`** says whether the other thought still holds the words that show it.
-- **A part stands on its thought** while the text still holds the statement, read as the part's identity reads one:
-  case and white space folded. A statement edited out of its thought is on no read. A pending, stale or rejected part
-  never is.
-- **The title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. The text is
-  the thought's own.
+- **A part stands on its thought** while the text still says the statement as whole words, with no letter or digit
+  on either side of it, both read as the part's identity reads a statement: case and white space folded. A statement
+  edited out of its thought, or left by an edit inside a longer word or number, is on no read. A pending, stale or
+  rejected part never is.
+  - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
+    settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
+    migration 151's open question, for the surface that decides a part.
+  - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
+    letter (`_max is 3` from `x_max is 3`) is found by no read, though its thought never moved, and the listing says
+    it gone. SMD-4529 replaces the search that stores it.
+  - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
+- **The title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A part is one
+  pair's judgement: a statement that several thoughts each show settled counts once for each. The text is the
+  thought's own.
 - **`settled: null`** says the parts couldn't be read. The title then starts `[settled parts not read]`, a
   `settledNote` says so, the log says why, and the fetch goes on.
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.

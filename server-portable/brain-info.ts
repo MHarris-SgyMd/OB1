@@ -51,7 +51,7 @@ export const COUNTED_TABLES = ["thoughts", "thought_audit", "thought_chunks", "o
 export type CountedTable = (typeof COUNTED_TABLES)[number];
 
 /** The tables the read asks after: the counted ones, the config, the ledger, where consolidation's findings stand (SMD-2680) and what became of those posted to the board (SMD-2682). */
-const KNOWN_TABLES = ["ob1_config", "schema_migrations", ...COUNTED_TABLES, "supersession_proposals", "thought_facets", "board_findings_posted", "priority_weight_settings", "work_claim_cap_settings", "subject_repo_settings", "priority_findings", "settled_parts"] as const;
+export const KNOWN_TABLES = ["ob1_config", "schema_migrations", ...COUNTED_TABLES, "supersession_proposals", "thought_facets", "board_findings_posted", "priority_weight_settings", "work_claim_cap_settings", "subject_repo_settings", "priority_findings", "settled_parts"] as const;
 type KnownTable = (typeof KNOWN_TABLES)[number];
 
 export interface HnswIndex {
@@ -1420,7 +1420,8 @@ export function settledPartsValue(row: { pending?: unknown; stale?: unknown; old
   const pending = countOf("settled parts", row.pending);
   const age = row.oldest_s == null ? null : Number(row.oldest_s);
   if (age !== null && !Number.isFinite(age)) throw new Error("the settled parts read answered an age that is not a number");
-  // judged_at is the pass's clock's; a clock moved back can leave it ahead of the read's: held at 0.
+  // judged_at defaults to now(), the database's clock, which the read asks too: a clock moved back between the two
+  // can leave it ahead of the read's, held at 0.
   return { pending, stale: countOf("settled parts", row.stale), oldestPendingS: pending === 0 || age === null ? null : Math.max(0, Math.round(age)) };
 }
 
@@ -1485,8 +1486,8 @@ export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | 
   return { status: "ok", detail: `${f.pending} pending (${kinds}), the oldest found ${oldest}${decided} — an operator key reviews them: list_priority_findings, then review_priority_finding for each` };
 }
 
-/** The server group's grant on the parts' store, as preflight's settled parts row names it. */
-export const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role).";
+/** The server group's grant on the parts' store, as the settled parts row names it (settledPartsRow, below). */
+const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role).";
 
 /**
  * The settled parts' queue, in one wording for brain_info's row and preflight's (SMD-4446 PR 3a-3): ok with the pending,
@@ -1497,7 +1498,7 @@ export const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts 
 export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
-    return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout: "A migration or a long transaction may hold settled_parts; run preflight again once it has finished.", reads: "settled_parts" });
+    return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout: "A migration or a long transaction may hold settled_parts, or the count outran the statement cap; run preflight again once it has finished.", reads: "settled_parts" });
   }
   if (f.pending === 0 && f.stale === 0) return { status: "ok", detail: "none pending" };
   const LIST = "cd db && bun consolidate.ts --url $DATABASE_URL --parts";
@@ -2998,7 +2999,10 @@ export function brainInfoRows(info: BrainInfo): [label: string, value: string][]
     );
   }
   lines.push(row("Proposals", proposalsLine(db)));
-  lines.push(row("Settled parts", settledPartsLine(db)));
+  // A record from a REST core built before this row carries no such fact (a GUI or an MCP server from this tree over
+  // an older core): the row is left out, as Provider's is. Read as a fact, the absent key threw for the whole table
+  // (review pass 1).
+  if (db.settledParts !== undefined) lines.push(row("Settled parts", settledPartsLine(db)));
   lines.push(row("Threads", threadsLine(db)));
   lines.push(row("Priority weights", priorityWeightsLine(db)));
   lines.push(row("Work-claim cap", workClaimCapLine(db)));
