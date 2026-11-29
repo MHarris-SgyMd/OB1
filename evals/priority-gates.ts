@@ -13,20 +13,20 @@
  * The gold is the operator's judgement, asked case by case with no rule in
  * view and no recommendation (the maintainer, 2026-11-28), not computed from
  * the decided key. Two of the four differ from what docs/priority.md decided
- * that week: `low-to-critical` wants a Low blocker of a Critical ticket first,
- * which only the lift (D7, off by default) gives (the High and the Medium
- * beside it share a tier: their order was not asked), and `date-or-level` puts the
- * blocker of a ticket due tomorrow ahead of the blocker of an undated High,
- * where the key (D2) reads the level before the date. That is what a gold is
- * for: a read built on the decision earns its score here, and where it does
- * not, the decision or the gold is the maintainer's to change, not the eval's.
+ * that week. `low-to-critical` wants a Low blocker of a Critical ticket first,
+ * which only the lift (D7, off by default) gives; the High and the Medium
+ * beside it share a tier, as their order was not asked. `date-or-level` puts
+ * the blocker of a ticket due tomorrow ahead of the blocker of an undated
+ * High, where the key (D2) reads the level before the date. That is what a
+ * gold is for: a read built on the decision earns its score here, and where
+ * it does not, the decision or the gold is the maintainer's to change, not
+ * the eval's.
  *
  * The score, per case: of the pairs the gold orders (an item of an earlier
  * tier ahead of an item of a later one; items of one tier are not ordered),
  * how many the read lists in that order. A gold item the read leaves out is
- * behind every item it lists, and two left out are not in order. `first` says
- * whether the first of the case's gold items the read lists is of the gold's
- * first tier. A pair is scored inside its case alone, so the cases share one
+ * behind every item it lists, and two left out are not in order. A pair is
+ * scored inside its case alone, so the cases share one
  * board: no link runs between two cases, and the reads order an item by its
  * own facts and what it blocks.
  *
@@ -57,7 +57,7 @@ export type GateCase = {
   statements: readonly Statement[];
   /** The operator's order over the tickets that can be started, as tiers, best first; within a tier no order is asked. */
   gold: readonly (readonly string[])[];
-  /** What a read needs before it can give the gold's order: the ticket that builds it, or the decision it turns on. */
+  /** Everything a read needs before it can give the gold's order: each ticket that builds a part, and any decision it turns on. */
   needs: string;
 };
 
@@ -66,7 +66,7 @@ type Stated = keyof typeof LEVEL;
 const ticket = (key: string, issue: string, priority: Stated, title: string, body: string, blocks: string[] = []): Item =>
   board(key, { issue, status: "Backlog", status_type: "backlog", priority }, title, body, 5, { level: LEVEL[priority] }, blocks);
 const blocked = (key: string, issue: string, priority: Stated, title: string, body: string, by: string[]): Item =>
-  board(key, { issue, status: "Backlog", status_type: "backlog", priority }, title, body, 5, { level: LEVEL[priority], blockedBy: by }, [], by);
+  board(key, { issue, status: "Backlog", status_type: "backlog", priority }, title, body, 5, { level: LEVEL[priority] }, [], by);
 
 /**
  * In each case the ticket the gold puts first holds the LATER key of the pair it must beat, so the agenda's last
@@ -87,7 +87,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [],
     gold: [["sl-b", "sl-c"], ["sl-a"]],
-    needs: "SMD-4594",
+    needs: "SMD-4594: the key",
   },
   {
     key: "low-to-critical",
@@ -100,7 +100,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [{ issue: "ZG-124", level: 5 }],
     gold: [["lc-l"], ["lc-h", "lc-m"]],
-    needs: "SMD-4601",
+    needs: "SMD-4601: the lift, turned on",
   },
   {
     key: "true-and-soft-link",
@@ -114,7 +114,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [],
     gold: [["ts-t"], ["ts-f", "ts-n"]],
-    needs: "SMD-4595",
+    needs: "SMD-4594 and SMD-4595: the key, and a link marked as not a gate",
   },
   {
     key: "date-or-level",
@@ -127,7 +127,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [{ issue: "ZG-144", level: 2, dueInDays: 1 }],
     gold: [["dl-p"], ["dl-q"]],
-    needs: "a decision: the key as decided reads the level first",
+    needs: "a decision, then SMD-4594: the key as decided reads the level before the date",
   },
 ];
 
@@ -148,7 +148,7 @@ export const blockedByOf = (it: Item): string[] => (it.issue?.inverseRelations?.
  * gains moves no registration here. Pinned so a case cannot move under a recorded order: a change is a new
  * registration and a new RECORDED (the self-check fails until this line moves with it).
  */
-export const GATES_REGISTERED = "fde7e540ce89baca";
+export const GATES_REGISTERED = "4bb62cece0b57658";
 
 /** What a case states of an item: the registered fields. */
 export function registeredItem(it: Item): Record<string, unknown> {
@@ -174,7 +174,8 @@ export function gateProblems(cases: readonly GateCase[] = CASES): string[] {
   if (new Set(cases.map((c) => c.key)).size !== cases.length) out.push("a case key is used twice");
   for (const c of cases) {
     const issues = new Set(c.items.map((it) => it.issue?.identifier));
-    const startable = new Set(c.items.filter((it) => !(it.facts.blockedBy?.length)).map((it) => it.key));
+    // By the issue's own links, which are registered: an item's facts are the gold's side in priority.ts and state no link here.
+    const startable = new Set(c.items.filter((it) => blockedByOf(it).length === 0).map((it) => it.key));
     for (const it of c.items) {
       if (!it.issue) { out.push(`case ${c.key}: ${it.key} is not a board item`); continue; }
       const links = [...blocksOf(it), ...blockedByOf(it)];
@@ -197,7 +198,7 @@ export function gateProblems(cases: readonly GateCase[] = CASES): string[] {
   return out;
 }
 
-export type CaseScore = { right: number; pairs: number; first: boolean };
+export type CaseScore = { right: number; pairs: number };
 
 /**
  * A read's order of a case's tickets against the gold. `order` is the read's list, best first, of item keys; keys
@@ -214,7 +215,7 @@ export function scoreCase(order: readonly string[], gold: readonly (readonly str
     const pa = at.get(a), pb = at.get(b);
     if (pa !== undefined && (pb === undefined || pa < pb)) right++;
   }
-  return { right, pairs, first: listed.length > 0 && tierOf.get(listed[0]) === 0 };
+  return { right, pairs };
 }
 
 /** The order a read gave a case's gold tickets, with those it left out named after a bar, as RECORDED holds it. */
@@ -264,7 +265,7 @@ export function recordedScore(cases: readonly GateCase[] = CASES, recorded: Read
 
 export function renderGates(rows: readonly { key: string; order: string; score: CaseScore; needs: string }[]): string {
   const w = Math.max(...rows.map((r) => r.key.length), 4);
-  const lines = [`${"case".padEnd(w)}  pairs  first  the read's order`];
-  for (const r of rows) lines.push(`${r.key.padEnd(w)}  ${`${r.score.right}/${r.score.pairs}`.padEnd(5)}  ${(r.score.first ? "yes" : "no").padEnd(5)}  ${r.order}   (needs ${r.needs})`);
+  const lines = [`${"case".padEnd(w)}  pairs  the read's order`];
+  for (const r of rows) lines.push(`${r.key.padEnd(w)}  ${`${r.score.right}/${r.score.pairs}`.padEnd(5)}  ${r.order}   (needs ${r.needs})`);
   return lines.join("\n");
 }

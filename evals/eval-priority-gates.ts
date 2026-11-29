@@ -16,7 +16,8 @@
  *       OB1_ALLOW_REMOTE_DB=1), plants every case's board as board-sync would
  *       (priority.ts's plantRows and plantFacts) and the operator's
  *       statements beside it, and reads the agenda once, through the store,
- *       at its default flags. Prints each case's order beside its gold.
+ *       at its default flags. Prints each case's order beside its gold,
+ *       the pairs it gives and what a read needs to give the rest.
  *       Exits 1 when a ticket the gold orders cannot be started, when a
  *       blocked ticket is listed as startable, when a statement did not take,
  *       or when a case's order differs from priority-gates.ts's RECORDED.
@@ -75,20 +76,20 @@ async function selfCheck(): Promise<void> {
 
   // The score, on hand-known orders.
   const gold3 = [["x"], ["y"], ["z"]];
-  const s = (order: string[], gold: string[][]) => { const r = scoreCase(order, gold); return `${r.right}/${r.pairs} ${r.first}`; };
-  assert(s(["x", "y", "z"], gold3) === "3/3 true", "the gold's own order scores every pair");
-  assert(s(["z", "y", "x"], gold3) === "0/3 false", "the gold reversed scores none");
-  assert(s(["y", "x", "z"], gold3) === "2/3 false", "one swap at the top loses one pair and the first place");
-  assert(s(["x", "other", "y", "z", "more"], gold3) === "3/3 true", "tickets outside the gold are passed over");
-  assert(s(["x", "x", "y", "z"], gold3) === "3/3 true", "a ticket listed twice counts where it first stands");
-  assert(s(["x", "y"], gold3) === "3/3 true", "a ticket the read leaves out is behind every one it lists");
-  assert(s(["z"], gold3) === "0/3 false", "listing only the last ticket puts it ahead of the two left out");
-  assert(s([], gold3) === "0/3 false", "a read that lists none scores none: two tickets left out are not in order");
+  const s = (order: string[], gold: string[][]) => { const r = scoreCase(order, gold); return `${r.right}/${r.pairs}`; };
+  assert(s(["x", "y", "z"], gold3) === "3/3", "the gold's own order scores every pair");
+  assert(s(["z", "y", "x"], gold3) === "0/3", "the gold reversed scores none");
+  assert(s(["y", "x", "z"], gold3) === "2/3", "one swap at the top loses one pair");
+  assert(s(["x", "other", "y", "z", "more"], gold3) === "3/3", "tickets outside the gold are passed over");
+  assert(s(["x", "x", "y", "z"], gold3) === "3/3", "a ticket listed twice counts where it first stands");
+  assert(s(["x", "y"], gold3) === "3/3", "a ticket the read leaves out is behind every one it lists");
+  assert(s(["z"], gold3) === "0/3", "listing only the last ticket puts it ahead of the two left out");
+  assert(s([], gold3) === "0/3", "a read that lists none scores none: two tickets left out are not in order");
   const tied = [["t"], ["f", "n"]];
-  assert(s(["t", "f", "n"], tied) === "2/2 true" && s(["t", "n", "f"], tied) === "2/2 true", "tickets of one tier are not ordered: either order of them scores the same");
-  assert(s(["f", "t", "n"], tied) === "1/2 false", "a ticket of the second tier ahead of the first loses that pair alone");
+  assert(s(["t", "f", "n"], tied) === "2/2" && s(["t", "n", "f"], tied) === "2/2", "tickets of one tier are not ordered: either order of them scores the same");
+  assert(s(["f", "t", "n"], tied) === "1/2", "a ticket of the second tier ahead of the first loses that pair alone");
   const two = [["b", "c"], ["a"]];
-  assert(s(["a", "b", "c"], two) === "0/2 false" && s(["b", "a", "c"], two) === "1/2 true" && s(["c", "b", "a"], two) === "2/2 true", "a first tier of two asks each to lead the second tier");
+  assert(s(["a", "b", "c"], two) === "0/2" && s(["b", "a", "c"], two) === "1/2" && s(["c", "b", "a"], two) === "2/2", "a first tier of two asks each to lead the second tier");
   assert(orderLine(["a", "q", "b"], two) === "a b | c" && orderLine(["c", "b", "a"], two) === "c b a" && orderLine([], two) === " | a b c", "an order is written as the gold tickets listed, then those left out after a bar");
 
   // The record.
@@ -103,7 +104,7 @@ async function selfCheck(): Promise<void> {
   assert(rec.pairs === asked && rec.right >= 0 && rec.right <= rec.pairs && Object.keys(rec.cases).length === CASES.length, `the record scores every pair the golds order, ${rec.right} of ${rec.pairs} as recorded`);
   assert(recordedScore(CASES, Object.fromEntries(CASES.map((c) => [c.key, c.gold.flat().join(" ")]))).right === asked, "a record in the gold's own order would score every pair");
   assert(recordedScore(CASES, Object.fromEntries(CASES.map((c) => [c.key, [...c.gold].reverse().flat().join(" ")]))).right === 0, "a record in the gold's order reversed would score none");
-  assert(renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2, first: false }, needs: "SMD-1" }]).includes("1/2") && renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2, first: false }, needs: "SMD-1" }]).includes("needs SMD-1"), "the table gives a case's pairs and what it needs");
+  assert(renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2 }, needs: "SMD-1" }]).includes("1/2") && renderGates([{ key: "k", order: "a b", score: { right: 1, pairs: 2 }, needs: "SMD-1" }]).includes("needs SMD-1"), "the table gives a case's pairs and what it needs");
 
   report();
 }

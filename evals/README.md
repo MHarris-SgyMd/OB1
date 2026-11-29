@@ -4913,8 +4913,8 @@ eval's code: the record's score is computed, so its gain is in that one line's d
 | --- | --- | --- | --- | --- |
 | `same-level` | 0 of 2 | A, B, C | A blocks three and takes +0.2; B and C block one and take +0.1 | SMD-4594, the key |
 | `low-to-critical` | 0 of 2 | High, Medium, Low | The Low stays at its own level | SMD-4601, the lift, and it turned on |
-| `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate | SMD-4595, a mark on a link |
-| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | A decision: see below |
+| `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate | SMD-4594 and SMD-4595: the key, and a mark on a link |
+| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | A decision (see below), then SMD-4594 |
 
 Two golds differ from what `docs/priority.md` decided the same week, and the eval keeps the gold:
 
@@ -4924,7 +4924,9 @@ Two golds differ from what `docs/priority.md` decided the same week, and the eva
 * `low-to-critical` wants the Low first. Only the lift gives that, and it is decided as a weight that is off by
   default (SMD-4601).
 
-`true-and-soft-link` cannot be met until a link can be marked as not a gate (SMD-4595).
+`true-and-soft-link` needs both the key and the mark. A mark alone leaves F and T tied on the score and on the count,
+and the key order still puts F first; with the key built, T gates a High and a marked F gates nothing. That is
+reckoned from the weights, not run.
 
 ## A day's board, replayed (SMD-3669)
 
