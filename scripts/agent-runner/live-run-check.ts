@@ -6,10 +6,10 @@
  * own coverage is added with it.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, STATE_DIR, SWEEP_PENDING, ensureBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, strayRefs, ticketFor, type ExecCtx } from "./live-run.ts";
+import { BARE_REPO, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, ensureBareRepo, lockBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, strayRefs, ticketFor, type ExecCtx } from "./live-run.ts";
 import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
 import { fixtureGit } from "./fixture-git.ts";
@@ -145,13 +145,60 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(stubGit({ fsck: "dangling blob abc123\n" }).git, bare, "/some/checkout");
       return !r.ok && r.problem.includes("1 object(s) no ref reaches") && existsSync(join(bare, SWEEP_PENDING));
     }, "an object no ref reaches after the prune is a problem, and the marker stays for the next run");
+    await ok(() => {
+      const bare = join(tmp, "i.git");
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
+      const r = ensureBareRepo(git, bare, "/some/checkout", false);
+      return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("refs/heads/wip") && !calls.some((c) => c.includes("update-ref") || c.includes("gc") || c.includes("fetch")) && !existsSync(join(bare, SWEEP_PENDING));
+    }, "with sweep off (--plan), a due sweep is a refusal naming what it would delete: nothing deleted, pruned or fetched, and no marker");
+    await ok(() => {
+      const { git } = stubGit();
+      const r = ensureBareRepo(git, join(tmp, "j.git"), "/some/checkout", false);
+      return r.ok && r.swept === 0;
+    }, "with sweep off and nothing due, --plan provisions as before");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 
+  console.log("the bare repo's lock");
+  const lockDir = mkdtempSync(join(tmpdir(), "obr-lock-"));
+  try {
+    const bare = join(lockDir, "repo.git");
+    await ok(() => {
+      const a = lockBareRepo(bare);
+      const b = lockBareRepo(bare);
+      if (!a.ok) return false;
+      const refused = !b.ok && b.problem.includes(`pid ${process.pid}`);
+      a.release();
+      a.release(); // twice is safe
+      const c = lockBareRepo(bare);
+      const again = c.ok;
+      if (c.ok) c.release();
+      return refused && again && !existsSync(`${bare}.lock`);
+    }, "a held lock refuses a second taker, naming the holder's pid; released (twice is safe), it can be taken again, and the file is gone");
+    await ok(() => {
+      const gone = Bun.spawnSync(["/usr/bin/true"]).pid; // a pid no longer running
+      writeFileSync(`${bare}.lock`, `${gone}\n`);
+      const r = lockBareRepo(bare);
+      const took = r.ok && readFileSync(`${bare}.lock`, "utf8") === `${process.pid}\n`;
+      if (r.ok) r.release();
+      return took;
+    }, "a lock whose holder is no longer running is taken over");
+    await ok(() => {
+      const r = lockBareRepo(bare);
+      if (!r.ok) return false;
+      writeFileSync(`${bare}.lock`, "1\n"); // taken over meanwhile, by another holder
+      r.release();
+      const kept = readFileSync(`${bare}.lock`, "utf8") === "1\n";
+      rmSync(`${bare}.lock`, { force: true });
+      return kept;
+    }, "a release leaves a lock that is no longer this process's");
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+
   console.log("the refs the bare repo may hold");
   await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/agent/smd-12-a-b\n")) === "[]", "main and the runner's agent/ branches are kept");
-  await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/wip\n", true)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/wip"]), "for a repository a clone made, main alone is kept: an agent/ branch there may be the checkout's");
   await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/private-wip\nrefs/tags/v1\nrefs/replace/abc\nrefs/notes/commits\nrefs/remotes/origin/HEAD\nrefs/heads/mainx\nrefs/heads/agent\nrefs/heads/x/agent/y\nrefs/heads/main/x\n")) === JSON.stringify(["refs/heads/private-wip", "refs/tags/v1", "refs/replace/abc", "refs/notes/commits", "refs/remotes/origin/HEAD", "refs/heads/mainx", "refs/heads/agent", "refs/heads/x/agent/y", "refs/heads/main/x"]), "every other ref is a stray: a branch, a tag, a replace ref, a note, a remote, and a name that only starts or ends like a kept one");
 
   // A real main checkout: a remote with main, the checkout cloned from it, then a branch of unpushed work in the checkout,
@@ -191,15 +238,12 @@ export async function selfCheck(): Promise<number> {
     const holds = (repo: string, sha: string): boolean => git(["-C", repo, "cat-file", "-e", sha]).code === 0;
 
     // A bare repository as the runner made it before SMD-4574, days old (its object files backdated), with an `agent/`
-    // branch that may be the checkout's own; a tag on main's history, which a clone would follow without --no-tags; a
-    // reflog on main that still names the unpushed work (as one written with core.logAllRefUpdates on would), which
-    // would keep its objects from the prune; and a .keep on the pack holding them, which gc never repacks.
+    // branch that may be the checkout's own; a tag on main's history, which a clone would follow without --no-tags; and
+    // a .keep on the pack holding the unpushed work, which gc never repacks.
     const old = join(fx, "old.git");
     must(["clone", "-q", "--bare", "--no-hardlinks", checkout, old]);
     must(["-C", old, "update-ref", "refs/heads/agent/smd-9-x", originMain]);
     must(["-C", old, "tag", "v0-main", originMain]);
-    must(["-C", old, "update-ref", "--create-reflog", "refs/heads/main", must(["-C", checkout, "rev-parse", "private-wip"])]);
-    must(["-C", old, "update-ref", "refs/heads/main", originMain]);
     const packDir = join(old, "objects", "pack");
     for (const f of readdirSync(packDir)) if (f.endsWith(".pack")) writeFileSync(join(packDir, f.replace(/\.pack$/, ".keep")), "");
     const backdate = (dir: string): void => {
@@ -225,12 +269,18 @@ export async function selfCheck(): Promise<number> {
       return r.ok && JSON.stringify(refsOf(dest)) === JSON.stringify(["refs/heads/main", "refs/remotes/origin/main"]) && !holds(dest, secret);
     }, "so does the review's checkout");
 
+    // Its main as the checkout's local main may have been: ahead of origin/main by an unpushed commit, the secret's.
+    must(["-C", old, "update-ref", "refs/heads/main", must(["-C", checkout, "rev-parse", "private-wip"])]);
+    await ok(() => {
+      const r = ensureBareRepo(git, old, checkout, false);
+      return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("clone --bare") && refsOf(old).includes("refs/heads/private-wip") && holds(old, secret) && !existsSync(join(old, SWEEP_PENDING));
+    }, "--plan on an old bare repo says it needs a sweep and changes nothing");
     await ok(() => {
       const r = ensureBareRepo(git, old, checkout);
-      return r.ok && r.base === originMain && r.swept === 4 && JSON.stringify(refsOf(old)) === JSON.stringify(["refs/heads/main"]) && !holds(old, secret)
+      return r.ok && r.base === originMain && r.swept === 5 && JSON.stringify(refsOf(old)) === JSON.stringify(["refs/heads/main"]) && must(["-C", old, "rev-parse", "main"]) === originMain && !holds(old, secret)
         && must(["-C", old, "symbolic-ref", "HEAD"]) === "refs/heads/main" && git(["-C", old, "config", "--get", "remote.origin.url"]).code === 1
-        && !readdirSync(packDir).some((f) => f.endsWith(".keep")) && !existsSync(join(old, SWEEP_PENDING));
-    }, "an old bare repo is swept to main alone: the checkout's other branch, its agent/ branch and the tags deleted, the unpushed work's objects pruned (the reflog naming them expired, the .keep removed), the remote gone, HEAD at main, no marker left");
+        && !readdirSync(packDir).some((f) => f.endsWith(".keep")) && !existsSync(join(old, SWEEP_PENDING)) && existsSync(join(old, RUNNER_MADE));
+    }, "an old bare repo keeps no ref: main (an unpushed commit ahead), the other branch, its agent/ branch and the tags deleted, main made again from origin/main, the unpushed work's objects pruned (the .keep removed), the remote gone, HEAD at main, marked as the runner's, no marker left");
     await ok(() => {
       const r = ensureBareRepo(git, old, checkout);
       return r.ok && r.swept === 0 && r.base === originMain;
@@ -243,19 +293,26 @@ export async function selfCheck(): Promise<number> {
     }, "a new bare repo holds the checkout's origin/main alone, HEAD at main, and none of its other branches' objects");
 
     // In a repository the runner made: a run's branch, a symbolic ref naming it (a delete through it would take the
-    // branch), a stray branch, and a commit written "after the sweep began" (its mtime ahead) with no ref yet, as an
-    // import another git process is making would be: the prune keeps it, so the check refuses the run and leaves the marker.
+    // branch), a stray branch, a days-old draft only a reflog on main names (as one written with core.logAllRefUpdates on
+    // would), and a commit written "after the sweep began" (its mtime ahead) with no ref yet, as an import another git
+    // process is making would be: the prune takes the draft and keeps the import, so the check refuses the run and
+    // leaves the marker.
     must(["-C", fresh, "update-ref", "refs/heads/agent/smd-9-x", originMain]);
     must(["-C", fresh, "symbolic-ref", "refs/remotes/x/HEAD", "refs/heads/agent/smd-9-x"]);
     must(["-C", fresh, "update-ref", "refs/heads/wip", originMain]);
+    const draft = must(["-C", fresh, "commit-tree", "-p", originMain, "-m", "a draft only a reflog names", `${originMain}^{tree}`]);
+    must(["-C", fresh, "update-ref", "--create-reflog", "refs/heads/main", draft]);
+    must(["-C", fresh, "update-ref", "refs/heads/main", originMain]);
+    const days = new Date("2020-01-01T00:00:00Z");
+    utimesSync(join(fresh, "objects", draft.slice(0, 2), draft.slice(2)), days, days);
     const inFlight = must(["-C", fresh, "commit-tree", "-p", originMain, "-m", "an import in flight", `${originMain}^{tree}`]);
     const inFlightFile = join(fresh, "objects", inFlight.slice(0, 2), inFlight.slice(2));
     utimesSync(inFlightFile, new Date(Date.now() + 3_600_000), new Date(Date.now() + 3_600_000));
     await ok(() => {
       const r = ensureBareRepo(git, fresh, checkout);
-      return !r.ok && r.problem.includes("no ref reaches") && holds(fresh, inFlight) && existsSync(join(fresh, SWEEP_PENDING))
+      return !r.ok && r.problem.includes("no ref reaches") && holds(fresh, inFlight) && !holds(fresh, draft) && existsSync(join(fresh, SWEEP_PENDING))
         && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/main"]);
-    }, "in a repository the runner made, a sweep keeps the run's branch (a symbolic ref naming it deleted itself, not through it), deletes the stray, keeps an object newer than its start, and refuses the run with the marker left");
+    }, "in a repository the runner made, a sweep keeps the run's branch (a symbolic ref naming it deleted itself, not through it), deletes the stray, prunes the draft only a reflog named, keeps an object newer than its start, and refuses the run with the marker left");
     await ok(() => {
       must(["-C", fresh, "update-ref", "refs/heads/agent/smd-9-z", inFlight]); // the other process's import lands
       const r = ensureBareRepo(git, fresh, checkout);
