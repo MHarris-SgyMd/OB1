@@ -8,7 +8,7 @@
  * them (assemble-release.ts), so the two cannot disagree and a cut refuses
  * what CI would (SMD-1917). Plain string work, no Bun API.
  */
-import { ticketsOf } from "./changes-index.ts";
+import { FRAGMENT, FRAGMENT_NAME, ticketsOf } from "./changes-index.ts";
 
 /** Front matter as parsed: a scalar per key, or a list for `[a, b]` / `- item` forms. */
 export type FragmentFrontMatter = Record<string, string | string[]>;
@@ -109,10 +109,10 @@ export function fragmentProblems(text: string, name?: string): string[] {
   const parsed = parseFragment(text);
   if (!parsed) { problems.push("no `---` front matter"); return problems; }
   const { fm, body } = parsed;
-  // The name's ticket (changes/smd-NNNN.md) is one the front matter lists: the
+  // The name's ticket (changes/smd-NNNN.md, or a piece's smd-NNNN-<piece>.md) is one the front matter lists: the
   // index and the duplicate rule read the name, the changelog and the pairing the
   // front matter, and the two must not disagree.
-  const named = name && /^smd-(\d+)\.md$/.exec(name);
+  const named = name ? FRAGMENT.exec(name) : null;
   if (named && Array.isArray(fm.tickets) && !fm.tickets.includes(`SMD-${Number(named[1])}`)) problems.push(`is named for SMD-${Number(named[1])}, which its \`tickets:\` does not list`);
   if (typeof fm.type !== "string" || !FRAGMENT_TYPES.has(fm.type)) problems.push(`type must be one of ${[...FRAGMENT_TYPES].join("|")}, got ${JSON.stringify(fm.type ?? null)}`);
   if (typeof fm.bump !== "string" || !BUMPS.has(fm.bump)) problems.push(`bump must be one of ${[...BUMPS].join("|")}, got ${JSON.stringify(fm.bump ?? null)}`);
@@ -173,7 +173,7 @@ export function fragmentProblems(text: string, name?: string): string[] {
   // and rewrites no mention of one. Five pending fragments held eight such paths,
   // six to fragments 2.0.0 numbers and two to one 1.9.0 had (SMD-2047). Name the
   // ticket; a path pinned to a commit still resolves.
-  const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/smd-\d+\.md/g)].filter((m) => !m[1]).map((m) => m[0]))];
+  const paths = [...new Set([...body.matchAll(new RegExp(`([0-9a-f]{7,40}:)?changes/${FRAGMENT_NAME}`, "g"))].filter((m) => !m[1]).map((m) => m[0]))];
   if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record") instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
   return problems;
 }

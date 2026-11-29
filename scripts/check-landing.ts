@@ -30,6 +30,7 @@
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { FRAGMENT_NAME } from "./changes-index.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -40,8 +41,8 @@ export type Change = [status: string, path: string];
 export const FRAGMENT_DIRS = ["db/migrations/", "server-portable/", "rest-client/", "mcp-server/", "dashboard/", "plugins/", "evals/", "jev/"];
 /** Inside those directories, what asks no fragment: a test file in the tree's spelling (`test-x.ts`, `x.test.ts`) or a Markdown file. */
 export const FRAGMENT_EXEMPT = /(?:^|\/)(?:test-[^/]+|[^/]+\.test)\.(?:ts|mjs|js|py|sh)$|\.md$/i;
-/** A fragment, as changes/README.md names one — a numbered `changes/NNN-slug.md` is the release step's, and ships with no PR. */
-export const FRAGMENT_FILE = /^changes\/smd-\d+\.md$/;
+/** A fragment, as changes/README.md names one, a piece's `smd-NNNN-<piece>.md` among them (SMD-4630) — a numbered `changes/NNN-slug.md` is the release step's, and ships with no PR. */
+export const FRAGMENT_FILE = new RegExp(`^changes/${FRAGMENT_NAME}$`);
 
 /**
  * What is wrong with a landing whose changes are `changes` — nothing when it
@@ -86,6 +87,8 @@ export const LANDING_PROBES: [why: string, changes: Change[], says: string | nul
   ["a deleted migration", [["D", "db/migrations/047_x.sql"]], "touches db/migrations/047_x.sql"],
   ["a migration with a fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/smd-1857.md"]], null],
   ["a server change extending a fragment — a ticket landing in slices", [["M", "server-portable/store.ts"], ["M", "changes/smd-1806.md"]], null],
+  ["a server change with a fragment of its own piece — a ticket landing as several pull requests (SMD-4630)", [["M", "server-portable/store.ts"], ["A", "changes/smd-1806-pr-2.md"]], null],
+  ["a migration beside files that only start like a piece's fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/smd-1806-PR2.md"], ["A", "changes/smd-1806-.md"], ["A", "changes/smd-1806-pr-2.md.bak"]], "ships no"],
   ["a migration beside a DELETED fragment", [["A", "db/migrations/048_x.sql"], ["D", "changes/smd-1490.md"]], "ships no"],
   ["a migration with a numbered change file, which is not a fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/018-long-captures-stay-searchable.md"]], "ships no"],
   ["a fragment for a change outside the directories", [["A", "changes/smd-1857.md"], ["M", "scripts/x.ts"]], null],
@@ -100,6 +103,7 @@ export const LANDING_PROBES: [why: string, changes: Change[], says: string | nul
   ["a fixture — data an eval reads is not a test file", [["M", "evals/fixtures/replay.json"]], "touches evals/fixtures/replay.json"],
   ["a directory-shaped name that only starts like one", [["M", "evals-old/x.ts"], ["M", "server-portable-docs/x.ts"]], null],
   ["a release cut — the version migration added, the fragments it numbered deleted, the manifest written", [["A", "db/migrations/048_schema_version.sql"], ["M", "db/version.mjs"], ["D", "changes/smd-1804.md"], ["A", "changes/018-long-captures-stay-searchable.md"], ["M", "CHANGELOG.md"], ["M", "releases.json"]], null],
+  ["a release cut that numbered a piece's fragment", [["A", "db/migrations/048_schema_version.sql"], ["D", "changes/smd-1804-pr-2.md"], ["A", "changes/018-long-captures-stay-searchable.md"], ["M", "releases.json"]], null],
   ["a migration beside a DELETED manifest — not a cut", [["A", "db/migrations/048_x.sql"], ["D", "releases.json"], ["D", "changes/smd-1804.md"]], "ships no"],
   ["a migration beside a manifest edit with no fragment numbered — not a cut, the assembler refuses one", [["A", "db/migrations/048_x.sql"], ["M", "releases.json"]], "ships no"],
   ["a migration beside a manifest elsewhere in the tree — not Daemonic Brain's", [["A", "db/migrations/048_x.sql"], ["M", "integrations/x/releases.json"]], "ships no"],

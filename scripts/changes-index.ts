@@ -15,7 +15,9 @@
  * A change file's first line is `# N. <title>`; the index shows the part of the
  * title before " — " (the house shape is "Thing — consequence") and the ticket
  * its title ends with. A changes/smd-NNNN.md file is SMD-1804's release
- * fragment — a change that has landed and takes its number at the next release —
+ * fragment — a change that has landed and takes its number at the next release;
+ * one pull request of a ticket that lands as several may name its own,
+ * changes/smd-NNNN-<piece>.md (SMD-4630) —
  * and is not listed: the block is the numbered table and one fixed sentence
  * pointing at the fragments, so a PR that adds a fragment leaves the index alone
  * and two such PRs never conflict on it. The block moves when a numbered file
@@ -34,7 +36,16 @@ export const FIRST_FILED = 18;
 export const START = "<!-- changes-index:start — generated from changes/ by scripts/changes-index.ts; do not edit by hand -->";
 export const END = "<!-- changes-index:end -->";
 export const NUMBERED = /^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
-export const FRAGMENT = /^smd-(\d+)\.md$/;
+/**
+ * A release fragment's file name, unanchored: `smd-NNNN.md`, or `smd-NNNN-<piece>.md`
+ * for one pull request of a ticket that lands as several (SMD-4630). A piece is
+ * lower-case ASCII words joined by dashes, as a numbered file's slug is (`pr-3c-2`).
+ * Every reader of a fragment's name is built on this one pattern: the index, the
+ * fragment check, the release step and the landing check. Its groups are the
+ * ticket's number and the piece.
+ */
+export const FRAGMENT_NAME = String.raw`smd-(\d+)(?:-([a-z0-9]+(?:-[a-z0-9]+)*))?\.md`;
+export const FRAGMENT = new RegExp(`^${FRAGMENT_NAME}$`);
 export const H1 = /^# ([1-9]\d*)\. (.+?)\s*$/;
 
 /** `{ n, title }` from a change file's first line, or null when it is not `# N. Title`. */
@@ -112,8 +123,8 @@ export function changeFileName(n: number, title: string): string {
 export type ChangeEntry = { name: string; text: string | null };
 /** A numbered change file, classified: the number its name carries, its heading (null when the first line is not `# N. Title`), text and line count. */
 export type NumberedChange = { name: string; n: number; heading: { n: number; title: string } | null; text: string; lines: number };
-/** A release fragment, classified: the ticket its name carries, text and line count. */
-export type FragmentChange = { name: string; ticket: string; text: string; lines: number };
+/** A release fragment, classified: the ticket its name carries, the piece of the ticket it is named for (null for `smd-NNNN.md`), text and line count. */
+export type FragmentChange = { name: string; ticket: string; piece: string | null; text: string; lines: number };
 /** Numbered files, fragments, and anything else (a stray is a finding). */
 export type ClassifiedChanges = { numbered: NumberedChange[]; fragments: FragmentChange[]; other: ChangeEntry[] };
 
@@ -134,12 +145,41 @@ export function classifyChanges(entries: ChangeEntry[]): ClassifiedChanges {
     const frag = FRAGMENT.exec(name);
     const lines = text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length;
     if (num) numbered.push({ name, n: Number(num[1]), heading: headingOf(text), text, lines });
-    else if (frag) fragments.push({ name, ticket: `SMD-${Number(frag[1])}`, text, lines });
+    else if (frag) fragments.push({ name, ticket: `SMD-${Number(frag[1])}`, piece: frag[2] ?? null, text, lines });
     else if (name !== "README.md" && !name.startsWith(".")) other.push({ name, text }); // a dotfile is the OS's, not a record
   }
   numbered.sort((a, b) => a.n - b.n || a.name.localeCompare(b.name));
-  fragments.sort((a, b) => Number(a.ticket.slice(4)) - Number(b.ticket.slice(4)) || a.name.localeCompare(b.name));
+  fragments.sort(fragmentOrder);
   return { numbered, fragments, other };
+}
+
+/**
+ * The order fragments are listed in, and numbered in when they landed in one
+ * merge: by ticket number; a ticket's `smd-NNNN.md` before its pieces; the pieces
+ * as a person counts them (`pr-2` before `pr-10`, `pr-3b-2` before `pr-3c-1`).
+ */
+export function fragmentOrder(a: FragmentChange, b: FragmentChange): number {
+  return Number(a.ticket.slice(4)) - Number(b.ticket.slice(4))
+    || (a.piece ?? "").localeCompare(b.piece ?? "", "en", { numeric: true }) // no piece sorts first
+    || a.name.localeCompare(b.name);
+}
+
+/**
+ * Each fragment that is a second one for its ticket and piece, with the first:
+ * two spellings of one number (`smd-9.md` beside `smd-09.md`), which the release
+ * step would number twice. A ticket's pieces are each a fragment of their own
+ * (SMD-4630), so `smd-9.md`, `smd-9-pr-2.md` and `smd-9-pr-3.md` are three.
+ */
+export function secondFragments(fragments: FragmentChange[]): { second: FragmentChange; first: FragmentChange }[] {
+  const seen = new Map<string, FragmentChange>();
+  const out: { second: FragmentChange; first: FragmentChange }[] = [];
+  for (const f of fragments) {
+    const key = `${f.ticket} ${f.piece ?? ""}`;
+    const first = seen.get(key);
+    if (first) out.push({ second: f, first });
+    else seen.set(key, f);
+  }
+  return out;
 }
 
 /**

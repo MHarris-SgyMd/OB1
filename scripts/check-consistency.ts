@@ -692,7 +692,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, classifyChanges, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, classifyChanges, indexSpan, pad3, readChangeEntries, renderIndex, secondFragments, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { fragmentProblems } from "./fragments.ts";
 import commitlintConfig from "./commitlint.config.ts";
@@ -4022,12 +4022,8 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   const { numbered, other } = changes;
   for (const o of other) at(`${CHANGES_DIR}/${o.name}`, "bad-name", o.text === null
     ? "is not a regular file (a directory, a symlink, a pipe) — changes/ holds change files and fragments alone"
-    : "is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md) — the index cannot list it");
-  const byTicket = new Map<string, string>();
-  for (const f of changes.fragments) {
-    if (byTicket.has(f.ticket)) at(`${CHANGES_DIR}/${f.name}`, "duplicate-fragment", `is a second fragment for ${f.ticket} beside ${CHANGES_DIR}/${byTicket.get(f.ticket)} — one PR, one fragment; the release step would number both`);
-    else byTicket.set(f.ticket, f.name);
-  }
+    : "is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes) — the index cannot list it");
+  for (const { second, first } of secondFragments(changes.fragments)) at(`${CHANGES_DIR}/${second.name}`, "duplicate-fragment", `is a second fragment for ${second.ticket}${second.piece ? `, piece ${second.piece},` : ""} beside ${CHANGES_DIR}/${first.name} — one PR, one fragment; the release step would number both`);
   if (numbered.length === 0) { at(CHANGES_DIR, "no-files", `holds no numbered change file — every change from ${FIRST_FILED} on is one`); }
   const byN = new Map<number, NumberedChange>();
   for (const c of numbered) {
@@ -4109,6 +4105,11 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a numbered file below 18", () => { const en = LAYOUT_ENTRIES(CH(18), ["005-below.md", "# 5. Below (SMD-1)\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["below-first"]],
   ["a dotfile the OS left", () => { const en = LAYOUT_ENTRIES(CH(18), [".DS_Store", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
   ["two fragments for one ticket", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-09.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
+  // A ticket that lands as several pull requests: each may ship a fragment named for its piece (SMD-4630).
+  ["a ticket's fragment and its pieces' beside it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-9-pr-2.md", "---\n"], ["smd-9-pr-3b-1.md", "---\n"], ["smd-9-2.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["two fragments for one piece of a ticket", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n"], ["smd-09-pr-2.md", "---\n"], ["smd-9-pr-3.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
+  ["a piece in capitals, an empty piece, a piece ending in a dash, a piece with a dot, and a fragment's name with more before or after it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-PR2.md", "---\n"], ["smd-9-.md", "---\n"], ["smd-9-pr-.md", "---\n"], ["smd-9-pr.2.md", "---\n"], ["smd-9-pr-2.md.orig", "---\n"], ["old-smd-9-pr-2.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name", "bad-name", "bad-name", "bad-name", "bad-name", "bad-name"]],
+  ["a piece's fragment over the cap", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["oversize"]],
   ["a stale index (a numbered file added, the index untouched)", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19)); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, ["index-stale"]],
   // A PR adds a fragment and nothing else; the index is as main left it (SMD-2084).
   ["a fragment added, the index untouched", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, []],
@@ -4285,13 +4286,17 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\n### A title (SMD-1)\n\nbody\n", "a heading as the `## Record` body's title"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Record\nA title (SMD-1)\n\nbody\n\n## Changelog\nx (SMD-1)\n", "a Changelog after the `## Record` body"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\nIts sibling `changes/smd-2.md` says why.\n", "a path to another fragment, which points at nothing once the cut numbers it (SMD-2047)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nIts sibling `changes/smd-2-pr-3c-1.md` says why.\n", "a path to a piece's fragment, which the cut numbers as any other (SMD-4630)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1804]\n---\n\n## Changelog\nx (SMD-1804)\n\n## Record\nA title (SMD-1804)\n\nbody\n", "a piece's fragment named for a ticket its front matter does not list (SMD-4630)", "smd-1805-pr-2.md"],
   ]) if (fragmentProblems(probe, name).length === 0) fail(SELF, `check 16 no longer catches ${why} (its own probe)`);
-  for (const [probe, why] of [
+  for (const [probe, why, name] of [
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\n```bash\n# 1. install\n```\n\n#1. not a heading\n\n1. a list item\n\n## Measured after\n\nA second-level heading inside the record is kept, as changes 19 and 79 keep theirs.\n", "a numbered comment in a fenced block, a `#1.`, a list item and a `## ` sub-heading inside the record"],
     ["---\ntype: added        # one of the six\nbump: minor        # the rules\ntickets: [SMD-1804]        # one or more\nmigrations: [044]          # or [] for none\n---\n\n## Changelog\n\nx (SMD-1804, migration 044).\n\n## Record\n\nA title (SMD-1804)\n\nbody\n", "the README's template copied with its inline comments"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nThe old shape, quoted:\n\n```markdown\n## FORK\nold\n```\n", "a record quoting `## FORK` in a fence (SMD-3765)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\nThe mutant lists are at `fbedb39c:changes/smd-1.md`, and SMD-2's record says why; `changes/smd-NNNN.md` is the pattern.\n", "a fragment path pinned to a commit, a ticket named instead of a path, and the pattern written with letters"],
-  ]) if (fragmentProblems(probe).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe).join("; ")} (its own non-probe)`);
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nbody\n", "a fragment named for one piece of its ticket (SMD-4630)", "smd-1-pr-3c-2.md"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nPass 2's mutants are at `fbedb39c:changes/smd-1-pr-2.md`; `changes/smd-NNNN-<piece>.md` is a piece's pattern.\n", "a piece's fragment path pinned to a commit, and its pattern written with letters (SMD-4630)"],
+  ]) if (fragmentProblems(probe, name).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe, name).join("; ")} (its own non-probe)`);
 
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
   for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
