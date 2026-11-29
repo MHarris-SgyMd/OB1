@@ -31,12 +31,15 @@ export type Config = {
   /** owner/name of this repo on GitHub. */
   repo: string;
   /**
-   * The runner's GitHub App (decision 13, amended 2026-11-24): its id, its installation on this repo, and its slug,
-   * whose `<slug>[bot]` login its PRs carry. All three or none; null until SMD-4089 makes the App.
+   * The runner's GitHub App (decision 13, amended 2026-11-24): its id, its installation on this repo, its slug, whose
+   * `<slug>[bot]` login its PRs carry, and that bot user's id, which names it in the commits the sessions make
+   * (github.ts `botIdentity`). The first three come together, null until SMD-4089 makes the App; the bot user's id
+   * comes only with them, and while it is missing the sessions commit as a placeholder.
    */
   githubAppId: string | null;
   githubAppInstallationId: string | null;
   githubAppSlug: string | null;
+  githubAppBotUserId: string | null;
   mainCheckout: string;
   /** The stable brain's REST core, as the host reaches it (its proxy's /api route); null until it is reachable. */
   restUrl: string | null;
@@ -299,7 +302,7 @@ export async function readOpenPrs(fetchImpl: Fetch, cfg: Config, token: string |
 }
 
 /** A pull request as a branch's lookup reads it. */
-type PrRow = { state: string; merged_at: string | null; head: { sha: string }; base: { ref: string } };
+type PrRow = { state: string; merged_at: string | null; head: { sha: string }; base: { ref: string }; created_at?: string };
 
 /**
  * The pull requests whose head is `branch` in this repo's owner's account, read page by page: whether any is open,
@@ -322,6 +325,7 @@ export async function readBranchPrs(fetchImpl: Fetch, cfg: Config, token: string
         open: rows.some((r) => r.state === "open"),
         merged: intoDefault.some((r) => r.merged_at),
         closedHeads: intoDefault.map((r) => r.head.sha),
+        ended: rows.filter((r) => r.state !== "open").map((r) => ({ createdAt: typeof r.created_at === "string" ? r.created_at : "" })),
       };
     }
   }

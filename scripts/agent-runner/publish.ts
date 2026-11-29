@@ -18,9 +18,10 @@
  *     (claims.ts) and the Linear comment (board.ts). It never throws: a push or PR failure, or a renewal that couldn't
  *     land, comes back as a result the caller (cut 3b's live-run wiring) turns into a hand-back or a step left owed.
  *
- * The real GitHub client is github.ts (cut 3b-1), the runner's GitHub App; the wiring into the live run is cut 3b-2.
- * This module is the logic and its offline self-check, with no token and no network — the same shape cuts 2c-1
- * (claims.ts) and 2c-2 (board.ts) were built in before the live run called them.
+ * The real GitHub client is github.ts (cut 3b-1), the runner's GitHub App; the reads before a publish are precheck.ts
+ * (cut 3b-2a), and the wiring into the live run is cut 3b-2b. This module is the logic and its offline self-check, with
+ * no token and no network — the same shape cuts 2c-1 (claims.ts) and 2c-2 (board.ts) were built in before the live run
+ * called them.
  */
 
 import { comment } from "./board.ts";
@@ -63,6 +64,9 @@ export type PrBodyInput = {
  * defensively here so one 3b slip can't leak a token onto disk or the brain.
  */
 const scrubDetail = (s: string): string => scrubToken(maskTokens(s), null);
+
+/** The most of a pre-publish check's reason a result carries (precheck.ts's own cap is lower; this holds for any check). */
+const PRECHECK_CAP = 2000;
 
 /** A thrown value as a short one-line string for an owed step's `why`; `scrubDetail` is still applied before it is recorded. */
 const errText = (e: unknown): string => rawText((e as Error)?.message ?? e).slice(0, 160);
@@ -237,7 +241,7 @@ export type PublishInput = {
   leaseWeekSeconds: number;
   /** The branch to push, `agent/smd-<n>-<slug>`. */
   branch: string;
-  /** The commit the gate passed: what is pushed, so a ref moved after the gate pushes nothing it didn't check. Nothing records it yet: cut 3b-2 resolves the imported branch to a commit once, runs the gate on that commit, and records it for this. */
+  /** The commit the gate passed: what is pushed, so a ref moved after the gate pushes nothing it didn't check. run.ts resolves the imported branch to it once, gates it and records it (the record's `head`, `RunResult.publishable`). */
   commit: string;
   /** The PR's base branch. Its head is `branch`, the branch just pushed: one field, so the PR can't name another. */
   baseBranch: string;
@@ -248,9 +252,9 @@ export type PublishInput = {
   /**
    * The step-8 re-checks the caller runs against Linear and the claims (the ticket is still In Progress, still
    * labelled, its description unedited since the brief, and nobody's work but this run's own). Injected so this cut's
-   * self-check drives it offline; the reads are cut 3b.
+   * self-check drives it offline; the reads are precheck.ts's `prePublishCheck`.
    */
-  precheck: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+  precheck: () => Promise<{ ok: true } | { ok: false; reason: string; closed?: true }>;
 };
 
 /** How far publish got. `published` true means the PR is open and its number recorded; otherwise the caller hands back or leaves a step owed. */
@@ -267,6 +271,8 @@ export type PublishResult = {
   owed: OwedStep[];
   /** A non-retryable condition — the ticket changed, the claim was taken over, released, or closed: stop and hand to a person. */
   handToPerson: boolean;
+  /** With `handToPerson`: the ticket was closed (the precheck read it closed, or the renewal said so). The caller releases the claim and leaves the ticket as the person left it, rather than handing it back to Backlog. */
+  closed: boolean;
   reason: string;
 };
 
@@ -279,16 +285,17 @@ const mk = (over: Partial<PublishResult> & { reason: string }): PublishResult =>
   commented: false,
   owed: [],
   handToPerson: false,
+  closed: false,
   ...over,
 });
 
 /** How a renewal before publishing reads (docs step 8, CLAUDE.md step 4): clean to publish, owed to retry, or hand to a person. */
-type RenewVerdict = { ok: true } | { ok: false; handToPerson: boolean; retryable: boolean; reason: string };
+type RenewVerdict = { ok: true } | { ok: false; handToPerson: boolean; retryable: boolean; reason: string; closed?: boolean };
 
 /** Map a renew reply to the publish decision. A renewal that revived a lapsed claim another claim took over, a closed ticket, or any final refusal hands the ticket to a person; a retryable refusal or a transport error leaves the publish owed. */
 export function renewVerdict(reply: ClaimReply): RenewVerdict {
   if (reply.kind === "renewed") {
-    if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
+    if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, closed: true, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
     if (reply.revived && (reply.revived.others.length > 0 || reply.revived.unreadable || reply.revived.more > 0)) {
       return { ok: false, handToPerson: true, retryable: false, reason: `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (unreadable)" : ""}` };
     }
@@ -300,7 +307,7 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
       : { ok: false, handToPerson: true, retryable: false, reason: "the registry can't attribute the key (an operator must act)" };
   }
   if (reply.kind === "error") return { ok: false, handToPerson: false, retryable: true, reason: `the renewal couldn't reach the brain: ${reply.detail}` };
-  if (reply.kind === "ended") return { ok: false, handToPerson: true, retryable: false, reason: `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}` };
+  if (reply.kind === "ended") return { ok: false, handToPerson: true, retryable: false, closed: !!reply.ticketClosed, reason: `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}` };
   if (reply.kind === "work-claimed") return { ok: false, handToPerson: true, retryable: false, reason: "the work is held by another claim" };
   if (reply.kind === "refused") return { ok: false, handToPerson: true, retryable: false, reason: `${reply.code}: ${reply.detail}` };
   // A `claimed`/`released` reply to a renew is a shape the runner doesn't expect: hand to a person.
@@ -314,22 +321,24 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
  * comment each come back as a result (owed to retry, or handed to a person), never a rejection, so a tick can't crash
  * with the claim orphaned. The pre-publish re-checks (the ticket read and "nobody's work") are the injected
  * `precheck`; the real GitHub client is github.ts (cut 3b-1), and the wiring that turns a non-published result into a
- * hand-back is cut 3b-2.
+ * hand-back is cut 3b-2b.
  */
 export async function publish(input: PublishInput, deps: PublishDeps): Promise<PublishResult> {
   const at = (): string => (deps.now ? deps.now() : new Date()).toISOString();
   const owedPublish = (why: string): PublishResult => mk({ owed: [{ kind: "publish", why: scrubDetail(why), at: at() }], reason: scrubDetail(why) });
 
   // Step 8 — the ticket is still In Progress, labelled, unedited since the brief, and nobody's work but this run's own.
-  // The check reads Linear and the claims (cut 3b), which can throw; a throw is transient, so the publish is left owed to
-  // retry, never propagated — an uncaught throw here would crash the tick with the claim still held (orphaned).
-  let pre: { ok: true } | { ok: false; reason: string };
+  // The check reads Linear and the claims (precheck.ts), which can throw; a throw is transient, so the publish is left
+  // owed to retry, never propagated — an uncaught throw here would crash the tick with the claim still held (orphaned).
+  let pre: Awaited<ReturnType<PublishInput["precheck"]>>;
   try {
     pre = await input.precheck();
   } catch (e) {
     return owedPublish(`the pre-publish check threw: ${errText(e)}`);
   }
-  if (!pre.ok) return mk({ handToPerson: true, reason: `pre-publish check failed: ${pre.reason}` });
+  // The check's reason can carry other people's text (a claim label, a branch name): scrubbed and capped like every
+  // other. Scrubbed before it is cut, so a cut can't leave a token's head that the scrubber no longer knows.
+  if (!pre.ok) return mk({ handToPerson: true, closed: pre.closed === true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason)).slice(0, PRECHECK_CAP)}` });
 
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;
@@ -340,7 +349,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   }
   const verdict = renewVerdict(renewReply);
   if (!verdict.ok) {
-    return mk({ handToPerson: verdict.handToPerson, owed: verdict.retryable ? [{ kind: "publish", why: `renew before publishing: ${verdict.reason}`, at: at() }] : [], reason: `renew before publishing: ${verdict.reason}` });
+    return mk({ handToPerson: verdict.handToPerson, closed: verdict.closed === true, owed: verdict.retryable ? [{ kind: "publish", why: `renew before publishing: ${verdict.reason}`, at: at() }] : [], reason: `renew before publishing: ${verdict.reason}` });
   }
 
   // Step 9 — push the branch to this repo. The GitHub client does a real git push and REST call in cut 3b, so guard

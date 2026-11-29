@@ -48,7 +48,7 @@ import {
   type Runner,
 } from "./facts.ts";
 import { printable, shownText } from "./guard.ts";
-import { botLogin } from "./github.ts";
+import { readWorkFacts } from "./precheck.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -136,6 +136,7 @@ const CONFIG_KEYS: Record<keyof Config, { required: true } | { default: string |
   githubAppId: { default: null },
   githubAppInstallationId: { default: null },
   githubAppSlug: { default: null },
+  githubAppBotUserId: { default: null },
   mainCheckout: { required: true },
   restUrl: { default: null },
 };
@@ -197,7 +198,10 @@ export function parseConfig(text: string, home: string): Config | { error: strin
   }
   const app = [out.githubAppId, out.githubAppInstallationId, out.githubAppSlug];
   if (app.some((v) => v !== null) && app.some((v) => v === null)) return { error: "githubAppId, githubAppInstallationId and githubAppSlug come together: give all three, or none" };
-  for (const key of ["githubAppId", "githubAppInstallationId"] as const) {
+  // The bot user's id comes only with the App. It may be missing (a config from before cut 3b-2a): the sessions then
+  // commit as the placeholder, and check-github-app says it is missing.
+  if (out.githubAppBotUserId !== null && out.githubAppSlug === null) return { error: "githubAppBotUserId names the App's bot user: give it with the App's three keys, or not at all" };
+  for (const key of ["githubAppId", "githubAppInstallationId", "githubAppBotUserId"] as const) {
     if (typeof out[key] === "string" && !/^[1-9][0-9]{0,15}$/.test(out[key] as string)) return { error: `${key} must be the number GitHub shows, in a string` };
   }
   if (typeof out.githubAppSlug === "string" && !/^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/.test(out.githubAppSlug)) return { error: "githubAppSlug must be the App's slug, as its URL shows it (lower case, digits and hyphens)" };
@@ -324,34 +328,9 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   const board = await readBoard(deps.gql, cfg);
   const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: cfg.maintainerLinearId };
   const candidates = board.tickets.filter((t) => firstReasons(t, rules).length === 0).map((t) => t.identifier);
-  const { branches, worktrees } = await readBranches(deps.run, cfg);
-  const claimsRead = await readClaims(deps.fetch, cfg, deps.keys.brain, candidates);
-  const lookups = new Set<string>();
-  if (!("unreadable" in claimsRead)) {
-    for (const id of candidates) {
-      for (const b of branches) if (mentionsTicket(b.name, id)) lookups.add(b.name);
-      for (const w of worktrees) if (w.branch && (mentionsTicket(w.branch, id) || mentionsTicket(w.path, id))) lookups.add(w.branch);
-      const read = claimsRead.get(id);
-      if (!read || "unreadable" in read) continue;
-      for (const c of read.claims) {
-        const b = c.state === "released" || c.piece ? null : branchOfLabel(c.label, id);
-        if (b) lookups.add(b);
-      }
-    }
-  }
-  const prs = new Map<string, BranchPrs | null>();
-  for (const b of lookups) prs.set(b, await readBranchPrs(deps.fetch, cfg, deps.keys.github, b));
-  const openPrs = candidates.length ? await readOpenPrs(deps.fetch, cfg, deps.keys.github) : [];
-  const facts: Facts = {
-    branches,
-    worktrees,
-    openPrs,
-    trustedAuthors: [cfg.repo.split("/")[0], ...(cfg.githubAppSlug ? [botLogin(cfg.githubAppSlug)] : [])],
-    claims: (id) => ("unreadable" in claimsRead ? { unreadable: claimsRead.unreadable } : (claimsRead.get(id) ?? { unreadable: "not read" })),
-    prsOfBranch: (b) => (prs.has(b) ? (prs.get(b) ?? null) : undefined),
-  };
+  const { facts, claimsNote } = await readWorkFacts(cfg, { run: deps.run, fetch: deps.fetch, brainKey: deps.keys.brain, githubToken: deps.keys.github }, candidates);
   const verdicts = select(board.tickets, facts, rules);
-  return { tickets: board.tickets.length, claimsNote: "unreadable" in claimsRead ? claimsRead.unreadable : null, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
+  return { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
 }
 
 /** The dry run as text: a line per ticket, its reasons under it, and what a run would take. Untrusted text is shown on one line, made printable. */
@@ -545,7 +524,7 @@ async function selfCheck(): Promise<number> {
   const esc = chr(0x1b);
   const base = { initiative: "Initiative", maintainerLinearId: MAINTAINER, mainCheckout: "~/src/repo" };
   const conf = (over: Record<string, unknown>) => parseConfig(JSON.stringify({ ...base, ...over }), "/home/x");
-  const cfg = conf({ restUrl: "http://127.0.0.1:8010/api", githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner" }) as Config;
+  const cfg = conf({ restUrl: "http://127.0.0.1:8010/api", githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" }) as Config;
   const noUrl = conf({}) as Config;
   const issue = (over: Record<string, unknown> = {}) => ({
     identifier: "SMD-9", title: "t", priority: 2, createdAt: "2026-11-01T00:00:00.000Z", state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
@@ -566,7 +545,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => parseArgs(["--config", "a.json", "--json"])["--config"] === "a.json" && parseArgs(["--config=b.json"])["--config"] === "b.json", "values by space and by =");
     await ok(() => !!parseArgs(["--configs", "x"]).error && !!parseArgs(["--config"]).error && !!parseArgs(["--json=1"]).error && !!parseArgs(["constructor"]).error && !!parseArgs(["constructor", "x"]).error && !!parseArgs(["toString"]).error, "an unknown option, a missing value, a flag with a value and a prototype name, with a value or without, are refused");
     const good = conf({});
-    await ok(() => !("error" in good) && good.mainCheckout === "/home/x/src/repo" && good.team === "SMD" && good.repo === "MHarris-SgyMd/OB1" && good.restUrl === null && good.githubAppId === null && good.githubAppInstallationId === null && good.githubAppSlug === null && good.initiative === "Initiative" && good.maintainerLinearId === MAINTAINER, "a config fills its defaults and expands a ~/ path");
+    await ok(() => !("error" in good) && good.mainCheckout === "/home/x/src/repo" && good.team === "SMD" && good.repo === "MHarris-SgyMd/OB1" && good.restUrl === null && good.githubAppId === null && good.githubAppInstallationId === null && good.githubAppSlug === null && good.githubAppBotUserId === null && good.initiative === "Initiative" && good.maintainerLinearId === MAINTAINER, "a config fills its defaults and expands a ~/ path");
     await ok(() => ["initiative", "maintainerLinearId", "mainCheckout"].every((k) => {
       const c: Record<string, unknown> = { ...base };
       delete c[k];
@@ -583,11 +562,12 @@ async function selfCheck(): Promise<number> {
     const badRepo = conf({ repo: "evil/../x" });
     await ok(() => "error" in badRepo && !badRepo.error.includes("evil"), "a refused repo isn't echoed");
     await ok(() => "error" in conf({ maintainerLinearId: "<the maintainer's Linear user id>" }) && "error" in conf({ maintainerLinearId: "u1" }) && !("error" in conf({ maintainerLinearId: MAINTAINER.toUpperCase() })), "the maintainer's id must be a Linear user id, a UUID");
-    const app = { githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner" };
+    const app = { githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
     const withApp = conf(app);
-    await ok(() => !("error" in withApp) && withApp.githubAppId === "123456" && withApp.githubAppInstallationId === "7890" && withApp.githubAppSlug === "ob1-agent-runner", "the App's id, installation and slug are read");
-    await ok(() => ["githubAppId", "githubAppInstallationId", "githubAppSlug"].every((k) => { const r = conf({ ...app, [k]: null }); return "error" in r && r.error.includes("all three"); }), "the App's keys come together: one missing is refused");
-    await ok(() => ["0", "12a", "-1", "1".repeat(17)].every((v) => "error" in conf({ ...app, githubAppId: v })) && "error" in conf({ ...app, githubAppInstallationId: "x" }) && ["Bad", "a b", "-a", "a-", "a/b", "a[bot]"].every((v) => "error" in conf({ ...app, githubAppSlug: v })), "an id that isn't a number, or a slug that isn't one, is refused");
+    await ok(() => !("error" in withApp) && withApp.githubAppId === "123456" && withApp.githubAppInstallationId === "7890" && withApp.githubAppSlug === "ob1-agent-runner" && withApp.githubAppBotUserId === "4242", "the App's id, installation, slug and bot user id are read");
+    await ok(() => ["githubAppId", "githubAppInstallationId", "githubAppSlug"].every((k) => { const r = conf({ ...app, [k]: null }); return "error" in r && r.error.includes("all three"); }), "the App's three keys come together: one missing is refused");
+    await ok(() => { const old = conf({ ...app, githubAppBotUserId: null }); return !("error" in old) && old.githubAppBotUserId === null && "error" in conf({ githubAppBotUserId: "4242" }); }, "the bot user's id may be missing beside the three (a config from before it), but never without them");
+    await ok(() => ["0", "12a", "-1", "1".repeat(17)].every((v) => "error" in conf({ ...app, githubAppId: v })) && "error" in conf({ ...app, githubAppInstallationId: "x" }) && ["0", "x", "4242[bot]"].every((v) => "error" in conf({ ...app, githubAppBotUserId: v })) && ["Bad", "a b", "-a", "a-", "a/b", "a[bot]"].every((v) => "error" in conf({ ...app, githubAppSlug: v })), "an id that isn't a number, or a slug that isn't one, is refused");
     const nulls = conf({ githubAppSlug: null, restUrl: null });
     await ok(() => !("error" in nulls) && nulls.githubAppSlug === null && nulls.restUrl === null && "error" in conf({ initiative: null }) && "error" in conf({ team: null }), "null is taken for a key whose default is null, and refused for any other");
     const url = (u: string) => conf({ restUrl: u });
@@ -883,9 +863,10 @@ async function selfCheck(): Promise<number> {
       return json(rows, status, headers);
     };
     const into = (state: string, merged_at: string | null, sha: string, baseRef = "main") => ({ state, merged_at, head: { sha }, base: { ref: baseRef } });
-    await ok(async () => (await readBranchPrs(prAnswer([]), cfg, null, "b")) === null && JSON.stringify(await readBranchPrs(prAnswer([into("closed", "x", "h1"), into("open", null, "h2"), into("closed", null, "h3")]), cfg, null, "b")) === JSON.stringify({ open: true, merged: true, closedHeads: ["h1", "h3"] }), "a branch's PRs: none, or whether any is open or merged, with the merged and closed ones' heads");
-    await ok(async () => JSON.stringify(await readBranchPrs(prAnswer([into("closed", "x", "h1", "smd-1-base"), into("closed", null, "h2", "smd-1-base")]), cfg, null, "b")) === JSON.stringify({ open: false, merged: false, closedHeads: [] }) && JSON.stringify(await readBranchPrs(prAnswer([into("open", null, "h9", "smd-1-base"), into("closed", "x", "h1")]), cfg, null, "b")) === JSON.stringify({ open: true, merged: true, closedHeads: ["h1"] }), "a PR merged or closed into another branch, a stacked one, frees nothing, and an open one into it still holds");
-    await ok(() => prUrls.length === 4 && prUrls.every((u) => u === `https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=all&per_page=100&head=${encodeURIComponent("MHarris-SgyMd:b")}&page=1`), "a branch's PRs are looked up in this repo, state=all, 100 a page, with the owner in the head filter");
+    await ok(async () => (await readBranchPrs(prAnswer([]), cfg, null, "b")) === null && JSON.stringify(await readBranchPrs(prAnswer([into("closed", "x", "h1"), into("open", null, "h2"), into("closed", null, "h3")]), cfg, null, "b")) === JSON.stringify({ open: true, merged: true, closedHeads: ["h1", "h3"], ended: [{ createdAt: "" }, { createdAt: "" }] }), "a branch's PRs: none, or whether any is open or merged, with the merged and closed ones' heads");
+    await ok(async () => JSON.stringify(await readBranchPrs(prAnswer([into("closed", "x", "h1", "smd-1-base"), into("closed", null, "h2", "smd-1-base")]), cfg, null, "b")) === JSON.stringify({ open: false, merged: false, closedHeads: [], ended: [{ createdAt: "" }, { createdAt: "" }] }) && JSON.stringify(await readBranchPrs(prAnswer([into("open", null, "h9", "smd-1-base"), into("closed", "x", "h1")]), cfg, null, "b")) === JSON.stringify({ open: true, merged: true, closedHeads: ["h1"], ended: [{ createdAt: "" }] }), "a PR merged or closed into another branch, a stacked one, frees nothing, and an open one into it still holds");
+    await ok(async () => JSON.stringify((await readBranchPrs(prAnswer([{ ...into("closed", null, "h1", "smd-1-base"), user: { login: "app[bot]" }, created_at: "2026-11-29T10:00:00Z" }, { ...into("open", null, "h2"), user: { login: "x" }, created_at: "t" }]), cfg, null, "b"))?.ended) === JSON.stringify([{ createdAt: "2026-11-29T10:00:00Z" }]), "the ended PRs, into any base, are listed with their opening times; an open one isn't");
+    await ok(() => prUrls.length === 5 && prUrls.every((u) => u === `https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=all&per_page=100&head=${encodeURIComponent("MHarris-SgyMd:b")}&page=1`), "a branch's PRs are looked up in this repo, state=all, 100 a page, with the owner in the head filter");
     const pagesAsked: string[] = [];
     const fullPage100 = () => Array.from({ length: 100 }, (_, i) => into("closed", null, `s${i}`));
     await ok(async () => {
