@@ -595,8 +595,15 @@ T(async () => {
   ok(!r.out.includes("the tree it ran from before"), "…and no tree is called the one it ran from before");
 });
 T(async () => {
-  // Where docker is not on PATH the runtime is podman, as canary.sh's own default.
-  const r = held("podman alone on PATH", await run({}, [...BASE, "9ba376633"], { before: (dir) => { rmSync(join(dir, "bin", "podman")); renameSync(join(dir, "bin", "docker"), join(dir, "bin", "podman")); } }), { code: 0, says: DONE, ups: 1 });
+  // Where docker is not on PATH the runtime is podman, as canary.sh's own default. A CI runner has a docker of its
+  // own in /usr/bin, which the stub's absence would uncover: this row's PATH is the sandbox's stubs and links to
+  // the system's programs, every docker and podman left out.
+  const r = held("podman alone on PATH", await run({ env: { PATH: "@S@/bin:@S@/tools" } }, [...BASE, "9ba376633"], { before: (dir) => {
+    rmSync(join(dir, "bin", "podman")); renameSync(join(dir, "bin", "docker"), join(dir, "bin", "podman"));
+    mkdirSync(join(dir, "tools"));
+    for (const d of ["/usr/bin", "/bin"]) for (const f of readdirSync(d)) if (!/^(docker|podman)/.test(f) && !existsSync(join(dir, "tools", f))) symlinkSync(join(d, f), join(dir, "tools", f));
+  } }), { code: 0, says: DONE, ups: 1 });
+  ok(!readdirSync(join(r.dir, "tools")).some((f) => /^(docker|podman)/.test(f)) && existsSync(join(r.dir, "tools", "sed")), "no docker and no podman of the system's is on this row's PATH");
   ok(!existsSync(join(r.dir, "calls.docker")) && existsSync(join(r.dir, "calls.podman")) && r.upArgv?.[3] === "podman", "every call goes to podman, and canary.sh is handed it");
 });
 T(async () => {
