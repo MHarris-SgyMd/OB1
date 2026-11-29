@@ -79,16 +79,13 @@ if [ -z "$DIR" ]; then
   DIR=${XDG:-$HOME/.local/share}/open-brain/session-capture
 fi
 # shellcheck disable=SC2088  # a literal ~ is what this refuses
-case $DIR in '~'|'~/'*) refuse "--dir starts with ~, which no shell expanded here: give the path itself" ;; esac
+case $DIR in '~'*) refuse "--dir starts with ~, which no shell expanded here: give the path itself" ;; esac
 case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
 while [ "$DIR" != / ] && [ "${DIR%/}" != "$DIR" ]; do DIR=${DIR%/}; done
 case ${DIR##*/} in '') refuse "--dir must name a directory of its own, not '$DIR'" ;; esac
 # No . or .. anywhere: a .. after a directory not made yet, or after a link, would be resolved only once mkdir made the
 # path, past every check below.
 case /$DIR/ in */./*|*/../*) refuse "--dir must name its directory plainly, with no . or .. in it: '$DIR'" ;; esac
-# Its last name may not be one a copy holds (in any case, for a case-insensitive filesystem): the check that the old
-# copy did not land inside a directory made at the backup's name reads <backup>/<that name>.
-case $(printf '%s' "${DIR##*/}" | tr '[:upper:]' '[:lower:]') in lib|session-capture.mjs|.ds_store) refuse "--dir may not end in '${DIR##*/}', a name a copy of the hook holds" ;; esac
 case $DIR in *[[:cntrl:]]*) refuse "--dir has a control character in it (a line break, a carriage return)" ;; esac
 if [ -L "$DIR" ]; then refuse "$DIR is a link: give the directory it points to"; fi
 PARENT=${DIR%/*}
@@ -105,13 +102,27 @@ STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
 # Every tree git keeps for this checkout: its top; its git directory and the common one a worktree shares; the main
 # worktree that common directory sits in; and a superproject's top, for a submodule. --dir may lie inside none of them,
 # nor around one.
-gitdir() { (cd "$REPO" && cd "$(git rev-parse "$1")" 2>/dev/null && pwd -P); }
+# A directory git names, resolved; a git that cannot name it refuses, never leaves a tree out of the list.
+gitdir() {
+  local d
+  d=$(git -C "$REPO" rev-parse "$1" 2>/dev/null) || d=
+  [ -n "$d" ] || refuse "git could not name this checkout's $1"
+  (cd "$REPO" && cd "$d" 2>/dev/null && pwd -P) || refuse "cannot look inside this checkout's $1 ($d)"
+}
+GITDIR=$(gitdir --git-dir) || exit 2
+COMMON=$(gitdir --git-common-dir) || exit 2
 ROOTS="$REPO
-$(gitdir --git-dir)
-$(gitdir --git-common-dir)"
-COMMON=$(gitdir --git-common-dir)
+$GITDIR
+$COMMON"
+# Every worktree of the repository (the main one, siblings outside it, a bare repository's), and a core.worktree a
+# separate git directory or a submodule's names.
+ROOTS="$ROOTS
+$(git -C "$REPO" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')"
 if [ "${COMMON##*/}" = .git ]; then ROOTS="$ROOTS
 ${COMMON%/*}"; fi
+CW=$(git --git-dir="$COMMON" config core.worktree 2>/dev/null || true)
+if [ -n "$CW" ]; then ROOTS="$ROOTS
+$(cd "$COMMON" && cd "$CW" 2>/dev/null && pwd -P)"; fi
 SUPER=$(git -C "$REPO" rev-parse --show-superproject-working-tree 2>/dev/null || true)
 if [ -n "$SUPER" ]; then ROOTS="$ROOTS
 $SUPER"; fi
@@ -268,13 +279,6 @@ fi
 echo "▸ checked: by $BUN"
 if [ "$MODE" = plan ]; then echo "▸ --plan: the installed copy is untouched"; exit 0; fi
 
-# One run at a time: the lock is a directory, made or refused in one step.
-mkdir -p "$PARENT" 2>/dev/null || refuse "cannot make $PARENT"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  if taken "$LOCK"; then refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"; fi
-  refuse "cannot make $LOCK in $PARENT (can it be written?)"
-fi
-contained    # again, now the lock is held: a component made a link since the first check is caught here
 # STAGE: build (the new copy being made), swap (between the renames), failed (a swap that failed and said so), swapped.
 # KEEPNEXT: a failure's message named the new copy, so it stays.
 STAGE=build
@@ -303,11 +307,19 @@ cleanup() {
   rmdir "$LOCK" 2>/dev/null
   exit $rc
 }
+contained    # again, after the fetch, before mkdir -p makes any directory
+# One run at a time: the lock is a directory, made or refused in one step; the cleanup is armed the moment it is ours.
+mkdir -p "$PARENT" 2>/dev/null || refuse "cannot make $PARENT"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if taken "$LOCK"; then refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"; fi
+  refuse "cannot make $LOCK in $PARENT (can it be written?)"
+fi
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 131' QUIT
 trap 'exit 143' TERM
+contained    # again, now the lock is held: a component made a link since the last check is caught here
 
 mkdir "$NEXT" 2>/dev/null || fail "cannot make $NEXT: nothing replaced"
 git -C "$REPO" archive "$SHA" "$REL/session-capture.mjs" "$REL/lib" | tar -x -C "$NEXT" --strip-components="$STRIP" \
@@ -325,7 +337,10 @@ if [ -n "$BACKUP" ]; then
   if taken "$BACKUP"; then fail "$BACKUP appeared during the run: nothing replaced"; fi
   mv "$DIR" "$BACKUP" || fail "moving $DIR aside failed: nothing replaced"
   # A directory made at the backup's name between the check and the rename takes the old copy inside it: put it back.
-  if [ -e "$BACKUP/${DIR##*/}" ]; then
+  # <backup>/<dir's name> is that nested copy only if it is none of the old copy's own entries, compared by inode, so
+  # a --dir named lib, LIB or ſession-capture.mjs (which APFS folds to session-capture.mjs) is never misread.
+  N=$BACKUP/${DIR##*/}
+  if [ -e "$N" ] && ! { [ "$N" -ef "$BACKUP/session-capture.mjs" ] || [ "$N" -ef "$BACKUP/lib" ] || [ "$N" -ef "$BACKUP/.DS_Store" ]; }; then
     mv "$BACKUP/${DIR##*/}" "$DIR" && fail "a directory appeared at $BACKUP during the swap: the old copy is back in $DIR, nothing replaced"
     STAGE=failed KEEPNEXT=1
     fail "a directory appeared at $BACKUP during the swap: the old copy is $BACKUP/${DIR##*/}, the new $NEXT"

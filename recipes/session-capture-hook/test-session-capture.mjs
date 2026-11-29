@@ -5653,9 +5653,19 @@ try {
   // Pass 5: a --dir whose last name a copy holds (the nesting check would read the old copy's own lib/), in any case; a
   // component in the way; a control character; an unexpanded ~; a short flag; an empty --ref or --bun; a runtime that
   // does not run; a directory named like a flag, given absolute, installs; the script at the checkout's top.
-  const libDir = tryDir(join(IH, "nest", "lib"));
-  const libUpper = tryDir(join(IH, "nest", "LIB"));
-  const scriptDir = tryDir(join(IH, "nest", "session-capture.mjs"));
+  // A --dir ending in a name a copy holds (lib, LIB, session-capture.mjs, .DS_Store) installs and upgrades whole: the nesting check
+  // compares by inode, so the old copy's own lib/ is never read as a copy nested in the backup (review pass 5's split).
+  const likeEntry = ["lib", "LIB", "session-capture.mjs", ".DS_Store"].map((name) => {
+    const dir = join(IH, `nest-${name}`, name);
+    const a = run(["--bun", process.execPath, "--dir", dir, "--ref", c1, "--no-check"]);
+    if (a.status === 0) writeFileSync(join(dir, ".DS_Store"), "finder");  // the old copy's own entries: every name a --dir here could end in
+    const b = run(["--bun", process.execPath, "--dir", dir, "--ref", c2, "--no-check"]);
+    const ok = a.status === 0 && b.status === 0 && holds(dir, "2.1.0", ["hook.mjs", "model.mjs"]) && holds(`${dir}.bak-${today}-v2.0.0`, "2.0.0", ["hook.mjs", "util.mjs"]);
+    rmSync(join(IH, `nest-${name}`), { recursive: true, force: true });
+    return { name, ok, out: `${out(a)} / ${out(b)}` };
+  });
+  const bareTilde = run(["--bun", process.execPath, "--dir", "~", "--no-check"]);
+  const tildeUser = run(["--bun", process.execPath, "--dir", "~nobody/hook", "--no-check"]);
   writeFileSync(join(IH, "a-file"), "\n");
   const fileInWay = tryDir(join(IH, "a-file", "hook"));
   rmSync(join(IH, "a-file"));
@@ -5675,12 +5685,12 @@ try {
   writeFileSync(join(R, "install-at-top.sh"), readFileSync(join(HERE, "install.sh")));
   const atTop = spawnSync("bash", [join(R, "install-at-top.sh"), "--no-fetch", "--dir", D, "--plan"], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "" }, input: "\n" });
   rmSync(join(R, "install-at-top.sh"));
-  assert([libDir, libUpper, scriptDir].every((r) => r.status === 2 && /may not end in/.test(r.stderr)) && !existsSync(join(IH, "nest"))
+  assert(likeEntry.every((x) => x.ok) && [bareTilde, tildeUser].every((r) => r.status === 2 && /starts with ~/.test(r.stderr)) && !existsSync(join(IH, "~")) && !existsSync(join(IH, "~nobody"))
     && [fileInWay, danglingInWay].every((r) => r.status === 2 && /is in the way: it is no directory/.test(r.stderr)) && cr.status === 2 && /control character/.test(cr.stderr)
     && tilde.status === 2 && /starts with ~/.test(tilde.stderr) && shortFlag.status === 2 && /looks like a flag; .* give its absolute path; the installed copy is untouched/.test(shortFlag.stderr)
     && [emptyRef, emptyBun].every((r) => r.status === 2 && /needs a value; the installed copy is untouched/.test(r.stderr)) && notRunnable.status === 2 && /no file that runs/.test(notRunnable.stderr)
     && flagNamed.status === 0 && flagNamed.stdout.includes(`${IH}/--plan (a first install)`) && atTop.status === 2 && /must sit in the recipe's directory/.test(atTop.stderr) && untouched(),
-    `a --dir ending in a name a copy holds (lib, LIB, session-capture.mjs), a file or dangling link in its path, a control character, ~, a short flag, an empty --ref or --bun, a runtime that does not run, and the script at the checkout's top are refused; a directory named like a flag, given absolute, is planned (${[libDir, libUpper, scriptDir, fileInWay, danglingInWay, cr, tilde, shortFlag, emptyRef, emptyBun, notRunnable, flagNamed, atTop].map(out).join(" | ")})`);
+    `a --dir ending in lib, LIB, session-capture.mjs or .DS_Store installs and upgrades whole; a file or dangling link in its path, a control character, ~ (bare, ~/, ~user), a short flag, an empty --ref or --bun, a runtime that does not run, and the script at the checkout's top are refused; a directory named like a flag, given absolute, is planned (${JSON.stringify(likeEntry.filter((x) => !x.ok))} ${[bareTilde, tildeUser, fileInWay, danglingInWay, cr, tilde, shortFlag, emptyRef, emptyBun, notRunnable, flagNamed, atTop].map(out).join(" | ")})`);
   // Run from a worktree that sits inside the main checkout, as this repo's own worktrees do: a --dir in the main
   // checkout, or in git's own directory, is inside a tree of this checkout.
   git("worktree", "add", "-q", "--detach", join(R, "wt"), c1);
@@ -5689,8 +5699,14 @@ try {
   const inGitDir = wtRun(join(R, ".git", "worktrees", "wt", "hook"));
   const wtOutside = wtRun(join(IH, "from-worktree"));
   git("worktree", "remove", "--force", join(R, "wt"));
-  assert(inMain.status === 2 && /inside the checkout's tree/.test(inMain.stderr) && inGitDir.status === 2 && /inside the checkout's tree/.test(inGitDir.stderr) && wtOutside.status === 0 && /a first install/.test(wtOutside.stdout),
-    `run from a worktree inside the main checkout, a --dir in the main checkout or in git's directory is refused, one outside planned (${[inMain, inGitDir, wtOutside].map(out).join(" | ")})`);
+  // A sibling worktree outside the main checkout: run from the main one, a --dir inside the sibling is refused.
+  const sib = join(TMP, "install-sibling");
+  git("worktree", "add", "-q", "--detach", sib, c1);
+  const inSibling = install("--dir", join(sib, "hook-copy"), "--plan");
+  git("worktree", "remove", "--force", sib);
+  assert(inMain.status === 2 && /inside the checkout's tree/.test(inMain.stderr) && inGitDir.status === 2 && /inside the checkout's tree/.test(inGitDir.stderr) && wtOutside.status === 0 && /a first install/.test(wtOutside.stdout)
+    && inSibling.status === 2 && /inside the checkout's tree/.test(inSibling.stderr) && !existsSync(join(sib, "hook-copy")),
+    `run from a worktree inside the main checkout, a --dir in the main checkout or in git's directory is refused, one outside planned; run from the main checkout, one in a sibling worktree is refused (${[inMain, inGitDir, wtOutside, inSibling].map(out).join(" | ")})`);
   // --verify: a top-level name holding a line break is an entry it names; an untracked .DS_Store in lib/ is passed over.
   writeFileSync(join(D, "two\nlines"), "made up\n");
   const lineBreakName = install("--verify");
@@ -5771,6 +5787,30 @@ try {
     && (root0 || (noLockRoom.status === 2 && /cannot make .*\.lock in .*can it be written/.test(noLockRoom.stderr))) && untouched(),
     `a signal just after the swap says the new copy is in place; a first install stopped mid-swap leaves nothing; a signal while building replaces nothing and says so; a failing command in the cleanup still removes the lock${root0 ? "" : "; a lock its parent will not hold is called that"} (${[after, firstStopped, building, rmFails, noLockRoom].filter(Boolean).map(out).join(" | ")}; left: ${firstLeft.join(",")})`);
 
+  // The containment check runs again once the lock is held and just before the swap: a stand-in mkdir makes --dir a
+  // link into the checkout as the lock is made, a stand-in tar as the copy is built; each run is refused, the old copy
+  // set aside by the stand-in is the only change, and the lock and the half-built copy are gone.
+  const linkAt = (name, cmd, when) => { const d = join(TMP, `${name}-${cmd}`); mkdirSync(d, { recursive: true }); writeFileSync(join(d, cmd), `#!/bin/bash\n${when}\nfor t in /bin/${cmd} /usr/bin/${cmd}; do [ -x "$t" ] && exec "$t" "$@"; done\nexit 1\n`); chmodSync(join(d, cmd), 0o755); return { PATH: `${d}:${process.env.PATH}` }; };
+  const swapIn = `/bin/mv "${D}" "${D}.aside"; /bin/ln -s "${join(R, "recipes")}" "${D}"`;
+  // Whatever a run left at <dir> goes and the old copy comes back, so a run the guard missed fails its assertion, not the section.
+  const putBack = () => {
+    if (!existsSync(`${D}.aside`)) return;
+    rmSync(D, { recursive: true, force: true });
+    renameSync(`${D}.aside`, D);
+    rmSync(`${D}.lock`, { recursive: true, force: true });
+    for (const n of readdirSync(IH)) if (n.startsWith("hook.bak-") && lstatSync(join(IH, n)).isSymbolicLink()) rmSync(join(IH, n));
+  };
+  const mkdirLog = join(TMP, "contain2-mkdir.log");
+  const atLock = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: linkAt("contain2", "mkdir", `printf '%s\\n' "$*" >> "${mkdirLog}"; case "$*" in *"${D}.lock"*) /bin/mkdir "$@"; s=$?; ${swapIn}; exit $s ;; esac`) });
+  const mkdirs = existsSync(mkdirLog) ? readFileSync(mkdirLog, "utf8") : "";
+  const atLockOk = atLock.status === 2 && /inside the checkout's tree/.test(atLock.stderr) && !existsSync(`${D}.lock`) && !readdirSync(IH).some((n) => n.startsWith("hook.next-"))
+    && mkdirs.includes(`${D}.lock`) && !mkdirs.includes(".next-");
+  putBack();
+  const atBuild = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: linkAt("contain3", "tar", `${swapIn}`) });
+  const atBuildOk = atBuild.status === 2 && /inside the checkout's tree/.test(atBuild.stderr) && !existsSync(`${D}.lock`) && !readdirSync(IH).some((n) => n.startsWith("hook.next-"));
+  putBack();
+  assert(atLockOk && atBuildOk && untouched(), `the containment check refuses again once the lock is held, before any copy is begun, and just before the swap, leaving no lock and no half-built copy (${out(atLock)} | ${out(atBuild)} | mkdir: ${mkdirs.trim().split("\n").join(", ")})`);
+
   // A directory made at the backup's name, or at <dir>, between the free-name check and the rename: the old copy put
   // back, or each copy named.
   const atBak = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: stubMv("race-bak", `case $2 in *.bak-*) mkdir "$2" ;; esac`) });
@@ -5819,8 +5859,21 @@ try {
   spawnSync("git", ["clone", "-q", "--bare", R, O], { encoding: "utf8" });
   spawnSync("git", ["--git-dir", O, "update-ref", "refs/heads/main", c1], { encoding: "utf8" });
   git("remote", "add", "origin", O);
-  const fetchRun = (args) => spawnSync("bash", [join(RL, REL, "install.sh"), ...args], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "" }, input: "\n" });
+  const fetchRun = (args, env = {}) => spawnSync("bash", [join(RL, REL, "install.sh"), ...args], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "", ...env }, input: "\n" });
   const fetched = fetchRun(["--bun", process.execPath, "--dir", D, "--plan"]);
+  // A component of --dir made a link into the checkout during the fetch: refused after it, before mkdir -p makes the
+  // rest of the path, so nothing lands inside the checkout.
+  const realGit = Bun.which("git");
+  const gitStub = join(TMP, "fetch-link-git");
+  mkdirSync(gitStub, { recursive: true });
+  writeFileSync(join(gitStub, "git"), `#!/bin/bash\ncase " $* " in *" fetch "*) /bin/ln -s "${join(R, "recipes")}" "${join(IH, "later")}" ;; esac\nexec "${realGit}" "$@"\n`);
+  chmodSync(join(gitStub, "git"), 0o755);
+  const linkedInFetch = fetchRun(["--bun", process.execPath, "--dir", join(IH, "later", "sub", "hook"), "--ref", c1, "--no-check"], { PATH: `${gitStub}:${process.env.PATH}` });
+  const madeInside = existsSync(join(R, "recipes", "sub"));
+  rmSync(join(IH, "later"), { force: true });
+  rmSync(join(R, "recipes", "sub"), { recursive: true, force: true });
+  assert(linkedInFetch.status === 2 && /inside the checkout's tree/.test(linkedInFetch.stderr) && !madeInside,
+    `a component of --dir made a link into the checkout during the fetch is refused before mkdir -p makes anything inside it (${out(linkedInFetch)}${madeInside ? "; made recipes/sub" : ""})`);
   git("remote", "set-url", "origin", join(TMP, "no-such-origin.git"));
   const unreachable = fetchRun(["--bun", process.execPath, "--dir", D, "--plan"]);
   const unreachableVerify = fetchRun(["--dir", D, "--verify"]);
@@ -5833,6 +5886,7 @@ try {
 
 assert(slowForgotten === 0, `every slow post was let through by its case, none by the gate's 10 s fallback (${slowForgotten} by the fallback) (SMD-3197)`);
 fake.stop(true);
+spawnSync("chmod", ["-R", "u+rwx", TMP]);  // a directory a section left unreadable must not stop the teardown, nor hide the tally
 rmSync(TMP, { recursive: true, force: true });
 console.log(`\n${"─".repeat(52)}\n${passed + failed} assertions: ${passed} passed, ${failed} failed\n${failed ? "FAIL" : "PASS"}`);
 process.exit(failed ? 1 : 0);
