@@ -927,11 +927,13 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
  *   word for them. Whether the proxy's access log tells the two apart was not measured;
  * - `stop`: the server's stop closed it. Written as the stop's drain ends, before its flush, so the record is sent;
  * - `server`: the server ended it itself: a listen that asks for nothing this server sends is acknowledged and
- *   closed at once.
+ *   closed at once;
+ * - `revoked`: the server ended it because its caller no longer stands (SMD-4493). Written first; the stream is
+ *   then sent a closing frame and ended.
  * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
  */
-export type ListenEnd = "client" | "stop" | "server";
-const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server"]);
+export type ListenEnd = "client" | "stop" | "server" | "revoked";
+const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked"]);
 
 /** A listen stream's end, as the route knows it: whose stream, how it ended, how long it was held, and its opening request's trace id. */
 export interface ListenEndRecord {
