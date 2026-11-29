@@ -1466,6 +1466,70 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   });
   assert(glued.every((g) => g.prompt && g.outcome && g.gate === 0 && g.withheld),
     `a work-claim token glued to a letter or digit before it, or a hex character after it, is blanked in a prompt and the outcome, and withholds the model's excerpt (SMD-4544) (${JSON.stringify(glued)})`);
+
+  // SMD-4546: the 64-hex rule's sha256sum exemption reads sha256sum's own spaces, not a blank line, as its gap — so a
+  // bare key on its own line before a blank line is found, in a prompt, in the outcome and in the model's excerpt; and
+  // a sha256sum line followed by a blank line is a digest still. (Review pass 1: a prompt is flattened onto one line, so
+  // the prompt half passed on main too; the outcome and the excerpt are where the gap was read.)
+  const bareHex = "9c".repeat(16) + "e4d2b1a0".repeat(4);
+  const bare = [`Your key is:\n${bareHex}\n\nUse it well.`, `${bareHex}\n\nat the start`, `Your key is:\r\n${bareHex}\r\nUse it well.`,
+    // Review pass 3: each line-break gap the record names, pinned (a mutant letting `\r` or a line separator be the gap
+    // passed the suite).
+    `key:\n${bareHex}\r\rnext`, `key:\n${bareHex}\u2028\u2028next`, `key:\n${bareHex}\n\tnext`, `key:\n${bareHex}\f\fnext`,
+    // Review pass 4: a vertical tab pair and a paragraph separator pair, each pinned alone.
+    `key:\n${bareHex}\v\vnext`, `key:\n${bareHex}\u2029\u2029next`].map((text) => {
+    const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
+    const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
+    return { prompt: !inPrompt.text.includes(bareHex), outcome: !inOutcome.text.includes(bareHex) && /\[redacted:64-hex token/.test(inOutcome.text), gate: gateFindings(inOutcome, inOutcome.text).length, withheld: /64-hex token/.test(assistantExcerpt({ assistant: [text] }).withheld ?? "") };
+  });
+  // …and the gaps that stay a digest's: two spaces then a blank line, two tabs, two non-breaking spaces (as the brain
+  // reads them after its fold, review pass 3), an indented line and a `0x` one.
+  const sumThenBlank = [`${bareHex}  release.tar.gz\n\nverified above`, `${bareHex}\t\trelease.tar.gz`, `${bareHex}\u00a0\u00a0release.tar.gz`, `${bareHex}\u3000\u3000release.tar.gz`,
+    `  ${bareHex}  indented.tar.gz`, `0x${bareHex}  hex.tar.gz`].map((t) => scanForSecrets(t).length).reduce((a, b) => a + b, 0);
+  // …and a gap of three spaces before a line break is no digest's: the gap must end at a file name.
+  // …and the gap is exactly two (review pass 4): one space then text, three spaces then a name, two at the text's end,
+  // and sha256sum's binary-mode ` *file` are a key's line, on main as here.
+  const spacesThenBreak = [`key:\n${bareHex}   \nnext`, `Your key is:\n${bareHex} (rotate monthly)`, `${bareHex}   release.tar.gz`, `key:\n${bareHex}  `, `${bareHex} *release.tar.gz`]
+    .every((t) => scanForSecrets(t).some((f) => /64-hex token/.test(f.reason)));
+  assert(bare.every((b) => b.prompt && b.outcome && b.gate === 0 && b.withheld) && sumThenBlank === 0 && spacesThenBreak,
+    `a bare 64-hex key on its own line before a blank line or a CRLF line end is found in a prompt, the outcome and the excerpt; a sha256sum line before a blank line, or with two tabs or two non-breaking spaces for its gap, indented or 0x-led, is still a digest (SMD-4546) (${JSON.stringify([bare, sumThenBlank, spacesThenBreak])})`);
+
+  // SMD-4588: a hex key alone on its line never grows over a capitalised word with no key-shaped run beyond it, before
+  // or after it, across a blank line or a CRLF: the key is blanked on its line and the episode sent, in a prompt and in
+  // the outcome, where the word made it a multi-line block and the whole episode was refused. Any case of key, an `0x`
+  // or `0X` before it, or digits alone; indented, or with spaces after it (review pass 4: unpinned).
+  const mixedHex = [...bareHex].map((c, i) => (i % 2 ? c.toUpperCase() : c)).join("");
+  const digitKey = "4".repeat(32) + "1234567890".repeat(3) + "12";
+  const loneKeys = [`key:\n${bareHex}\nPlease rotate it.`, `My staging key is:\n${bareHex}\n\nPlease rotate it after the demo.`, `key:\r\n${bareHex}\r\nPlease check`,
+    `Here is the API Token\n\n${bareHex}\n\nthanks`, `Token\n${bareHex}\ndone`, `key:\n${bareHex}\nPlease`, `key:\n0x${bareHex}\nPlease rotate it.`,
+    `key:\n0X${bareHex.toUpperCase()}\nPlease rotate it.`, `key:\n${mixedHex}\nPlease rotate it.`, `key:\n${digitKey}\nPlease rotate it.`, `key:\n${bareHex}\nDead code follows`,
+    `key:\n  ${bareHex}\nPlease rotate it.`, `key:\n\t${bareHex}  \nPlease rotate it.`].map((text) => {
+    const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
+    const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
+    const clean = (c) => !/[0-9a-f]{64}/i.test(c.text) && /\[redacted:64-hex token/.test(c.text) && gateFindings(c, c.text).length === 0;
+    return { prompt: clean(inPrompt), outcome: clean(inOutcome), blocks: redactSecrets(text).blocks.length };
+  });
+  // …while any other key-shaped run beside the key is still part of one block, refused, as on main: a hex tail in either
+  // case below it or above it, a digit run, a second key line, a run with digits, a password or a letters-only run that
+  // is no word, a base64 block line (review pass 1: a rule taking only hex of the key's case sent a password pasted under
+  // the key); and so is a capitalised word a key-shaped run follows, a label before its value, below the key or above it
+  // (review pass 2: sparing the label sent the value) — a second capitalised word among them, so a label of two words or
+  // a capitalised value (review pass 3: reading the second word as prose sent the value), and a value of letters alone or
+  // of hex alone; and a camel-case word (review pass 4: unpinned). A base64 key's line still takes a capitalised word, as
+  // on main, one opening with a hex character too (review pass 2: a hex test with no end anchor read it as a hex line);
+  // SMD-2127's key-blob cases above are unchanged.
+  const hexLed = "a" + SEEDED.slice(1);
+  const stillBlock = [
+    `key:\n${bareHex}\na1b2c3\nend`, `key:\n${bareHex}\nA1B2C3\nend`, `key:\nffee0a\n${bareHex}\nend`, `Valid through 2026\n${bareHex}\nok`, `key:\n${bareHex}\n${bareHex}\nPlease rotate`,
+    `key:\n${bareHex}\nCAFE2026 is the build`, `key:\n${bareHex}\nSeed2 follows`, `creds:\n${bareHex}\nQ7mxk2Wd9Lp4\ndone`, `creds:\n${bareHex}\nQwErTyUiOp\ndone`,
+    `key:\n${bareHex}\nQUIDAQAB0123456789QUIDAQAB0123456789\nend`,
+    `API Key\n${bareHex}\nPassword\nQ7mxk2Wd9Lp4`, `key:\n${bareHex}\nPassword Q7mxk2Wd9Lp4`, `Secret\n${bareHex}\nTotp JBSWY3DPEHPK3PXP`, `Password\nQ7mxk2Wd9Lp4\nToken\n${bareHex}`,
+    `Client Id\n${bareHex}\nClient Secret\nQ7mxk2Wd9Lp4`, `key:\n${bareHex}\nRoot Password Q7mxk2Wd9Lp4`, `Password Q7mxk2Wd9Lp4\nPrivate Token\n${bareHex}`,
+    `key:\n${bareHex}\nPassword\nSunshine`, `key:\n${bareHex}\nPlease Rotate it`, `key:\n${bareHex}\nPassword QwErTyUiOp`, `key:\n${bareHex}\nPassword deadbeef1234`, `key:\n${bareHex}\nGitHub rotate it`,
+    `key:\n${SEEDED}\nPlease rotate it.`, `key:\n${hexLed}\nPlease rotate it.`,
+  ].map((t) => redactSecrets(t).blocks.length);
+  assert(loneKeys.every((k) => k.prompt && k.outcome && k.blocks === 0) && stillBlock.every((n) => n === 1),
+    `a 64-hex key alone on its line beside a capitalised word with no key-shaped run beyond it is blanked and sent, in a prompt and the outcome, the gate passing; any other key-shaped run beside it, and a label of one word or two before a value, is still a block (SMD-4588) (${JSON.stringify([loneKeys, stillBlock])})`);
 }
 
 // ── [6] Posting ──────────────────────────────────────────────────────────────

@@ -343,7 +343,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and fifty-four (154) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and fifty-five (155) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -384,7 +384,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -444,7 +444,7 @@ read tool, no update, no delete; `recipes/session-capture-hook`). The column is
 010's record of the scope a key last presented, not a gate; without the widening
 `resolve_agent()` would have refused the row and every capture through such a
 key would have landed without its agent id. Named by ticket for the same reason
-as 044 (SMD-1298). The fourth scope, `forward` (SMD-2284: grants nothing; the MCP
+as 044 (SMD-1298). The fourth scope, `forward` (SMD-2284: no caller's; the MCP
 server's key when it forwards a client's to the REST core), is not added to the
 CHECK: `migrate.ts --reapply` runs 049 again, whose `ADD CONSTRAINT` would then
 fail on a `forward` row. `agents.ts` sends a forwarder's scope as none, so
@@ -2523,6 +2523,40 @@ the core's capture, gain their items, and how a capture whose items were not pro
 (the registry away) gains them. No thought's row is written. A capture through the
 server proposes its own items as it lands.
 
+Migration 155 has a `pr:` subject key take the repository its GitHub link
+names, once an operator names the brain's (SMD-3887 PR 3b-1). On the canary
+on 2026-11-24, 64 of the 85 bare `pr:` subjects stood on texts holding the
+PR's GitHub link with the same number, 56 of them under other repositories;
+153's mapping would have scoped them all to the setting's.
+- **`ob1_subject_linked_key(text, key)`** gives a bare `pr:<n>` key scoped to
+  the repository a `github.com/<owner>/<repo>/pull/<n>` link in the text names
+  for the same number, owner and repository lowercased. It gives nothing for
+  any other host, another number, a number two repositories claim, or any
+  other key.
+- **`set_subject_repo` and `record_thought_subjects`** are 153's, but where
+  marked 155. A key's target is its link's repository first, else the
+  setting's, in the mapping, a remap and the writer alike. A key its link
+  scopes already does not move. The cap counts the keys moved and their
+  targets, two thread locks apiece, and a refusal names both. Each facet's
+  target is read once, from its text at the count, so an edit during the
+  mapping cannot send a key to a target whose lock was not taken first.
+- **A brain mapped under 153 alone** keeps a key its link names under the
+  setting's repository: setting the same repository again moves only bare
+  keys. Two remaps repair it: a remap to a placeholder repository moves every
+  key the setting scoped, a linked one to its link's repository, and a remap
+  back moves the rest home.
+- **With no repository set, a link changes nothing,** as row 13 says.
+
+The `thread` read resolves a bare `pr:` or `version:` key to the setting's
+repository. brain_info gains a Subject repository row, and preflight a
+`subject repository` row: a skip before 153, a failure when a part of 153 or
+155 the ledger records is missing, and warnings when the server's role cannot
+read the setting, when a stored value is refused, or when a repository is set
+without 155. Nothing stored changes on the upgrade, since no brain has a
+repository set yet. 155 is refused by name without 016, 046, 061, 111, 113,
+115, 130 or 153, and a re-apply is a no-op. Covered by test-schema [140] and
+test-upgrade [20cr].
+
 Migration 153 has a `pr:` or `version:` subject key name its repository, on a
 brain whose operator names one (SMD-3887 PR 3a, row 13 of
 `docs/claim-validity.md`). `subject_key_valid` admits `pr:<owner>/<repo>#<n>`
@@ -2578,9 +2612,11 @@ which would stand a repository with no key mapped.
 refusal names. `subject_repo_setting()` gives brain_info the setting without
 raising. `ob1_subject_scoped_key(key, repo)` scopes a bare key.
 
-Nothing changes until an operator sets a repository. The sweep's own reading
-of the setting and of a pull request's URL, a bare key's thread read and the
-operation that sets it over REST and MCP come in PR 3b.
+Nothing changes until an operator sets a repository. A pull request's GitHub
+link and a bare key's thread read came in PR 3b-1 (migration 155, above); the
+`set_subject_repo` operation sets it over REST and MCP since PR 3b-2
+(`server-portable/README.md`), and refuses to on a database with 153 and not
+155.
 153 carries `SELECT` on the setting to every role reading or writing
 `thought_facets`, and `INSERT, UPDATE` to one writing `thought_sources` too,
 the structure group's mark: a deliverables writer never sets it. It is refused
@@ -3243,7 +3279,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_chunks` (007) | `SELECT, INSERT, DELETE` |
 | | `thought_audit` (008) | `SELECT, INSERT` — since 055 `ob1_append_thought_event` reads the row it inserts (`INSERT … RETURNING`), and since 060 the audit trigger's check and the projector read the event; the row lacked `SELECT` from 055 to 058 (SMD-2116) |
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
-| | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read will resolve a bare key by it (SMD-3887 PR 3b). 153 carries it to every role reading or writing `thought_facets` |
+| | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
@@ -3257,7 +3293,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
-| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants: with this group alone a reject is made and an accept is refused on `thoughts`. The server's role reads the table in one place: the validity read takes a part's lineage row by its part (154), and says so where the role may not. The surfaces that list and decide parts come later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
+| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants: with this group alone a reject is made and an accept is refused on `thoughts`. The server's role reads the table in three places: the validity read takes a part's lineage row by its part (154), preflight's `lineage` row counts the parts that wait and looks for one with no lineage row, and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2); the first two say so where the role may not, and the third then counts none. The surfaces that list and decide parts come later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
 | | `board_findings_posted` (087) | `SELECT` — `brain_info`'s `Findings` row reads what became of the findings board-sync posted to the board (SMD-2682); without it that row says the table is not readable by this role, and nothing else changes. A role granted before SMD-2682 needs `--grant` again |
 | | `forget_thought(uuid, jsonb, boolean)` (144) | `EXECUTE` — `forget_thought`, which runs as its owner since 144 (SMD-1723) and is not PUBLIC's: the one privilege forgetting needs, the stores it reaches staying the owner's. Without it the forget tool alone fails, naming the function, and preflight's `forget definer` row says so. 144 carries a grant 139's function held to the wrapper; a role granted before 144 needs `--grant` again |
 | | `ob1_forget_leftovers()` (144) | `EXECUTE` — preflight's `forgotten` row, which reads every store `forget_thought` reaches as the function's owner; without it the row says it could not verify |
@@ -3275,7 +3311,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `extraction_progress` (093) | `SELECT, INSERT, UPDATE, DELETE` — a long thought's answered windows, kept across a claim that does not finish: read at each claim, upserted per window and per hard stop by 093's functions, deleted at a succeeded release (SMD-2694). Without it the worker keeps no window across a stop and says so once; nothing else is refused |
 | **structure** — a structured pass (`sync-linear.ts`, an ingest adapter's structure step), additionally: the source row and its links (SMD-2216); `graph-centrality.ts --startable` and `--decay-blocked` read the source rows too, through 058's `node_state()` | `thought_sources` (053) | `SELECT, INSERT, UPDATE, DELETE` — `record_thought_source` upserts the row, and on a take deletes the old holder's |
 | | `thought_facets` (053) | `INSERT` — `record_source_links` adds `link` facets, and since 084 `consolidate.ts`'s `record_thought_relation` adds `relation` facets (a consolidation role holds this group for them; without it the pass stores no relations and says so, SMD-1873), and since 111 `record_thought_subject` adds `subject` facets (SMD-3306). Postgres grants INSERT per table, so this group writes any facet kind — links, citations, relations and subjects alike; capture's `SELECT, UPDATE` cover the reads and the closing |
-| | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, the sweep itself in SMD-3887 PR 3b), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
+| | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, for the sweep and every subject pass), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
 | | `board_findings_posted` (087) | `SELECT, INSERT` — board-sync's findings step (`board-findings.ts`, SMD-2681) reads it for the daily cap and to post nothing twice, and inserts a row per ticket pair and word after Linear answers |
 | | `supersession_proposals` (029) | `SELECT` — the proposal queue the findings step posts from (the server group holds it too, but with it UPDATE on `ob1_agent_keys`) |
 | **querylog** — the opt-in query log (`OB1_QUERY_LOG=on`, off by default, SMD-1295); the server writes it only when enabled, and only inserts | `query_log` (034) | `INSERT` |
@@ -5099,7 +5135,8 @@ tier gives each pair's verdict, not the judge:
       The thought goes back to the pool, and each of its pairs is judged
       again at the texts as they stand. A part written before the write that
       found the text moved stays, pending at the text as it was, until a
-      judgement that names its statement again takes its place. The calls
+      judgement that records its statement again takes its place, or one
+      that names it in no item removes it (PR 2b-2, below). The calls
       for the pairs already judged are paid again, and an older thought's
       row is read once, before the thought's first pair: for a later pair
       that is before the earlier pairs were asked (SMD-4535).
@@ -5170,13 +5207,14 @@ tier gives each pair's verdict, not the judge:
   - **Asked again:** a pair that holds parts, a rejected one among them, is
     asked of the writer again whenever its newer thought is pooled again. A
     statement already held is then answered as standing.
-  - **Not yet:** a pending part whose text moves after it was recorded is
-    judged again only once `rebuild_derived` has run for its thought. That
-    sets the part stale and queues the thought, and the next run records the
-    statement again in place of the stale row where the pair is still a
-    candidate. Nothing runs a rebuild after an edit. The re-pool that needs
-    none, and the settle of a part the pass does not record again, are the
-    ticket's next cut (PR 2b).
+  - **Judged again after an edit:** a pending part whose text moves after it
+    was recorded is no longer a judgement of its texts. Nothing runs a
+    rebuild after an edit, so each run finds such parts itself and pools
+    their thoughts again; it records again, in the part's place, a
+    statement the writer names again in a part that stands, keeps a part
+    whose statement the answer names in an item it cannot record, and
+    removes a part that no item of the answer names (Parts whose text has
+    moved, under `consolidate.ts` below).
   - **Reported:**
     - The summary has a line for the writer's calls: with a settled part,
       with no part named, with parts named and none that stands, unparsed,
@@ -5414,9 +5452,10 @@ ticket's later cuts.
 - **An edit is not followed by a rebuild.** `rebuild_derived` runs from
   `db/rebuild.ts`, from a forget, and from the sleep scheduler's sweep, which
   deletes orphans and marks nothing; not after `update_thought`. Until one
-  runs for the thought, a part recorded before the edit stays pending at
-  the old text: an accept of it is refused unless forced, and the next
-  judgement of its statement replaces it. When a rebuild does run, of
+  runs for the thought, or a decide-mode run of the pass takes the part
+  up (Parts whose text has moved, under `consolidate.ts` below), a part
+  recorded before the edit stays pending at the old text: an accept of it
+  is refused unless forced. When a rebuild does run, of
   either thought, it sets a pending part stale and queues its newer thought
   again, as it does a proposal (`stale_parts` in its result; a leaving
   thought's parts are `cascading.parts`). A part already stale is queued
@@ -5465,25 +5504,53 @@ ticket's later cuts.
   parts: the review
   surface brings the one its listing needs. `judged_at` is when the write's
   transaction began, not the order rows commit in.
-- **What an operator sees: the pass's run, and nothing else yet.** Since
-  decide version 6 a run of the pass counts the parts it reads and what
-  became of each (Decide mode, above), and its dump holds them.
-  `db/rebuild.ts --status` prints
-  the stale proposals and no stale part, and preflight, `brain_info` and
-  the dashboard say nothing of parts. Both censuses of stale lineage rows
-  leave a part's row out, as they do a proposal's (a decided part keeps the
-  fingerprints it was judged at for good), so a pending part at a moved
-  text is in neither census until a rebuild or the next judgement. One
-  read does show it: `thought_validity` reads a part's lineage row by its
-  part (migration 154, next), so both thoughts of such a part read `stale`
-  there, and `requested` once a rebuild has set the part stale. The sweep
+- **What an operator sees.** A run of the pass counts the parts it reads
+  and what became of each (Decide mode, above), and the parts of a moved
+  text it met (Parts whose text has moved, under `consolidate.ts` below);
+  its dump holds the parts read. The parts that wait are counted and placed
+  in three places, by one read (`partsStanding`):
+  - `db/consolidate.ts --status`, on its `settled parts:` line, beside the
+    pending, accepted and rejected counts;
+  - `db/rebuild.ts --status`, on its `parts:` line;
+  - preflight's `lineage` row, in its coverage. Its read has two bounds:
+    it tests at most 10,001 pending parts for a moved text and places at
+    most 10,001 that wait, in no order, and says so where either is
+    reached. It still reads every part's row once at each start, no index
+    serving the status (SMD-4560).
+
+  Each counts the stale parts and the pending ones at a text that has moved
+  with no rebuild since, and says how many a decide-mode run takes up: their
+  pair is judged again, or the part removed where nothing will judge its
+  pair again. The others wait for something else, and each line says for
+  what: a vector, a rebuild (the part's pair holds a proposal at a moved
+  text that none has set stale), or `--retry-failed` (the thought's claim
+  failed).
+  - **A failed claim is read under the pass's key** by the pass and by
+    preflight where that key is decide mode's: that is the claim the pool
+    step skips and `--retry-failed` returns. `db/rebuild.ts` knows no key,
+    and neither does a pass or a server run in judge mode, whose own key no
+    decide-mode run reads. Each of those reads a failed claim under any
+    decide-mode key of the pass and names the keys: one under a retired key
+    does not keep a run from pooling the thought, and one under a judge-mode
+    key places no part at all.
+  - **Where preflight's role may not read `thought_work_claims`,** as a
+    server's may not unless extraction or the subject pool is on, it places
+    the parts by the rest and says the claims were not read.
+
+  Both censuses of stale lineage rows still leave a part's row out, as they
+  do a proposal's: a decided part keeps the fingerprints it was judged at
+  for good. `thought_validity` reads a part's lineage row by its part
+  (migration 154, next): both thoughts of a pending part at a moved text
+  read `stale` there, and `requested` once a rebuild has set the part
+  stale. So a part with no lineage row stands unseen by that read, and
+  preflight's `lineage` row fails on one as on any derived row, with a
+  remedy of the part's own: the row recorded again from the part, which
+  holds both fingerprints. A role that may not read `settled_parts` is told
+  so on each of the three lines, and the rest of the line stands. The sweep
   (`db/rebuild.ts --orphans`, the sleep scheduler) and preflight look for
   four kinds' orphaned lineage rows, and neither a proposal's nor a part's:
-  a rebuild of one of its thoughts deletes one. Preflight's lineage
-  coverage reads no `settled_parts`. These are for the ticket's next cuts
-  to bring: the stale parts in `--status` and preflight's census with the
-  re-pool and the pass's call of the settle (PR 2b-2), the rest with the
-  review surfaces (PR 3).
+  a rebuild of one of its thoughts deletes one. `brain_info` and the
+  dashboard say nothing of parts: the review surfaces bring them (PR 3).
 - **Grants.** `rebuild_derived` reads the table once a thought's walk holds
   a part's lineage row, and locks and updates a pending part whose text has
   moved: a role that runs it (`db/rebuild.ts`, the sleep scheduler's sweep)
@@ -5551,8 +5618,9 @@ its texts'.
   part, and a rejection would keep its statement from being proposed on the
   pair again. It runs under READ COMMITTED alone, echoes no argument, and
   writes no thought. It asks `DELETE` on `settled_parts`, which the worker
-  group holds; the server group's role is refused by the table. Nothing
-  calls it yet: the pass does from PR 2b-2.
+  group holds; the server group's role is refused by the table. The pass
+  calls it since PR 2b-2 (Parts whose text has moved, under `consolidate.ts`
+  below).
 - **`thought_validity` reads a part's lineage row by its part.** The file
   carries 149's function whole and adds one arm to its freshness read:
   pending or stale, the row stands; stale, it reads `requested`, as a stale
@@ -5674,7 +5742,9 @@ as the caller, so the server's role needs the server group's `UPDATE` on
 **Stale rows (063, 067).** A pending proposal whose text moved under the
 verdict is set `stale` by `rebuild_derived` (an edit, a supersession, a
 forget) and its newer thought requeued under the key that judged it. A stale
-row is the next pass's work whatever key wrote it: every run re-pools each
+row is the next pass's work whatever key wrote it, but for one on a pair that
+holds an undecided settled part, which a judge-mode pass leaves to a
+decide-mode pass (below): every run re-pools each
 stale row's newer thought under its own key (a pair both sides of which have a
 vector, with no live or failed claim there — a failed claim is
 `--retry-failed`'s), judges the thought's pairs
@@ -5698,9 +5768,217 @@ egress gate or drew a malformed answer leaves the row stale and the thought
 failed, for `--retry-failed`. `--status` places each stale row against this
 pass's pool — in it, waiting for a vector, failed in this pass, waiting for
 the next run (a claim under another judge's key named beside it; `rebuild.ts
---status` reads the same rows without a key and names the keys) — and counts the pass's
+--status` reads the same rows without a key, names the keys, and says how a
+failed claim under each is retried: a judge key's with that judge's model, a
+decide-mode key's in decide mode), or, in judge mode, left to decide mode
+(below): waiting for a decide-mode run, or behind a claim of its thought
+that failed under a decide-mode key, whose retry is `--retry-failed` in
+decide mode — and counts the pass's
 rejections apart from a person's; `--list stale` tags each row's standing
 and still offers the reviewer's decision (an accept takes `--force`).
+
+**Parts whose text has moved (151, 154; decide mode, SMD-4446 PR 2b-2).** A
+settled part is a judgement of two texts. An undecided one that is no longer
+a judgement of its texts waits for a decide-mode run, whatever key wrote it:
+stale, which is a rebuild's mark, or pending at a text that has moved.
+
+- **The pass writes no mark of its own.** Nothing runs a rebuild after an
+  edit, so a part whose text moved is still pending. The pass reads that
+  fact where it needs it. It compares a pending part's two fingerprints
+  with the ones its thoughts store, and for the parts that differ with each
+  text's own (`content_fingerprint_of`): a thought's stored fingerprint is
+  NULL where another thought holds its text, and is left behind by a raw
+  `UPDATE`. That is the read of the whole store; a thought in hand has its
+  own parts compared with each text's own alone.
+- **It pools each such part's newer thought again,** at each pass's start
+  and each poll of `--follow`, under its own key: both sides with a vector,
+  no live or failed claim there, and no proposal holding the part (below).
+  The pool line says how many thoughts it pooled for them.
+- **The thought's pairs are judged again.** A pair that holds such a part is
+  judged though `--k` leaves it out, where it still meets the candidate
+  rule. A thought in hand reads its own parts that wait as it is judged, a
+  part recorded a moment before a put-back among them.
+- **A statement the judgement records again** takes the part's place, by
+  the part's own write (`replaced`).
+- **A part the judgement does not record again is removed**
+  (`settle_stale_part`, at the fingerprints of the texts judged), where no
+  item of the answer names its statement. A judgement that asks no writer
+  names none: the tier's verdict is no outdates, an outdates is under the
+  floor, or the link step caps the pair.
+- **Not removed:**
+  - a part of a pair whose judgement is not recorded: a text moved while it
+    was judged, a thought is gone, or the store refused a part's write;
+  - a part of a pair whose call failed: the claim fails, for
+    `--retry-failed`;
+  - a part of a pair whose answer was not read, the writer's or the link
+    step's;
+  - a part whose statement the answer names again in an item that makes no
+    row. Such an item is one whose quotes fail the check or are not read
+    back in the thought's own characters, one that is no part by its shape
+    (a word outside the eight, no side, a quote or the reason missing), or
+    one past the twelve an answer is read to. The writer still names the
+    statement, the pass cannot record what it said of it, and a removal is
+    for good. Each waiting part is tested. An item's statement is first
+    read back in its thought's own characters, as a recorded part's is: a
+    quote typed with a closing full stop, in straight quote marks for the
+    thought's curly ones or without its markdown is then the statement the
+    part holds. Which part it names is the store's to say, by the statement
+    as it reads one, case and white space folded. An item that quotes
+    another statement, or none (an empty object, a bare word), holds no
+    part back. Two things the pass cannot tell keep every part they could
+    be about that is not named again: an item whose statement is in its
+    thought and cannot be read back (that thought's parts on the pair), and
+    more items that are no part or past the twelve than the pass keeps the
+    statements of, which is twelve
+    (both thoughts' parts). A statement the answer does name again in a
+    part that stands is recorded in the earlier part's place all the same;
+  - a part a reviewer decided meanwhile, which stands.
+
+  A part kept for its answer fails the thought's claim, saying which: a
+  claim that succeeded would have every later run ask the pair again.
+  Nothing more of that judgement is recorded either: the pair's stale
+  proposal, where it holds one, stays stale, so `--retry-failed` asks the
+  pair again. The writer is asked at temperature 0 unless
+  `OB1_METADATA_TEMPERATURE` says otherwise, so the same texts are likely to
+  draw the same answer, and the retry to fail the same way after asking
+  every pair of the thought. What ends it: a decision on the part
+  (`review_settled_part`; the review surface is PR 3), or a reviewer's
+  decision on the pair's stale proposal where it holds one; then
+  `--retry-failed`. After an edit of either text that retry asks the writer
+  about new texts; a plain run does not take the thought up, its claim
+  having failed. The quote check refused 6 of the 49 parts a first judgement
+  named in SMD-3340's measurement. How often it refuses a statement named
+  again is not measured. Where it refuses the showing words, or the
+  statement is not read back, the part is kept and the thought's claim
+  fails each time. Where the statement's own quote is not in its thought,
+  the item names no statement of it, and the part is removed as one named
+  no more (SMD-4442 has the check's rule). Without a part that waits, an
+  answer not read is recorded as before (SMD-4518).
+- **A pair that is not judged again** has such a part removed too, where
+  nothing will judge it again: the candidate rule no longer admits the
+  pair, under this run's `--min-sim` as a stale proposal's pair is settled;
+  a person decided its whole-thought proposal; or its proposal is a
+  judgement of the texts as they stand. A side without a vector waits, as a
+  stale proposal's does. The removal is made before the thought's first
+  pair is asked: which pairs are not judged again is known by then, and
+  nothing of the calls bears on it. A text found moved there puts the
+  thought back before a call is paid for, and an edit that lands during
+  the calls is as one made after the run. A stale proposal of such a pair
+  is settled after the calls, as on a pair that holds no part, at the texts
+  as the attempt read them.
+- **A part whose pair's proposal itself waits for a rebuild is left for
+  it.** A pending proposal, or one the pass rejected, at a text that has
+  moved closes its pair until a rebuild sets it stale. The part beside it is
+  neither pooled for nor removed, and both are judged again after the
+  rebuild. Decide version 6 writes every whole beside the part that shows
+  it, so this is the state of a pending whole after an edit of either
+  thought. Which texts a proposal is a judgement of is read from its
+  lineage row, as a rebuild reads it: a rejection the pass made keeps in
+  its own row the fingerprints it was first proposed at, and its settle
+  records the texts judged in the lineage row alone. The rebuild is `bun
+  db/rebuild.ts --input <id>` for either thought of the pair. For a pending
+  proposal, `bun db/consolidate.ts --list` marks the side whose text moved
+  `EDITED SINCE JUDGED` and prints its id.
+- **A text that moves again** between the pass's read and the removal
+  leaves the part as it was (`EDITED_SINCE`), and the thought goes back to
+  the pool, as where a part's write finds a text moved: within the same
+  bound of two put-backs running, past which the claim fails saying so.
+  Nothing more of that pair's judgement is recorded: it is of a text that
+  is no longer there, and its stale proposal, where the pair holds one,
+  stays stale to be judged with the part. Judged again, the thought has
+  every pair asked again (SMD-4535). For a pair that is not judged again
+  the removal comes before every call, so what it can find moved is a text
+  edited since the attempt read it: the thought's own, whose row was read
+  with a batch's or kept across a provider's pause, or the older thought's,
+  read a few statements before the removal. It comes before the settle of
+  the pair's stale proposal, which compares no text, so a part that is kept
+  keeps that proposal stale. Past the bound the part is kept and the
+  claim's error gives that reason first. Where it is the thought's own
+  text that moved the attempt ends there; where only an older thought's
+  did, that pair alone is left as it was, and the rest of the thought goes
+  on. Going on has a price: the attempt asks every candidate pair though
+  its claim already fails for the kept part, and the retry the claim asks
+  for asks them again (30 calls for 15 at five pairs). It is paid so that
+  one busy older thought does not keep the thought's other pairs from
+  being judged, and takes three finds running of one older thought's text,
+  each inside the few statements before the removal.
+- **A removal the store refuses fails the claim,** with the store's own
+  words: its refusal above READ COMMITTED, or an answer this pass does not
+  know. The part waits on, and no run pools the thought for it again until
+  `--retry-failed`. Nothing more of the pair's judgement is recorded, and
+  a stale proposal of the pair stays stale, so that retry finds the pair
+  open whatever was edited meanwhile.
+- **What it costs.** A pooled thought has every candidate pair asked again,
+  not the pair that holds the part alone, since a claim does not say why
+  its thought was pooled. An edit of an older thought that holds parts with
+  several newer ones pools each of them: M newer thoughts, up to `--k`
+  pairs each and any pair beyond them that holds a part or a stale
+  proposal. The read of the parts that wait joins every part to both its
+  thoughts, at each poll and at each of the scheduler's reads (SMD-4560).
+- **The summary** has a `parts whose text moved:` line for those the run met
+  and did not record again, each once by its last outcome: removed (judged
+  again and not recorded again, or on a pair that is not judged again),
+  waiting on a vector, left for a rebuild, decided by a reviewer meanwhile,
+  gone, left where a text moved again (the thought put back, or its claim
+  failed past the bound), kept as a judgement of the texts as they stand by
+  then, refused by the store, kept for a statement named
+  again in an item that is not recorded, kept for an answer that was
+  unread or not read whole, and kept for an item that quotes a statement of
+  its thought that was not read back. A part the attempt had not come to when it
+  ended for a moved text is counted as left there. One recorded again is
+  counted with the parts recorded, in place of an earlier judgement.
+- **A run that would judge refuses at its start** on a brain without
+  `settle_stale_part`, naming migration 154. `--status` and `--dry-run` go
+  on: `--status` counts and places the parts on a `settled parts:` line,
+  and a dry run counts the thoughts a run would pool again for them. The
+  `tickets:` line counts those thoughts too.
+- **The sleep scheduler** counts those thoughts among consolidation's work
+  (`db/sleep.ts`), with the thoughts not yet in its pool: no claim row
+  shows them until the pass's pool step has run. So a whole read begins a
+  period for them, and a period does not end before the pass has pooled
+  them. It does not count a thought the same step pools again for a stale
+  proposal judged under another key (SMD-4561).
+
+A judge-mode pass names no part and removes none. A pair that holds an
+undecided part, pending or stale, whatever its texts, is a decide-mode
+pass's to judge, and a judge-mode pass leaves it: its judge is not asked
+about the pair, no proposal is recorded on it, and its stale proposal is
+not settled. Its pool step does not pool the thought again for that
+proposal, and a dry run counts none for it: pooled, the thought had its
+other pairs asked again at every run, and the pair was left once more.
+
+- **Why.** It judged such a pair and closed it with a proposal of its own,
+  and the decide-mode pass then found the pair closed and removed the part
+  with no judgement of it. Leaving only a pair whose part waited was not
+  enough: that was read once a thought, before its pairs' texts, so a pair
+  edited before it was asked was judged at the new text and closed. A
+  status moves by a reviewer's decision or a rebuild's mark alone, and
+  neither turns a pair the pass may judge into one it must leave.
+- **What it says.** Its summary counts the pairs it left, each once (`left
+  to decide mode:`), and names no command: which run takes a pair up is
+  `--status`'s to say. That places the parts on its `settled parts:` line,
+  and each stale proposal on such a pair as waiting for a decide-mode run
+  or, where its thought's claim failed under a decide-mode key, as left
+  behind that claim: a plain decide-mode run does not pool the thought, and
+  `--retry-failed` in decide mode with that key's decider and writer
+  returns it. `--list stale` tags each row the same way.
+- **Where it reads.** Where the store stands and the pass's role may read
+  it, asked again at each poll of `--follow`; on a brain from before 151 it
+  judges as before.
+- **The commands.** A run started without the decider's knobs is judge
+  mode, so what the tools print for a decide-mode key names them.
+  `db/rebuild.ts` names such a pool's run `OB1_CONSOLIDATE_DECIDER=<decider>
+  OB1_JUDGE_MODEL=<writer> bun db/consolidate.ts`, each name one shell
+  word, says where a key's names hold a second plus sign and could be
+  parted another way, and gives no command for a key of another prompt or
+  decide version, which no run of this release judges under. Preflight's
+  `consolidate pass` row gives the knobs for a key that is not its
+  server's own, and the bare command for its own, which is right in a
+  shell that holds the server's settings; its `workers` row names both
+  knobs for a decide-mode follower; and its `proposals` row, on a
+  judge-mode server, says how many of the stale proposals are on such a
+  pair and so a decide-mode pass's. A status line that reads a failed claim
+  under a decide-mode key says its retry is in decide mode.
 
 **Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a key whose hash is in
 `MCP_ACCESS_KEYS`; proposals carry the resolved agent id, and a decision is
@@ -5717,7 +5995,9 @@ judge model — and otherwise says `none unfinished`. The queue it leaves is the
 `proposals` row's (SMD-2680): how many are pending, how long ago the oldest was
 judged, how many pair two tickets the board does not link (079's links and a
 `duplicate_of`, read now: a link made after the verdict takes the pair out) and how many
-are stale, with `--list`
+are stale — on a judge-mode server, how many of those are on a pair that
+holds an undecided settled part, which its pass leaves to a decide-mode pass
+(SMD-4446) — with `--list`
 and the `list_supersession_proposals` tool. A queue is a reviewer's to work, not
 a defect, so the row is ok while it is young and warns — never fails — once the
 oldest pending verdict is older than `OB1_PROPOSALS_WARN_DAYS` (whole days, 7
@@ -5774,7 +6054,10 @@ bun rebuild.ts --url … --status
 many of those wait for no pool), `kept`, `current` (with the legacy count:
 061 backfilled at the thought's current text, so a legacy row reads current
 until `--force`), the irreproducible children, and every pool that gained
-rows with the command that drains it. `--reason` defaults to
+rows with the command that drains it (for a decide-mode consolidation key,
+with the key's decider and writer, each one shell word: the bare command is
+judge mode, and leaves that pool; a key of another prompt or decide version
+gets no command, since no run of this release judges under it). `--reason` defaults to
 `operator: edit` / `operator: force` / `operator: forget`; say a better one —
 it is what the marked rows carry. `--gone` is SMD-1723's shape (the input is
 leaving): the row must still stand when it runs, since 061's drop trigger
@@ -5786,7 +6069,11 @@ gone while the thought stands — preflight's `lineage` WARN names this flag —
 and calls the function once per thought. `--status` is the census: rows per
 kind, the stale-by-fingerprint count, the marked count, the orphans, the
 legacy rows, the stale proposals and where each stands against the judge
-pools (067), and the pools with pending rows.
+pools (067), the settled parts that wait (151: the stale ones, and the
+pending ones at a text that has moved with no rebuild since, each placed by
+the read the pass's `--status` makes, a failed claim read under any
+decide-mode key and the key named, where a decide-mode pass reads its own),
+and the pools with pending rows.
 `--dry-run` runs the call inside a transaction and rolls it back: the report
 is the function's own and nothing is kept. The tool calls no model and holds
 no lease. Exit 0 ran; 1 the function refused as a value (`NOT_FOUND`,
@@ -5910,7 +6197,11 @@ update whose diff says `embedding_present` true, the vector mender's or a
 re-embed's — brings the next whole read forward, at most once a minute after
 the end of the last whole read or a period's end read (so within that and a
 `--poll`), and a vector read once is not read again; the rescan keeps its own
-clock (SMD-3379 PR 1d). What else no claim row shows — the orphans a raw
+clock (SMD-3379 PR 1d). In decide mode consolidation's pool also counts
+the thoughts its pass would pool again for a settled part whose text has
+moved (SMD-4446): no claim row shows them until the pass's pool step has
+run, so a whole read begins a period for them, and a period does not end
+before the pass has pooled them. What else no claim row shows — the orphans a raw
 delete of a window or a replay leaves, re-embed's backlog — waits for the
 rescan, or goes with a period other work begins (deleting a thought leaves
 none: its lineage rows go with it); the next poll reads it whole after a
@@ -6459,9 +6750,11 @@ once for a model gone missing or a call no probe answers): "working,
 consolidate waiting for the provider mid-pass", a warning naming the
 provider, where it read "its passes running" and "its log says which". The
 provider answering clears it, and so does a period's end. A follower's own row
-(`heartbeat:extract:…`, `heartbeat:consolidate:…`, `heartbeat:reembed:…`) carries the word with its
-own name while it waits, and the `workers` and `consolidate pass` rows say
-it. A follower's start wait stays unsaid: its row does not exist until its
+(`heartbeat:extract:…`, `heartbeat:consolidate:…`, `heartbeat:reembed:…`,
+`heartbeat:retag:…`) carries the word with its own name while it waits, and
+the `workers` row and the follower's own pass row (`consolidate pass`,
+`re-embed pass`, `retag pass`) say it. A follower's start wait stays unsaid:
+its row does not exist until its
 first pass begins. Since SMD-4254 the sleep's row carries, beside
 `waitingMidPass` naming `reembed`, `reembedWait` while the scheduler leaves
 re-embed waiting on an outage that made a thought a suspect: `since`, the
@@ -6816,8 +7109,9 @@ bun retag.ts --url … --dry-run          # what a run would do; writes nothing
 bun retag.ts --url … --limit 25         # a trial
 bun retag.ts --url … --retry-failed     # failed rows back into the pool first
 bun retag.ts --url … --switch-key       # a model or prompt version other than ob1_config.retag_key's
+bun retag.ts --url … --follow [SECONDS] # then poll every SECONDS (15 bare), pooling again at each, until a signal
 #   --workers N (1)   --batch N (1)   --ttl SECONDS (900)   --heartbeat SECONDS (60, or a third of the lease)   --timeout SECONDS (OB1_LLM_TIMEOUT's)   --job <retag:model@pN>
-#   exits 0 clean · 1 rows failed, leased or pending · 2 usage, configuration or the provider's refusal · 130 a signal
+#   exits 0 clean (a follower stopped by a signal too, once past its start wait) · 1 rows failed, leased or pending · 2 usage, configuration or the provider's refusal · 130 a signal (a second, at once)
 ```
 
 The tags' re-run path (SMD-2298), the last of the lineage kinds to get one. The
@@ -6847,10 +7141,12 @@ tags row at the text, the mark cleared, even when the tags came out the same
 is failed naming the rule, nothing sent; an answer that is not tags, or a 400,
 413 or 422, is failed and nothing written (but a 400 or 422 to three thoughts
 in a row, none answered between, is the request's shape and stops the run,
-exit 2), as is a thought whose metadata is null or no JSON object, before any
-call; a tag key the row holds and the answer leaves out is cleared (a list to
-`[]`, the type keys to null); a provider error is read by `claim-loop.ts`'s rule; an
-edit meanwhile (`STALE_READ`) puts the thought back in the pool. The recorded
+exit 2 — a follower first sends a short note in the same shape, and stops
+only if it is refused too), as is a thought whose metadata is null or no JSON
+object, before any call; a tag key the row holds and the answer leaves out is
+cleared (a list to `[]`, the type keys to null); a provider error is read by
+`claim-loop.ts`'s rule; an edit meanwhile (`STALE_READ`) puts the thought back
+in the pool. The recorded
 key is the tags' target recipe (PR 3b, every run, as re-embed's model is): a
 tags row made under another model or prompt version is behind it, so a first
 run, or a `--switch-key` to a new model or prompt version, re-tags the corpus
@@ -6868,8 +7164,14 @@ passes (PR 4a-1): an `onPass` that also hands over the abort of each worker's
 tags call in hand (the thought set back to the queue, nothing written), the
 admit gate before the pool and each claim, session settings for its own
 connections, `banner` and `summary` false, and `onStart`, told the start went
-through or a refusal by its kind. Not yet: `--follow` (PR 4a-2) and the sleep
-pass (PR 4b). test-live [29] drives it against a stub chat endpoint.
+through or a refusal by its kind. `--follow [SECONDS]` (PR 4a-2) polls after
+the first pass, on the shared follower helpers (SMD-2636): the model probed
+before any write, a provider that does not answer at start waited for, a
+database outage waited out, an outage mid-pass waited out on its heartbeat
+(`heartbeat:retag:<job>`, which preflight's workers and `retag pass` rows
+read), and the backlog pooled again at every pass — no capture trigger feeds
+the pool. Not yet: the sleep pass (PR 4b). test-live [29] drives it against a
+stub chat endpoint.
 
 ## Extensions
 
@@ -8172,7 +8474,7 @@ too — so each long-running worker stamps a **heartbeat** after every pass,
 whether or not the pass found work (`db/pass-stamp.ts`): `sync-linear.ts --trigger`,
 a pass at its start and at each of the coordinator's triggers (SMD-3476),
 and the `--follow` of `extract-entities.ts`, `consolidate.ts` and
-`reembed.ts` (SMD-2679) — and
+`reembed.ts` (SMD-2679), and of `retag.ts` (SMD-2298) — and
 `sleep.ts --follow`, as `heartbeat:sleep`, at least every minute whether
 asleep or awake, its followers stamping through it (SMD-1794). A one-shot run
 stamps nothing, so it leaves no row to go stale, and neither does a dry run or
@@ -8180,8 +8482,8 @@ an audit.
 
 One `ob1_config` row per worker and job — `heartbeat:board-sync`,
 `heartbeat:extract:qwen2.5:7b@p2`, `heartbeat:consolidate:qwen2.5:7b@p3`,
-`heartbeat:reembed:qwen3-embedding:4b@1024` — whose
-value names the `job` (a claim worker's, as given — the restart works that
+`heartbeat:reembed:qwen3-embedding:4b@1024`, `heartbeat:retag:qwen2.5:7b@p1` —
+whose value names the `job` (a claim worker's, as given — the restart works that
 pool), `every_s` (the worker's interval, at least a minute), whether a pass is
 `running`, the last pass's `outcome`, whether the worker has `ended`, and, for
 extraction, the last judged block's malformed answers and whether they passed

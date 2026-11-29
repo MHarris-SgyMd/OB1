@@ -29,7 +29,7 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseReleaseHolder, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -47,6 +47,7 @@ import type {
   ResetStampResult,
   SetWeightsResult,
   SetCapResult,
+  SetSubjectRepoResult,
   ReleaseHolderResult,
   ProvenanceNode,
   QueryActionLog,
@@ -1299,6 +1300,20 @@ export class SqlStore implements ThoughtStore {
     return normaliseSetCap(rows[0]?.r);
   }
 
+  // SMD-3887 PR 3b-2: 155's operator write, one statement (its mapping inside it). The repository rides as text (null
+  // clears), the remap as a boolean; the function decides who may.
+  // On a brain with 153 and not 155 the setter is 153's, which scopes every key to the setting's repository where its
+  // GitHub link names another: it is not called there, in the same statement, and the fault names 155.
+  async setSubjectRepo(opts: { repo: string | null; remapPrevious: boolean; actor?: Actor }): Promise<SetSubjectRepoResult> {
+    const rows = await this.sql`
+      SELECT CASE WHEN to_regprocedure('ob1_subject_linked_key(text, text)') IS NOT NULL
+                  THEN set_subject_repo(${opts.repo}::text, ${actorPayload(opts.actor)}::jsonb, ${opts.remapPrevious}::boolean) END AS r`;
+    if (rows[0]?.r === null || rows[0]?.r === undefined) {
+      throw new Error("migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set");
+    }
+    return normaliseSetSubjectRepo(rows[0].r);
+  }
+
   // SMD-3606 PR 3: 145's operator write, one statement. The holder and reason ride as text; the function decides who may and ends every live claim of the holder.
   async releaseHolderClaims(opts: { holder: string; reason: string; actor?: Actor }): Promise<ReleaseHolderResult> {
     const rows = await this.sql`
@@ -1558,6 +1573,21 @@ export class SqlStore implements ThoughtStore {
           FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt) s)
       SELECT resolve_agent(${opts.keyHash}::text, ${opts.label}::text, ${opts.scope ?? null}::text) AS r FROM cap`;
     return normaliseAgentResolution(rows[0]?.r);
+  }
+
+  async revokedKeys(keyHashes: readonly string[]): Promise<string[]> {
+    if (keyHashes.length === 0) return [];
+    // A plain read of the table, which writes nothing (SMD-4493). Its one lock wait is the table's own, taken as the
+    // statement is planned, before any of it runs: so the cap (RESOLVE_LOCK_TIMEOUT_MS, a stricter setting kept) is
+    // set by a statement of its own, and the two share a transaction. A migration holding the table ends the read at
+    // the cap with 55P03, and the read is no answer. A transaction, so not for a pooler in statement mode, which
+    // resolveAgent's one statement passes: behind one this read never answers, and nothing is ended on its word.
+    return await this.sql.begin(async (tx) => {
+      await tx`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true)
+                 FROM (SELECT setting::int AS lt FROM pg_settings WHERE name = 'lock_timeout') s`;
+      const rows = await tx`SELECT key_hash FROM ob1_agent_keys WHERE key_hash = ANY(${this.sql.array([...keyHashes], "TEXT")}::text[]) AND revoked_at IS NOT NULL`;
+      return rows.map((r: Record<string, unknown>) => String(r.key_hash));
+    }) as string[];
   }
 
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {
@@ -1825,6 +1855,26 @@ export class SqlStore implements ThoughtStore {
        LIMIT ${THREAD_LINKS_SHOWN + 1}::int`;
     const read = links.map((r: Record<string, unknown>) => normaliseThreadLink(r)).filter((l: ThreadLink | null): l is ThreadLink => l !== null);
     return { key, total, members, links: read.slice(0, THREAD_LINKS_SHOWN), linksMore: read.length > THREAD_LINKS_SHOWN };
+  }
+
+  async subjectRepo(): Promise<string | null> {
+    let r: Record<string, unknown> | undefined;
+    try {
+      [r] = await this.sql`SELECT subject_repo_setting() AS s`;
+    } catch (e) {
+      // A brain before 153 has no setting; any other failure, the role's grant included, is a fault. The function gone
+      // beside its table (a partial re-apply) is one too, not a brain before 153 (review pass 5).
+      if (String((e as { errno?: unknown }).errno ?? "") === "42883" && /subject_repo_setting\(/.test(String((e as Error).message))) {
+        const [t] = await this.sql`SELECT to_regclass('subject_repo_settings') IS NULL AS absent`;
+        if (t?.absent === true) return null;
+      }
+      throw e;
+    }
+    const s = r?.s as { repo?: unknown; refused?: unknown } | null | undefined;
+    // A stored value the refusal names is no repository, but its keys may stand mapped: a fault the thread read says,
+    // not "none set" (review pass 6).
+    if (typeof s?.refused === "string") throw new Error(`the stored subject repository is refused: ${s.refused.slice(0, 200)}`);
+    return typeof s?.repo === "string" && s.repo !== "" ? s.repo : null;
   }
 
   async threadPlaces(id: string): Promise<ThreadPlace[]> {

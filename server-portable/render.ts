@@ -42,8 +42,9 @@ import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { ValidityFound, ValidityRecord, ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/workers.ts";
-import type { ThreadResult, ThreadShown } from "./core/threads.ts";
+import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } from "./core/threads.ts";
 import { subjectKeyValid } from "./subject.ts";
+import { subjectRepoValid } from "./subject-repo.ts";
 import type { RelationShown, RelationsResult } from "./core/relations.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
@@ -106,10 +107,16 @@ function guard(v: unknown, key = ""): unknown {
   if (typeof v === "string" && key === "judgeKey") return PASS_KEY_CHARS.test(v) ? v : null;
   // A claim's holder (SMD-3598): a key's name — an OAuth principal's `oauth:<sub>+<client>` too — held to no space, so no sentence.
   if (typeof v === "string" && key === "holder") return HOLDER.test(v) ? v : null;
+  // A setting's setter (set_priority_weights, set_work_claim_cap, set_subject_repo): a key's name too (review pass 1 of
+  // SMD-3887 PR 3b-2: the token rule nulled `claude-code@laptop` and an OAuth principal).
+  if (typeof v === "string" && key === "setBy") return HOLDER.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
   if (typeof v === "string" && key === "key" && shapedKey(v)) return v;
+  // set_subject_repo's repository, now and before (SMD-3887 PR 3b-2): 153's `<owner>/<repo>`, which carries no sentence,
+  // beside the token any field takes, so another tool's `previous` keeps its word (review pass 1).
+  if (typeof v === "string" && (key === "repo" || key === "previous") && subjectRepoValid(v)) return v;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -1109,6 +1116,7 @@ const safeThread: Safe<ThreadResult> = (v) => ({
     members: t.members.map((m) => ({ id: m.id, created_at: m.created_at, place: m.place, supersededBy: m.supersededBy, ticket: m.ticket ? { issue: m.ticket.issue, statusType: m.ticket.statusType } : null })),
     linked: t.linked.map((l) => ({ key: l.key, relation: l.relation, total: l.total })), linkedMore: t.linkedMore,
   })),
+  ...(v.scopeUnread ? { scopeUnread: true as const } : {}),
 });
 /** How a linked ticket stands to the thread's, in words. */
 const LINKED_WORDS: Record<ThreadShown["linked"][number]["relation"], string> = { parent: "its parent", child: "its child", blocks: "blocks it", blocked_by: "blocked by it", relates_to: "relates to it" };
@@ -1151,12 +1159,15 @@ function threadText(t: ThreadShown, thought: string | null): string {
 }
 
 export function renderThread(o: Outcome<ThreadResult>): Reply {
-  return render(o, ({ id, threads }) => {
+  return render(o, ({ id, threads, scopeUnread }) => {
+    // A bare key read as written, the repository unread or stored refused, says so (SMD-3887 PR 3b-1 review passes 5
+    // and 6).
+    const note = scopeUnread ? "\n\nThe subject-key repository could not be read, or is stored refused, so this bare key was read as written: on a brain whose operator names a repository, its thread stands under the scoped key, and this answer may miss it." : "";
     if (id !== null && threads.length === 0) return `Thought ${id} stands in no thread: no subject has been found for it yet (the extraction worker's rules find a ticket's, its --subjects sweep asks the judge model for the rest).`;
     const t = threads[0];
-    if (id === null && t && t.total === 0) return [`No thought holds subject ${threadKeyText(t.key)}: its thread is empty.`, linkedLine(t)].filter(Boolean).join("\n");
+    if (id === null && t && t.total === 0) return [`No thought holds subject ${threadKeyText(t.key)}: its thread is empty.`, linkedLine(t)].filter(Boolean).join("\n") + note;
     const lead = id === null ? "" : `Thought ${id} stands in ${threads.length === 1 ? "one thread" : `${threads.length} threads`}.\n\n`;
-    return lead + threads.map((x) => threadText(x, id)).join("\n\n———\n\n");
+    return lead + threads.map((x) => threadText(x, id)).join("\n\n———\n\n") + note;
   }, (r) => r.code === "REFUSED_THREAD_INPUT"
     ? r.problem === "key_or_id" ? "Refused: give exactly one of `key` (a subject key, such as ticket:SMD-3306) or `id` (a thought's id)."
       : r.problem === "after_needs_key" ? "Refused: `after` continues one thread — give it with that thread's `key`, as the page that ended with it said."
@@ -2152,6 +2163,65 @@ export function renderReleaseHolderClaims(o: Outcome<HolderRelease, HolderReleas
     : unknownRefusal(r),
   (v) => ({ holder: v.holder, released: v.released, claims: v.claims }));
 }
+
+// ── set_subject_repo (SMD-3887 PR 3b-2, migrations 153 and 155) ──────────────
+export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCode>): Reply {
+  return render(o, (v) => {
+    // A value 153's rule refuses (a raw write's) is quoted, cut, as brain_info's row quotes it (review pass 1 of 3b-2).
+    const repoText = (r: string) => (subjectRepoValid(r) ? r : JSON.stringify(snipText(r, 160)));
+    const name = (r: string | null) => (r === null ? "none (keys stay bare)" : repoText(r));
+    // remap_previous moves the keys scoped to the repository a setting replaces (155): the one standing replaces none,
+    // nor does a first setting or one after a clear, and a refused value has no key scoped to it. None of the three
+    // moves a key scoped to an earlier repository, though bare keys may have moved (review passes 2 and 3 of 3b-2).
+    const noRemap = !v.remapSkipped ? ""
+      : ` remap_previous moved no key scoped to an earlier repository: ${v.remapSkipped === "standing" ? "the repository given is the one standing, so it replaced none" : v.remapSkipped === "none_before" ? "no repository stood before this one, after a clear or before any setting" : "the value it replaced is one 153's rule refuses, so no key was scoped to it"}. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.`;
+    if (!v.changed && v.mapped + v.closedAlone + v.unscopable + v.remapped === 0) {
+      return `Unchanged: the subject-key repository is already ${name(v.repo)}${v.repo !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}, and no key needed moving. Nothing was written.${noRemap}`;
+    }
+    // 155's counts: `mapped` every key moved to a twin written for it and `closedAlone` every one closed beside a twin
+    // that stood, a remap's among both; `remapped` how many of those were scoped to the previous repository.
+    // The remap's share and the keys and thoughts follow the keys that moved; the ones left bare stand apart (review
+    // pass 3 of 3b-2: after them, the counts read as theirs).
+    const moved = [
+      v.mapped ? `${v.mapped} key${v.mapped === 1 ? "" : "s"} moved to ${v.mapped === 1 ? "its" : "their"} scoped twin${v.mapped === 1 ? "" : "s"}` : "",
+      v.closedAlone ? `${v.closedAlone} closed beside a scoped twin that stood already` : "",
+    ].filter(Boolean);
+    const from = v.remapped ? `, ${v.remapped} of those moved from ${v.previous === null ? "the previous repository" : repoText(v.previous)}'s scope` : "";
+    const among = ` (${v.keys} key${v.keys === 1 ? "" : "s"} on ${v.thoughts} thought${v.thoughts === 1 ? "" : "s"})`;
+    const bare = v.unscopable ? `${v.unscopable} too long once scoped, left bare` : "";
+    const parts = [moved.length ? `${moved.join("; ")}${from}${among}` : "", bare].filter(Boolean);
+    const what = parts.length ? `: ${parts.join("; ")}` : "; no key needed moving";
+    const head = !v.changed ? `The subject-key repository stays ${name(v.repo)}`
+      : v.repo === null ? `Cleared the subject-key repository (it was ${name(v.previous)}): keys written from now stay bare, and those scoped stay as they are`
+      : `Set the subject-key repository to ${repoText(v.repo)} (before: ${name(v.previous)})`;
+    return `${head}${what}.${v.repo === null ? "" : " A pull request's key takes the repository its own GitHub link names first."} brain_info shows the setting; null clears it.${noRemap}`;
+  }, (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+      ? `Refused: only a key the operator classified \`operator\` may set the subject-key repository, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
+    : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may set the subject-key repository.")
+    : r.code === "SUBJECT_REPO_UNATTRIBUTED"
+      ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
+    : r.code === "SUBJECT_REPO_TOO_MANY_KEYS"
+      // 155's two bounds (review pass 1 of 3b-2): the keys alone against the cap, or the keys and their targets, a
+      // thread lock apiece, against twice it.
+      ? (r.targets === null
+        ? `Refused: the mapping would move at least ${r.keys} distinct pr: and version: keys in one transaction, past the ${r.max} keys one mapping takes; nothing is set. Mapping in batches is SMD-4559.`
+        : `Refused: the mapping would move ${r.keys} distinct pr: and version: keys to ${r.targets} targets in one transaction, ${r.keys + r.targets} thread locks held to its commit, past the ${2 * r.max} (two for each of ${r.max} keys) one mapping takes; nothing is set. Mapping in batches is SMD-4559.`)
+    : r.code === "REFUSED_SUBJECT_REPO_INPUT"
+      ? "Refused: remap_previous moves the keys scoped to the previous repository to the new one, so it needs a repository; a clear leaves scoped keys as they are."
+    : unknownRefusal(r),
+  (v) => ({ changed: v.changed, repo: v.repo, previous: v.previous, setAt: v.setAt, setBy: v.setBy, mapped: v.mapped, closedAlone: v.closedAlone,
+            unscopable: v.unscopable, remapped: v.remapped, keys: v.keys, thoughts: v.thoughts, ...(v.remapSkipped ? { remapSkipped: v.remapSkipped } : {}) }));
+}
+
+/** set_subject_repo's fault: a database before 153 has no such function, one before 155 no link rule, or the server's role lacks the grant. */
+export const setSubjectRepoHint = (msg: string): string =>
+  /set_subject_repo/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migrations 153 and 155 (db/migrations/153_subject_repo_scope.sql, 155_subject_key_links.sql) are not applied"
+    : /ob1_subject_linked_key is not applied/.test(msg)
+    ? " — apply db/migrations/155_subject_key_links.sql"
+    : /permission denied for (table|function) /i.test(msg)
+    ? " — the server's role needs the structure group's grants (subject_repo_settings, thought_facets and the lineage a mapping writes; db/README.md, Grants for a capturing role; migrate.ts --grant issues them)"
+    : "";
 
 /** release_holder_claims' fault: a database before 145 has no such function. */
 export const releaseHolderHint = (msg: string): string =>

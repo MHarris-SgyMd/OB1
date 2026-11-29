@@ -59,7 +59,7 @@ console.log("\n[2] Every operation's method and path is its route's");
     assert(op.method === ROUTES[name].method && op.path === ROUTES[name].path, `${name}: ${op.method} ${op.path}`);
   }
   const extra = Object.keys(OPERATIONS).filter((k) => !(TOOL_NAMES as readonly string[]).includes(k)).sort();
-  assert(same(extra, ["health", "job_stream", "plugins", "whoami"]), `beside the tools: the REST core's own operations (${extra.join(", ")})`);
+  assert(same(extra, ["callers_standing", "health", "job_stream", "plugins", "whoami"]), `beside the tools: the REST core's own operations (${extra.join(", ")})`);
 }
 
 // ── The real REST app over a stub core that records what each operation got ──
@@ -130,6 +130,8 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     renew_claim: { id: ID, token: "wc_" + "1".repeat(64), lease_seconds: 3600 },
     release_claim: { id: ID, token: "wc_" + "2".repeat(64), reason: "merged", force: false },
     release_holder_claims: { holder: "claude-code & a branch", reason: "retired a hog & more?" },
+    // The operator's subject-key repository (SMD-3887 PR 3b-2): padding and any case in, trimmed and lowercase as parsed.
+    set_subject_repo: { repo: " Acme/App ", remap_previous: true },
     // Priority assertions (SMD-3664): the item in the path — a ticket key and a uuid — the rest in the body or none.
     set_priority: { kind: "ticket", key: "smd-3664", level: 4, due_at: "2027-03-01", not_before: "2027-02-01T09:00:00+01:00", due_ref: { kind: "thought", key: ID }, reason: "a reason & more?", inferred: false },
     clear_priority: { kind: "thought", key: ID },

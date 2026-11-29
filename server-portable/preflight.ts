@@ -32,7 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
-import { consolidatePassKey } from "./consolidate-decide.ts";
+import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, RESTART_OVERDUE_S, secondsSince, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
@@ -45,7 +45,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
 import { migrationSha } from "../db/version.mjs";
-import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, reembedKey, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
+import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
 import type { PassCounts } from "../db/config.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
 
@@ -489,7 +489,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "priority", "open items", "deliverables", "validity", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -1319,16 +1319,16 @@ if (!env.MCP_ACCESS_KEYS && !env.MCP_ACCESS_KEY) {
     // A capture-only key (SMD-1298) adds thoughts and reads nothing: it counts
     // as a capturer here and as a writer for the "every key can write" warning,
     // since either kind of leak can put a thought into the brain. A forwarder
-    // (SMD-2284) grants nothing and is no server's caller: it is neither, and
-    // a list of forwarders alone is a server no client can reach. The legacy
-    // single key, set beside the list, is one more client, with write scope.
+    // (SMD-2284) is no server's caller: it is neither, and a list of
+    // forwarders alone is a server no client can reach. The legacy single
+    // key, set beside the list, is one more client, with write scope.
     const clients = keys.filter((k) => k.scope !== "forward");
     const legacyClient = env.MCP_ACCESS_KEY ? 1 : 0;
     const capturers = clients.filter((k) => k.scope !== "read").length + legacyClient;
     add("access keys", "ok",
         `${keys.length} key(s): ${keys.map((k) => `${k.name}(${k.scope})`).join(", ")}`);
     if (clients.length + legacyClient === 0) {
-      add("access keys scope", "fail", "every key is a forwarder — forward scope grants nothing, so no client can authenticate",
+      add("access keys scope", "fail", "every key is a forwarder — a forward-scope key is no caller's, so no client can authenticate",
           "Mint a client key: bun keygen.ts --name laptop --scope write");
     } else if (capturers === 0) {
       add("access keys scope", "warn", "every key is read-only — capture_thought will not be registered for anyone",
@@ -2696,6 +2696,13 @@ if (configFailed) {
                      (SELECT w.prosrc LIKE '%ob1:pass-settled-is-the-pass-to-reopen%' FROM pg_proc w WHERE w.oid = to_regprocedure('public.rebuild_derived(uuid, text, boolean, text[], boolean, boolean)')) AS reopens_settled,
                      -- The settled parts' table (SMD-4446), where its file is applied: that file last defines rebuild_derived, so 067's remedy names it there.
                      to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
+                     -- …and whether this role may read it: the server group's and the worker group's since 151. The census
+                     -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
+                     COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
+                     -- …and the work claims, which place a waiting part behind a failed one. A server's role holds no SELECT
+                     -- there unless extraction or the subject pool is on (EXTRACTION_TRIGGER_WRITES): read unasked, the
+                     -- whole check was skipped for it, naming a grant the role is not due (review pass 2).
+                     COALESCE(has_table_privilege(to_regclass('public.thought_work_claims'), 'SELECT'), false) AS reads_claims,
                      (SELECT w.prosrc LIKE '%ob1:lineage-excludes-the-pair%' FROM pg_proc w WHERE w.oid = to_regprocedure('public.consolidation_candidates(uuid, int, float)')) AS excludes_lineage,
                      -- 079 (SMD-2448): the candidate body leaves out two tickets Linear links (its sentinel); 063 or 066 re-applied by hand puts one back that does not.
                      (SELECT w.prosrc LIKE '%ob1:linked-tickets-not-paired%' FROM pg_proc w WHERE w.oid = to_regprocedure('public.consolidation_candidates(uuid, int, float)')) AS excludes_tickets,
@@ -2711,11 +2718,19 @@ if (configFailed) {
                 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
                WHERE ns.nspname = 'public'
                  AND (p.proname IN ('update_thought', 'record_thought_entities', 'record_supersession_proposal', 'ob1_record_vector_lineage')
-                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
+                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
             const producersCurrent = bodies.records === true && Number(bodies.n) === 6 && bodies.trigger_on === true;
             const rebuildOlder = bodies.has_063 && [["ob1_record_derivation", bodies.marks_clear], ["record_supersession_proposal", bodies.replaces_stale], ["consolidation_candidates", bodies.yields_stale]].filter(([, ok]) => ok !== true).map(([name]) => name as string);
             const reopenOlder = bodies.has_067 && bodies.reopens_settled !== true;
-            type Census = { chunks: number; chunk_ids: string[] | null; vectors: number; vector_ids: string[] | null; entities: number; entity_ids: string[] | null; proposals: number; proposal_ids: string[] | null; sections: number; section_ids: string[] | null; relations: number; relation_ids: string[] | null; thread_edges: number; thread_edge_ids: string[] | null; subjects: number; subject_ids: string[] | null; stale_pages: number; stale_page_ids: string[] | null; lineage_pairs: number; lineage_pair_ids: string[] | null; untagged: number; stale: number; marked: number; orphans: number; orphan_ids: string[] | null; rows: number; legacy: number; undeclared: number; ch_read: number; vc_read: number; en_read: number; pr_read: number; md_read: number; se_read: number; pg_read: number; lp_read: number; re_read: number; te_read: number; sj_read: number };
+            const readsParts = bodies.has_parts && bodies.reads_parts;
+            // Where the parts stand is read against the pass's key as this server's settings give it, the key the
+            // consolidate pass row calls current, where that key is decide mode's: a judge-mode server reads as one
+            // that knows no key, since no decide run skips a thought for a judge-mode claim (partsClaimsFor, review
+            // pass 3). And with no claim read where this role may read none.
+            const passKey = consolidatePassKey(resolvedEmbed);
+            const partsClaims = bodies.reads_claims ? partsClaimsFor(passKey, "$1") : "unread" as const;
+            const partsRead = partsStanding(partsClaims, BOUND);
+            type Census = { chunks: number; chunk_ids: string[] | null; vectors: number; vector_ids: string[] | null; entities: number; entity_ids: string[] | null; proposals: number; proposal_ids: string[] | null; sections: number; section_ids: string[] | null; relations: number; relation_ids: string[] | null; thread_edges: number; thread_edge_ids: string[] | null; subjects: number; subject_ids: string[] | null; parts: number; part_ids: string[] | null; parts_wait: PartsStanding; stale_pages: number; stale_page_ids: string[] | null; lineage_pairs: number; lineage_pair_ids: string[] | null; untagged: number; stale: number; marked: number; orphans: number; orphan_ids: string[] | null; rows: number; legacy: number; undeclared: number; ch_read: number; vc_read: number; en_read: number; pr_read: number; md_read: number; se_read: number; pg_read: number; lp_read: number; re_read: number; te_read: number; sj_read: number; pa_read: number };
             // 064's sections join the census where the store is applied; a brain at
             // 062 has no page_sections, so the CTE is written only then (the text is
             // built here — BOUND is a constant — and run as one statement).
@@ -2755,6 +2770,22 @@ if (configFailed) {
                    sj_s AS (SELECT id FROM public.thought_facets WHERE kind = 'subject' AND valid_until IS NULL LIMIT ${BOUND}),
                    sj AS (SELECT s.id FROM sj_s s
                            WHERE NOT EXISTS (SELECT 1 FROM public.derivations d WHERE d.artifact_kind = 'subject' AND d.artifact_id = s.id)),
+                   -- 151 (SMD-4446): a settled part and its lineage row, written with it by record_settled_part: the validity
+                   -- read takes a part by that row, so a part without one stands unseen. And the parts that wait
+                   -- (partsStanding, the pass's own read): the stale ones, the pending ones at a text that has moved
+                   -- with no rebuild since, which no lineage row marks, and how many of them a decide-mode run does
+                   -- not take up as things are. Not bounded as this census is: it reads every part's row once, no
+                   -- index serving the status (SMD-4560), and bounds the pending parts it tests for a moved text and
+                   -- the waiting parts it places; its cut column says whether either bound was reached. Where the store
+                   -- stands and this role may read it.
+                   ${readsParts
+                     ? `pa_s AS (SELECT id FROM public.settled_parts LIMIT ${BOUND}),
+                   pa AS (SELECT s.id FROM pa_s s
+                           WHERE NOT EXISTS (SELECT 1 FROM public.derivations d WHERE d.artifact_kind = 'part' AND d.artifact_id = s.id)),
+                   pw AS (${partsRead.sql}),`
+                     : `pa_s AS (SELECT NULL::uuid AS id WHERE false),
+                   pa AS (SELECT NULL::uuid AS id WHERE false),
+                   pw AS (SELECT 0 AS stale, 0 AS moved, 0 AS vector, 0 AS held, 0 AS failed, ARRAY[]::text[] AS failed_keys, false AS cut),`}
                    md_s AS (SELECT t.id FROM public.thoughts t
                              WHERE (t.metadata ? 'type' OR t.metadata ? 'topics') AND t.metadata->>'metadata_extraction_failed' IS NULL LIMIT ${BOUND}),
                    md AS (SELECT s.id FROM md_s s
@@ -2779,8 +2810,8 @@ if (configFailed) {
                            -- 111: a subject off its text is the subject pass's to find again — its pool reads the fingerprint —
                            -- until rebuild_derived gains its arm (SMD-3306).
                            -- 151: a settled part's row is left out, as a proposal's is. Once a rebuild has run its status is
-                           -- its mark, and a decided part keeps the fingerprints it was judged at for good. (A pending part at
-                           -- a moved text with no rebuild since is so far counted nowhere: SMD-4446's later cuts.)
+                           -- its mark, and a decided part keeps the fingerprints it was judged at for good. A pending part at
+                           -- a moved text with no rebuild since is counted with the stale ones (pw, above).
                            WHERE d.artifact_kind NOT IN ('proposal', 'part', 'relation', 'subject')
                              AND d.input_fingerprints[1] IS DISTINCT FROM COALESCE(t.content_fingerprint, public.content_fingerprint_of(t.content))),
                    orph AS (SELECT d.id, d.artifact_kind FROM al d
@@ -2797,6 +2828,9 @@ if (configFailed) {
                      (SELECT count(*)::int FROM re) AS relations, (SELECT array_agg(id::text) FROM (SELECT id FROM re LIMIT 3) s) AS relation_ids,
                      (SELECT count(*)::int FROM te) AS thread_edges, (SELECT array_agg(id::text || ' under ' || key) FROM (SELECT id, key FROM te LIMIT 3) s) AS thread_edge_ids,
                      (SELECT count(*)::int FROM sj) AS subjects,  (SELECT array_agg(id::text) FROM (SELECT id FROM sj LIMIT 3) s) AS subject_ids,
+                     (SELECT count(*)::int FROM pa) AS parts,     (SELECT array_agg(id::text) FROM (SELECT id FROM pa LIMIT 3) s) AS part_ids,
+                     -- The read's row whole, as the pass's --status takes it: no count is carried by hand.
+                     (SELECT to_jsonb(pw) FROM pw) AS parts_wait,
                      (SELECT count(*)::int FROM pg) AS stale_pages, (SELECT array_agg(id::text) FROM (SELECT id FROM pg LIMIT 3) s) AS stale_page_ids,
                      (SELECT count(*)::int FROM lp) AS lineage_pairs, (SELECT array_agg(id::text) FROM (SELECT id FROM lp LIMIT 3) s) AS lineage_pair_ids,
                      (SELECT count(*)::int FROM md) AS untagged,
@@ -2810,7 +2844,8 @@ if (configFailed) {
                      (SELECT count(*)::int FROM pr_s) AS pr_read, (SELECT count(*)::int FROM md_s) AS md_read,
                      (SELECT count(*)::int FROM se_s) AS se_read, (SELECT count(*)::int FROM pg_s) AS pg_read,
                      (SELECT count(*)::int FROM lp_s) AS lp_read, (SELECT count(*)::int FROM re_s) AS re_read, (SELECT count(*)::int FROM te_s) AS te_read,
-                     (SELECT count(*)::int FROM sj_s) AS sj_read`)) as Census[];
+                     (SELECT count(*)::int FROM sj_s) AS sj_read, (SELECT count(*)::int FROM pa_s) AS pa_read`,
+              readsParts && typeof partsClaims === "object" ? [passKey] : [])) as Census[];
             const n = (x: number) => (Number(x) > BOUND - 1 ? "more than 10,000" : String(x));
             // Two bounds, two facts: an ARTIFACT source that reached the bound
             // was sampled, so a missing row past it is not seen — the headline
@@ -2820,7 +2855,7 @@ if (configFailed) {
             // any artifact table, and its verdict is exact (cold read, third
             // review pass: one flag said "the rest not read" of tables read
             // whole; run-it: the capped line said the disclosure twice).
-            const capped = [c.ch_read, c.vc_read, c.en_read, c.pr_read, c.md_read, c.se_read, c.pg_read, c.re_read, c.te_read, c.sj_read].some((r) => Number(r) >= BOUND);
+            const capped = [c.ch_read, c.vc_read, c.en_read, c.pr_read, c.md_read, c.se_read, c.pg_read, c.re_read, c.te_read, c.sj_read, c.pa_read].some((r) => Number(r) >= BOUND);
             const missing: string[] = [];
             if (Number(c.chunks)) missing.push(`${n(c.chunks)} chunk set(s) (thought ${(c.chunk_ids ?? []).join(", ")})`);
             if (Number(c.vectors)) missing.push(`${n(c.vectors)} vector(s) (thought ${(c.vector_ids ?? []).join(", ")})`);
@@ -2830,6 +2865,7 @@ if (configFailed) {
             if (Number(c.relations)) missing.push(`${n(c.relations)} judged relation(s) (${(c.relation_ids ?? []).join(", ")})`);
             if (Number(c.thread_edges)) missing.push(`${n(c.thread_edges)} thread edge(s) (${(c.thread_edge_ids ?? []).join(", ")})`);
             if (Number(c.subjects)) missing.push(`${n(c.subjects)} own subject(s) (${(c.subject_ids ?? []).join(", ")})`);
+            if (Number(c.parts)) missing.push(`${n(c.parts)} settled part(s) (${(c.part_ids ?? []).join(", ")})`);
             // 064's kind has its own writer and no backfill: the remedy for a
             // section is that writer, said beside the general one (cold read,
             // first review pass: the general remedy named 061's backfill, which
@@ -2840,8 +2876,19 @@ if (configFailed) {
               // 120 (SMD-3306): a thread's edge and its row are thread_relink's, written together; a re-link writes a closed one again.
               + (Number(c.thread_edges) ? " A thread edge's row is written with it by 120's thread_relink: close the edge (UPDATE thought_facets SET valid_until = now() WHERE id = '<edge id>') and re-link its thread, which writes it again with its row: bun db/threads.ts --url … --key '<the key each edge is named under above>'." : "")
               // 111 (SMD-3306): a subject's row is its own writer's too, and 061's backfill knows no subject.
-              + (Number(c.subjects) ? " An own subject's row is written with it by 130's record_thought_subjects (111's record_thought_subject its set of one): close the facet (UPDATE thought_facets SET valid_until = now() WHERE id = '<subject id>') and put the thought back in the subject pool (SELECT requeue_thought_work(value, '<thought id>') FROM ob1_config WHERE key = 'subject_pool_key' AND value <> ''), which the next --subjects run records again." : "");
-            const coverage = `${Number(c.rows) >= BOUND ? `more than 10,000 lineage rows; of the ${BOUND.toLocaleString("en-US")} read` : `${c.rows} lineage row(s)`}: ${c.legacy} backfilled by 061 at the thought's current text (legacy), ${c.undeclared} with no declared recipe (a caller from before the envelope), ${c.stale} stale (the input's text moved since — rebuild_derived re-derives or hands them to the workers: bun db/rebuild.ts --input <id>), ${c.marked} marked for a re-run by rebuild_derived (awaiting a worker's pass — the tags' is bun db/retag.ts, whose run pools a marked row and, from 150, the rebuild queues it once that worker has recorded its key — or a generated page section's own writer, which no pool reaches); ${n(c.untagged)} thought(s) carry tags with no tag lineage — a caller's own tags, or tags from before 061; nothing on the row says which model wrote them (coverage, not a failure)`;
+              + (Number(c.subjects) ? " An own subject's row is written with it by 130's record_thought_subjects (111's record_thought_subject its set of one): close the facet (UPDATE thought_facets SET valid_until = now() WHERE id = '<subject id>') and put the thought back in the subject pool (SELECT requeue_thought_work(value, '<thought id>') FROM ob1_config WHERE key = 'subject_pool_key' AND value <> ''), which the next --subjects run records again." : "")
+              // 151 (SMD-4446): a part's row is its own writer's too, and 061's backfill knows no part. Its fingerprints
+              // are the part's own, so the row can be written again as the part holds it.
+              + (Number(c.parts) ? " A settled part's row is written with it by 151's record_settled_part: record the row again from the part (SELECT ob1_record_derivation('part', s.id, ARRAY[s.older_id, s.newer_id], ARRAY[s.older_fingerprint, s.newer_fingerprint], s.judge_key, '{\"deterministic\": false}'::jsonb, s.canonical_agent_id) FROM settled_parts s WHERE s.id = '<part id>'), which keeps a reviewer's decision on it; the recipe it was judged under is not known again." : "");
+            // Where the parts that wait stand (review pass 1: the clause said a run judges every one's pair again).
+            const pw = c.parts_wait;
+            const partsWaits = partsRead.words(pw);
+            // The read's two bounds, said only where one was reached (review pass 3: said wherever the store held the
+            // bound's number of parts of any status, so over exact counts on any brain with that many decided parts).
+            const partsCut = pw.cut === true ? `of the settled parts, where more than 10,000 are pending or wait (${BOUND.toLocaleString("en-US")} pending ones tested for a moved text and ${BOUND.toLocaleString("en-US")} that wait placed, at most, in no order), ` : "";
+            const coverage = `${Number(c.rows) >= BOUND ? `more than 10,000 lineage rows; of the ${BOUND.toLocaleString("en-US")} read` : `${c.rows} lineage row(s)`}: ${c.legacy} backfilled by 061 at the thought's current text (legacy), ${c.undeclared} with no declared recipe (a caller from before the envelope), ${c.stale} stale (the input's text moved since — rebuild_derived re-derives or hands them to the workers: bun db/rebuild.ts --input <id>), ${c.marked} marked for a re-run by rebuild_derived (awaiting a worker's pass — the tags' is bun db/retag.ts, whose run pools a marked row and, from 150, the rebuild queues it once that worker has recorded its key — or a generated page section's own writer, which no pool reaches); ${n(c.untagged)} thought(s) carry tags with no tag lineage — a caller's own tags, or tags from before 061; nothing on the row says which model wrote them (coverage, not a failure)${
+              readsParts ? `; ${partsCut}${pw.stale} settled part(s) stale and ${pw.moved} pending at a text that has moved since${partsWaits ? ` (${partsWaits})` : ""}`
+              : bodies.has_parts ? "; the settled parts not read (this role holds no SELECT on settled_parts, the server group's since 151)" : ""}`;
             if (missing.length) {
               // The remedy by the cause the bodies show: every producer current,
               // so a raw writer (or a write skipped) — the re-apply's backfill, or
@@ -2946,7 +2993,7 @@ if (configFailed) {
             add("lineage", "skip", `not checked — this role cannot read ${denied} (${msg})`,
                 `GRANT SELECT ON ${denied} TO <the connector's role>; — ${denied === "derivations" ? "the capture group's row since 061" : "a row of the grants table"}, which migrate.ts --grant issues (db/README.md, Grants for a capturing role).`);
           } else {
-            add("lineage", "warn", `could not verify: ${msg}`, "The check reads derivations, thoughts, thought_chunks, thought_entities, ob1_entity_edges, supersession_proposals, page_sections and pages (064) and pg_proc.");
+            add("lineage", "warn", `could not verify: ${msg}`, "The check reads derivations, thoughts, thought_chunks, thought_entities, ob1_entity_edges, supersession_proposals, page_sections and pages (064), settled_parts (151) and pg_proc.");
           }
         }
 
@@ -3433,6 +3480,73 @@ if (configFailed) {
                 "Grant the server's role SELECT on them, if the read should see those records (db/README.md, Grants).");
           } else {
             add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
+          }
+        }
+
+        /**
+         * Migrations 153 and 155's subject-key repository (SMD-3887 PR 3b-1): whether the server's role reads the
+         * operator's setting, which the subject writer reads for a bare pr: or version: key and the thread read for a
+         * bare key, and what stands. Before 153 a skip. Failures: the table missing where the ledger records 153, its
+         * reader missing beside it, and 155's link rule missing where the ledger records 155; the table or the link
+         * rule missing where the role cannot read the ledger, a warning instead (review passes 1 and 2). Warnings: the
+         * role unable to read the setting, the setting's read failing, a stored value the refusal names, and a
+         * repository set without 155 (a key its GitHub link names would be scoped to the setting's repository).
+         */
+        {
+          const APPLY_153 = "Apply db/migrations/153_subject_repo_scope.sql, then 155_subject_key_links.sql.";
+          const APPLY_155 = "Apply db/migrations/155_subject_key_links.sql.";
+          const sRows = await sql.unsafe(`
+            SELECT to_regclass('public.subject_repo_settings') IS NOT NULL AS has_t,
+                   to_regprocedure('public.subject_repo_setting()') IS NOT NULL AS has_fn,
+                   to_regprocedure('public.ob1_subject_linked_key(text, text)') IS NOT NULL AS has_links,
+                   -- CASE, not OR: the text form raises for a table not there.
+                   CASE WHEN to_regclass('public.subject_repo_settings') IS NULL THEN false ELSE has_table_privilege('public.subject_repo_settings', 'SELECT') END AS can_read`)
+            .then((r) => r as { has_t: boolean; has_fn: boolean; has_links: boolean; can_read: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const sr = Array.isArray(sRows) ? sRows[0] : null;
+          const setting = sr?.has_t && sr.has_fn && sr.can_read
+            ? await sql.unsafe(`SELECT subject_repo_setting() AS s`).then((r) => (r as { s: { repo?: string | null; refused?: string | null } }[])[0]?.s ?? null, (e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+            : null;
+          if (!sr) {
+            add("subject repository", "warn", `could not verify: ${(sRows as Error).message}`, "The check reads subject_repo_settings and its functions in public; the message says why it failed.");
+          } else if (!sr.has_t && ledger.has("153")) {
+            add("subject repository", "fail", "migration 153's subject_repo_settings missing though the ledger records 153; every subject write faults",
+                ledgerRemedy("153", APPLY_153));
+          } else if (!sr.has_t && ledgerPresent && !ledgerRead) {
+            // Missing, and this role cannot read whether the ledger records 153: a warning, the remedy naming both (review pass 2).
+            add("subject repository", "warn", `subject_repo_settings missing, and ${whyUnread}, so whether migration 153 is recorded is unknown; if it is, every subject write faults`,
+                ledgerRemedy("153", APPLY_153));
+          } else if (!sr.has_t) {
+            add("subject repository", "skip", "not checked — subject_repo_settings does not exist (migration 153 not applied); pr: and version: keys stay unscoped");
+          } else if (!sr.has_fn) {
+            // The table without its reader (a partial re-apply): brain_info's row reads unread, a bare key's thread read unscoped (review passes 1, 6).
+            add("subject repository", "fail", "migration 153's subject_repo_setting() missing beside its table: brain_info's row reads unread, and a thread read by a bare pr: or version: key reads it as written, saying so (scopeUnread)",
+                ledgerRemedy("153", APPLY_153));
+          } else if (!sr.has_links && ledger.has("155")) {
+            // Recorded and not there: 155's setter and writer call it, so they fault whether or not a repository is set (review pass 1).
+            add("subject repository", "fail", "migration 155's ob1_subject_linked_key(text, text) missing though the ledger records 155; set_subject_repo, and every write of a bare pr: key once a repository is set, fault",
+                ledgerRemedy("155", APPLY_155));
+          } else if (!sr.has_links && ledgerPresent && !ledgerRead) {
+            // Missing, and this role cannot read whether the ledger records 155 (review pass 2).
+            add("subject repository", "warn", `ob1_subject_linked_key(text, text) missing, and ${whyUnread}, so whether migration 155 is recorded is unknown; if it is, set_subject_repo faults`,
+                ledgerRemedy("155", APPLY_155));
+          } else if (!sr.can_read) {
+            add("subject repository", "warn", "the server's role cannot SELECT subject_repo_settings: a subject write of a bare pr: or version: key faults, and a thread read by one reads it unscoped",
+                "Grant the capture group (SMD-3887): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture (db/README.md, Grants for a capturing role).");
+          } else if (setting instanceof Error) {
+            add("subject repository", "warn", `could not read the setting: ${setting.message}`, "The check calls subject_repo_setting(); the message says why it failed.");
+          } else if (typeof setting?.refused === "string") {
+            add("subject repository", "warn", `the stored repository ${JSON.stringify(String(setting.repo ?? "")).slice(0, 120)} is refused (${setting.refused.slice(0, 200)}): no bare pr: or version: key can be written, and a thread read by one reads it as written, saying so (scopeUnread)`,
+                // The operation refuses on a brain without 155 (review pass 1 of 3b-2): 155 first there.
+                sr.has_links ? "An operator key sets it again, or clears it, through set_subject_repo."
+                  : ledgerRemedy("155", "Apply db/migrations/155_subject_key_links.sql; then an operator key sets the repository again, or clears it, through set_subject_repo (it refuses before 155).",
+                      "Then an operator key sets the repository again, or clears it, through set_subject_repo (it refuses before 155)."));
+          } else if (typeof setting?.repo === "string" && !sr.has_links) {
+            add("subject repository", "warn", `${setting.repo} is set but migration 155 is not applied: a key its GitHub link names for another repository is scoped to ${setting.repo}`,
+                ledgerRemedy("155", APPLY_155));
+          } else {
+            add("subject repository", "ok", typeof setting?.repo === "string"
+              ? `${setting.repo}: a bare pr: or version: key is scoped to it, and a pr: key whose GitHub link names another repository to that one`
+              : "none set: pr: and version: keys stay unscoped; the server's role reads the setting");
           }
         }
 
@@ -4575,7 +4689,7 @@ if (configFailed) {
         let recorded: Record<string, string> = {};
         try {
           const cfg = await sql`
-            SELECT key, value FROM ob1_config WHERE key IN ('embedding_dim','embedding_model')`;
+            SELECT key, value FROM ob1_config WHERE key IN ('embedding_dim','embedding_model','retag_key')`;
           recorded = Object.fromEntries((cfg as { key: string; value: string }[]).map((r) => [r.key, r.value]));
         } catch (e) {
           // Never swallow this: a silent catch here previously made the whole
@@ -5057,16 +5171,18 @@ if (configFailed) {
               // the extractor where it is. A key of this server's own models
               // needs none, whatever its versions, as before decide mode.
               const rest = key.slice(CONSOLIDATE_KEY_PREFIX.length);
-              const decided = /^(.+)\+(.+)@p\d+d\d+$/.exec(rest);
+              const decided = decideKeyModels(key);
               const judged = decided ? undefined : /^(.+)@p\d+$/.exec(rest)?.[1];
               // The key the scheduler runs now: this configuration's, whatever a
               // model name holds — the parse splits a `+` in a name wrongly
               // (review pass 2).
               const currentKey = key === consolidatePassKey(resolvedEmbed);
-              const ownKey = currentKey || (resolvedEmbed.decider ? decided?.[1] === resolvedEmbed.decider && decided[2] === judgeModel : judged === judgeModel);
+              const ownKey = currentKey || (resolvedEmbed.decider ? decided?.decider === resolvedEmbed.decider && decided.writer === judgeModel : judged === judgeModel);
+              // The names are text read from the store, each printed as one shell word (review pass 5: unquoted, a
+              // name with a space or a semicolon in it printed a command that ran something else).
               const envPrefix = ownKey ? ""
-                : decided ? `OB1_CONSOLIDATE_DECIDER=${decided[1]} OB1_JUDGE_MODEL=${decided[2]} `
-                : judged ? `${resolvedEmbed.decider ? "OB1_CONSOLIDATE_DECIDER= " : ""}OB1_JUDGE_MODEL=${judged} ` : "";
+                : decided ? `OB1_CONSOLIDATE_DECIDER=${shellWord(decided.decider)} OB1_JUDGE_MODEL=${shellWord(decided.writer)} `
+                : judged ? `${resolvedEmbed.decider ? "OB1_CONSOLIDATE_DECIDER= " : ""}OB1_JUDGE_MODEL=${shellWord(judged)} ` : "";
               const counts = formatPassCounts(c).replace(/ thoughts — /, " thoughts with entities — ");
               // Running: a worker holds a live lease, or the key's follower
               // stamped a fresh heartbeat and has not ended — between its polls
@@ -5198,7 +5314,28 @@ if (configFailed) {
             const board = bu
               ? `; board pairs not counted (${bu.reason === "refused" ? bu.message : bu.reason === "timeout" ? "not read in time" : bu.reason === "deadline" ? "not read before the deadline" : bu.message})`
               : p.boardPairs ? `; ${p.boardPairs} pair two tickets the board does not link` : "";
-            const stale = p.stale ? `; ${p.stale} stale (a text moved under the verdict; the next pass replaces one it finds in conflict again and settles one it does not)` : "";
+            // A judge-mode server's pass leaves a stale proposal on a pair that holds an undecided settled part to a
+            // decide-mode pass: it neither judges the pair, settles the proposal nor pools its thought for it
+            // (SMD-4446 PR 2b-2, review pass 5: this row said of every stale proposal that the next pass settles
+            // it, and that pass, run twice, left them). Counted where this server runs judge mode and its role may
+            // read the parts, with the bound the census reads to; a read that fails says nothing more than before.
+            let staleLeft = 0;
+            if (p.stale > 0 && !resolvedEmbed.decider) {
+              try {
+                const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean }[];
+                if (store?.has && store.reads) {
+                  const [l] = (await sql.unsafe(`SELECT count(*)::int AS n FROM (SELECT 1 FROM public.supersession_proposals p WHERE p.status = 'stale' AND ${pairHoldsPartSql("p")} LIMIT 10001) x`)) as { n: number }[];
+                  staleLeft = Math.min(Number(l.n), p.stale);
+                }
+              } catch { /* said as before */ }
+            }
+            const NEXT_PASS = "replaces one it finds in conflict again and settles one it does not";
+            const LEFT = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
+            const stale = !p.stale ? ""
+              : staleLeft === 0 ? `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS})`
+              : staleLeft === p.stale ? `; ${p.stale} stale (a text moved under the verdict, each ${LEFT}, which ${NEXT_PASS})`
+              : `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
+            const settles = staleLeft === 0 ? "the next pass settles them" : staleLeft === p.stale ? "a decide-mode pass settles them" : "the next pass settles the others, and a decide-mode pass those";
             const words = p.pending === 0
               ? `none pending${stale}`
               : `${p.pending} pending review, the oldest judged ${p.oldestPendingS === null ? "at an unknown time" : `${ago(p.oldestPendingS)} ago`}${board}${stale}`;
@@ -5212,9 +5349,10 @@ if (configFailed) {
             const fixes = [boardFix, old ? backlog : null, knobFix].filter((f): f is string => f !== null);
             const detail = `${words}${old ? ` — unreviewed past ${knob.days} day(s)` : ""}${knob.problem ? `${old ? ";" : " —"} ${knob.problem}, so ${PROPOSALS_WARN_DAYS} days are used` : ""}`;
             if (fixes.length) add("proposals", "warn", detail, fixes.join(" "));
-            // Stale alone: the next pass settles them, and --list stale shows each with the decision it takes (review pass 5).
+            // Stale alone: the next pass settles them, or a decide-mode pass those this server's pass leaves
+            // (`settles`), and --list stale shows each with the decision it takes (review pass 5).
             else add("proposals", "ok", p.pending > 0 ? `${words} — review with ${review}`
-              : p.stale > 0 ? `${words} — the next pass settles them; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
+              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
               : words);
           }
         }
@@ -5227,17 +5365,20 @@ if (configFailed) {
          * stale tags row under that key (150). The re-embed and consolidate
          * rows' rule: a pass is unfinished while a row under its key is
          * pending, leased or failed. "Not yet in the pool" is the worker's own
-         * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. No
-         * follower or sleep pass runs it yet (SMD-2298 PR 4), so a live lease
-         * is a run in progress, and pending rows wait for a run: one that
-         * stopped, or a text move's rebuild requeued them (150), which nothing
-         * here tells apart. An earlier key's pool is no worker's and counts as
-         * nothing unfinished. With nothing unfinished, a backlog waiting for a
-         * run is said beside "none unfinished": the lineage row counts its
-         * kinds (review pass 1: an earlier pool hid it for good, and every
-         * pending row read as a run that stopped). Since PR 3b the recorded key
-         * is the tags' target recipe, and a row under another recipe is behind
-         * it: where this server tags captures under another key than the one
+         * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. A live
+         * lease, or a follower's fresh heartbeat for the key (PR 4a-2), is a
+         * run in progress — but a live lease beside the key's follower row
+         * stale or ended is a follower gone, its leases named for release; no
+         * sleep pass runs it yet (PR 4b), so otherwise pending rows wait for a
+         * run: one that stopped, or a text move's rebuild requeued them (150),
+         * which nothing here tells apart. An earlier key's pool with no live
+         * lease and no follower running it is no worker's and counts as nothing
+         * unfinished. With nothing unfinished, a backlog waiting for a run is
+         * said beside "none unfinished": the lineage row counts its kinds
+         * (review pass 1: an earlier pool hid it for good, and every pending
+         * row read as a run that stopped). Since PR 3b the recorded key is the
+         * tags' target recipe, and a row under another recipe is behind it:
+         * where this server tags captures under another key than the one
          * recorded, a line says what follows (each capture behind it; a plain
          * run here refused, the switch the way forward; or the tree that
          * recorded the key named).
@@ -5302,6 +5443,11 @@ if (configFailed) {
               return { prefix: parsed.model !== metaModel ? `OB1_METADATA_MODEL=${shellWord(parsed.model)} ` : "" };
             };
             let unfinished = 0;
+            // The key a follower runs here (the workers row's K, review pass 5), and a re-tag follower's row that is no
+            // longer stamping, under any key: where one is, the workers row says how the follower starts again, and a
+            // one-shot run named here as well would be a second worker.
+            const followerKey = recorded ?? serverKey;
+            const followerGone = (facts.workers?.heartbeats ?? []).some((h) => h.worker === "retag" && !freshBeat(h));
             for (const [key, c] of [...byKey].sort(([a], [b]) => a.localeCompare(b))) {
               if (!passUnfinished(c)) continue;
               c.unpooled = Number((await backlogOf(key)).unpooled);
@@ -5309,9 +5455,38 @@ if (configFailed) {
               c.thoughts = c.succeeded + c.failed + c.claimed + c.pending + c.unpooled;
               const counts = formatPassCounts(c).replace(/ thoughts — /, " thoughts pooled or behind their tags — ");
               const l = leases.get(key) ?? NO_LEASES;
-              if (l.live > 0) {
+              // A follower of this key (SMD-2298 PR 4a-2), as the consolidate row reads one (SMD-2423, SMD-2261 item 7):
+              // running while it holds a live lease or its fresh heartbeat has not ended — between its polls it holds
+              // none. One killed outright leaves its claims' leases live while its row goes stale: the row is the
+              // fresher word, so the follower reads gone, not running.
+              const beat = facts.workers?.heartbeats.find((h) => h.worker === "retag" && h.job === key);
+              const follower = beat && freshBeat(beat) ? beat : undefined;
+              if (beat && !follower && l.live > 0) {
                 unfinished++;
-                const r = runningRow(key, c, `${key}: ${counts} — ${runningWords(l, c)}`);
+                // Under another key than K no start here runs this pool again (review pass 5): its leases lapse, or are
+                // returned; under K, the follower's start reclaims them.
+                add("retag pass", "warn",
+                    `${key}: ${counts} — its follower is not running (the workers row says so), and ${l.live} claim(s) it held keep live leases until ${l.liveUntil ?? "they lapse"} UTC`,
+                    key === followerKey
+                      ? `Start it again as the workers row says: it reclaims them once their leases lapse; the release_stale_leases tool (work_type ${key}, include_live with the worker_id worker_status names) returns them now.`
+                      : `${key} is an earlier key than ${followerKey}, which no start here runs again: the leases lapse on their own, or the release_stale_leases tool (work_type ${key}, include_live with the worker_id worker_status names) returns them now.`);
+                continue;
+              }
+              // A follower still running an earlier key than K — started before a --switch-key elsewhere: it reads the
+              // recorded key only at its start, so it goes on tagging what stands behind K (review pass 5).
+              if (follower && key !== followerKey) {
+                unfinished++;
+                add("retag pass", "warn",
+                    `${key}: ${counts} — a follower still runs ${key} (stamped ${ago(follower.ageS)} ago), not ${followerKey}, the key a follower here runs: what it tags stands behind ${followerKey}`,
+                    `Stop it (its log names it); the workers row then says how the follower under ${followerKey} starts.`);
+                continue;
+              }
+              if (l.live > 0 || follower) {
+                unfinished++;
+                const followerWords = follower
+                  ? `a follower is running this key (stamped ${ago(follower.ageS)} ago${follower.running && follower.waitingMidPass?.length ? ", waiting for the provider mid-pass" : ""}): ${c.pending} pending${follower.running ? "" : " between its polls"}${l.expired ? `, ${l.expired} left by a worker that died, which its next poll reclaims` : ""}`
+                  : "";
+                const r = runningRow(key, c, `${key}: ${counts} — ${l.live > 0 ? runningWords(l, c) : followerWords}`);
                 add("retag pass", r.status, r.detail, r.fix);
                 continue;
               }
@@ -5326,7 +5501,10 @@ if (configFailed) {
               const how = runUnder(key);
               // The flag in a sentence of its own, so the command pastes as it is (review pass 1).
               const failedNote = c.failed ? ` Once their cause is fixed, --retry-failed returns the ${c.failed} failed row(s) to the pool first.` : "";
+              // A follower of this key that stopped or went stale: the workers row names its restart, which finishes the
+              // pass — a one-shot run here as well would be a second worker (the consolidate row's rule).
               const finish = "words" in how ? how.words
+                : beat || followerGone ? `Its follower is not running: start it again as the workers row says; it finishes the pass.${failedNote}`
                 : `Finish it: cd db && ${how.prefix}bun retag.ts --url $DATABASE_URL; ${how.prefix}bun retag.ts --url $DATABASE_URL --status shows where it stands.${failedNote}`;
               const waiting = c.pending > 0
                 ? `${c.pending} pending row(s) wait for a run under this key: one that stopped, or a text move's rebuild requeued them`
@@ -5346,8 +5524,13 @@ if (configFailed) {
               // With no key recorded the count is a first run's, this server's key the target (backlogOf), and the rows
               // behind it by their recipe alone are named (PR 3b review passes 1 and 2).
               const words = `none unfinished; ${behind} thought(s) behind their tags wait for a run${recorded === null ? ` (none has run here: ob1_config.retag_key is unset${Number(b.recipe) > 0 ? `; a first run records ${serverKey}, ${b.recipe} of them behind it by their tags' recipe alone` : ""})` : ""}`;
+              // A follower of the key takes the backlog at its next poll; one stopped, at its restart — not a one-shot run
+              // beside it, a second worker (review pass 1: the line named the run whatever the follower did).
+              const beat = facts.workers?.heartbeats.find((h) => h.worker === "retag" && h.job === key);
               if (behind === 0) add("retag pass", "ok", "none unfinished");
               else if ("words" in how) add("retag pass", "ok", `${words} — ${how.words}`);
+              else if (beat && freshBeat(beat)) add("retag pass", "ok", `${words} — the follower running this key (stamped ${ago(beat.ageS)} ago) pools them at its next poll`);
+              else if (beat || followerGone) add("retag pass", "ok", `${words} — its follower is not running: start it again as the workers row says, and it re-tags them`);
               else add("retag pass", "ok", `${words} — cd db && ${how.prefix}bun retag.ts --url $DATABASE_URL re-tags them`);
             }
             // The server's captures against the target (PR 3b): a capture's tags carry this server's key, and a row under
@@ -5627,6 +5810,7 @@ if (configFailed) {
               const unfitHere = embUnfit === "model";
               const sleepTakes = sleepBeat !== undefined && sleepBeat.reembedJob !== undefined && (sleepRuns || !unfitHere);
               const sleepHere = sleepBeat !== undefined && (sleepBeat.reembedJob !== undefined || unfitHere);
+              const { METADATA_PROMPT_VERSION: retagPromptVersion } = await import("./metadata.ts");
               const fixes = wrong.map((h) => {
                 const name = h.job ?? h.worker;
                 const key = h.key;
@@ -5663,6 +5847,34 @@ if (configFailed) {
                   return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs re-embed here instead${when}, which will not run beside a re-embed follower: it was a reembed.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.${backfill}`;
                 }
                 if ((h.stale || h.ended) && sleepRuns && (h.worker === "extract" || h.worker === "consolidate")) return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs here instead, which will not run beside a follower: the coordinator runs no follower beside it, so retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.`;
+                // A re-tag follower's row, by one rule (SMD-2298 PR 4a-2 review pass 5, a definitions pass over 97 cells, after
+                // three passes patched the exceptions of the last). K is the key a follower runs here: ob1_config.retag_key,
+                // else the one this configuration makes (S), which a first run records. A row under K is the one a start here
+                // rewrites: its refusal's remedy — a refusal on the key under K itself stands no more, the key being K's — then
+                // the start, under K's model where this configuration names another. A row under any other key no start here
+                // rewrites, however it ended: retired, and the follower under K named, running or its start; where this
+                // configuration makes the row's own key, --switch-key beside it. A row a supervisor holds keeps its
+                // supervisor's words (none runs a re-tag follower before PR 4b).
+                if ((h.stale || h.ended) && h.worker === "retag" && !h.restart && h.job !== undefined) {
+                  const S = retagKey(metaModel, retagPromptVersion);
+                  const K = recorded.retag_key || S;
+                  const kParsed = parseRetagKey(K);
+                  const start = `cd db && ${kParsed !== null && kParsed.model !== metaModel ? `OB1_METADATA_MODEL=${shellWord(kParsed.model)} ` : ""}bun retag.ts --url $DATABASE_URL --follow`;
+                  // K a key this tree's follower cannot run (another prompt version, hand-set): the retag pass row's words.
+                  const kRuns = kParsed !== null && kParsed.promptVersion === retagPromptVersion;
+                  const state = h.ended ? `${h.outcome === "failed" ? "ended on a failure" : "stopped"} ${ago(h.ageS)} ago` : `has not stamped for ${ago(h.ageS)}`;
+                  if (h.job === K) {
+                    const kind = h.refused === "key" ? undefined : h.refused;
+                    const startIt = kRuns ? `start it again — ${start}` : `the retag pass row says how ${K}'s pass goes on`;
+                    if (h.ended && h.outcome === "failed" && kind) return `${name} ended ${ago(h.ageS)} ago on its start's refusal (${kind}): ${startRefusalRemedy(kind, "retag")} — its log says more. Then ${startIt}${kind === "lookup" ? "" : "; started before that, it refuses again"}. Retired on purpose: DELETE FROM ob1_config WHERE key = '${key}'.`;
+                    return `${name} ${state}${h.ended && h.outcome === "failed" ? " — its log says why" : ""}: ${startIt}. Retired on purpose: DELETE FROM ob1_config WHERE key = '${key}'.`;
+                  }
+                  const keyRuns = w.heartbeats.some((x) => x.worker === "retag" && x.job === K && freshBeat(x));
+                  const which = recorded.retag_key ? `ob1_config.retag_key, ${K}` : `${K}, the key this configuration makes and a first run records`;
+                  const next = keyRuns ? `the follower under ${K} runs the pass` : kRuns ? `start the follower under ${K} — ${start}` : `the retag pass row says how ${K}'s pass goes on`;
+                  const meant = recorded.retag_key && h.job === S ? ` Or, if ${h.job} is meant, cd db && bun retag.ts --url $DATABASE_URL --switch-key records it and re-tags the corpus under it (a --dry-run first says how many), then start it again.` : "";
+                  return `${name} ${state}, under another key than the one a follower here runs (${which}): no start here rewrites its row, so retire it — DELETE FROM ob1_config WHERE key = '${key}' — and ${next}.${meant}`;
+                }
                 // Held by its supervisor, which runs it again on its own (SMD-3214).
                 const held = heldFix(h, name);
                 if (held !== null) return held;
@@ -5677,6 +5889,10 @@ if (configFailed) {
                 // Held by Linear's rate limit, by its own word (SMD-4133): it waits on its own; the fix is the hour's sum.
                 // A hold already past is said as past, as brain_info's words say it (review pass 1).
                 if (h.limited) return `${name}'s last pass was rate-limited by Linear: ${secondsSince(h, h.limited.until) < 0 ? `it sends no request until ${h.limited.until} (${limitByWords(h.limited)}), then passes again on its own` : `its hold ended at ${h.limited.until} (${limitByWords(h.limited)}), and its next trigger passes`}. Linear allows one user 2,500 requests an hour, shared by every brain and tool under that user: if this recurs, raise OB1_BOARD_SYNC_INTERVAL here or on the others, or give each brain a Linear user of its own (deploy/README.md, "What a pass costs", has the sum).`;
+                // A re-tag follower marks a pass failed for a worker stopped on the provider, or for its shape check's note
+                // gone unanswered, the thoughts behind it recorded failed (SMD-2298 PR 4a-2 review pass 5: said as a worker
+                // stopped, which none had); it carries on either way.
+                if (h.worker === "retag") return `${name}'s last pass met the provider failing — a worker stopped on it after its pauses, or the shape check's note after three refused thoughts went unanswered, those thoughts recorded failed (the retag pass row says how they go back): check the provider; its log says which.`;
                 return h.worker === "board-sync"
                   ? `${name}'s last pass failed — errors in its report, or Linear or the database out of reach: its log says why.`
                   : `${name}'s last pass stopped a worker on the provider still failing after its pauses: check the provider; its log says why.`;
