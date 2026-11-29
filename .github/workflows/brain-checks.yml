@@ -2824,7 +2824,8 @@ jobs:
       # trust filter leaves the untrusted captures out (PR 2a), and --require-rows
       # unless the proposals, settled parts and workers pages render rows, which
       # the step plants through the brain's own producers (PR 2b; the parts,
-      # SMD-4446 PR 3d-1), and --notes off
+      # one of them then set stale, and a second proposal on their pair,
+      # SMD-4446 PR 3d-1, removed again once the smoke has run), and --notes off
       # unless no nav names the example plugin's Notes page and its route is a
       # 404, the plugin off (PR 3). The smoke holds the
       # sign-in wall; a wrong and a capture-only key, a cookie the server never
@@ -2879,14 +2880,27 @@ jobs:
           # is refused as edited and taken through the page's "Accept anyway" (SMD-3322 PR 4). No thought is touched.
           (cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "UPDATE supersession_proposals SET older_fingerprint = 'ci-gui-smoke: no text has this fingerprint' WHERE judge_key = 'ci-gui-smoke'")
-          # Two settled parts on the two untrusted captures, through the brain's own producer, record_settled_part, which
-          # writes each part's lineage row: one statement in each thought, each quote a run of its thought's text, so the
-          # settled parts page renders rows with both quotes found in place and pages past its first at a page of one
-          # (SMD-4446 PR 3d-1). Each write must answer `recorded`. No thought is touched.
+          # Two settled parts on the second untrusted capture and the ingested one, through the brain's own producer,
+          # record_settled_part, which writes each part's lineage row: one statement in each thought, each quote a run of
+          # its own thought's text and of no other's, so the settled parts page renders rows with every quote found in
+          # place and pages past its first at a page of one (SMD-4446 PR 3d-1). Each write must answer `recorded`. Then
+          # the states the page says more of (review pass 1: one state of it was ever rendered): the newer thought of
+          # the pair is the ingested capture, so each row carries the outside-text notice on that side; the second part
+          # is set stale, as a rebuild sets one, so its row says why it waits; and a whole-thought proposal on the same
+          # pair, which the proposal above is not on, so each row names it and the smoke follows its link. No thought
+          # is touched.
           planted=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
-            "WITH t AS (SELECT (SELECT id FROM thoughts WHERE content LIKE 'Thought 1 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS o, (SELECT id FROM thoughts WHERE content LIKE 'Thought 2 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS n), f AS (SELECT t.o, t.n, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.o)) AS ofp, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.n)) AS nfp FROM t) SELECT (record_settled_part(f.o, f.n, 'older', 'Thought 1 with no trust', 'Thought 2 with no trust', 'updates', 'The operator GUI smoke''s first part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') || ' ' || (record_settled_part(f.o, f.n, 'newer', 'so browse and search page past their first', 'for the operator GUI smoke', 'resolves', 'The operator GUI smoke''s second part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') FROM f")
+            "WITH t AS (SELECT (SELECT id FROM thoughts WHERE content LIKE 'Thought 2 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS o, (SELECT id FROM thoughts WHERE content LIKE 'The operator GUI smoke reads this thought on its own page%' ORDER BY created_at LIMIT 1) AS n), f AS (SELECT t.o, t.n, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.o)) AS ofp, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.n)) AS nfp FROM t) SELECT (record_settled_part(f.o, f.n, 'older', 'Thought 2 with no trust', 'its ingested notice before it', 'updates', 'The operator GUI smoke''s first part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') || ' ' || (record_settled_part(f.o, f.n, 'newer', 'The operator GUI smoke reads this thought on its own page', 'Thought 2 with no trust for the operator', 'resolves', 'The operator GUI smoke''s second part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') FROM f")
           [ "$planted" = "recorded recorded" ] || { echo "the GUI smoke's two settled parts were not recorded: \"$planted\""; exit 1; }
+          varied=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "WITH stale AS (UPDATE settled_parts SET status = 'stale' WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' AND holder = 'newer' RETURNING older_id, newer_id) SELECT (SELECT count(*) FROM stale) || ' ' || (record_supersession_proposal((SELECT older_id FROM stale), (SELECT newer_id FROM stale), 'newer_supersedes_older', 0.5, 'The operator GUI smoke''s whole-thought proposal on its parts'' pair (SMD-4446).', 0.5, 'ci-gui-smoke-parts', p_recipe => '{\"deterministic\": false, \"key\": \"ci-gui-smoke-parts\"}'::jsonb) IS NOT NULL)::text")
+          [ "$varied" = "1 true" ] || { echo "the GUI smoke's stale part and its pair's whole-thought proposal were not made: \"$varied\""; exit 1; }
           bun smoke.ts --url http://127.0.0.1:8010/dashboard --require-thought --require-ingested --require-pages --require-rows --notes off --writes | tee /tmp/gui-smoke.out
+          # The parts and their pair's proposal are the smoke's alone: removed, each by its own key, so the steps after
+          # this one read the brain as they did before the page had rows to show (SMD-4446 PR 3d-1, review pass 1).
+          gone=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "WITH p AS (DELETE FROM settled_parts WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' RETURNING 1), w AS (DELETE FROM supersession_proposals WHERE judge_key = 'ci-gui-smoke-parts' RETURNING 1) SELECT (SELECT count(*) FROM p) || ' ' || (SELECT count(*) FROM w)")
+          [ "$gone" = "2 1" ] || { echo "the GUI smoke's planted parts and proposal were not removed: \"$gone\""; exit 1; }
           written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
           [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }
           rows=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -qAtc \

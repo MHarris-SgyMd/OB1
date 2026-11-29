@@ -8,12 +8,14 @@
 	const refused = $derived(page.status === 400 || page.status === 403);
 	// A browse page the core refused: its first page is the way back in (SMD-2280 PR 2a).
 	const browse = $derived(refused && page.url.pathname === `${base}/thoughts`);
-	// A start the change feed or the query log refused: the same view with no start (PR 2b review pass 1).
-	const restart = $derived(
-		refused && (page.url.pathname === `${base}/changes` || page.url.pathname === `${base}/query-log`)
-			? { href: page.url.pathname, label: page.url.pathname.endsWith('changes') ? 'The newest changes' : 'The most recent searches' }
-			: null,
-	);
+	// A start the change feed or the query log refused, or a cursor the settled parts page's listing refused: the same
+	// view with no start (PR 2b review pass 1; the parts, SMD-4446 PR 3d-1 review pass 1).
+	const RESTARTS: Record<string, string> = {
+		[`${base}/changes`]: 'The newest changes',
+		[`${base}/query-log`]: 'The most recent searches',
+		[`${base}/parts`]: 'The settled parts from their first page',
+	};
+	const restart = $derived(refused && Object.hasOwn(RESTARTS, page.url.pathname) ? { href: page.url.pathname, label: RESTARTS[page.url.pathname] } : null);
 	// A search by meaning the embedding provider kept past the GUI's deadline (rest.ts's 504): the same query by exact
 	// text, which needs no provider, one click away (review pass 3) — as the search read it, trimmed and at its size,
 	// through search.ts's own address (review pass 4: the size was dropped and the spaces it trimmed kept).

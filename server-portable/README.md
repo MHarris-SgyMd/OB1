@@ -883,7 +883,8 @@ gone, and the whole-thought proposal on the same pair is named, one the pass
 itself settled as the pass's. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
-`status` and `judge_key`, with a cursor of its own. Nothing decides a part yet.
+`status` and `judge_key` (the GUI's page filters by status alone), with a cursor
+of its own. Nothing decides a part yet.
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and

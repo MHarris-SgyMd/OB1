@@ -63,8 +63,11 @@ const text = (v: string | null, max = TEXT_MAX) => {
 	return t ? t.slice(0, max) : undefined;
 };
 const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as readonly string[]).includes(v ?? '') ? (v as TrustWord) : undefined;
-/** A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page rather than sent. */
-const cursor = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
+/**
+ * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
+ * rather than sent. One rule for every list that follows the core's cursor (the settled parts page reads it too).
+ */
+export const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 
 /**
  * The view's state from the address. Nothing unreadable reaches the core: a
@@ -77,8 +80,8 @@ export function readBrowse(params: URLSearchParams): BrowseQuery {
 	const days = Number(params.get('days'));
 	const limit = Number(params.get('limit'));
 	const rawAfter = params.get('after') ?? '';
-	const after = cursor(rawAfter) ? rawAfter : undefined;
-	const given = (params.get('back') ?? '').split('.').filter(cursor);
+	const after = cursorShaped(rawAfter) ? rawAfter : undefined;
+	const given = (params.get('back') ?? '').split('.').filter(cursorShaped);
 	const trail = given.slice(-TRAIL_MAX);
 	return {
 		type: text(params.get('type')),
