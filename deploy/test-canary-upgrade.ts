@@ -4,10 +4,11 @@
  *
  * Part 1, a stub git too. The script under test is the real file, beside the real canary.sh, with a stub `docker`
  * (and `podman`), `git`, `sleep` and `rm` first on PATH and nothing else of the caller's environment. The first
- * three log each call. The git stub and the runtime stub's ps, inspect and exec arms answer only a call of the exact shape
- * they know, for the repository or the tree it must be asked of; any other is refused and recorded, and fails its
- * row even where the script silences the stub's complaint. (Its compose arm, which the real canary.sh calls,
- * answers any call.) The tree `git worktree add` "makes" holds a canary.sh that records what it was handed and
+ * three log each call. The git stub and the runtime stub's ps, inspect and exec arms answer only a call of the
+ * exact shape they know, for the repository or the tree it must be asked of; any other is refused and recorded,
+ * and fails every row held to `sound`, even where the script silences the stub's complaint: all but the rows for
+ * a usage error, which must make no call at all. (Its compose arm, which the real canary.sh calls, answers any
+ * call.) The tree `git worktree add` "makes" holds a canary.sh that records what it was handed and
  * moves the stub's services to the target. So each row reads what the script did and did not do without a
  * container, a repository or a brain: the checkout the suite runs in need hold no .git. Every sandbox's path
  * holds a space.
@@ -27,7 +28,7 @@
  *   bun deploy/test-canary-upgrade.ts
  */
 
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,7 +97,8 @@ case "$1" in
       '{{range .Config.Env}}{{println .}}{{end}}')
         # A name that ends in the stamp's comes first: a read not anchored at the line's start would take it.
         echo "PATH=/usr/bin"; echo "NOT_OB1_GIT_SHA=wrong-value"; echo "POSTGRES_PASSWORD=${SECRET}"; echo "OB1_GIT_SHA=$(state "svc.$svc")" ;;
-      '{{.State.Running}}') state "run.$svc" ;;
+      # A container's status, as docker and podman word it; one in a restart loop is "restarting".
+      '{{.State.Status}}') case "$(state "run.$svc")" in true) echo running ;; false) echo exited ;; *) state "run.$svc" ;; esac ;;
       '{{.Config.Hostname}}') case "$(state hostname)" in none) ;; odd) echo "host $svc" ;; *) echo "host-$svc-$(state gen)" ;; esac ;;
       '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') state workdirpath ;;
       *) bad ;;
@@ -122,6 +124,8 @@ case "$1" in
       pg_dump) [ $# -eq 7 ] && [ "$4 $5 $6 $7" = "-U postgres -Fc openbrain" ] || bad
         # Another session moves the canary while this one dumps it.
         [ "$(state moves)" != yes ] || echo "v2.2.0-800-gcae917404" > "$S/svc.api"
+        # …or takes its api away.
+        [ "$(state moves)" != gone ] || rm -f "$S/svc.api" "$S/run.api"
         case "$(state dump)" in
           fails) exit 1 ;; partial) printf 'PARTIAL'; exit 1 ;; empty) ;;
           hangs) printf 'PARTIAL'; : > "$S/hanging"; exec /bin/sleep 60 ;;
@@ -129,7 +133,7 @@ case "$1" in
         esac ;;
       psql) [ $# -eq 9 ] && [ "$4 $5 $6 $7 $8" = "-U postgres -d openbrain -tAc" ] || bad
         # The coordinator's row, asked for by the host name of its container as it stands now.
-        beat="SELECT coalesce(value::jsonb #>> '{relay,broker}', 'none') FROM ob1_config WHERE key = 'heartbeat:coordinator' AND value IS JSON OBJECT AND value::jsonb ->> 'host' = 'host-coordinator-$(state gen)' AND NOT (value::jsonb ? 'ended') AND updated_at > now() - interval '5 minutes'"
+        beat="SELECT coalesce(value::jsonb #>> '{relay,broker}', 'none') FROM ob1_config WHERE key = 'heartbeat:coordinator' AND value IS JSON OBJECT AND value::jsonb ->> 'host' = 'host-coordinator-$(state gen)' AND NOT (value::jsonb ? 'ended') AND updated_at > now() - interval '3 minutes'"
         case "$9" in
           "SELECT count(*) FROM thoughts") [ "$r" != count-fails ] || { echo "psql: error: no relation" >&2; exit 2; }
             [ "$r" != count-noise ] || { echo "NOTICE: a notice"; echo 4290; exit 0; }
@@ -165,6 +169,10 @@ if [ "$how" = hangs ]; then
   trap 'kill $sp 2>/dev/null; echo "fake canary.sh: interrupted; the canary is stopped: re-run up" >&2; exit 130' INT
   : > "$S/hanging"; wait $sp
 fi
+if [ "$how" = slowok ]; then
+  # A signal sent to the script alone does not reach this: it goes on, and ends well two seconds later.
+  : > "$S/hanging"; /bin/sleep 2
+fi
 if [ "$how" = slowterm ]; then
   # A TERM is answered a second later, as an up that ends what it has in hand: the script must wait for it.
   /bin/sleep 60 & sp=$!
@@ -179,6 +187,8 @@ behind="$(cat "$S/behind")"
 for s in api mcp coordinator app; do [ "$s" = "$behind" ] || [ ! -f "$S/svc.$s" ] || { echo "$new" > "$S/svc.$s"; echo true > "$S/run.$s"; }; done
 [ "$behind" != gone-coordinator ] || rm -f "$S/svc.coordinator"
 [ "$behind" != stopped-mcp ] || echo false > "$S/run.mcp"
+[ "$behind" != restarting-app ] || echo restarting > "$S/run.app"
+[ "$behind" != stopped-postgres ] || echo false > "$S/run.postgres"
 # The canary runs from this tree now.
 echo "$here" > "$S/workdirpath"
 echo yes > "$S/upped"
@@ -208,6 +218,7 @@ died() { echo "fatal: $1" >&2; exit 128; }
 case "$1 \${2:-}" in
   "fetch --quiet") repo; [ $# -eq 3 ] && [ "$3" = "\${M%%/*}" ] || bad
     [ "$(state fetch)" != fails ] || died "'$3' does not appear to be a git repository"
+    [ "$(state fetch)" != hangs ] || { : > "$S/hanging"; exec /bin/sleep 60; }
     echo yes > "$S/fetched" ;;
   "rev-parse --verify") repo; [ $# -eq 4 ] && [ "$3" = --quiet ] || bad
     name="\${4%^\\{commit\\}}"; [ "$name" != "$4" ] || bad
@@ -276,13 +287,13 @@ type Settings = {
   absent?: string[];         // services with no container at the start
   project?: string;          // COMPOSE_PROJECT_NAME in stable's env file
   canary?: string;           // the canary's project, where it is not that name's
-  behind?: string;           // a service canary.sh's up leaves at its old stamp, or "gone-coordinator", or "stopped-mcp"
-  upfail?: "" | "refuse2" | "midway1" | "held1" | "exit130" | "hangs" | "slowterm";
+  behind?: string;           // a service canary.sh's up leaves at its old stamp, or "gone-coordinator", "stopped-mcp", "restarting-app", "stopped-postgres"
+  upfail?: "" | "refuse2" | "midway1" | "held1" | "exit130" | "hangs" | "slowterm" | "slowok";
   newstamp?: string;         // the stamp canary.sh's up leaves
   tree?: "absent" | "present" | "unreadable" | "closed-dir" | "dir-751" | "ignored-private" | "ignorefails" | "dirty" | "stale" | "notgit" | "dangling" | "plain-dir" | "other-clone" | "statusfails"; // the target's tree before the run
   add?: "ok" | "fails" | "closed" | "hook" | "hangs"; // git worktree add: closed makes a tree with a directory others cannot enter, hook makes it and fails, hangs makes it and stays
   gitfail?: "" | "log" | "diff-names" | "diff-stat" | "ls-tree";
-  fetch?: "ok" | "fails";
+  fetch?: "ok" | "fails" | "hangs";
   ancestor?: "yes" | "no";   // whether the target contains the canary's commit
   onmain?: "yes" | "no";     // whether the target is on main
   merges?: string;           // how many commits main's first-parent line holds between the two
@@ -299,7 +310,7 @@ type Settings = {
   readsAfter?: "ok" | "count-fails" | "top-fails";
   census?: "ok" | "fails";
   dump?: "ok" | "empty" | "fails" | "partial" | "hangs";
-  moves?: "no" | "yes";      // another session moves the canary during the dump
+  moves?: "no" | "yes" | "gone"; // another session moves the canary during the dump, or takes its api away
   topBefore?: string;        // the ledger's highest migration before the up
   top?: string;              // …and after it
   thoughtsAfter?: string;
@@ -383,8 +394,8 @@ function finish(r: { exitCode: number; stdout: string; stderr: string }, began: 
 }
 
 type Signal = "INT" | "TERM" | "HUP";
-/** How the script is run: under the caller's umask, its two streams as one. With `interrupt`, the whole process group is sent that signal once a stub says it hangs; with `twice`, again once the script's `rm` has begun. */
-async function script(path: string, argv: string[], opts: { env: Record<string, string>; cwd: string; umask: string; dir: string; interrupt?: Signal; twice?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+/** How the script is run: under the caller's umask, its two streams as one. With `interrupt`, the whole process group is sent that signal once a stub says it hangs (with `alone`, the script's own process and no other); with `twice`, again once the script's `rm` has begun. */
+async function script(path: string, argv: string[], opts: { env: Record<string, string>; cwd: string; umask: string; dir: string; interrupt?: Signal; twice?: boolean; alone?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const cmd = ["/bin/bash", "-c", `umask ${opts.umask}; exec /bin/bash "$0" "$@" 2>&1`, path, ...argv];
   if (!opts.interrupt) return spawned(cmd, opts);
   // A process group of its own, as a terminal gives a command, so that a Ctrl-C reaches the script and what it runs.
@@ -393,7 +404,8 @@ async function script(path: string, argv: string[], opts: { env: Record<string, 
   for (let i = 0; i < 300 && !existsSync(join(opts.dir, "hanging")); i++) await Bun.sleep(50);
   ok(existsSync(join(opts.dir, "hanging")), "the stub reached the point where it hangs, for the signal to land in");
   if (opts.twice) writeFileSync(join(opts.dir, "slowrm"), "");
-  Bun.spawnSync(["/bin/bash", "-c", `kill -${opts.interrupt} -- "-$0"`, String(p.pid)]);
+  // The script is the group's leader: perl and the two bashes before it each exec the next.
+  Bun.spawnSync(["/bin/bash", "-c", `kill -${opts.interrupt} -- "${opts.alone ? "" : "-"}$0"`, String(p.pid)]);
   if (opts.twice) {
     for (let i = 0; i < 200 && !existsSync(join(opts.dir, "in-rm")); i++) await Bun.sleep(25);
     ok(existsSync(join(opts.dir, "in-rm")), "the script reached its rm of the dump, for the second signal to land in");
@@ -407,7 +419,7 @@ async function script(path: string, argv: string[], opts: { env: Record<string, 
 }
 
 /** One run of the real script against the stub runtime and the stub git; `args` may name @S@ for the sandbox, @ENV@ for the env file. */
-function run(settings: Settings, args: string[], opts: { interrupt?: Signal; twice?: boolean; before?: (dir: string) => void } = {}): Promise<Run> {
+function run(settings: Settings, args: string[], opts: { interrupt?: Signal; twice?: boolean; alone?: boolean; before?: (dir: string) => void } = {}): Promise<Run> {
   started++;
   const p = (async () => {
     const { dir, bin, trees, envFile, s } = sandbox(settings);
@@ -437,7 +449,7 @@ function run(settings: Settings, args: string[], opts: { interrupt?: Signal; twi
     opts.before?.(dir);
     const argv = args.map((a) => a.replaceAll("@S@", dir).replaceAll("@ENV@", envFile));
     const began = performance.now();
-    const r = await script(SCRIPT, argv, { env, cwd: dir, umask: s.umask, dir, interrupt: opts.interrupt, twice: opts.twice });
+    const r = await script(SCRIPT, argv, { env, cwd: dir, umask: s.umask, dir, interrupt: opts.interrupt, twice: opts.twice, alone: opts.alone });
     return finish(r, began, dir, trees, tree, backups, envFile, env);
   })();
   runs.push(p.catch(() => undefined));
@@ -469,6 +481,7 @@ const inOrder = (r: Run, ...res: RegExp[]) => res.every((re) => at(r, re) >= 0) 
 const BASE = ["--env-file", "@ENV@"];
 const DONE = "done: open-brain-canary runs 9ba376633";
 const UNCHANGED = "This run changed nothing of the canary's.";
+const RERUN = "this command again with --redo and 9ba376633 as TARGET runs canary.sh up from the target's tree again, making the tree where it is not there; it needs the canary's api container still there and its Postgres up. Without them, the way is that tree's own `canary.sh up --no-refresh`, with the same --env-file, under umask 022.";
 
 /** What every run must hold, whatever it was for: no call a stub did not know, no shell error, no secret, no open dump. */
 function sound(name: string, r: Run): void {
@@ -572,6 +585,18 @@ T(async () => {
   ok(!r.out.includes("the tree it ran from before"), "…and no tree is called the one it ran from before");
 });
 T(async () => {
+  // Where docker is not on PATH the runtime is podman, as canary.sh's own default.
+  const r = held("podman alone on PATH", await run({}, [...BASE, "9ba376633"], { before: (dir) => { rmSync(join(dir, "bin", "podman")); renameSync(join(dir, "bin", "docker"), join(dir, "bin", "podman")); } }), { code: 0, says: DONE, ups: 1 });
+  ok(!existsSync(join(r.dir, "calls.docker")) && existsSync(join(r.dir, "calls.podman")) && r.upArgv?.[3] === "podman", "every call goes to podman, and canary.sh is handed it");
+});
+T(async () => {
+  // The dump's name says Z: its time is UTC's whatever the caller's zone, here one fourteen hours ahead.
+  const r = await row("a caller in another time zone", { env: { TZ: "Pacific/Kiritimati" } }, ["9ba376633"], { code: 0, says: DONE, ups: 1, dumps: 1 });
+  const m = /-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\.dump$/.exec(dumps(r)[0] ?? "");
+  const named = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
+  ok(Math.abs(named - Date.now()) < 3_600_000, `the dump is named for the time in UTC (${dumps(r)[0]})`);
+});
+T(async () => {
   const r = await row("--runtime podman", {}, ["--runtime", "podman", "9ba376633"], { code: 0, says: DONE, ups: 1 });
   ok(!existsSync(join(r.dir, "calls.docker")) && existsSync(join(r.dir, "calls.podman")) && r.upArgv?.[3] === "podman", "every call goes to podman, and canary.sh is handed it");
 });
@@ -650,7 +675,7 @@ T(async () => {
 });
 T(async () => {
   const r = await row("already upgraded, the ledger short of the target", { start: NEW }, ["9ba376633"], { code: 1, says: "the ledger's highest migration is 154_stale_parts.sql and the target's last is 155_last.sql", ups: 0 });
-  ok(r.out.includes("a check on it does not hold (above)") && r.out.includes("this command again with --redo and 9ba376633 as TARGET runs that tree's up again; it reads the canary's Postgres first"), "it says a check does not hold, and names --redo with the commit and what it needs");
+  ok(r.out.includes("a check on it does not hold (above)") && r.out.includes(`Where canary.sh's up is what would mend it, ${RERUN}`), "it says a check does not hold, and names --redo with the commit and what it needs");
 });
 T(async () => {
   const r = await row("already upgraded, and the coordinator's row says the broker does not answer", { start: NEW, topBefore: "155_last.sql", beat: "down" }, ["9ba376633"], { code: 1, says: "the coordinator's row says the host's slot broker does not answer its relay", ups: 0 });
@@ -681,7 +706,30 @@ T(async () => {
 T(() => refused("--plan, a service at a newer commit than the target", { stamps: { app: "v2.2.0-800-gcae917404" } }, ["--plan", "9ba376633"], "open-brain-canary's app runs, cae917404"));
 T(() => row("a service at an older commit than the api", { stamps: { mcp: "v2.2.0" } }, ["9ba376633"], { code: 0, says: DONE, ups: 1 }));
 T(() => row("a service whose stamp names no commit", { stamps: { app: "unknown" } }, ["9ba376633"], { code: 0, says: DONE, ups: 1 }));
-T(() => row("the api at the target, no coordinator at all", { start: NEW, absent: ["coordinator"] }, ["--plan", "9ba376633"], { code: 0, says: "to go: coordinator", ups: 0 }));
+T(async () => {
+  const r = await row("the api at the target, no coordinator at all", { start: NEW, absent: ["coordinator"] }, ["--plan", "9ba376633"], { code: 0, says: "to go: coordinator", ups: 0 });
+  ok(r.out.includes("(to go: coordinator): an upgrade that did not finish\n") && !r.out.includes("is gone on with"), "a plan says the upgrade did not finish, and not that it goes on with it");
+});
+T(async () => {
+  // canary.sh's wait for the api's health failed: the api, the MCP server and the GUI stopped at the target, the
+  // coordinator stopped at the old commit.
+  const r = await row("the same command again after an up that failed at its health wait", { start: NEW, stamps: { coordinator: OLD }, stopped: ["api", "mcp", "coordinator", "app"] }, ["9ba376633"], { code: 0, says: DONE, ups: 1 });
+  ok(r.out.includes("not every service runs the target yet (to go: api mcp coordinator app): an upgrade that did not finish is gone on with"), "all four are to go, and it is called an upgrade that did not finish");
+});
+T(() => refused("a stopped service at a newer commit than the target", { stamps: { mcp: "v2.2.0-800-gcae917404" }, stopped: ["mcp"] }, ["9ba376633"], "open-brain-canary's mcp runs, cae917404"));
+// The guards of steps 2 and 3 hold under --redo as they do without it.
+T(() => refused("--redo, a ledger past the target's last migration", { start: NEW, topBefore: "156_newer.sql", tree: "present" }, ["--redo", "9ba376633"], "past 9ba376633's last migration, 155_last.sql"));
+T(() => refused("--redo, a tree with changes", { start: NEW, topBefore: "155_last.sql", tree: "dirty" }, ["--redo", "9ba376633"], "has changes"));
+T(() => refused("--redo, a tree at another commit", { start: NEW, topBefore: "155_last.sql", tree: "stale" }, ["--redo", "9ba376633"], `is not at ${NEW_SHA}`));
+T(() => refused("--redo with --from another commit", {}, ["--redo", "--from", "cae917404", "9ba376633"], "it moved since this command was written"));
+T(async () => {
+  const r = await row("--plan on a canary already there, the ledger short of the target", { start: NEW }, ["--plan", "9ba376633"], { code: 1, says: "the ledger's highest migration is 154_stale_parts.sql and the target's last is 155_last.sql", ups: 0, made: 0 });
+  ok(r.out.includes(`Where canary.sh's up is what would mend it, without --plan, ${RERUN}`), "the checks are made of it under --plan too, and the way on is given without --plan");
+});
+T(async () => {
+  const r = await row("a census asked for, of a canary already there", { start: NEW, topBefore: "155_last.sql" }, ["--sql", "@S@/census.sql", "9ba376633"], { code: 0, says: "nothing to upgrade", ups: 0 });
+  ok(!r.calls.some((c) => / exec -i /.test(c)) && !r.out.includes("census"), "no census is run");
+});
 T(async () => {
   const r = await row("a first upgrade of a canary with no GUI", { absent: ["app"] }, ["9ba376633"], { code: 0, says: DONE, ups: 1 });
   ok(!r.out.includes("did not finish") && !r.out.includes("to go:"), "it is not called an upgrade that did not finish");
@@ -694,9 +742,9 @@ T(async () => {
   // A command written with --from, an up that fails once the api is recreated, and the same command again.
   const first = await row("with --from, canary.sh up fails midway", { upfail: "midway1" }, ["--from", "0d9509268", "9ba376633"], { code: 1, says: "canary.sh up exited 1", ups: 1 });
   ok(first.out.includes(`▸ api runs ${NEW}\n`) && first.out.includes("open-brain-canary's coordinator does not run 9ba376633") && !first.out.includes("done:") && !first.out.includes("the tree it ran from before"), "the checks say which services moved and which did not, and no tree is called the one it ran from before");
-  ok(first.out.includes("Once the cause is mended, this command again with --redo and 9ba376633 as TARGET runs that tree's up again; it reads the canary's Postgres first") && first.out.includes(`The tree is ${first.tree} and the dump is ${join(first.backups, dumps(first)[0])}`), "it names the tree and the dump, and --redo with the commit and what it needs");
+  ok(first.out.includes(`Once the cause is mended, ${RERUN}`) && first.out.includes(`The tree is ${first.tree} and the dump is ${join(first.backups, dumps(first)[0])}`), "it names the tree and the dump, and --redo with the commit and what it needs");
   ok(first.state("beatreads") === "", "no row is asked of a coordinator that is stopped");
-  const second = held("the same command again, the cause mended", await again(first, [...BASE, "--from", "0d9509268", "--redo", "9ba376633"], { upfail: "", live: NEW_SHA }), { code: 0, says: DONE, ups: 1, made: 0 });
+  const second = held("the command its message gives, the cause mended", await again(first, [...BASE, "--from", "0d9509268", "--redo", "9ba376633"], { upfail: "", live: NEW_SHA }), { code: 0, says: DONE, ups: 1, made: 0 });
   ok(second.out.includes("to go: coordinator") && !second.out.includes("it moved since"), "--from does not hold a canary whose api already runs the target: it goes on, from the tree the first run made");
   ok(!second.out.includes("the tree it ran from before"), "and the tree it now runs from is not called the one it ran from before");
 });
@@ -735,6 +783,10 @@ T(async () => {
 T(async () => {
   const r = await row("--plan where no migration is added and deploy/ is as it was", { added: "none", deploystat: "none" }, ["--plan", "9ba376633"], { code: 0, says: "no migration added between the two: the target's last is 155_last.sql", ups: 0 });
   ok(r.out.includes("deploy/ between the two: no change"), "…and says deploy/ did not change");
+});
+T(async () => {
+  const r = await row("--plan with a census", {}, ["--plan", "--sql", "@S@/census.sql", "9ba376633"], { code: 0, says: "a plan only: nothing was changed", ups: 0 });
+  ok(!r.calls.some((c) => / exec -i /.test(c)) && !r.out.includes("census"), "a plan runs no census");
 });
 T(() => refused("--plan, a rollback", { ancestor: "no" }, ["--plan", "9ba376633"], "that would be a rollback"));
 T(() => refused("--plan, a target off main", { onmain: "no" }, ["--plan", "9ba376633"], "is not on origin/main"));
@@ -879,6 +931,7 @@ T(async () => {
   const r = await halted("a dump that fails, the tree already there", { dump: "fails", tree: "present" }, ["9ba376633"], "the dump failed", { tree: false, dumps: 0 });
   ok(existsSync(r.tree), "…the tree that was there before is still there, and is not called this run's");
 });
+T(() => halted("the canary's api gone while this ran", { moves: "gone" }, ["9ba376633"], "ran v2.2.0-729-g0d9509268 when this began and runs nothing now: it moved while this ran", { tree: true, dumps: 1 }));
 T(() => halted("the canary moved while this ran", { moves: "yes" }, ["9ba376633"], "ran v2.2.0-729-g0d9509268 when this began and runs v2.2.0-800-gcae917404 now: it moved while this ran", { tree: true, dumps: 1 }));
 
 // ── A Ctrl-C ─────────────────────────────────────────────────────────────────
@@ -891,7 +944,7 @@ T(async () => {
 T(async () => {
   const r = await run({ upfail: "hangs", beat: "down" }, [...BASE, "9ba376633"], { interrupt: "INT" });
   sound("a Ctrl-C during the up", r);
-  ok(r.code === 130 && r.out.includes("interrupted during canary.sh's up: its lines above, where it wrote any, say what it left.") && r.out.includes(`The tree is ${r.tree} and the dump is ${join(r.backups, dumps(r)[0] ?? "?")}.`) && r.out.includes("Once it is clear what was left, this command again with --redo and 9ba376633 as TARGET runs that tree's up again; it reads the canary's Postgres first"), `a Ctrl-C during the up: exit 130, canary.sh's lines pointed at, the tree and the dump named, --redo named (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
+  ok(r.code === 130 && r.out.includes("interrupted during canary.sh's up: its lines above, where it wrote any, say what it left.") && r.out.includes(`The tree is ${r.tree} and the dump is ${join(r.backups, dumps(r)[0] ?? "?")}.`) && r.out.includes(`Once it is clear what was left, ${RERUN}`), `a Ctrl-C during the up: exit 130, canary.sh's lines pointed at, the tree and the dump named, --redo named (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
   ok(r.out.includes("fake canary.sh: interrupted") && r.state("beatreads") === "" && !r.calls.some((c) => /^sleep/.test(c)) && !r.out.includes("thoughts 4290 before"), "canary.sh answered it itself, and no check after is made: no minute's wait on the coordinator's row");
 });
 T(async () => {
@@ -901,11 +954,13 @@ T(async () => {
 });
 T(async () => {
   const r = await run({ dump: "hangs" }, [...BASE, "9ba376633"], { interrupt: "HUP" });
+  sound("a HUP during the dump", r);
   ok(r.code === 130 && r.out.includes("interrupted during step 5, the dump.") && dumps(r).length === 0, `…and a HUP (exit ${r.code})`);
 });
 T(async () => {
   // A second Ctrl-C while the first is answered: the dump half written is still removed, and it is still said.
   const r = await run({ dump: "hangs" }, [...BASE, "9ba376633"], { interrupt: "INT", twice: true });
+  sound("a second Ctrl-C during the dump", r);
   ok(r.code === 130 && r.out.includes(`interrupted during step 5, the dump. ${UNCHANGED} Left: the tree ${r.tree}, which this run made.\n`) && dumps(r).length === 0, `a second Ctrl-C during the answer to the first: the dump is removed and what was left is said (exit ${r.code}, ${dumps(r).length} dump(s): ${r.out.trim().split("\n").at(-1)})`);
 });
 T(async () => {
@@ -915,6 +970,7 @@ T(async () => {
 });
 T(async () => {
   const r = await run({ tree: "present", dump: "hangs" }, [...BASE, "9ba376633"], { interrupt: "INT" });
+  sound("a Ctrl-C during the dump, the tree there before", r);
   ok(r.code === 130 && r.out.includes(`interrupted during step 5, the dump. ${UNCHANGED}\n`) && !r.out.includes("Left:"), `a Ctrl-C with a tree that was there before: it is not called this run's (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
 });
 T(async () => {
@@ -932,11 +988,29 @@ T(async () => {
 });
 T(async () => {
   const r = await run({ beat: "hangs", upfail: "held1" }, [...BASE, "9ba376633"], { interrupt: "INT" });
-  ok(r.code === 130 && r.out.includes("interrupted after canary.sh's up had failed (above), during the checks or the census after them: they were cut short. This command again with --redo and 9ba376633 as TARGET runs that tree's up again; it reads the canary's Postgres first") && !r.out.includes("had ended well") && r.out.includes("canary.sh up exited 1"), `a Ctrl-C during the checks after a failed up does not call the canary upgraded (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
+  sound("a Ctrl-C during the checks after a failed up", r);
+  ok(r.code === 130 && r.out.includes("interrupted after canary.sh's up had failed (above), during the checks or the census after them: they were cut short. Once the cause is mended, " + RERUN) && !r.out.includes("had ended well") && r.out.includes("canary.sh up exited 1"), `a Ctrl-C during the checks after a failed up does not call the canary upgraded (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
 });
 T(async () => {
   const r = await run({ beat: "hangs", start: NEW, topBefore: "155_last.sql" }, [...BASE, "9ba376633"], { interrupt: "INT" });
+  sound("a Ctrl-C during the checks of a canary already there", r);
   ok(r.code === 130 && r.out.includes("interrupted during the checks of a canary already there: they were cut short. This run changed nothing.") && !r.out.includes("canary.sh's up") && ups(r) === 0, `a Ctrl-C during the checks of a canary already there names no up (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
+});
+T(async () => {
+  // Sent to the script alone, as `kill <pid>` from another terminal: canary.sh never hears of it, and its up ends
+  // well. The script answers once it has, and must not call that up interrupted or send the operator to --redo.
+  const r = await run({ upfail: "slowok" }, [...BASE, "9ba376633"], { interrupt: "TERM", alone: true });
+  sound("a TERM to the script alone during the up", r);
+  ok(r.code === 130 && r.out.includes("a signal reached this script during canary.sh's up, which went on and ended well: the canary is upgraded, and the checks after it were not made.") && r.out.includes("This command again makes the checks.") && !r.out.includes("--redo") && !r.out.includes("interrupted during"),
+    `a TERM to the script alone during an up that ends well: it says the up ended well and the checks are owed, and names no --redo (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
+  ok(r.out.includes("fake canary.sh: up, smoke passed") && r.state("svc.api") === NEW && r.state("beatreads") === "" && r.out.includes(`The tree is ${r.tree} and the dump is ${join(r.backups, dumps(r)[0] ?? "?")}.`), "the up ran to its end, no check was made, and the tree and the dump are named");
+  const second = held("the same command again after it", await again(r, [...BASE, "9ba376633"], { live: NEW_SHA }), { code: 0, says: "nothing to upgrade", ups: 0 });
+  ok(second.out.includes("the coordinator has stamped its row"), "it makes the checks");
+});
+T(async () => {
+  const r = await run({ fetch: "hangs" }, [...BASE, "9ba376633"], { interrupt: "TERM" });
+  sound("a TERM during the fetch", r);
+  ok(r.code === 130 && r.out.includes(`interrupted during steps 1 to 3. ${UNCHANGED}\n`) && !r.out.includes("Left:") && !existsSync(r.tree) && !existsSync(r.backups), `a TERM during the fetch: exit 130, it says where, and nothing was made (exit ${r.code}: ${r.out.trim().split("\n").at(-1)})`);
 });
 T(async () => {
   const r = await row("canary.sh up exits 130 by itself", { upfail: "exit130" }, ["9ba376633"], { code: 130, says: "interrupted during canary.sh's up", ups: 1, dumps: 1 });
@@ -950,7 +1024,17 @@ T(async () => {
   const r = await row("a service gone after it", { behind: "gone-coordinator" }, ["9ba376633"], { code: 1, says: "open-brain-canary has no coordinator container", ups: 1 });
   ok(r.state("beatreads") === "", "…and no row is asked of a coordinator that is not there");
 });
-T(() => row("a service built from the target and not running", { behind: "stopped-mcp" }, ["9ba376633"], { code: 1, says: "open-brain-canary's mcp is built from 9ba376633 and is not running", ups: 1 }));
+T(() => row("a service built from the target and not running", { behind: "stopped-mcp" }, ["9ba376633"], { code: 1, says: "open-brain-canary's mcp is built from 9ba376633 and is not running (its state: exited)", ups: 1 }));
+T(() => row("the GUI in a restart loop after the up", { behind: "restarting-app" }, ["9ba376633"], { code: 1, says: "open-brain-canary's app is built from 9ba376633 and is not running (its state: restarting)", ups: 1 }));
+T(async () => {
+  const r = held("a canary at the target whose GUI is in a restart loop", await run({ start: NEW, topBefore: "155_last.sql" }, [...BASE, "9ba376633"], { before: (dir) => writeFileSync(join(dir, "run.app"), "restarting\n") }), { code: 0, says: "to go: app", ups: 1 });
+  ok(!r.out.includes("nothing to upgrade"), "it is not called already there");
+});
+T(async () => {
+  const r = await row("Postgres stopped after the up", { behind: "stopped-postgres", beat: "up" }, ["9ba376633"], { code: 1, says: "the canary's thoughts could not be counted", ups: 1 });
+  ok(r.state("beatreads") === "" && !r.out.includes("has not stamped its row") && r.out.includes("the ledger's highest migration is unread"), "the coordinator's row is not asked of a database that does not answer, and is not called missing");
+});
+T(() => row("an up that fails at its end, and fewer thoughts after", { upfail: "held1", thoughtsAfter: "4000" }, ["9ba376633"], { code: 1, says: "fewer thoughts than before (4290 -> 4000)", ups: 1 }));
 T(() => row("a stamp from a tree with changes after the up", { newstamp: `${NEW}-dirty` }, ["9ba376633"], { code: 1, says: `open-brain-canary's api is no clean build of 9ba376633 (its stamp: ${NEW}-dirty)`, ups: 1 }));
 T(() => row("the ledger short of the target", { top: "154_stale_parts.sql" }, ["9ba376633"], { code: 1, says: "the ledger's highest migration is 154_stale_parts.sql and the target's last is 155_last.sql", ups: 1 }));
 T(() => row("fewer thoughts after", { thoughtsAfter: "4000" }, ["9ba376633"], { code: 1, says: "fewer thoughts than before (4290 -> 4000), which a thought deleted while this ran would also show", ups: 1 }));
@@ -1094,7 +1178,7 @@ if (git) {
     // git lists a worktree by its real path, which a TMPDIR reached through a link is not.
     ok(g(r.tree, "rev-parse", "HEAD") === m5 && g(r.clone, "worktree", "list").includes(realpathSync(r.tree)), "the tree is a worktree of the repository, at the target");
     ok(r.out.includes("between them, 4:") && (r.out.match(/^ {4}[0-9a-f]{7,} Merge /gm) ?? []).length === 4, "main's four merges are listed, by the first-parent line");
-    ok(r.out.includes("migrations it adds:\n    003_b.sql\n    004_c.sql\n") && !r.out.includes("002_b.sql"), "a migration renamed between the two is listed under its new name, and its old one is not");
+    ok(r.out.includes("migrations it adds:\n    003_b.sql\n    004_c.sql\n") && !r.out.includes("002_b.sql"), "the migrations added since are listed, 003_b.sql and 004_c.sql (the rename is the next row's)");
     ok(/deploy\/ between the two: 1 file changed/.test(r.out), "deploy/'s change is counted");
     ok((statSync(join(r.tree, "db")).mode & 0o777) === 0o755 && (statSync(join(r.tree, "db", "migrate.ts")).mode & 0o777) === 0o644, "under the caller's umask 077 git makes the tree 0755 and 0644");
     ok(r.out.includes("▸ api runs v1.2-gold\n"), "the stamp, a tag with -g in its name, is taken for the target's commit");
@@ -1118,7 +1202,7 @@ if (git) {
       const t = treeOf(trees, m2); g(clone, "worktree", "add", "-q", "--detach", t, m2); mkdirSync(join(t, "private"), { mode: 0o700 });
       for (let i = 0; i < 3000; i++) writeFileSync(join(t, "private", `f${i}`), "x\n", { mode: 0o600 });
     }), { code: 0, says: "a plan only: nothing was changed", ups: 0 });
-    ok(performance.now() - began < 20_000 && r.code === 0, `…in one question of git (${Math.round(performance.now() - began)} ms)`);
+    ok(performance.now() - began < 20_000 && r.code === 0, `…within 20 s, which a question a path does not allow on a Mac (part 1 counts the one call) (${Math.round(performance.now() - began)} ms)`);
   });
   T(async () => {
     // A small repository abbreviates to seven digits: the stamp after the up holds fewer than the nine the script prints.
@@ -1173,6 +1257,7 @@ if (git) {
   T(() => refusedReal("real git: a tree with an untracked file", real(c1, {}, [m2], ({ trees, clone }) => { g(clone, "worktree", "add", "-q", "--detach", treeOf(trees, m2), m2); writeFileSync(join(treeOf(trees, m2), "stray.txt"), "x\n"); }), "has changes", true));
   T(() => refusedReal("real git: an untracked file the repository's settings hide", real(c1, {}, [m2], ({ trees, clone }) => { g(clone, "config", "status.showUntrackedFiles", "no"); g(clone, "worktree", "add", "-q", "--detach", treeOf(trees, m2), m2); writeFileSync(join(treeOf(trees, m2), "stray.txt"), "x\n"); }), "has changes", true));
   T(() => refusedReal("real git: a tree with a directory others cannot enter", real(c1, {}, [m2], ({ trees, clone }) => { g(clone, "worktree", "add", "-q", "--detach", treeOf(trees, m2), m2); chmodSync(join(treeOf(trees, m2), "deploy"), 0o700); }), /is not readable by others \(.*\/deploy, for one\)/, true));
+  T(() => refusedReal("real git: a tree whose own directory others cannot enter", real(c1, {}, [m2], ({ trees, clone }) => { g(clone, "worktree", "add", "-q", "--detach", treeOf(trees, m2), m2); chmodSync(treeOf(trees, m2), 0o700); }), "is not readable by others (the directory itself, for one)", true));
   T(() => refusedReal("real git: a tree with a tracked file others cannot read", real(c1, {}, [m2], ({ trees, clone }) => { g(clone, "worktree", "add", "-q", "--detach", treeOf(trees, m2), m2); chmodSync(join(treeOf(trees, m2), "db", "migrate.ts"), 0o600); }), /is not readable by others \(.*db\/migrate\.ts, for one\)/, true));
   T(async () => {
     // What git ignores is not the build's, and may be private: it does not stand in the way, and is left as it is.

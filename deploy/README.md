@@ -4305,14 +4305,15 @@ canary, the trees and the dumps, and exits 2:
    what it runs (its api's commit stamp), fetches main's remote and resolves
    the target: a sha, any name git resolves in that checkout, or `main` for
    main's head as fetched. Where the api, the MCP server, the coordinator and
-   the GUI all run the target from a clean tree, there is nothing to upgrade:
-   step 7's checks are made of it, and that is all. An api at the target
-   beside a service that is not is an upgrade that did not finish, and is
-   gone on with.
-2. **Refuses** a target that does not contain the commit the canary's api
-   runs, or the commit any other service runs (a rollback), one that
-   `origin/main` does not contain (`--main` names another branch), and, with
-   `--from`, a canary that runs something else. `--from` takes the canary's
+   the GUI (where the canary has one) all run the target from a clean tree,
+   there is nothing to upgrade: step 7's checks are made of it, and that is
+   all. An api at the target beside a service that is not, or that is
+   stopped, is an upgrade that did not finish, and is gone on with.
+2. **Refuses** a target that does not contain the commit the api's stamp
+   names, or any other service's (a rollback; a service other than the api
+   whose stamp names no commit there is not held), one that `origin/main`
+   does not contain (`--main` names another branch), and, with `--from`, a
+   canary that runs something else. `--from` takes the canary's
    commit (a sha, full or short, or a tag on it) or its whole stamp, and is
    for a command written at one time and run at another: on a host where
    several sessions work, the canary may have moved between the two. A
@@ -4344,14 +4345,15 @@ canary, the trees and the dumps, and exits 2:
    umask 022: the canary's own rows are kept. The shell's `OB1_GIT_SHA` is
    not handed on, so the stamp is the tree's own.
 7. **Checks:** the api, the MCP server, the coordinator and the GUI (where
-   the canary has one) are each in the running state, each built from the
-   target's clean tree; the ledger's highest migration is the target's last;
+   the canary has one) are each in the running state, which a container
+   between two restarts is not, each built from the target's clean tree; the ledger's highest migration is the target's last;
    there are no fewer thoughts than before; and the coordinator has stamped
    its row (`heartbeat:coordinator`) as this container. Where that row says
    it holds a relay to the host's slot broker, the broker must answer it.
-   The row is one not ended and under five minutes old, read up to thirty
-   times two seconds apart; once where the canary was already there or the
-   `up` failed, where there is also no earlier count of thoughts to compare.
+   The row is one not ended and under three minutes old, past which the
+   brain itself calls it stale, read up to thirty times two seconds apart,
+   and once where the canary was already there or the `up` failed. A canary
+   already there has no earlier count of thoughts to compare.
 
 - **Where it stops, it says what it left.** From step 4 until the `up`, a
   stop (git will not make the tree, the dump fails, the canary moved) says
@@ -4366,21 +4368,26 @@ canary, the trees and the dumps, and exits 2:
   `--redo` and the same commit as the target (`main` may have moved since),
   or the target tree's own `canary.sh up`. With `--redo` the tree is checked
   and the database dumped again first, so the canary's api container must
-  still be there and its Postgres up. Without `--redo`, a canary whose
-  services already run the target has nothing to upgrade.
-- **A Ctrl-C, a TERM or a HUP** is said, with what this run left, and exits
-  130. Before the `up` this run has changed nothing of the canary's, and a
-  dump half written is removed. During the `up`, `canary.sh` answers a
-  Ctrl-C itself and its lines say what it left; no check is made after.
-  During the checks, they are cut short, and the message says whether the
-  `up` had ended well. The script answers once the command in hand has
-  ended: for a signal sent to the script alone, not to its process group as
-  a terminal's Ctrl-C is, that is the end of a whole `canary.sh up`.
+  still be there and its Postgres up; without them, the way is that tree's
+  own `canary.sh up --no-refresh`, with the same `--env-file`, under umask
+  022. Without `--redo`, a canary whose services already run the target has
+  nothing to upgrade.
+- **A Ctrl-C, a TERM or a HUP** is said and exits 130; before and during the
+  `up`, with the tree and the dump this run left. Before the `up` this run
+  has changed nothing of the canary's, and a dump half written is removed.
+  During the `up`, `canary.sh` answers a Ctrl-C itself and its lines say
+  what it left; no check is made after. During the checks, they are cut
+  short, and the message says whether the `up` had ended well. The script
+  answers once the command in hand has ended: for a signal sent to the
+  script alone, not to its process group as a terminal's Ctrl-C is, that is
+  the end of a whole `canary.sh up`, and the message says whether it ended
+  well. Where it did, the same command again makes the checks.
 - **A census.** `--sql FILE` runs FILE on the canary's database before the
   upgrade and after it, and shows its output: the rows this upgrade's
   migration or pass touches, counted. `--sql-var NAME=VALUE` hands it a psql
   variable. The session is read-only (`default_transaction_read_only`), which
   FILE itself could turn off. One that fails says so and stops nothing.
+  None is run for a plan, or of a canary already there.
 - **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`.
   `--runtime` is handed on, and so are `--stable-project` and
   `--canary-env-file`, for a canary stood up with them. Its containers are
@@ -4404,8 +4411,9 @@ the refusals of steps 1 to 3 with nothing made, the stops after them with
 exactly what was left, the tree's and the dump's modes under a caller's
 umask of 077 and of 022, the order of the fetch, the reads, the tree, the
 dump and the `up`, a `canary.sh up` that fails and a re-run after it, a
-signal while git makes the tree, during the dump, during the `up` and
-during the checks, and each check after. With the git on PATH, on a scratch
+signal during the fetch, while git makes the tree, during the dump, during
+the `up` (to the process group, and to the script alone) and during the
+checks, and each check after. With the git on PATH, on a scratch
 repository made there: a stamp of seven digits, a stamp that is a bare tag,
 a migration renamed between the two commits, a side branch, a plain
 directory inside the repository's own checkout where the tree would be, a

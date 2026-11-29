@@ -23,7 +23,8 @@
 #                       nothing: the upgrade goes on without it
 #   --sql FILE          a census: FILE is run on the canary's database before the upgrade and after it, its output
 #                       shown, in a session that is read-only unless FILE itself says otherwise
-#                       (default_transaction_read_only). One that fails says so and stops nothing
+#                       (default_transaction_read_only). One that fails says so and stops nothing. None is run
+#                       for a plan, or of a canary already there
 #   --sql-var N=V       a psql variable for --sql's file (psql -v), as often as needed
 #   --env-file PATH     the running stack's env file, stable's (default deploy/.env beside this script; a worktree
 #                       has none, so name it), handed to canary.sh, which finds the canary by it
@@ -38,10 +39,12 @@
 # In order. Steps 1 to 3 fetch main's remote, and otherwise make nothing and change nothing: "nothing was changed"
 # in a refusal there means the canary, the trees and the dumps. A refusal there is exit 2.
 #   1. Finds the canary as canary.sh names it for the env file, reads what it runs (its api's commit stamp), fetches
-#      main's remote and resolves TARGET. Where its api, MCP server, coordinator and GUI all run TARGET from a clean
-#      tree, there is nothing to upgrade: step 7's checks are made, and that is all (--redo goes on all the same).
-#   2. Refuses a TARGET that does not contain the commit the api, or any other service, runs (a rollback) or that
-#      main does not contain; and, with --from, a canary that runs something else.
+#      main's remote and resolves TARGET. Where its api, MCP server, coordinator and GUI (where there is one) all
+#      run TARGET from a clean tree, there is nothing to upgrade: step 7's checks are made, and that is all (--redo
+#      goes on all the same).
+#   2. Refuses a TARGET that does not contain the commit the api's stamp names, or any other service's (a
+#      rollback; a service other than the api whose stamp names no commit here is not held), or that main does
+#      not contain; and, with --from, a canary that runs something else.
 #   3. Says what TARGET brings, and reads what the upgrade needs: a tree already there for TARGET must be this
 #      repository's worktree at it, without changes, and readable by others in all that git does not ignore; the
 #      canary's Postgres must answer, and its ledger must not be past TARGET's last migration (a database an
@@ -57,9 +60,10 @@
 #   7. Checks: api, mcp, coordinator and the GUI (app, where there is one) are each in the running state, each
 #      built from TARGET's clean tree; the ledger's highest migration is TARGET's last; no fewer thoughts than
 #      before; and the coordinator has stamped its row (heartbeat:coordinator) as this container, saying, where it
-#      holds a relay to the host's slot broker, that the broker answers. The row is one not ended and under five
-#      minutes old, read up to thirty times two seconds apart: once where the canary was already there or the up
-#      failed, where there is also no count of thoughts from before to compare.
+#      holds a relay to the host's slot broker, that the broker answers. The row is one not ended and under
+#      three minutes old (past that the brain itself calls it stale), read up to thirty times two seconds apart,
+#      and once where the canary was already there or the up failed. A canary already there has no count of
+#      thoughts from before to compare.
 # The tree the canary ran from before is left where it is.
 #
 # Left to each upgrade, when it applies: the census for --sql, and a look at deploy/.env.example between the two
@@ -70,11 +74,12 @@
 # a stop before the up says what this run left (the tree, the dump); a check's message names the check, and the
 # tree and the dump are in the lines above it. A failed `canary.sh up` is 1 whatever its own status (130 aside),
 # which is said; its lines say how to go on, and where they say to re-run up, that is this command again with
-# --redo and the same commit as TARGET (it reads the canary's Postgres first, so that must be up), or the tree's
-# own canary.sh. 130 a Ctrl-C (or a TERM or HUP, each once the command in hand has ended: sent to this script
-# alone, not to its process group, that is the end of a whole `canary.sh up`). Before the up this run has changed
-# nothing of the canary's, and a dump half written is removed; during the up, canary.sh's own lines say what it
-# left; after it, the checks are cut short.
+# --redo and the same commit as TARGET (it needs the canary's api container still there and its Postgres up), or
+# the tree's own `canary.sh up --no-refresh`. 130 a Ctrl-C (or a TERM or HUP, each once the command in hand has
+# ended: sent to this script alone, not to its process group, that is the end of a whole `canary.sh up`, and the
+# message says whether that up ended well). Before the up this run has changed nothing of the canary's, and a
+# dump half written is removed; during the up, canary.sh's own lines say what it left; after it, the checks are
+# cut short.
 set -euo pipefail
 unset CDPATH
 # canary.sh stamps the build with the shell's OB1_GIT_SHA where one is set: an upgrade's stamp is its tree's.
@@ -169,6 +174,9 @@ STEP="steps 1 to 3"
 DUMPING=0
 TREE_THERE=0
 SHORT=""
+# How canary.sh's up is run again, for each message that points there.
+rerun() { echo "this command again with --redo and $SHORT as TARGET runs canary.sh up from the target's tree again, making the tree where it is not there; it needs the canary's api container still there and its Postgres up. Without them, the way is that tree's own \`canary.sh up --no-refresh\`, with the same --env-file, under umask 022"; }
+# $1 is the status of the command that had just ended when the signal was answered.
 interrupted() {
   # A second signal while this one is answered would leave the dump half written and nothing said.
   trap "" INT TERM HUP
@@ -176,15 +184,19 @@ interrupted() {
   # A tree git had made by the time it was interrupted is this run's.
   [ "$STEP" != "step 4, the tree" ] || [ ! -e "$TREE" ] || MADE_TREE=1
   case "$STEP" in
-    "the up") echo "interrupted during canary.sh's up: its lines above, where it wrote any, say what it left. The tree is $TREE and the dump is $DUMP. Once it is clear what was left, this command again with --redo and $SHORT as TARGET runs that tree's up again; it reads the canary's Postgres first, so where that is down the tree's own canary.sh up is the way." >&2 ;;
+    "the up")
+      # A signal sent to this script alone does not reach canary.sh, and is answered once its up has ended.
+      if [ "${1:-1}" = 0 ]; then echo "a signal reached this script during canary.sh's up, which went on and ended well: the canary is upgraded, and the checks after it were not made. The tree is $TREE and the dump is $DUMP. This command again makes the checks." >&2
+      else echo "interrupted during canary.sh's up: its lines above, where it wrote any, say what it left. The tree is $TREE and the dump is $DUMP. Once it is clear what was left, $(rerun)." >&2
+      fi ;;
     "the checks of a canary already there") echo "interrupted during the checks of a canary already there: they were cut short. This run changed nothing." >&2 ;;
     "the checks after the up") echo "interrupted after canary.sh's up had ended well, during the checks or the census after them: they were cut short. This command again makes the checks." >&2 ;;
-    "the checks after a failed up") echo "interrupted after canary.sh's up had failed (above), during the checks or the census after them: they were cut short. This command again with --redo and $SHORT as TARGET runs that tree's up again; it reads the canary's Postgres first, so where that is down the tree's own canary.sh up is the way." >&2 ;;
+    "the checks after a failed up") echo "interrupted after canary.sh's up had failed (above), during the checks or the census after them: they were cut short. Once the cause is mended, $(rerun)." >&2 ;;
     *) echo "interrupted during $STEP. This run changed nothing of the canary's.$(left)" >&2 ;;
   esac
   exit 130
 }
-trap interrupted INT TERM HUP
+trap 'interrupted $?' INT TERM HUP
 # The umask is set step by step in this shell, never in a subshell around a command: a subshell would die of a
 # TERM or HUP at once, where this shell waits for the command to end and then says what was left.
 # The first line of what a command prints, or nothing where it fails. Read whole, then cut: under pipefail a `head`
@@ -194,7 +206,9 @@ first() { local all; all="$("$@")" || return 0; printf '%s\n' "${all%%$'\n'*}"; 
 # one too (a canary a failed up left stopped is still the canary), and never a one-off `compose run`, which carries
 # the same two (Compose v2 labels it oneoff=True).
 box() { first "$RUNTIME" ps -aq --filter "label=com.docker.compose.project=$CANARY" --filter "label=com.docker.compose.service=$1" --filter "label=com.docker.compose.oneoff=False"; }
-running() { [ -n "$1" ] && [ "$("$RUNTIME" inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" = true ]; }
+# docker calls a container between two restarts Running too: its status is asked, as canary.sh asks it.
+status_of() { [ -z "$1" ] || "$RUNTIME" inspect --format '{{.State.Status}}' "$1" 2>/dev/null || true; }
+running() { [ "$(status_of "$1")" = running ]; }
 # NAME's value in a container's environment, or nothing. The environment goes through a pipe that keeps the one
 # name: nothing of it is printed but what the caller prints, and the callers print the commit stamp alone.
 environment() { "$RUNTIME" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n "s/^$2=//p"; }
@@ -231,7 +245,9 @@ tree_problem() {
   kept="$(printf '%s\n' "$private" | git -C "$TREE" check-ignore --stdin -v -n 2>/dev/null)" || [ $? = 1 ] || { echo "$TREE is there and git cannot say what it ignores in it"; return 0; }
   unread="$(printf '%s\n' "$kept" | sed -n $'s/^::\t//p' | sed -n '1p')"
   unread="${unread#./}"
-  [ -z "$unread" ] || echo "$TREE is not readable by others ($TREE/$unread, for one), and the containers read it as another user: remove it with \`git worktree remove\` and run this again, which makes it readable"
+  [ -n "$unread" ] || return 0
+  if [ "$unread" = . ]; then unread="the directory itself"; else unread="$TREE/$unread"; fi
+  echo "$TREE is not readable by others ($unread, for one), and the containers read it as another user: remove it with \`git worktree remove\` and run this again, which makes it readable"
 }
 
 # 1. The canary, as canary.sh names it for this env file, what it runs, and the target.
@@ -269,7 +285,7 @@ checks() {  # checks <thoughts before, or nothing to compare with>
     if [ -z "$b" ]; then [ "$s" = app ] || { echo "$CANARY has no $s container: look before using the canary." >&2; bad=1; }
     elif [ "$(commit_of "$st" || true)" != "$TO" ]; then echo "$CANARY's $s does not run $SHORT (its stamp: ${st:-none}): look before using the canary." >&2; bad=1
     elif [ "$st" != "${st%-dirty}" ]; then echo "$CANARY's $s is no clean build of $SHORT (its stamp: $st): look before using the canary." >&2; bad=1
-    elif ! running "$b"; then echo "$CANARY's $s is built from $SHORT and is not running: look before using the canary." >&2; bad=1
+    elif ! running "$b"; then echo "$CANARY's $s is built from $SHORT and is not running (its state: $(status_of "$b")): look before using the canary." >&2; bad=1
     else say "$s runs $st"
     fi
   done
@@ -286,7 +302,7 @@ checks() {  # checks <thoughts before, or nothing to compare with>
   beat=""
   tries=30; [ "${2:-}" != once ] || tries=1
   while [ "$tries" -gt 0 ]; do
-    beat="$(q "SELECT coalesce(value::jsonb #>> '{relay,broker}', 'none') FROM ob1_config WHERE key = 'heartbeat:coordinator' AND value IS JSON OBJECT AND value::jsonb ->> 'host' = '$host' AND NOT (value::jsonb ? 'ended') AND updated_at > now() - interval '5 minutes'" 2>/dev/null || true)"
+    beat="$(q "SELECT coalesce(value::jsonb #>> '{relay,broker}', 'none') FROM ob1_config WHERE key = 'heartbeat:coordinator' AND value IS JSON OBJECT AND value::jsonb ->> 'host' = '$host' AND NOT (value::jsonb ? 'ended') AND updated_at > now() - interval '3 minutes'" 2>/dev/null || true)"
     case "$beat" in up|none) break ;; esac
     tries=$((tries - 1))
     [ "$tries" = 0 ] || sleep 2
@@ -312,7 +328,7 @@ if [ -z "$behind" ] && [ "$REDO" = 0 ]; then
   STEP="the checks of a canary already there"
   top_before=""; version_before=""
   checks "" once
-  [ "$bad" = 0 ] || { echo "$CANARY runs $SHORT, and a check on it does not hold (above). Where canary.sh's up is what would mend it, this command again with --redo and $SHORT as TARGET runs that tree's up again; it reads the canary's Postgres first, so where that is down the tree's own canary.sh up is the way." >&2; exit 1; }
+  [ "$bad" = 0 ] || { echo "$CANARY runs $SHORT, and a check on it does not hold (above). Where canary.sh's up is what would mend it, $([ "$PLAN" = 0 ] || echo "without --plan, ")$(rerun)." >&2; exit 1; }
   exit 0
 fi
 
@@ -353,7 +369,7 @@ say "$CANARY runs $live; the target is $SHORT, built from $TREE"
 [ "$live" = "${live%-dirty}" ] || say "its stamp ends -dirty: it was built from a tree with changes, which this upgrade does not carry"
 [ "$REDO" = 0 ] || [ -z "$behind" ] || say "--redo adds nothing here: not every service runs the target yet"
 if [ -z "$behind" ]; then say "every service runs the target already: the tree's canary.sh up is run again (--redo)"
-else case "$behind" in " api mcp coordinator"|" api mcp coordinator app") ;; *) say "not every service runs the target yet (to go:$behind): an upgrade that did not finish is gone on with" ;; esac
+elif [ "$LIVE" = "$TO" ] && [ "$live" = "${live%-dirty}" ]; then say "not every service runs the target yet (to go:$behind): an upgrade that did not finish$([ "$PLAN" = 1 ] || echo " is gone on with")"
 fi
 say "first-parent commits between them, $count:"
 [ "$count" = 0 ] || printf '%s\n' "$commits" | sed -n '1,40p' | sed 's/^/    /'
@@ -417,14 +433,16 @@ now="$(setting "$(box api)" OB1_GIT_SHA)"
 [ "$now" = "$live" ] || halt "$CANARY ran $live when this began and runs ${now:-nothing} now: it moved while this ran"
 
 # 6. The upgrade, in place: canary.sh's own up from the target's tree, which keeps the canary's rows.
-STEP="the up"
 up=0
 umask 022
+# The handler reads the status of the last command to tell an up that ended well: until the up has ended, that
+# is this line's, which is not 0.
+STEP="the up"; ! true
 bash "$TREE/deploy/canary.sh" --env-file "$ENV_FILE" --runtime "$RUNTIME" ${PASS[@]+"${PASS[@]}"} up --no-refresh || up=$?
 # canary.sh answers a Ctrl-C itself, with 130: the signal was this script's too.
-[ "$up" != 130 ] || interrupted
+[ "$up" != 130 ] || interrupted 130
 if [ "$up" != 0 ]; then
-  echo "canary.sh up exited $up: its lines above say what it left and how to go on. The tree is $TREE and the dump is $DUMP; the checks below say where the canary stands. Once the cause is mended, this command again with --redo and $SHORT as TARGET runs that tree's up again; it reads the canary's Postgres first, so where that is down the tree's own canary.sh up is the way." >&2
+  echo "canary.sh up exited $up: its lines above say what it left and how to go on. The tree is $TREE and the dump is $DUMP; the checks below say where the canary stands. Once the cause is mended, $(rerun)." >&2
   bad=1
 fi
 
