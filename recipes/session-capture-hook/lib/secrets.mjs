@@ -297,15 +297,26 @@ const blockLine = (run) => /^[A-Za-z0-9+/=]+$/.test(run) && (run.length >= 32 ||
  * real key line can read word-shaped by chance, and a run adjacent to a
  * CONFIRMED block line is key material whatever its shape — contiguity beats
  * the per-run heuristic, and the coarse backstop must not share the detector's
- * word-shape blind spot. Taken only once a full block line is in hand, so a
- * lone word is never absorbed.
+ * word-shape blind spot. Taken only once a full block line is in hand — and
+ * the hit's own line can be that block line, so a word beside a key alone on
+ * its line is taken: a camel-case word, a capitalised word beside a base64
+ * key's line. Beside a line of hex alone, a capitalised word with no key-shaped
+ * run beyond it is not (SMD-4588, `growBlock`).
  */
 const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) && (/[0-9]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
+/** A line of hex alone, in any case, an `0x` or `0X` before it or not. */
+const hexLine = (run) => /^(?:0x)?[0-9a-f]+$/i.test(run);
+/** A capitalised word — a capital, then lower case only: the sentence-opening word a hex key's line meets in prose (SMD-4588). */
+const capitalisedWord = (run) => /^[A-Z][a-z]+$/.test(run);
+/** Whether the next run on, beyond a capitalised word in the direction of growth, is key-shaped — a capitalised word too: then the growth before SMD-4588 went on past the word, and the word is taken (SMD-4588 review pass 3). */
+const keyAfter = (n) => !!n && contiguousKey(n.run);
 /**
  * A key-material span grown over the block it sits in. The hit's own
  * whitespace-run is re-taken when it reads as a block line — the `/tail`
  * `tokenSpan` left out of a bare token to spare a path — then the runs on
- * either side that read as block lines, and one short base64 run at each end.
+ * either side that read as block lines, and the key-shaped runs beyond them
+ * (`contiguousKey`) — when the hit's own line is hex alone, a capitalised word
+ * with no key-shaped run beyond it excepted (`keyAfter`).
  * A block of base64 — a PEM body, PGP armor, a wrapped blob — was blanked run
  * by run, and a `/` at the span's edge (base64 carries `/`, which the token
  * class leaves out) stopped the growth, so an interior line with no run of
@@ -320,7 +331,7 @@ const contiguousKey = (run) => run.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(run) 
 function growBlock(text, at, end) {
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
   const runEnd = (i) => { let j = i; while (j < text.length && !/\s/.test(text[j])) j++; return j; };
-  let anchored = false;
+  let anchored = false, hex = false;
   {
     // The hit's own LINE, snapped to only when it is a single block-shaped run
     // — a wrapped blob's line, its `/tail` included — never a path or a
@@ -329,18 +340,29 @@ function growBlock(text, at, end) {
     const ls = text.lastIndexOf("\n", at - 1) + 1;
     let le = text.indexOf("\n", end); if (le === -1) le = text.length;
     const line = text.slice(ls, le), trimmed = line.trim();
-    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; }
+    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexLine(trimmed); }
   }
   const grow = (up) => {
+    // A line of hex alone never grows over a capitalised word with no key-shaped run beyond it: a hex key wrapped over lines
+    // goes on in hex, never in `Please rotate it.` or `the API Token`, and taking one made the key a multi-line block, the
+    // whole episode refused where its one line is blanked (SMD-4588). Any other key-shaped run beside it — a hex tail, a
+    // password, a short base64 run — is taken as before (review pass 1: a rule taking only hex of the key's case sent a
+    // password pasted under the key), and so is a word a key-shaped run follows, a capitalised word included — a label
+    // before its value (`Password⏎<pw>`, `Client Secret⏎<v>`, `Password⏎Sunshine`; review passes 2 and 3: sparing the
+    // label sent the value the span had blanked). So the span is the one before SMD-4588 less at most that one word at
+    // each end: every run that growth took is key-shaped, so it took such a word and stopped there.
     let full = anchored;
-    for (;;) {
-      const ws = up ? /\s+$/.exec(text.slice(0, at)) : /^\s+/.exec(text.slice(end));
-      if (!ws) break;
-      const s = up ? runStart(at - ws[0].length) : end + ws[0].length;
-      const e = up ? at - ws[0].length : runEnd(end + ws[0].length);
-      const run = text.slice(s, e);
+    const next = (from, to) => {
+      const ws = up ? /\s+$/.exec(text.slice(0, from)) : /^\s+/.exec(text.slice(to));
+      if (!ws) return null;
+      const s = up ? runStart(from - ws[0].length) : to + ws[0].length;
+      const e = up ? from - ws[0].length : runEnd(to + ws[0].length);
+      return { s, e, run: text.slice(s, e) };
+    };
+    for (let n = next(at, end); n; n = next(at, end)) {
+      const { s, e, run } = n;
       if (blockLine(run)) { if (up) at = s; else end = e; full = true; continue; }
-      if (full && contiguousKey(run)) { if (up) at = s; else end = e; continue; }
+      if (full && contiguousKey(run) && !(hex && capitalisedWord(run) && !keyAfter(next(s, e)))) { if (up) at = s; else end = e; continue; }
       break;
     }
   };
@@ -368,12 +390,11 @@ export const redactionMarker = (reasons) => `[redacted:${reasons.join(", ")}]`;
  */
 export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   const spans = [];
-  // Key material grown over its block first (third review pass). Growth never
-  // reorders: findings come sorted by start; a key-material span grows left
-  // only over base64 block lines, and any earlier finding in that block is key
-  // material too and grows to the same block start, while a named hit's
-  // `name=value` run is not a block line and stops the growth — so the array
-  // stays sorted for the coalescing below.
+  // Key material grown over its block first (third review pass). Findings come
+  // sorted by start, and the coalescing below reads them in that order; growth
+  // can break it, since past a block line a span grows left over key-shaped
+  // runs, a `name=value` run of base64 characters among them, and a merged span
+  // then keeps the earlier finding's start (SMD-4590).
   const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(text, f.at, f.end); return { ...f, at, end }; });
   for (const f of found) {
     const last = spans[spans.length - 1];
