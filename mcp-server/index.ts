@@ -96,7 +96,8 @@ const exchanger = exchange ? createExchanger(exchange) : null;
 const listenStreams = createListenStreams();
 /**
  * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each
- * caller that holds one still stands, and the streams of those that do not are ended. Made only where the server
+ * caller that holds one still stands, and the streams of those that do not are ended; left without an
+ * answer, it asks on until it has one, a stream held or not. Made only where the server
  * holds streams; its timer keeps no process alive, and is stopped as the stop's drain ends. Each of its lines goes
  * to stderr, and as a log record where log records are sent.
  */

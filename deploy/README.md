@@ -2206,7 +2206,10 @@ under its own forwarder key, by each caller's name and a digest of its key. A
 caller whose key the agent registry has revoked (`revoke_agent_key`), whose
 line has gone from `MCP_ACCESS_KEYS`, or whose key was rotated has the streams
 opened under that key ended at the next pass: a minute at most, and that
-pass's request, which has ten seconds. Each is sent a closing frame, its place
+pass's requests, which have ten seconds each. It is one request, unless more
+than 256 callers hold streams or their names are long enough to need more;
+the streams are ended once every request of the pass has its answer or its
+ten seconds. Each is sent a closing frame, its place
 comes back, and its end is `revoked` (below). A token caller's streams are
 ended when the registry revokes it, and not when its token lapses. A caller
 renamed, or one whose scope changed, keeps its streams. A caller whose streams
@@ -2233,7 +2236,7 @@ The cause is one of:
 | `<cause>` | What it is, and what to do |
 | -- | -- |
 | `the REST core was not reached`, `no answer within 10 s` | `api` is away, starting or slow: its own log says why |
-| `503: the agent registry not read` | The database is away, or the registry's tables are held by a lock. Behind a pooler in statement mode the read never answers: it is a transaction |
+| `503: the agent registry not read` | The database is away, or the registry's tables are held by a lock. Behind a pooler in statement mode the read never answers, being a transaction: give `api` a pooler in session or transaction mode, or none |
 | `401: the forwarder's key refused, …` | `OB1_FORWARDER_KEY` is no forward key of `api`'s `MCP_ACCESS_KEYS`, or was revoked in the registry. Every caller's request is refused meanwhile too: mend the key |
 | `404: this REST core has no such route, …` | `api` is a release from before SMD-4493: upgrade it with `mcp` |
 | `413: …`, or `a 200 that does not give each caller asked back with its standing` | Not the stack's own answer to this server: something between `mcp` and `api`. A 413 is also one caller's name past the route's bound on a body, and that caller's streams are never ended by a pass |
@@ -2252,20 +2255,30 @@ An outage lasts until a pass is answered. Its cause is the first one met, and
 is not said again if it changes, so the cause named may no longer be the
 cause. While one is open the server goes on asking once a minute though no
 stream is held, of no caller, so that the outage ends when the REST core
-answers again and not whenever a stream is next held. `listen`'s `pass` says
+answers again and not whenever a stream is next held. That asking has no end
+of its own: where the cause does not clear, it goes on for as long as `mcp`
+runs, until the cause is mended or `mcp` is restarted, which then holds no
+stream and no outage. Each such request that `api` answers 503 is a failed
+request of its own, `error` by its outcome, and counts toward its failed
+requests ("Alerts", below); a 401 or a 404 is a refusal, and does not.
+`listen`'s `pass` says
 since when (below), where keyed `/health` shows `listen` at all: with the REST
 core away, or the forwarder's key refused, it answers `ok` with no record.
 
 Where the server sends metrics, one says how long in every case:
-`ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label, counted
-from the pass that first had no answer (`ob1_mcp_listen_pass_unanswered_seconds`
-in the profile's Prometheus, measured on a scratch stack). It reads 0 once a
-pass is answered, while no caller holds a stream, and from the end of the
-stop's drain; a server restarted while the REST core is away holds no stream,
-and reads 0. Above 0, an outage is open and a stream is held: the REST core
-has answered no pass for that long. Because it falls to 0 whenever no stream
-is held, its most over some minutes is what to read. An alert rule reads it
-so ("Alerts", below), and a panel of the dashboard's Requests row shows it.
+`ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label
+(`ob1_mcp_listen_pass_unanswered_seconds` in the profile's Prometheus,
+measured on a scratch stack). It is how long streams have been kept with no
+answer: counted from the pass that first had no answer for a caller, and
+afresh after a pass that finds no stream held. It reads 0 once a pass is
+answered, while no caller holds a stream, and from the end of the stop's
+drain; a server restarted while the REST core is away holds no stream, and
+reads 0; and a stream opened in an outage that none was held through reads 0
+until a pass has asked of its caller. Above 0, a pass has had no answer,
+whole or in part, for a caller whose stream is held, for that long. A pass
+that throws is said by its line and its record, and not by the gauge. An
+alert rule reads it ("Alerts", below), and a panel of the dashboard's
+Requests row shows it.
 
 Where a pass asks in more than one request and only some have no answer, the
 line says so: `listen pass: the REST core did not say whether some callers
@@ -2825,23 +2838,22 @@ folder, each evaluated every 30 s:
   after the loss begins and firing 10 after that (measured: Loki stopped, the
   first failure counted 4.6 minutes on, the rule pending 2.7 minutes after
   that).
-- **The listen pass is not answered** (SMD-4493): the REST core has not said
-  which callers of a server's listen streams stand, for more than 3 minutes
-  at some time in the last 5 with a stream held, and for 2 minutes more. The
-  streams of the callers it had no answer for are kept meanwhile, a revoked
-  caller's among them, and the server's own line names the cause ("Traces,
-  metrics and log records" above). It is normal again about 5 minutes after
-  a pass is answered, or after the last stream's end. It reads the gauge's
-  most over 5 minutes, so it needs metrics exported more often than that
-  (`OTEL_METRIC_EXPORT_INTERVAL`, a minute as it comes). Measured on a
-  scratch stack that exported every 5 s, the registry's key table held under
-  a lock for 7 minutes with a stream held: pending between 175 and 235 s
-  into the outage, firing between 295 and 345 s, its summary "… has had no
-  answer for 5m 45s", and normal again about 5 minutes after the pass was
-  answered; at a minute's export each can come a minute later. No server
-  holds a stream yet, and with none sending the gauge the rule reads normal.
-  A rollback to the release before this rule leaves it in Grafana, as any
-  rule taken out of the file is left (below).
+- **The listen pass is not answered** (SMD-4493): a server's pass has kept
+  listen streams with no answer from the REST core for more than 3 minutes,
+  at each reading for 2 minutes more: about 5 minutes with a stream held
+  throughout. The streams of the callers it had no answer for are kept
+  meanwhile, a revoked caller's among them, and the server's own line names
+  the cause ("Traces, metrics and log records" above). A reading at or below
+  3 minutes starts the 2 again, and the rule is normal at the first reading
+  after a pass is answered, or after one finds no stream held. It reads the
+  gauge as last exported (`OTEL_METRIC_EXPORT_INTERVAL`, a minute as it
+  comes). Measured on a scratch stack that exported every 5 s, the registry's
+  key table held under a lock for 7 minutes with a stream held: pending when the gauge read between 200 and 215 s,
+  firing between 320 and 335 s, its summary "… has kept their streams with no answer for 5m 25s", and normal again within about 40 s of the pass that was answered; at a
+  minute's export each can come a minute later. No server holds a stream yet,
+  and with none sending the gauge the rule reads normal. A rollback to the
+  release before this rule leaves it in Grafana, as any rule taken out of the
+  file is left (below).
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires

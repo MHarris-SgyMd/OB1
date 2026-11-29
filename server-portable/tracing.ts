@@ -66,9 +66,9 @@ export function observeListenStreams(read: () => number, provider: otel.MeterPro
 /**
  * How long the MCP server's pass has gone without an answer (SMD-4493): the seconds since the pass that first had a
  * request with no answer, of the pass that asks which callers of listen streams still stand, read at each export
- * from what the pass keeps; 0 once a pass is answered whole, and while there is no caller to ask of. A gauge, with no label: it is one server's
+ * from what the pass keeps; 0 once a pass is answered whole, and while no caller holds a stream; counted afresh after a pass that finds none held. A gauge, with no label: it is one server's
  * reading and is not summed. The profile's Prometheus has it as `ob1_mcp_listen_pass_unanswered_seconds` (measured
- * on a scratch stack). Keyed /health says the same as a time, but shows nothing of
+ * on a scratch stack). Keyed /health says since when a pass has had no answer, a stream held or not, but shows nothing of
  * the streams while the REST core is away, which is when this reads above 0: so it is a metric too. Made as the
  * count above is made, and answers as it does.
  */

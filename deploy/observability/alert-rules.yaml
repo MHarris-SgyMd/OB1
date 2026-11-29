@@ -140,7 +140,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: max by (service_name, deployment_environment_name) (max_over_time(ob1_mcp_listen_pass_unanswered_seconds[5m]))
+              expr: max by (service_name, deployment_environment_name) (ob1_mcp_listen_pass_unanswered_seconds)
           - refId: B
             datasourceUid: __expr__
             model:
@@ -153,5 +153,5 @@ groups:
         execErrState: Error
         for: 2m
         annotations:
-          summary: "{{ $labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $values.A.Value }}"
+          summary: "{{ $labels.service_name }} asked the REST core which callers of its listen streams stand and has kept their streams with no answer for {{ humanizeDuration $values.A.Value }}"
           description: "The listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
