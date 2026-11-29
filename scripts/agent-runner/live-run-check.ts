@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, ensureBareRepo, lockBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, strayRefs, ticketFor, type ExecCtx } from "./live-run.ts";
+import { BARE_REPO, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, ensureBareRepo, lockBareRepo, sweepBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, strayRefs, ticketFor, type ExecCtx } from "./live-run.ts";
 import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
 import { fixtureGit } from "./fixture-git.ts";
@@ -27,12 +27,14 @@ function stubGql(issue: { identifier: string; title: string; description: string
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
-function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string; gcCode?: number; fsck?: string } = {}): { git: GitRun; calls: string[][] } {
+function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string } = {}): { git: GitRun; calls: string[][] } {
   const calls: string[][] = [];
+  // A list of listings answers one per call, the last repeated.
+  const listings = Array.isArray(opts.refs) ? [...opts.refs] : [opts.refs ?? "refs/heads/main\n"];
   const git: GitRun = (args) => {
     calls.push(args);
     if (args.includes("init")) return { code: opts.initCode ?? 0, stdout: "", stderr: opts.initCode ? "init boom" : "" };
-    if (args.includes("for-each-ref")) return { code: 0, stdout: opts.refs ?? "refs/heads/main\n", stderr: "" };
+    if (args.includes("for-each-ref")) return { code: 0, stdout: listings.length > 1 ? (listings.shift() as string) : listings[0], stderr: "" };
     if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" }; // no remote.origin: a repository the runner made
     if (args.includes("gc")) return { code: opts.gcCode ?? 0, stdout: "", stderr: opts.gcCode ? "gc boom" : "" };
     if (args.includes("fsck")) return { code: 0, stdout: opts.fsck ?? "", stderr: "" };
@@ -145,17 +147,37 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(stubGit({ fsck: "dangling blob abc123\n" }).git, bare, "/some/checkout");
       return !r.ok && r.problem.includes("1 object(s) no ref reaches") && existsSync(join(bare, SWEEP_PENDING));
     }, "an object no ref reaches after the prune is a problem, and the marker stays for the next run");
+    /** A bare repository the runner made, as far as ensureBareRepo looks before it asks git: HEAD and the marker. */
+    const made = (name: string): string => {
+      const bare = join(tmp, name);
+      mkdirSync(bare, { recursive: true });
+      writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(bare, RUNNER_MADE), "made\n");
+      return bare;
+    };
     await ok(() => {
-      const bare = join(tmp, "i.git");
+      const bare = made("i.git");
       const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
       const r = ensureBareRepo(git, bare, "/some/checkout", false);
       return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("refs/heads/wip") && !calls.some((c) => c.includes("update-ref") || c.includes("gc") || c.includes("fetch")) && !existsSync(join(bare, SWEEP_PENDING));
     }, "with sweep off (--plan), a due sweep is a refusal naming what it would delete: nothing deleted, pruned or fetched, and no marker");
     await ok(() => {
       const { git } = stubGit();
-      const r = ensureBareRepo(git, join(tmp, "j.git"), "/some/checkout", false);
+      const r = ensureBareRepo(git, made("j.git"), "/some/checkout", false);
       return r.ok && r.swept === 0;
-    }, "with sweep off and nothing due, --plan provisions as before");
+    }, "with sweep off and nothing due, --plan fetches as before");
+    await ok(() => {
+      const bare = join(tmp, "k.git");
+      const { git, calls } = stubGit();
+      const r = ensureBareRepo(git, bare, "/some/checkout", false);
+      return !r.ok && r.problem.includes("no bare repo") && calls.length === 0 && !existsSync(bare);
+    }, "with sweep off and no bare repo yet, --plan refuses and makes none");
+    await ok(() => {
+      // The listing before the deletes holds a stray, the one after none; then the fetch fails.
+      const { git } = stubGit({ refs: ["refs/heads/main\nrefs/heads/wip\n", "refs/heads/main\n"], fetchCode: 1 });
+      const r = ensureBareRepo(git, made("l.git"), "/some/checkout");
+      return !r.ok && r.problem.includes("fetch main") && r.problem.includes("the sweep deleted 1 stray ref(s)");
+    }, "a fetch that fails after a sweep says what the sweep deleted, since that is not undone");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -174,25 +196,24 @@ export async function selfCheck(): Promise<number> {
       const c = lockBareRepo(bare);
       const again = c.ok;
       if (c.ok) c.release();
-      return refused && again && !existsSync(`${bare}.lock`);
-    }, "a held lock refuses a second taker, naming the holder's pid; released (twice is safe), it can be taken again, and the file is gone");
-    await ok(() => {
-      const gone = Bun.spawnSync(["/usr/bin/true"]).pid; // a pid no longer running
-      writeFileSync(`${bare}.lock`, `${gone}\n`);
-      const r = lockBareRepo(bare);
-      const took = r.ok && readFileSync(`${bare}.lock`, "utf8") === `${process.pid}\n`;
-      if (r.ok) r.release();
-      return took;
-    }, "a lock whose holder is no longer running is taken over");
-    await ok(() => {
-      const r = lockBareRepo(bare);
-      if (!r.ok) return false;
-      writeFileSync(`${bare}.lock`, "1\n"); // taken over meanwhile, by another holder
-      r.release();
-      const kept = readFileSync(`${bare}.lock`, "utf8") === "1\n";
-      rmSync(`${bare}.lock`, { force: true });
-      return kept;
-    }, "a release leaves a lock that is no longer this process's");
+      return refused && again;
+    }, "a held lock refuses a second taker, in this process too, naming the holder's pid; released (twice is safe), it can be taken again");
+    await ok(async () => {
+      // Another process takes it, says so, and is then killed: the kernel drops its lock, with no file to clear.
+      const self = join(import.meta.dir, "live-run.ts");
+      const child = Bun.spawn(["bun", "-e", `const { lockBareRepo } = await import(${JSON.stringify(self)}); const l = lockBareRepo(${JSON.stringify(bare)}); console.log(l.ok ? "held" : "refused"); setTimeout(() => {}, 60000);`], { stdout: "pipe", stderr: "ignore" });
+      const reader = child.stdout.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value ?? new Uint8Array());
+      const whileHeld = lockBareRepo(bare);
+      const refused = !whileHeld.ok && whileHeld.problem.includes(`pid ${child.pid}`);
+      if (whileHeld.ok) whileHeld.release();
+      child.kill("SIGKILL");
+      await child.exited;
+      const after = lockBareRepo(bare);
+      const took = after.ok;
+      if (after.ok) after.release();
+      return first.includes("held") && refused && took;
+    }, "a lock another process holds refuses, naming its pid; once that process is killed, the lock is free");
   } finally {
     rmSync(lockDir, { recursive: true, force: true });
   }
@@ -318,6 +339,20 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, fresh, checkout);
       return r.ok && r.swept === 0 && !existsSync(join(fresh, SWEEP_PENDING)) && holds(fresh, inFlight) && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main"]);
     }, "once that import's ref lands, the next run, with no stray left, finishes the pending sweep, keeps the import, and removes the marker");
+
+    // An object written in the sweep's own start second: git prunes what is not past the date it is given, so the date
+    // must be a second before the start's, or this object goes.
+    const edge = join(fx, "edge", "repo.git");
+    await ok(() => {
+      if (!ensureBareRepo(git, edge, checkout).ok) return false;
+      must(["-C", edge, "update-ref", "refs/heads/wip", originMain]);
+      const start = Math.floor(Date.now() / 1000) * 1000 + 500;
+      const sameSecond = must(["-C", edge, "commit-tree", "-p", originMain, "-m", "written in the start's second", `${originMain}^{tree}`]);
+      const at = new Date(Math.floor(start / 1000) * 1000);
+      utimesSync(join(edge, "objects", sameSecond.slice(0, 2), sameSecond.slice(2)), at, at);
+      const r = sweepBareRepo(git, edge, true, start);
+      return !r.ok && r.problem.includes("no ref reaches") && holds(edge, sameSecond);
+    }, "an object written in the sweep's start second is kept by the prune (the check then refuses the run)");
   } finally {
     rmSync(fx, { recursive: true, force: true });
   }
