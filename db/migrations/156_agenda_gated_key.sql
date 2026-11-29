@@ -31,8 +31,10 @@
 --   * Each row gains `gates` ({key, level, due_at, hops}, null for none) and
 --     `score_rank`, the place 137's order gave it: effective, the sooner due
 --     time, the count, kind, key. The list no longer follows its `effective`
---     column (D6's accepted cost), so a row whose rank is ahead of its
---     score_rank says, by its gates, why.
+--     column (D6's accepted cost). `ungated_rank` is the place this chain
+--     gives with the gated key left out, so a row can say truly what moved
+--     it: a rank ahead of its ungated_rank, what it gates; an ungated_rank
+--     ahead of its score_rank, its own due time read before the step.
 --   * Every score stays as it was. effective_priority, its weights, search's
 --     blend and the weekly digest are untouched and keep counting.
 --
@@ -48,7 +50,9 @@
 --   * Passing nothing: a blocked item with no counted level (a tier-4 level
 --     counts only under count_inferred, as in the score), at level 0, or
 --     settled; and a ticket the brain does not hold, which is open with no
---     level and is walked through.
+--     level and is walked through. A level a blocked item only inherits, from
+--     its parent or the ticket it serves, is not a counted one and passes
+--     nothing either.
 --   * A ticket on a blocks ring never reads itself.
 --
 -- HOW IT IS READ
@@ -71,7 +75,7 @@
 --   One function added and one replaced, its signature, return type,
 --   volatility and ACL as 137 left them (CREATE OR REPLACE keeps the grants).
 --   No row is touched. A server before this one reads the same answer shape
---   and ignores the two new fields. MINOR under the version rules.
+--   and ignores the three new fields. MINOR under the version rules.
 --
 -- Prerequisites
 --   034 (query_log), 068 (ob1_ticket_head), 071 (ob1_system_gates), 115
@@ -208,7 +212,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_gated_keys(text[], int, boolean) IS
-  'What each ticket in p_keys gates: of the open items behind it, along active Linear blocks / blocked_by links in a gating system (ob1_item_unblocks''s reading of a hop) to p_depth hops and never through a settled item, the one stating the highest counted level (116''s rule; tier 4 only with p_inferred), then the soonest due time (ob1_priority_due), then the fewest hops, then its key: gate_key, gate_level, gate_due (null for none) and gate_hops. Exact, with no cap. One row a ticket that gates such an item, none for any other: an item with no counted level, at level 0 or settled passes nothing, a level-0 or unheld item is walked through, and a ticket never reads itself around a ring. Read by passes over the links within reach of all the tickets together, not by walking each. The agenda''s gated key. Migration 156 / SMD-4594.';
+  'What each ticket in p_keys gates: of the open items behind it, along active Linear blocks / blocked_by links in a gating system (ob1_item_unblocks''s reading of a hop) to p_depth hops and never through a settled item, the one stating the highest counted level (116''s rule; tier 4 only with p_inferred), then the soonest due time (ob1_priority_due), then the fewest hops, then its key: gate_key, gate_level, gate_due (null for none) and gate_hops. Exact, with no cap. One row a ticket that gates such an item, none for any other: an item with no counted level, at level 0 or settled passes nothing, a level-0 or unheld item is walked through, an inherited level is not counted, and a ticket never reads itself around a ring. Read by passes over the links within reach of all the tickets together, not by walking each. The agenda''s gated key. Migration 156 / SMD-4594.';
 
 -- ---------------------------------------------------------------------------
 -- agenda — 137's, the gated key ahead of the unblocks step, and named on the row
@@ -449,6 +453,9 @@ BEGIN
       -- behind it; the unblocks step (the whole score, which among items of one level plus urgency differs by the
       -- step alone); the more open items it unblocks (137, 122's count to its cap); kind and key. No score moves.
       -- score_rank is the place 137's order gave: effective, the sooner due time, the count, kind, key.
+      -- ungated_rank is the place this chain gives with the gated key left out, so a row says truly what moved it
+      -- (review pass 1): rank ahead of ungated_rank, what it gates; ungated_rank ahead of score_rank, its own
+      -- level, urgency and due time being read before the unblocks step.
       SELECT p.*, row_number() OVER (ORDER BY CASE WHEN p_order = 'due' THEN (p.s->>'due_at') IS NULL OR COALESCE((p.s->>'level')::numeric = 0, false) END,
                                               CASE WHEN p_order = 'due' AND NOT COALESCE((p.s->>'level')::numeric = 0, false) THEN (p.s->>'due_at')::timestamptz END,
                                               p.base DESC, (p.s->>'due_at')::timestamptz ASC NULLS LAST,
@@ -460,7 +467,13 @@ BEGIN
                                               CASE WHEN p_order = 'due' AND NOT COALESCE((p.s->>'level')::numeric = 0, false) THEN (p.s->>'due_at')::timestamptz END,
                                               (p.s->>'effective')::numeric DESC, (p.s->>'due_at')::timestamptz ASC NULLS LAST,
                                               COALESCE((p.s->>'unblocks')::int, 0) DESC,
-                                              p.c->>'kind', p.c->>'key') AS score_rank
+                                              p.c->>'kind', p.c->>'key') AS score_rank,
+                  row_number() OVER (ORDER BY CASE WHEN p_order = 'due' THEN (p.s->>'due_at') IS NULL OR COALESCE((p.s->>'level')::numeric = 0, false) END,
+                                              CASE WHEN p_order = 'due' AND NOT COALESCE((p.s->>'level')::numeric = 0, false) THEN (p.s->>'due_at')::timestamptz END,
+                                              p.base DESC, (p.s->>'due_at')::timestamptz ASC NULLS LAST,
+                                              (p.s->>'effective')::numeric DESC,
+                                              COALESCE((p.s->>'unblocks')::int, 0) DESC,
+                                              p.c->>'kind', p.c->>'key') AS ungated_rank
         FROM placed p
     )
     SELECT jsonb_build_object(
@@ -477,6 +490,7 @@ BEGIN
                    'unblocks', (r.s->>'unblocks')::int,
                    'gates', r.gate,
                    'score_rank', r.score_rank,
+                   'ungated_rank', r.ungated_rank,
                    'terms', r.s->'terms',
                    'winner', r.s->'winner',
                    'claimed', r.live,
@@ -511,4 +525,4 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION agenda(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) IS
-  'What matters now: every ticket whose head has a known, unsettled status type (its status and status_type on its row) and every open item with status open (proposed too with p_include_proposed), in p_scope (source: linear, items or a plugin''s name; project and label, Linear''s on a ticket; keys, 1 to 500 ticket keys: those tickets alone, no open item, refused beside any other scope or a holder), and with p_holder (a key''s {name, agent_id}) only the tickets it holds a live claim on; scored by effective_priority (122) and sorted by p_order: priority by the level plus the urgency (effective less its unblocks term), then the sooner due time, then what it gates (ob1_gated_keys: the higher counted level, then the sooner due time, of one open item behind it), then effective (the unblocks step), then the more open items it unblocks (122''s count, to its cap), then kind and key; due by the due time, the dated items first, soonest first (so the longest overdue leads), the undated after (a stated None, level 0, counted undated), each tie by the same chain. The order is applied before p_limit, and no score moves: a row''s gates names the item read ({key, level, due_at, hops}, null for none), and its score_rank the place effective, the sooner due time and the count alone gave it (137''s order), so a rank ahead of its score_rank is a row what it gates moved up. Left out unless asked, and counted: a ticket blocked by an open item (p_include_blocked lists its blockers), a ticket under a live claim (p_include_claimed names the holder), a started ticket no live claim covers (p_include_started lists it; a started ticket under a live claim is a claimed one, listed by p_include_claimed or p_holder), and always an item whose not_before is ahead. A lapsed claim hides nothing, and a listed row names it. Returns {items (the first p_limit, 1 to 100; each with rank, score_rank and gates), total, unknown (of total, no counted or inherited level), left_out {blocked, claimed, started, waiting}, board_sync {at, outcome} or null, claims_read (false when this role may not read work_claims: no claim filtered or named, and holder mine refused), claims_live (the live claims this brain records on any ticket, null when claims_read is false: 0 means nothing could be left out for a claim, as on a brain whose board is claimed through another), keyed (null without keys; else {others: each named ticket that is no candidate, its head settled or its status type unknown, with key, title, status, status_type and settled; waiting: each named ticket a not_before ahead keeps out, with key, title, status, status_type and not_before; missing: each named key no thought records whose prefix some ticket carries}), order, now}. Raises 22023 on a bad limit, scope, holder, clock, weight or order, or a NULL include flag; 42501 for holder mine on a role that may not read work_claims. The nine-argument agenda calls this with priority; this one takes no defaults. Migrations 123 (SMD-3669), 124 (SMD-4162), 126 (SMD-2684), 129 (SMD-4192), 137 (SMD-4264) and 156 (SMD-4594).';
+  'What matters now: every ticket whose head has a known, unsettled status type (its status and status_type on its row) and every open item with status open (proposed too with p_include_proposed), in p_scope (source: linear, items or a plugin''s name; project and label, Linear''s on a ticket; keys, 1 to 500 ticket keys: those tickets alone, no open item, refused beside any other scope or a holder), and with p_holder (a key''s {name, agent_id}) only the tickets it holds a live claim on; scored by effective_priority (122) and sorted by p_order: priority by the level plus the urgency (effective less its unblocks term), then the sooner due time, then what it gates (ob1_gated_keys: the higher counted level, then the sooner due time, of one open item behind it), then effective (the unblocks step), then the more open items it unblocks (122''s count, to its cap), then kind and key; due by the due time, the dated items first, soonest first (so the longest overdue leads), the undated after (a stated None, level 0, counted undated), each tie by the same chain. The order is applied before p_limit, and no score moves: a row''s gates names the item read ({key, level, due_at, hops}, null for none), its score_rank the place effective, the sooner due time and the count alone gave it (137''s order), and its ungated_rank the place this chain gives without what it gates: a rank ahead of its ungated_rank is a row what it gates moved up, and an ungated_rank ahead of its score_rank one its own due time moved up, read before the unblocks step. Left out unless asked, and counted: a ticket blocked by an open item (p_include_blocked lists its blockers), a ticket under a live claim (p_include_claimed names the holder), a started ticket no live claim covers (p_include_started lists it; a started ticket under a live claim is a claimed one, listed by p_include_claimed or p_holder), and always an item whose not_before is ahead. A lapsed claim hides nothing, and a listed row names it. Returns {items (the first p_limit, 1 to 100; each with rank, score_rank, ungated_rank and gates), total, unknown (of total, no counted or inherited level), left_out {blocked, claimed, started, waiting}, board_sync {at, outcome} or null, claims_read (false when this role may not read work_claims: no claim filtered or named, and holder mine refused), claims_live (the live claims this brain records on any ticket, null when claims_read is false: 0 means nothing could be left out for a claim, as on a brain whose board is claimed through another), keyed (null without keys; else {others: each named ticket that is no candidate, its head settled or its status type unknown, with key, title, status, status_type and settled; waiting: each named ticket a not_before ahead keeps out, with key, title, status, status_type and not_before; missing: each named key no thought records whose prefix some ticket carries}), order, now}. Raises 22023 on a bad limit, scope, holder, clock, weight or order, or a NULL include flag; 42501 for holder mine on a role that may not read work_claims. The nine-argument agenda calls this with priority; this one takes no defaults. Migrations 123 (SMD-3669), 124 (SMD-4162), 126 (SMD-2684), 129 (SMD-4192), 137 (SMD-4264) and 156 (SMD-4594).';

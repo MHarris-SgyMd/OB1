@@ -24641,7 +24641,7 @@ console.log("\n[140] Migration 155: a pr: subject key takes the repository its G
   assert((await one<{ c: number }>(`SELECT count(*)::int AS c FROM subject_repo_settings WHERE ended_at IS NULL`)).c === 0, "the section leaves no repository standing");
 }
 
-console.log("\n[141] Migration 156: the agenda weighs what an item gates — among items of one level plus urgency, after the sooner own due time and ahead of the unblocks step, by the highest counted level and then the soonest due time of one open item behind it; the 2026-11-27 case reads the runner's blockers first once the runner is High, scores unchanged; level and date from one item; a two-hop Critical read; a level 0 walked through and passing nothing; a settled item neither; a ring never reads itself; with nothing gated the order is 137's; ob1_gated_keys equals a walk of each ticket apart on a random board; the shape; 137's body re-applied puts the count back; a re-apply a no-op (SMD-4594)");
+console.log("\n[141] Migration 156: the agenda weighs what an item gates — among items of one level plus urgency, after the sooner own due time and ahead of the unblocks step, by the highest counted level and then the soonest due time of one open item behind it; the 2026-11-27 case reads the runner's blockers first once the runner is High, scores unchanged; level and date from one item; a two-hop Critical read; a level 0 walked through and passing nothing; a settled item neither; a ring never reads itself; a ticket asked alone reads past tickets that are no candidate; with nothing gated the order is 137's; ob1_gated_keys equals a walk of each ticket apart on a random board; the shape; 137's body re-applied puts the count back; a re-apply a no-op (SMD-4594)");
 {
   const file = files.find((f) => /^\d{3}_agenda_gated_key\.sql$/.test(f)) ?? "no NNN_agenda_gated_key.sql";
   const the137 = files.find((f) => /^\d{3}_agenda_unblocks_order\.sql$/.test(f)) ?? "no NNN_agenda_unblocks_order.sql";
@@ -24651,7 +24651,7 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('ag141-op', 'operator')`);
   const OP = { name: "ag141-op", scope: "write" };
   type Gate = { key: string; level: number; due_at: string | null; hops: number };
-  type Ag = { items: { key: string; kind: string; rank: number; score_rank: number; effective: number; unblocks: number; gates: Gate | null }[]; total: number };
+  type Ag = { items: { key: string; kind: string; rank: number; score_rank: number; ungated_rank: number; effective: number; unblocks: number; gates: Gate | null }[]; total: number };
   const ticket = async (issue: string, project: string, links: [string, string][] = [], st = "backlog") => {
     const content = `${issue} — [141] ${issue}\nbody`;
     let id = "";
@@ -24671,7 +24671,8 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
       [JSON.stringify({ project }), o.blocked ?? false, o.weights ? JSON.stringify(o.weights) : null, NOW, o.order ?? "priority"])).rows[0].a;
   const line = (a: Ag) => a.items.map((i) => `${i.key}:${i.effective}`).join(" ");
   const gate = (a: Ag, key: string) => { const g = a.items.find((i) => i.key === key)?.gates; return g ? `${g.key}:${g.level}:${g.due_at ? new Date(g.due_at).toISOString().slice(0, 10) : "-"}:${g.hops}` : "none"; };
-  const places = (a: Ag) => a.items.map((i) => `${i.key}=${i.rank}/${i.score_rank}`).join(" ");
+  // A row's place, the place without what it gates, and the place its score gave.
+  const places = (a: Ag) => a.items.map((i) => `${i.key}=${i.rank}/${i.ungated_rank}/${i.score_rank}`).join(" ");
   const TOMORROW = "2027-03-11T12:00:00Z", NEXT_MONTH = "2027-04-20T12:00:00Z";
 
   // The shape: one ob1_gated_keys, plpgsql and STABLE; the ten-argument agenda's body orders by the level plus urgency,
@@ -24693,11 +24694,11 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   for (const k of ["GKA-1", "GKA-2", "GKA-3"]) await put(k, 3);
   const before = await agenda(A);
   // The runner Medium, as the board was: the key ties all three at Medium, and the unblocks step keeps the first place.
-  assert(line(before) === "GKA-1:3.2 GKA-2:3.1 GKA-3:3.1" && places(before) === "GKA-1=1/1 GKA-2=2/2 GKA-3=3/3" && gate(before, "GKA-2") === "GKA-20:2:-:1",
+  assert(line(before) === "GKA-1:3.2 GKA-2:3.1 GKA-3:3.1" && places(before) === "GKA-1=1/1/1 GKA-2=2/2/2 GKA-3=3/3/3" && gate(before, "GKA-2") === "GKA-20:2:-:1",
     `with the runner Medium the key ties the three and the step decides, every row at its score's place (${line(before)} | ${places(before)})`);
   await put("GKA-20", 3);
   const after = await agenda(A);
-  assert(line(after) === "GKA-2:3.1 GKA-3:3.1 GKA-1:3.2" && places(after) === "GKA-2=1/2 GKA-3=2/3 GKA-1=3/1"
+  assert(line(after) === "GKA-2:3.1 GKA-3:3.1 GKA-1:3.2" && places(after) === "GKA-2=1/2/2 GKA-3=2/3/3 GKA-1=3/1/1"
       && gate(after, "GKA-2") === "GKA-20:3:-:1" && gate(after, "GKA-3") === "GKA-20:3:-:1" && gate(after, "GKA-1") === "GKA-11:2:-:1",
     `with the runner High its two blockers come first, the scores unchanged at 3.1, 3.1 and 3.2, each row naming the item read and the place its score gave (${line(after)} | ${places(after)} | ${gate(after, "GKA-2")})`);
 
@@ -24731,7 +24732,7 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   assert(line(b) === "GKB-3:2.1 GKB-4:2.1 GKB-8:2.1 GKB-7:2.1 GKB-2:2.1 GKB-1:2.2 GKB-5:2 GKB-6:2",
     `a Medium blocking 13 behind one Low ranks below a Medium blocking one High; a two-hop Critical leads; of two gating a High the one whose High is dated first (${line(b)})`);
   // GKB-5 blocks only a settled ticket: it unblocks nothing, and the Critical behind it is not read.
-  assert(b.items.find((i) => i.key === "GKB-5")?.unblocks === 0 && b.items.find((i) => i.key === "GKB-1")?.unblocks === 14 && places(b).startsWith("GKB-3=1/"),
+  assert(b.items.find((i) => i.key === "GKB-5")?.unblocks === 0 && b.items.find((i) => i.key === "GKB-1")?.unblocks === 14 && places(b).startsWith("GKB-3=1/2/2 "),
     `the count still counts: 14 behind the Low, none past the settled ticket (${places(b)})`);
   // depth 1: the two-hop reads are gone, so GKB-3 and GKB-4 gate nothing stated and fall behind every stated gate.
   const b1 = await agenda(B, { weights: { depth: 1 } });
@@ -24748,17 +24749,36 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   await ticket("GKC-1", C); await ticket("GKC-2", C, blocks("GKC-21")); await ticket("GKC-3", C, blocks("GKC-31", "GKC-32", "GKC-33"));
   await put("GKC-1", 2, "2027-03-15T12:00:00Z"); await put("GKC-2", 2, "2027-03-16T12:00:00Z"); await put("GKC-3", 2, "2027-03-16T12:00:00Z");
   const c = await agenda(C);
-  assert(line(c) === "GKC-1:2.2 GKC-2:2.3 GKC-3:2.4" && places(c) === "GKC-1=1/3 GKC-2=2/2 GKC-3=3/1" && line(await agenda(C, { order: "due" })) === line(c),
-    `inside one urgency window the sooner own due time comes before what an item gates and before the unblocks step, under both orders (${line(c)} | ${places(c)})`);
+  assert(line(c) === "GKC-1:2.2 GKC-2:2.3 GKC-3:2.4" && places(c) === "GKC-1=1/1/3 GKC-2=2/3/2 GKC-3=3/2/1" && line(await agenda(C, { order: "due" })) === line(c),
+    `inside one urgency window the sooner own due time comes before what an item gates and before the unblocks step, under both orders; the three places say which moved a row: GKC-1 its due time (1 without the gate, 3 by score), GKC-2 what it gates (2, 3 without it) (${line(c)} | ${places(c)})`);
 
   // A ring, its tickets blocked and so listed only when asked: none reads itself. GKD-1 and GKD-2 block each other,
   // GKD-2 the higher; GKD-3 blocks GKD-1.
   const D = "Agenda [141] d";
   await ticket("GKD-1", D, blocks("GKD-2")); await ticket("GKD-2", D, blocks("GKD-1")); await ticket("GKD-3", D, blocks("GKD-1"));
   await put("GKD-1", 2); await put("GKD-2", 4); await put("GKD-3", 2);
+  // And the second-best: GKD-4, a Critical, and GKD-5, stating nothing, block each other, and GKD-5 blocks a High.
+  // GKD-5's best is GKD-4 itself, so GKD-4 reads the High only if GKD-5 kept two (review pass 1).
+  await ticket("GKD-6", D); await put("GKD-6", 3);
+  await ticket("GKD-4", D, blocks("GKD-5")); await put("GKD-4", 5); await ticket("GKD-5", D, blocks("GKD-4", "GKD-6"));
   const d = await agenda(D, { blocked: true });
-  assert(gate(d, "GKD-1") === "GKD-2:4:-:1" && gate(d, "GKD-2") === "GKD-1:2:-:1" && gate(d, "GKD-3") === "GKD-2:4:-:2",
-    `on a ring a ticket reads the best of the others, never itself (${["GKD-1", "GKD-2", "GKD-3"].map((k) => gate(d, k)).join(" ")})`);
+  assert(gate(d, "GKD-1") === "GKD-2:4:-:1" && gate(d, "GKD-2") === "GKD-1:2:-:1" && gate(d, "GKD-3") === "GKD-2:4:-:2"
+      && gate(d, "GKD-4") === "GKD-6:3:-:2" && gate(d, "GKD-5") === "GKD-4:5:-:1",
+    `on a ring a ticket reads the best of the others, never itself, and past a neighbour whose best it is (${["GKD-1", "GKD-2", "GKD-3", "GKD-4", "GKD-5"].map((k) => gate(d, k)).join(" ")})`);
+
+  // The frontier (review pass 1): a ticket asked alone, or listed in a scope that holds none of what is behind it,
+  // reads past items that are no candidate. GKF-1 blocks GKF-30, in another project, which blocks GKF-31, which blocks
+  // a Critical.
+  const F = "Agenda [141] f";
+  await ticket("GKF-32", "Agenda [141] x"); await put("GKF-32", 5);
+  await ticket("GKF-31", "Agenda [141] x", blocks("GKF-32")); await ticket("GKF-30", "Agenda [141] x", blocks("GKF-31"));
+  await ticket("GKF-1", F, blocks("GKF-30")); await put("GKF-1", 2);
+  const alone = async (key: string, depth: number) => (await db.query<{ g: string }>(
+    `SELECT COALESCE((SELECT gate_key || ':' || gate_level || ':' || gate_hops FROM ob1_gated_keys(ARRAY[$1::text], $2, false)), 'none') AS g`, [key, depth])).rows[0].g;
+  const f = await agenda(F);
+  assert(f.total === 1 && gate(f, "GKF-1") === "GKF-32:5:-:3" && await alone("GKF-1", 3) === "GKF-32:5:3" && await alone("GKF-1", 2) === "none"
+      && await alone("GKB-3", 3) === "GKB-31:5:2" && await alone("GKB-4", 2) === "GKB-41:4:2",
+    `a ticket listed alone in its scope, or asked alone, reads three links on through tickets that are no candidate, and no further than the depth (${gate(f, "GKF-1")} | ${await alone("GKF-1", 3)} | ${await alone("GKF-1", 2)})`);
 
   // With nothing gated at a stated level and nothing dated, the order is 137's: every row at its score's place, and
   // 137's body gives the same list.
@@ -24842,8 +24862,16 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
         if (!same) { differ++; first ||= `${cand} at depth ${depth}: walk ${JSON.stringify(w)}, read ${JSON.stringify(g ?? null)}`; }
       }
     }
-    assert(differ === 0 && gated > 40 && twoHop > 10 && edges.size > 60,
-      `ob1_gated_keys reads what a walk of each ticket apart reads, at depths 1, 2, 3 and 5: ${open.length} open tickets, ${edges.size} links, ${gated} gates read, ${twoHop} of them past the first link (${differ} differ${first ? `; ${first}` : ""})`);
+    // Each ticket asked alone too, at depth 3: asked together every ticket is a candidate, so the links out of all of
+    // them are gathered at the first hop and a frontier that never grew would read the same (review pass 1).
+    let aloneDiffer = 0;
+    for (const cand of open) {
+      const w = walk(cand, 3);
+      const g = (await db.query<{ gate_key: string; gate_hops: number }>(`SELECT gate_key, gate_hops FROM ob1_gated_keys(ARRAY[$1::text], 3, false)`, [cand])).rows[0];
+      if (w ? !g || g.gate_key !== w.key || Number(g.gate_hops) !== w.hops : !!g) { aloneDiffer++; first ||= `${cand} alone: walk ${JSON.stringify(w)}, read ${JSON.stringify(g ?? null)}`; }
+    }
+    assert(differ === 0 && aloneDiffer === 0 && gated > 40 && twoHop > 10 && edges.size > 60,
+      `ob1_gated_keys reads what a walk of each ticket apart reads, asked together at depths 1, 2, 3 and 5 and each alone at depth 3: ${open.length} open tickets, ${edges.size} links, ${gated} gates read, ${twoHop} of them past the first link (${differ} and ${aloneDiffer} differ${first ? `; ${first}` : ""})`);
     // Nothing asked, a depth of none, a key the brain does not hold: no row, no error.
     const none = (await db.query<{ c: number }>(`SELECT (SELECT count(*) FROM ob1_gated_keys('{}'::text[], 3, false))::int + (SELECT count(*) FROM ob1_gated_keys(ARRAY['GKR-1'], 0, false))::int
                                                         + (SELECT count(*) FROM ob1_gated_keys(ARRAY['GKR-7777', NULL], 3, false))::int + (SELECT count(*) FROM ob1_gated_keys(NULL, 3, false))::int AS c`)).rows[0].c;

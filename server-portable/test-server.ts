@@ -7843,27 +7843,41 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
                                             now: "2027-01-01T00:00:00Z", order: "priority" });
     const item = (rank: number, key: string, more: Record<string, unknown>) => ({
       rank, kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", owner: null, effective: 3.1,
-      level: 3, inherited_from: null, due_at: null, due_from: null, urgency: 0, overdue: false, unblocks: 1, terms: [{ term: "level", value: 3 }, { term: "unblocks", value: 0.1, count: 1 }], winner: null,
+      level: 3, inherited_from: null, due_at: null, due_from: null, urgency: 0, overdue: false, unblocks: 1, terms: [{ term: "level", value: 3, level: 3 }, { term: "unblocks", value: 0.1, count: 1 }], winner: null,
       claimed: null, lapsed_claim: null, blockers: [], ...more });
     const read = normaliseAgenda(answer([
-      item(1, "SMD-2", { gates: { key: "SMD-20", level: 3, due_at: null, hops: 1 }, score_rank: 2 }),
-      item(2, "SMD-3", { gates: { key: "SMD-31\n- injected", level: 5, due_at: "2027-01-02T12:00:00Z", hops: 2 }, score_rank: 3 }),
-      item(3, "SMD-1", { gates: { key: "SMD-11", level: 2, due_at: null, hops: 1 }, score_rank: 1 }),
-      item(4, "SMD-4", { gates: null, score_rank: 4 }),
-      item(5, "SMD-5", {}),
+      // What it gates moved it up: ahead of its place without it, and of its score's.
+      item(1, "SMD-2", { gates: { key: "SMD-20", level: 3, due_at: null, hops: 1 }, score_rank: 2, ungated_rank: 2 }),
+      item(2, "SMD-3", { gates: { key: "SMD-31\n- injected", level: 5, due_at: "2027-01-02T12:00:00Z", hops: 2 }, score_rank: 3, ungated_rank: 3 }),
+      // Its own due time moved it up, and it gates something too: the gate is not said to be why.
+      item(3, "SMD-6", { gates: { key: "SMD-61", level: 2, due_at: null, hops: 1 }, score_rank: 6, ungated_rank: 3 }),
+      // Its own due time alone, gating nothing.
+      item(4, "SMD-7", { gates: null, score_rank: 7, ungated_rank: 4 }),
+      // Both: its due time put it at 6 of the score's 8, what it gates at 5.
+      item(5, "SMD-8", { gates: { key: "SMD-81", level: 4, due_at: null, hops: 1 }, score_rank: 8, ungated_rank: 6 }),
+      // What it gates moved it up, but not past its score's place.
+      item(6, "SMD-9", { gates: { key: "SMD-91", level: 4, due_at: null, hops: 1 }, score_rank: 5, ungated_rank: 7 }),
+      // Moved down, at its place, and from a brain before 156.
+      item(7, "SMD-1", { gates: { key: "SMD-11", level: 2, due_at: null, hops: 1 }, score_rank: 1, ungated_rank: 1 }),
+      item(8, "SMD-4", { gates: null, score_rank: 8, ungated_rank: 8 }),
+      item(9, "SMD-5", {}),
     ]), "agenda");
     const lines = text(say.renderAgenda({ ok: true, value: read } as never)).split("\n");
     const bad = (more: Record<string, unknown>) => { try { normaliseAgenda(answer([item(1, "SMD-9", more)]), "agenda"); return "read"; } catch (e) { return (e as Error).message; } };
     const refused = [bad({ gates: { key: "SMD-1", level: 0, due_at: null, hops: 1 } }), bad({ gates: { key: "SMD-1", level: 3, due_at: null, hops: 0 } }), bad({ gates: { key: 7, level: 3, due_at: null, hops: 1 } }),
-                     bad({ gates: "SMD-1" }), bad({ gates: { key: "SMD-1", level: 3, due_at: 5, hops: 1 } }), bad({ score_rank: 0 }), bad({ score_rank: "x" })];
-    assert(JSON.stringify(read.items.map((i) => [i.gates?.key ?? null, i.gates?.level ?? null, i.gates?.dueAt ?? null, i.gates?.hops ?? null, i.scoreRank]))
-             === '[["SMD-20",3,null,1,2],["SMD-31\\n- injected",5,"2027-01-02T12:00:00.000Z",2,3],["SMD-11",2,null,1,1],[null,null,null,null,4],[null,null,null,null,null]]'
+                     bad({ gates: "SMD-1" }), bad({ gates: { key: "SMD-1", level: 3, due_at: 5, hops: 1 } }), bad({ score_rank: 0 }), bad({ score_rank: "x" }), bad({ ungated_rank: 0 }), bad({ ungated_rank: 1.5 })];
+    assert(JSON.stringify(read.items.slice(0, 2).concat(read.items.slice(7)).map((i) => [i.gates?.key ?? null, i.gates?.level ?? null, i.gates?.dueAt ?? null, i.gates?.hops ?? null, i.scoreRank, i.ungatedRank]))
+             === '[["SMD-20",3,null,1,2,2],["SMD-31\\n- injected",5,"2027-01-02T12:00:00.000Z",2,3,3],[null,null,null,null,8,8],[null,null,null,null,null,null]]'
            && refused.every((m) => /^agenda answered /.test(m)) && !refused.join().includes("SMD-1"),
-      `the reader takes what a row gates and its score's place, absent as null, and refuses a level of 0, no hops, a key or a due time of another type, a gate that is no object and a place that is no rank (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
-    assert(/^1\. ticket SMD-2 .* \[ahead of its score \(place 2 by score\) because it blocks "SMD-20", high \(3\)\]$/.test(lines[1])
-           && /\[ahead of its score \(place 3 by score\) because it gates "SMD-31 - injected", critical \(5\), due [^;\]]+, 2 links on\]$/.test(lines[2])
-           && !/ahead of its score/.test(lines[3]) && !/ahead of its score/.test(lines[4]) && !/ahead of its score/.test(lines[5]) && lines.filter((l) => /^\d+\. /.test(l)).length === 5,
-      `a row ranked ahead of its score names the item it blocks, its level, its due time and how far on, the key quoted on one line; a row at or behind its score's place, or gating nothing, says nothing of it (${lines.slice(1, 4).map((l) => l.slice(-110)).join(" | ")})`);
+      `the reader takes what a row gates and its two other places, absent as null, and refuses a level of 0, no hops, a key or a due time of another type, a gate that is no object and a place that is no rank (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
+    const note = (n: number) => /\[(.*)\]$/.exec(lines[n])?.[1] ?? "";
+    assert(/^1\. ticket SMD-2 .* — 3\.1: high \(3\); \+0\.1 unblocks 1 \[/.test(lines[1]) && note(1) === 'ahead because it blocks "SMD-20", high (3) (place 2 by score)'
+           && /^ahead because it gates "SMD-31 - injected", critical \(5\), due [^;\]]+, 2 links on \(place 3 by score\)$/.test(note(2))
+           && note(3) === "ahead by its own due time, read before what it unblocks (place 6 by score)" && note(4) === "ahead by its own due time, read before what it unblocks (place 7 by score)"
+           && note(5) === 'ahead because it blocks "SMD-81", urgent (4) (place 8 by score); ahead by its own due time, read before what it unblocks'
+           && note(6) === 'ahead because it blocks "SMD-91", urgent (4)'
+           && note(7) === "" && note(8) === "" && note(9) === "" && lines.filter((l) => /^\d+\. /.test(l)).length === 9,
+      `a row says what moved it up: what it gates (its key quoted on one line, its level, due time and distance), its own due time, or both, with its score's place when it is ahead of that; a row its gate did not move never names the gate, and a row not moved up says nothing (${[1, 3, 5, 6].map(note).join(" | ")})`);
   }
   // 129 (SMD-4192): the order. The store's reader takes an answer without one as priority (a brain before 129), reads
   // due, and refuses any other; the text says which order it lists in; a due read on a brain before 129 is told so.

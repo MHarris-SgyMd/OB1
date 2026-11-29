@@ -2809,7 +2809,10 @@ under both orders: the level plus the urgency (the score less its unblocks
 term), the sooner own due time, the gated level, the gated due time, the score
 (the unblocks step), the count, kind and key. No score moves, so the list no
 longer follows its `effective` column: each row carries `gates` (`key`, `level`,
-`due_at`, `hops`; null for none) and `score_rank`, the place 137's order gave it.
+`due_at`, `hops`; null for none), `score_rank`, the place 137's order gave it, and
+`ungated_rank`, the place this order gives it without what it gates: a rank ahead
+of the second is a row what it gates moved up, and the second ahead of the first a
+row its own due time moved up.
 An item with no counted level, at level 0 or settled passes nothing; a level-0
 item is walked through, as the count walks it; a ticket on a blocks ring never
 reads itself. Inside one urgency window the sooner own due time now also comes

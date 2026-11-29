@@ -2064,9 +2064,14 @@ export type AgendaItem = {
   gates: AgendaGate | null;
   /**
    * The place its score alone gave it (137's order: effective, the sooner due time, the count). A rank ahead of it is
-   * a row what it gates moved up: the list does not follow `effective` (docs/priority.md, D6). Null from a brain before 156.
+   * a row the new order moved up: the list does not follow `effective` (docs/priority.md, D6). Null from a brain before 156.
    */
   scoreRank: number | null;
+  /**
+   * The place the order gives it with what it gates left out. A rank ahead of it is a row what it gates moved up; one
+   * ahead of `scoreRank` is a row its own due time moved up, read before the unblocks step. Null from a brain before 156.
+   */
+  ungatedRank: number | null;
   terms: PriorityTerm[];
   winner: PriorityAssertion | null;
   claimed: AgendaClaim[];
@@ -2169,6 +2174,7 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
       effective: e.effective, level: e.level, inheritedFrom: e.inheritedFrom && { ...e.inheritedFrom, unreviewed: null }, fromItem: fromItemTerm(e.terms), dueAt: e.dueAt, dueFrom: e.dueFrom, urgency: e.urgency,
       overdue: e.overdue, unblocks: e.unblocks, gates: gateOf(i.gates, what),
       scoreRank: i.score_rank === null || i.score_rank === undefined ? null : scoreRankOf(num(i.score_rank), what),
+      ungatedRank: i.ungated_rank === null || i.ungated_rank === undefined ? null : scoreRankOf(num(i.ungated_rank), what),
       terms: e.terms, winner: e.winner,
       claimed: claimsOf(i.claimed, what), lapsedClaim: claimsOf(i.lapsed_claim, what), blockers: i.blockers as string[],
       unreviewed: null,

@@ -156,16 +156,16 @@ With D1 and D2 built as D5 and D6 place them, the case reads: SMD-4573 and SMD-4
 
 ### As built (SMD-4594)
 
-Migration 156 builds D2 as D5 and D6 place it. `ob1_gated_keys` reads, for each ticket on the agenda, the one open item behind it that states the highest level, and among those the soonest due time. The agenda orders by the level plus the urgency, the sooner own due time, that gated level, that gated due time, the score (which among such items differs by the unblocks step alone), the count, kind and key. Each row carries `gates`, the item read, and `score_rank`, the place the score alone gave it; over MCP a row ranked ahead of its score says which item it blocks. No score moves.
+Migration 156 builds D2 as D5 and D6 place it. `ob1_gated_keys` reads, for each ticket on the agenda, the one open item behind it that states the highest level, and among those the soonest due time. The agenda orders by the level plus the urgency, the sooner own due time, that gated level, that gated due time, the score (which among such items differs by the unblocks step alone), the count, kind and key. Each row carries `gates`, the item read; `score_rank`, the place the score alone gave it; and `ungated_rank`, the place the order gives it with what it gates left out. A row ranked ahead of its `ungated_rank` was moved up by what it gates, and one whose `ungated_rank` is ahead of its `score_rank` by its own due time; over MCP its line says which. No score moves.
 
 The ticket left five points to the build. Each was settled as follows.
 
 | Point | Settled as | Why |
 | --- | --- | --- |
-| Where the item's own due time sits | Before the key | D5's words: a blocker's own due time outranks what it gates. It costs one change that involves no gated level: inside one urgency window a sooner own due time now also comes before the unblocks step, where the count's order compared the step first |
+| Where the item's own due time sits | Before the key (the maintainer, confirmed 2026-11-29) | D5's words: a blocker's own due time outranks what it gates. It costs one change that involves no gated level: inside one urgency window a sooner own due time now also comes before the unblocks step, where the count's order compared the step first. So "with nothing gated the order is the count's" holds only where no two items are dated inside one window. The other placement, the key and the step before the own due time, keeps the count's order exactly and was turned down |
 | The `due` order | The same chain, after its leading due keys | One rule for a tie under either order, as SMD-4264 left it |
 | A level-0 item on the way | Walked through; it passes nothing itself | The count walks through it, and a key that stopped where the count goes on would name less than the count counts. Only a settled item stops the walk |
-| A blocked item with no stated level | Passes nothing | The key weighs statements. The score still reads such an item as Medium, so a blocker of three unstated items ranks behind a blocker of one stated Low when all else ties |
+| A blocked item with no stated level | Passes nothing | The key weighs statements. The score still reads such an item as Medium, so a blocker of three unstated items ranks behind a blocker of one stated Low when all else ties. A level the blocked item only inherits, from its parent or the ticket it serves, is no statement on it and passes nothing either |
 | A ring of blocks links | A ticket reads the best of the others, never itself | Nothing reports a ring yet; the read must not fail on one |
 
 How far it reads: every open item behind a blocker to the walk's depth (3 by default), not the count's first 50. It goes by passes over the links within reach of all the candidates together, each item keeping its best two, so that a ticket on a ring can leave itself out. Measured on a scratch Postgres on 2026-11-29, under a load average near 29:
@@ -179,6 +179,8 @@ How far it reads: every open item behind a blocker to the walk's depth (3 by def
 | 200 candidates each blocking one of 30 tickets that all block each other | 13 ms | 0.59 s | 0.54 s |
 
 Medians of five (the key) and three (the agenda); the agenda's times are the score's walk, which this ticket does not touch (SMD-4150). Walking each candidate apart, as SMD-4589's prototype did, took 12.7 s on the first board. On random boards with rings the read equals a walk of each ticket apart at depths 1, 2, 3 and 5 (test-schema [141]).
+
+How far it needs to read, on today's boards (read-only counts, stable and canary identical, 2026-11-29): no ticket is on a blocks ring; 435 open blocks links join 296 tickets, and the longest chain is 29 links. Of the pairs of a blocker and an open ticket behind it, 1,569 lie within three links and 4,654 beyond, the farthest 17 links apart. Yet of the 230 blockers that are open tickets, 55 of them not themselves blocked, none has a higher stated level past three links than within three, nor past five. So the depth of 3 costs no order today, by level; no open ticket is dated, so the date half reads nothing at any depth.
 
 On the gate cases the agenda gives 3 of the 7 pairs, from 1: `same-level` reads B, C, A. SMD-3662's eval did not move (top-1 0.429, mean tau 0.525, before and after).
 
