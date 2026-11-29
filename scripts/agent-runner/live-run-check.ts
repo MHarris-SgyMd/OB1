@@ -266,6 +266,8 @@ export async function selfCheck(): Promise<number> {
     must(["-C", old, "update-ref", "refs/heads/agent/smd-9-x", originMain]);
     must(["-C", old, "tag", "v0-main", originMain]);
     const packDir = join(old, "objects", "pack");
+    // A multi-pack-index with its bitmap and reverse index, as git maintenance writes one: caches naming the packs the prune drops.
+    must(["-C", old, "multi-pack-index", "write", "--bitmap"]);
     for (const f of readdirSync(packDir)) if (f.endsWith(".pack")) writeFileSync(join(packDir, f.replace(/\.pack$/, ".keep")), "");
     const backdate = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -300,7 +302,7 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, old, checkout);
       return r.ok && r.base === originMain && r.swept === 5 && JSON.stringify(refsOf(old)) === JSON.stringify(["refs/heads/main"]) && must(["-C", old, "rev-parse", "main"]) === originMain && !holds(old, secret)
         && must(["-C", old, "symbolic-ref", "HEAD"]) === "refs/heads/main" && git(["-C", old, "config", "--get", "remote.origin.url"]).code === 1
-        && !readdirSync(packDir).some((f) => f.endsWith(".keep")) && !existsSync(join(old, SWEEP_PENDING)) && existsSync(join(old, RUNNER_MADE));
+        && !readdirSync(packDir).some((f) => f.endsWith(".keep") || f.startsWith("multi-pack-index-")) && !existsSync(join(old, SWEEP_PENDING)) && existsSync(join(old, RUNNER_MADE));
     }, "an old bare repo keeps no ref: main (an unpushed commit ahead), the other branch, its agent/ branch and the tags deleted, main made again from origin/main, the unpushed work's objects pruned (the .keep removed), the remote gone, HEAD at main, marked as the runner's, no marker left");
     await ok(() => {
       const r = ensureBareRepo(git, old, checkout);

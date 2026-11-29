@@ -6,10 +6,10 @@
  * the runner's own keys, the pinned Claude Code and a real model.
  *
  * Two modes, so the money path is never the default:
- *   --plan     load the config and keys, take the ticket (its full fields fetched from Linear and checked), provision
- *              the runner's bare repository, and print what a run WOULD do. No session, no claim, no Linear write, no spend.
- *              Its one write to the bare repository is the fetch of main, under the lock: it makes no bare repository and
- *              sweeps none, and stops when one is missing or a sweep is due.
+ *   --plan     load the config and keys, take the ticket (its full fields fetched from Linear and checked), fetch main
+ *              into the runner's bare repository, and print what a run WOULD do. No session, no claim, no Linear write, no
+ *              spend. That fetch, under the lock, is its one write there: it makes no bare repository and sweeps none, and
+ *              stops when one is missing or a sweep is due (--execute and `setup.ts checkout` make and sweep it).
  *   --execute  the real run: `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and
  *              review sessions on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
  *              It spends (about $13) and writes to stable and Linear. It does NOT push or open a PR — that is cut 3.
@@ -25,7 +25,7 @@
  * maintainer.
  */
 
-import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
 import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -143,7 +143,10 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
     } catch {
       // Unreadable: the refusal names no pid.
     }
-    return { ok: false, problem: `another runner process${/^\d+$/.test(holder) ? ` (pid ${holder})` : ""} is using the bare repository: it holds ${path}; try again when it ends` };
+    // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
+    // and the words leave room for a filesystem that refused the call.
+    const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
+    return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock` };
   }
   try {
     ftruncateSync(fd, 0);
@@ -220,10 +223,11 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   }
   const packs = join(bareRepo, "objects", "pack");
   try {
-    for (const f of existsSync(packs) ? readdirSync(packs) : []) if (f.endsWith(".keep")) unlinkSync(join(packs, f));
-    // The commit-graph and the multi-pack-index are caches git makes again from what is left: one kept from before the
-    // prune names the objects it took, and git (fsck among it) then fails reading them.
-    for (const p of [join(bareRepo, "objects", "info", "commit-graph"), join(bareRepo, "objects", "info", "commit-graphs"), join(packs, "multi-pack-index")]) rmSync(p, { recursive: true, force: true });
+    // The commit-graph and the multi-pack-index (its bitmap, reverse index and incremental chain with it) are caches git
+    // makes again from what is left: one kept from before the prune names the objects it took, and git (fsck among it)
+    // then fails reading them.
+    for (const f of existsSync(packs) ? readdirSync(packs) : []) if (f.endsWith(".keep") || f.startsWith("multi-pack-index")) rmSync(join(packs, f), { recursive: true, force: true });
+    for (const p of [join(bareRepo, "objects", "info", "commit-graph"), join(bareRepo, "objects", "info", "commit-graphs")]) rmSync(p, { recursive: true, force: true });
   } catch (e) {
     return { ok: false, problem: `removing the bare repo's .keep files and caches failed: ${(e as Error)?.message ?? e}` };
   }
@@ -558,6 +562,8 @@ export async function main(io: Io): Promise<number> {
   try {
     const bare = ensureBareRepo(io.git, BARE_REPO, cfg.mainCheckout, mode === "execute");
     if (!bare.ok) { io.err(`live-run: ${mask(bare.problem)}`); return 1; }
+    // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
+    if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${BARE_REPO}, and the objects only they reached pruned (SMD-4574)`);
     const branch = branchFor(built.ticket.identifier, built.ticket.title);
 
     if (mode === "plan") {
@@ -622,7 +628,6 @@ export async function main(io: Io): Promise<number> {
     const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: BOT, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
     const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run };
 
-    if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${BARE_REPO}, and the objects only they reached pruned (SMD-4574)`);
     io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). No PR — cut 3 publishes.`));
     let result: LiveResult;
     try {
