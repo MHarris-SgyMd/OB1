@@ -157,10 +157,10 @@ import { extractMetadata, metadataRefused, METADATA_PROMPT_VERSION, TAG_KEYS } f
 import { metadataRecipe } from "../server-portable/lineage.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
+import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
 import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { AbortedInHand, admitted, callWaitsFor, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, inHandCalls, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
-import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
 import { blankProblem, commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
@@ -419,11 +419,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     return refuse("usage", `retag.ts: --job ${JOB} names a recipe this run does not write: its tags carry ${writes}'s (OB1_METADATA_MODEL and this tree's prompt version ${METADATA_PROMPT_VERSION}), so every row it wrote would stay behind ${JOB}. Run under the model and prompt version it names instead — OB1_METADATA_MODEL for the model, the tree whose tag prompt is that version — and leave --job out.`);
   }
   // A follower of its own whose heartbeat row no reader takes — a metadata model name outside the alphabet, or one
-  // too long for the key — is seen by neither preflight nor the sleep scheduler, which once it runs re-tag (PR 4b-3)
-  // would run beside it: refused, as reembed.ts refuses one (SMD-3486), the rule retagKeyUnfit holds for the
-  // scheduler's own key (SMD-2298 PR 4b-2, review pass 3). A one-shot run writes no row. The key is not printed: what
-  // makes it unfit may be a character a log should not carry either. Through refuse(), so onStart hears it as usage,
-  // as it hears every start refusal (review pass 4): run() ends no row under a key no reader takes.
+  // too long for the key — runs unseen by preflight and by the sleep scheduler, which once it runs re-tag (PR 4b-3)
+  // would run beside it: refused as usage, as reembed.ts refuses one (SMD-3486) and retagKeyUnfit keeps such a key
+  // off the scheduler's row (SMD-2298 PR 4b-2, review passes 3 and 4); run() ends no row under it. A one-shot run
+  // writes no row. The key is unprinted: what makes it unfit may be a character a log should not carry either.
   if (FOLLOW && opts.stamper === undefined && !READ_ONLY && !CHECK && !heartbeatKeyCarried(stampKey("retag", JOB))) {
     return refuse("usage",
       `\n  Refusing to follow: this follower's heartbeat row would be one preflight and the sleep scheduler do not read — the metadata model's name (OB1_METADATA_MODEL) holds a character outside ASCII letters, digits and . _ : @ / + -, or is too long for the key (at most 120 characters after heartbeat:retag:, the prompt version's @p<N> included).\n` +

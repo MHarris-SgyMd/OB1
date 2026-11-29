@@ -1384,13 +1384,14 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     .map((j) => markOf("heartbeat:sleep", { reembedJob: j })?.reembedJob ?? null);
   assert(JSON.stringify(jobs) === JSON.stringify(["reembed:new-embed@1024", "reembed:org/model:tag@768", null, null, null, null, null]) && markOf("heartbeat:board-sync", { reembedJob: "reembed:new-embed@1024" })?.reembedJob === undefined,
     `the scheduler's re-embed key is carried when a model's own key, and never off another worker's row (${JSON.stringify(jobs)})`);
-  // Its own re-tag key (SMD-2298 PR 4b-2): a metadata model's own key, on its row only, else left off.
+  // Its own re-tag key (SMD-2298 PR 4b-2): a metadata model's own key, on its row only, else left off — a follower's
+  // row carrying one parsed, the key left off it.
+  const tagFollowerRow = markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" });
   const retagJobs = ["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", "retag:stub-meta@p2:ctx", "retag:stub-meta@p02", "retag:stub-meta@2", "retag:my meta@p2", "reembed:new-embed@1024", "retag:stub-meta@p1000000000", 7,
     `retag:${"x".repeat(200)}@p2`, `retag:${"x".repeat(201)}@p2`, "xretag:stub-meta@p2", " retag:stub-meta@p2"]
     .map((j) => markOf("heartbeat:sleep", { retagJob: j })?.retagJob ?? null);
   assert(JSON.stringify(retagJobs) === JSON.stringify(["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", null, null, null, null, null, null, null, `retag:${"x".repeat(200)}@p2`, null, null, null])
-      && markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" }) !== undefined
-      && markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" })?.retagJob === undefined && markOf("heartbeat:sleep", { reembedJob: "retag:stub-meta@p2" })?.reembedJob === undefined,
+      && tagFollowerRow !== undefined && tagFollowerRow.retagJob === undefined && markOf("heartbeat:sleep", { reembedJob: "retag:stub-meta@p2" })?.reembedJob === undefined,
     `the scheduler's re-tag key is carried when a metadata model's own key, never off another worker's row, and never as its re-embed key (${JSON.stringify(retagJobs)})`);
   // Who runs re-embed under a key (SMD-2679 PR 4b-2, review pass 4): the one answer preflight's rows read, cell by cell.
   {
