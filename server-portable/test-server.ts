@@ -1483,7 +1483,7 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     }).filter((x) => x !== null);
     assert(unfitWrong.length === 0, `reembedKeyUnfit says a model and width form a key exactly where the sleep row and a hand follower's row carry it (${unfitWrong.join("; ") || "all"})`);
     // Re-tag's the same (SMD-2298 PR 4b-2): retagKeyUnfit null exactly where the parse keeps the row's `retagJob` and a
-    // hand follower's row under that key — `<model>@p<version>` at most 120 — the version a whole number of nine digits.
+    // hand follower's row under that key — `<model>@p<version>` at most 120 — the version a whole number of at most nine digits.
     const { retagKeyUnfit, handFollowersOf } = await import("./brain-info.ts");
     const tagPairs: [string, number, ReturnType<typeof retagKeyUnfit>][] = [
       ["stub-meta", 2, null], ["qwen3:8b", 0, null], ["hf.co/a/b:Q4_K_M", 12, null], ["stub-meta", 999_999_999, null],

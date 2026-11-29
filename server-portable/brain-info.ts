@@ -463,9 +463,10 @@ const RETAG_OWN_KEY = new RegExp(`^retag:(${NAME_CHARS}{1,200})@p(0|[1-9][0-9]{0
  * heartbeat rows carry — the version, or the model's name — or null where
  * they do: reembedKeyUnfit's rule for re-tag (SMD-2298 PR 4b-2). A hand
  * follower's row, `heartbeat:retag:<model>@p<version>`, is the shorter
- * bound — `<model>@p<version>` at most 120 characters — so the scheduler
- * sees, and refuses beside, any follower of the key it runs. The version is
- * the code's own whole number (METADATA_PROMPT_VERSION), never configured.
+ * bound — `<model>@p<version>` at most 120 characters — so the scheduler,
+ * once it runs re-tag (PR 4b-3), sees and refuses beside any follower of the
+ * key it runs. The version is the code's own whole number
+ * (METADATA_PROMPT_VERSION), never configured.
  */
 export function retagKeyUnfit(model: string, promptVersion: number): "version" | "model" | null {
   if (!(Number.isSafeInteger(promptVersion) && promptVersion >= 0 && promptVersion < 1e9)) return "version";
@@ -473,7 +474,7 @@ export function retagKeyUnfit(model: string, promptVersion: number): "version" |
 }
 /** The sleep scheduler's own row, if it has one, fresh or not. */
 export const sleepBeatOf = (beats: readonly WorkerHeartbeat[]): WorkerHeartbeat | undefined => beats.find((b) => b.worker === "sleep");
-/** The fresh followers of a pass the scheduler runs — re-embed, or re-tag (SMD-2298 PR 4b-2) — run by hand: it refuses beside any of them. */
+/** The fresh followers run by hand of a pass the scheduler runs — re-embed, or re-tag (SMD-2298 PR 4b-2) — it refuses beside any of them (re-tag's once it runs re-tag, PR 4b-3). */
 export const handFollowersOf = (beats: readonly WorkerHeartbeat[], worker: "reembed" | "retag"): WorkerHeartbeat[] => beats.filter((b) => b.worker === worker && freshBeat(b));
 /**
  * A model switch the scheduler set aside, against the record as it stands:
