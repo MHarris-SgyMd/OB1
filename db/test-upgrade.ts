@@ -8089,8 +8089,9 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   await sql`SELECT review_settled_part(${first}::uuid, 'accept')`;
   const before = await parts();
 
-  // Without 151's settled_parts the file is refused by name, the table and each of its columns the read takes.
-  // Nothing is made: no function and no index.
+  // Without 151's settled_parts the file is refused by name: the table, and the seven of its columns the guard
+  // names (half of those the read takes; none can be missing apart from its table on a schema the migrations make,
+  // review pass 1). Nothing is made: no function and no index.
   await sql`ALTER TABLE settled_parts RENAME TO settled_parts_away`;
   const without = await apply157();
   const madeWithout = await made();

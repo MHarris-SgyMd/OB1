@@ -10119,11 +10119,12 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const loggedParts: string[] = [];
   const realError = console.error;
   console.error = (l: unknown) => { loggedParts.push(String(l)); };
-  let failed: Awaited<ReturnType<typeof settledOf>>, failedAfter: Awaited<ReturnType<typeof settledOf>>;
+  // A label that throws is this row's failure, not the suite's end (review pass 1: nothing caught it).
+  let failed: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", failedAfter: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw";
   try {
     failed = await settledOf(partsStore(Object.assign(new Error("function settled_parts_on(uuid[], integer) does not exist"), { errno: "42883" })), [{ id: O }]);
     failedAfter = await settledOf(partsStore({ [O]: { total: 1, parts: [on] } }, Object.assign(new Error("permission denied for table thoughts"), { errno: "42501" })), [{ id: O }]);
-  } finally { console.error = realError; }
+  } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(failed === null && failedAfter === null && loggedParts.length === 2
       && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts"),
     `a read that fails, on a brain without the function or a role without a table, gives null, not read, and the log says why once a read (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
@@ -10134,13 +10135,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // The reply's marks: how many parts stand before the title, after the others' marks; the thought that shows a part
   // marked where it is outside text; a read that failed said in the title and a note; a thought with none as it was.
   const fetchedBase = { id: O, title: "A title", text: "The text.", url: "https://example.test/t", metadata: {} };
-  const reply = (v: Record<string, unknown>) => JSON.parse(renderFetch({ ok: true, value: { ...fetchedBase, ...v } } as never).content[0].text) as { title: string; text: string; settled?: { by: { title: string } }[] | null; settledNote?: string };
+  const reply = (v: Record<string, unknown>) => JSON.parse(renderFetch({ ok: true, value: { ...fetchedBase, ...v } } as never).content[0].text) as { title: string; text: string; settled?: { shownBy: string; statement: string; by: { title: string } }[] | null; settledNote?: string };
   const fetchedMarked = reply({ ...settledResult(labelled, O) }), plainFetch = reply({}), unread = reply({ settled: null }), fetchedOutside = reply({ metadata: { trust: "ingested" }, ...settledResult(labelled, O) });
   assert(fetchedMarked.title === "[settled in part: 5] A title" && fetchedMarked.text === "The text." && fetchedMarked.settled?.length === 2 && !fetchedMarked.settled[0].by.title.startsWith("[ingested]") && fetchedMarked.settled[1].by.title.startsWith("[ingested] ")
+      // Review pass 1: the words of a thought of outside text carry the notice before them, as that thought's own text
+      // does at fetch; an operator's thought's words, and the fetched thought's own statement, come as they are.
+      && fetchedMarked.settled[0].shownBy === "the exporter shipped on Thursday" && fetchedMarked.settled[1].shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday`
+      && fetchedMarked.settled[1].statement === "the count stands at 40" && JSON.stringify(fetchedMarked).split(INGESTED_NOTICE).length === 2 && hit!.settled[1].shownBy === "the exporter shipped on Thursday"
       && !("settledNote" in fetchedMarked) && plainFetch.title === "A title" && !("settled" in plainFetch) && !("settledNote" in plainFetch)
       && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === "Whether a statement of this thought is settled could not be read (for instance, a brain before migration 157, or a server role without SELECT on settled_parts): it may hold one."
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
-    `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
+    `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
 }
 
 report();

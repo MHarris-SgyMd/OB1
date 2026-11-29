@@ -11,7 +11,8 @@ export const PARTS_ON_FETCH = 20;
 
 /**
  * The other thought of a part's pair, which holds the words that show the part: its id, capture time, trust
- * (`ingested` for outside text) and `head`, its first 200 characters as they are now.
+ * (`ingested` for outside text) and `head`, its first 500 characters as they are now: the length the reads title a
+ * thought from (store.ts's THREAD_HEAD_CHARS; review pass 1: 200 gave a short title where a text opens on white space).
  */
 export type PartOther = { id: string; created_at: string | null; trust: string | null; head: string };
 
@@ -21,7 +22,8 @@ export type PartOther = { id: string; created_at: string | null; trust: string |
  * other thought's, each as the part's row keeps them. `group` is what anything that acts on a part reads (151's
  * word_group), `word` the writer's label, kept as data. `otherIs`: which of the pair the other thought is, by capture
  * order. `holderEdited`: the thought's text has moved since the part was judged, the statement still in it.
- * `shownByInText`: the other thought's text still holds the words that show it, read as the fold reads them.
+ * `shownByInText`: the other thought's text still says the words that show it as whole words, as written or as the
+ * fold reads them.
  */
 export type PartOn = {
   id: string;

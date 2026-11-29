@@ -4,12 +4,16 @@
 // done. A reviewer's accept makes it stand: the thought is not superseded and not demoted, and a read of it says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
 // PR 3). One rule for every read, migration 157's: an accepted part stands on its thought while the thought's text
-// still holds the statement, read as the part's identity reads one, so a statement edited out is on no read, and a
-// pending, stale or rejected part never is. The parts of a thought come in the order its text says them.
+// still says the statement as whole words, both read as the part's identity reads a statement, so a statement edited
+// out, or left by an edit inside a longer word or number, is on no read, and a pending, stale or rejected part never
+// is. Standing is read from the words each time: a statement that is in the text again is shown again. The parts of
+// a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
 //
 // fetch gives each part whole: the statement (the thought's own words), the words that show it and the thought they
-// are from, its title marked by its trust where it is outside text, as a relation's other thought is. It labels and
-// never ranks: nothing here is read by a search's order.
+// are from, its title marked by its trust where it is outside text, as a relation's other thought is; the reply puts
+// the ingested notice before such a thought's words (render.ts). It labels and never ranks: nothing here is read by
+// a search's order. The thought and its parts are two reads: an edit of the thought between them shows in that one
+// reply, as a relation's `stale` can (review pass 1 measured it; not taken, one request wide).
 
 import { thoughtTitle } from "../thoughts.ts";
 import type { ThoughtStore } from "../store.ts";
