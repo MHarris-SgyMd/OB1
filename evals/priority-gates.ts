@@ -12,15 +12,16 @@
  *
  * The gold is the operator's judgement, asked case by case with no rule in
  * view and no recommendation (the maintainer, 2026-11-28), not computed from
- * the decided key. Two of the four differ from what docs/priority.md decided
- * that week. `low-to-critical` wants a Low blocker of a Critical ticket first,
- * which only the lift (D7, off by default) gives; the High and the Medium
- * beside it share a tier, as their order was not asked. `date-or-level` puts
- * the blocker of a ticket due tomorrow ahead of the blocker of an undated
- * High, where the key (D2) reads the level before the date. That is what a
- * gold is for: a read built on the decision earns its score here, and where
- * it does not, the decision or the gold is the maintainer's to change, not
- * the eval's.
+ * the decided key. Two of the four differed from what docs/priority.md had
+ * decided that week. `low-to-critical` wants a Low blocker of a Critical
+ * ticket first, which only the lift (D7, off by default) gives; the High and
+ * the Medium beside it share a tier, as their order was not asked.
+ * `date-or-level` puts the blocker of a ticket due tomorrow ahead of the
+ * blocker of an undated High, where the key (D2) reads the level before the
+ * date; the maintainer then decided D12 (2026-11-29), a gated near date as
+ * urgency in the blocker's score, to meet it. That is what a gold is for: a
+ * read built on a decision earns its score here, and where it does not, the
+ * decision or the gold is the maintainer's to change, not the eval's.
  *
  * The score, per case: of the pairs the gold orders (an item of an earlier
  * tier ahead of an item of a later one; items of one tier are not ordered),
@@ -127,7 +128,7 @@ export const CASES: readonly GateCase[] = [
     ],
     statements: [{ issue: "ZG-144", level: 2, dueInDays: 1 }],
     gold: [["dl-p"], ["dl-q"]],
-    needs: "a decision, then SMD-4594: the key as decided reads the level before the date",
+    needs: "SMD-4599: a gated near date as urgency in the score (D12)",
   },
 ];
 
@@ -148,7 +149,7 @@ export const blockedByOf = (it: Item): string[] => (it.issue?.inverseRelations?.
  * gains moves no registration here. Pinned so a case cannot move under a recorded order: a change is a new
  * registration and a new RECORDED (the self-check fails until this line moves with it).
  */
-export const GATES_REGISTERED = "4bb62cece0b57658";
+export const GATES_REGISTERED = "447c57f3128c29f5";
 
 /** What a case states of an item: the registered fields. */
 export function registeredItem(it: Item): Record<string, unknown> {

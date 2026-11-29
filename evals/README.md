@@ -4914,15 +4914,15 @@ eval's code: the record's score is computed, so its gain is in that one line's d
 | `same-level` | 0 of 2 | A, B, C | A blocks three and takes +0.2; B and C block one and take +0.1 | SMD-4594, the key |
 | `low-to-critical` | 0 of 2 | High, Medium, Low | The Low stays at its own level | SMD-4601, the lift, and it turned on |
 | `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate | SMD-4594 and SMD-4595: the key, and a mark on a link |
-| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | A decision (see below), then SMD-4594 |
+| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | SMD-4599: a gated near date as urgency in the score |
 
-Two golds differ from what `docs/priority.md` decided the same week, and the eval keeps the gold:
+Two golds differed from what `docs/priority.md` had decided the same week, and the eval keeps the gold:
 
 * `date-or-level` puts the blocker of a ticket due tomorrow first. The decided key reads the level of what a ticket
-  gates before its date, which gives Q first. SMD-4594, which builds the key, will meet this case as decided or the
-  decision is revisited; that is the maintainer's.
+  gates before its date, which gives Q first. The maintainer decided the difference on 2026-11-29 (D12): a gated date
+  that is near counts as urgency in the blocker's own score, as its own due time would. SMD-4599 builds it.
 * `low-to-critical` wants the Low first. Only the lift gives that, and it is decided as a weight that is off by
-  default (SMD-4601).
+  default (SMD-4601). That difference stands.
 
 `true-and-soft-link` needs both the key and the mark. A mark alone leaves F and T tied on the score and on the count,
 and the key order still puts F first; with the key built, T gates a High and a marked F gates nothing. That is
