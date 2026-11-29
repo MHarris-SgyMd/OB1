@@ -649,6 +649,8 @@ export async function selfCheck(): Promise<number> {
       ok(botRead.length === 1 && bearer(botRead[0].init) === "", "the bot user is read once, with no token");
       const otherBot = await checkGithubApp(cfg, PEM, github({ bot: json({ login: "ob1-agent-runner[bot]", type: "Bot", id: 99 }) }).fetch);
       ok(!otherBot.ok && otherBot.lines.some((l) => l.startsWith("✗") && l.includes("githubAppBotUserId 4242")), "a bot user id other than the config's fails the check");
+      const oldCfg = await checkGithubApp({ ...cfg, githubAppBotUserId: null }, PEM, github().fetch);
+      ok(!oldCfg.ok && oldCfg.lines.length === 8 && oldCfg.lines.filter((l) => l.startsWith("✗")).length === 1 && oldCfg.lines.some((l) => l.startsWith("✗") && l.includes("gives no githubAppBotUserId") && l.includes("(4242)")), "a config from before githubAppBotUserId is checked whole: one ✗, naming the id to add");
       const noBot = await checkGithubApp(cfg, PEM, github({ bot: json({ message: "Not Found" }, 404) }).fetch);
       ok(!noBot.ok && noBot.lines.some((l) => l.startsWith("✗") && l.includes("bot user couldn't be read") && l.includes("404")), "a bot user GitHub doesn't know is said with its 404");
       const down = await checkGithubApp(cfg, PEM, github({ app: json({ message: "boom" }, 500) }).fetch);

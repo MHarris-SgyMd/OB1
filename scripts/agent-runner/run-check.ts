@@ -245,6 +245,27 @@ export async function selfCheck(): Promise<number> {
       ok(git(["-C", repo.bare, "symbolic-ref", "--quiet", refOf(branch)]).code !== 0, "the branch is a plain ref now");
     });
 
+    await section("a symbolic ref planted during the resume is replaced: the resume's import and the ref put back never reach main", async () => {
+      for (const kind of ["usable", "junk", "unfinished"] as const) {
+        const repo = freshRepo();
+        let preResume = "";
+        const firstAct = commitAndBundle("v1\n");
+        const goodResume = commitAndBundle("v2\n", "[core] address review (SMD-9)");
+        const { result, record, branch } = await runScenario({
+          repo,
+          worker: {
+            first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 },
+            // "unfinished": the resumed session ends at its time limit, so no import runs, and only the ref put back meets the symbolic ref.
+            resume: { act: (ctx) => { git(["-C", repo.bare, "symbolic-ref", refOf(ctx.branch), "refs/heads/main"]); (kind === "usable" ? goodResume : junkBundle())(ctx); }, report: WORKED, cost: 3, ...(kind === "unfinished" ? { ended: "time" as const } : {}) },
+          },
+          review: { report: "Finding: do X." },
+        });
+        const tip = git(["-C", repo.bare, "rev-parse", "--verify", "--quiet", refOf(branch)]).stdout.trim();
+        ok(git(["-C", repo.bare, "rev-parse", "--verify", "--quiet", "refs/heads/main"]).stdout.trim() === repo.base && git(["-C", repo.bare, "symbolic-ref", "--quiet", refOf(branch)]).code !== 0, `${kind} resume bundle: main is still the base, and the branch is a plain ref`);
+        ok(result.gatePassed === true && record.head === tip && (kind === "usable" ? tip !== preResume : tip === preResume), `${kind} resume bundle: the branch holds the commit gated (${kind === "usable" ? "the resumed one" : "the pre-resume one"})`);
+      }
+    });
+
     await section("the same ticket can run again against the same bare repo (a stale branch ref does not block it)", async () => {
       const first = await runScenario({ worker: { first: { act: commitAndBundle("first run\n"), report: WORKED, cost: 2 } }, review: { report: "No issues." } });
       ok(first.result.gatePassed === true, "the first run passes and leaves its branch in the bare repo");

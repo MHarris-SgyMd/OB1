@@ -80,8 +80,15 @@ export async function selfCheck(): Promise<number> {
   await ok(() => {
     const merged = facts({ branches: [{ name: BRANCH, sha: HEAD }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: [HEAD] } });
     const closed = facts({ branches: [{ name: BRANCH, sha: HEAD }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [HEAD] } });
-    return says(reasons({ facts: merged }), "own branch agent/smd-9-fix-the-thing was merged") && says(reasons({ facts: closed }), "was closed");
-  }, "a PR from the run's own branch that a person merged or closed is a reason: a retry opens no second one");
+    const alongside = facts({ branches: [{ name: BRANCH, sha: HEAD }], openPrs: [{ number: 8, title: "t", body: "", head: BRANCH, author: BOT }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: true, merged: false, closedHeads: [HEAD] } });
+    return says(reasons({ facts: merged }), `a PR of the run's gated commit, from its branch ${BRANCH}, was merged or closed`) && says(reasons({ facts: closed }), "was merged or closed") && says(reasons({ facts: alongside }), "was merged or closed");
+  }, "a PR of the run's gated commit that a person merged or closed is a reason, an open one beside it or not: a retry opens no second one");
+  await ok(() => {
+    // Branch names are the ticket's and title's: an earlier run's PR from the same name, closed or merged at its own
+    // commit before this run, is not this run's.
+    const earlier = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: ["e".repeat(40), "f".repeat(40)] } });
+    return reasons({ facts: earlier }).length === 0;
+  }, "an earlier run's merged or closed PR from the same branch name is no reason");
   await ok(() => { const f = withoutOwnWork(pushed(HEAD), { ...OWN_WORK, bot: null }); return f.branches.length === 0 && withoutOwnWork(withPr(BOT), { ...OWN_WORK, bot: null }).openPrs.length === 1; }, "with no App configured, no PR is taken for the run's own");
 
   console.log("the run's own claim left out");
@@ -146,7 +153,11 @@ export async function selfCheck(): Promise<number> {
   await ok(async () => { const r = await world({ branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check(); return !r.ok && r.reason.includes("not nobody's work: branch michaelharris/smd-9-by-hand"); }, "a branch for the ticket pushed meanwhile is handed to a person");
   const retry = { branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\n`, openPrs: [{ number: 7, title: "[core] Fix the thing (SMD-9)", body: "", head: { ref: BRANCH }, user: { login: BOT } }], branchPrs: [{ state: "open", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }] };
   await ok(async () => (await world(retry).check()).ok, "a retry after its own push and draft PR landed publishes: its branch and the App's PR are its own work");
-  await ok(async () => { const r = await world({ ...retry, branchPrs: [{ state: "closed", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }], openPrs: [] }).check(); return !r.ok && r.reason.includes("was closed"); }, "a retry whose own PR a person closed is handed to a person");
+  await ok(async () => { const r = await world({ ...retry, branchPrs: [{ state: "closed", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }], openPrs: [] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "a retry whose own PR a person closed is handed to a person");
+  // The run's branch is looked up by name: a claim label naming no branch, and the branch deleted on GitHub, still find its PR.
+  const unlabelled = () => json({ claims: [claim({ label: "agent-runner@mac" })], truncated: false });
+  await ok(async () => { const r = await world({ claims: unlabelled(), branchPrs: [{ state: "closed", merged_at: null, head: { sha: HEAD }, base: { ref: "main" } }] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "the run's own branch is looked up by name, whatever its claim's label says, even once deleted");
+  await ok(async () => (await world({ claims: unlabelled(), branchPrs: [{ state: "closed", merged_at: "2026-11-01T00:00:00Z", head: { sha: "e".repeat(40) }, base: { ref: "main" } }] }).check()).ok, "an earlier run's merged PR from the branch name lets a fresh run publish");
   const threw = async (w: ReturnType<typeof world>, has: string): Promise<boolean> => {
     try {
       await w.check();

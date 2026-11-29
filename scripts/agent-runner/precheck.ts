@@ -8,7 +8,7 @@
  *     open blocker, and its title and description are the text the brief carried;
  *   - "nobody's work" (CLAUDE.md step 1) holds, counting none of the run's own work (its claim, its branch at the
  *     gated commit, the App's PR from it): no other branch, worktree, open PR or claim names the ticket, and no PR
- *     from the run's branch was merged or closed.
+ *     of the run's gated commit, from its branch, was merged or closed.
  *
  * Any reason found hands the ticket to a person (publish.ts `precheck`); a read that throws leaves the publish owed,
  * to be tried again, and so do claims that can't be read, which are the brain's outage, not someone's work. The readers are facts.ts's and the rules select.ts's, so the selection and this check read the
@@ -30,11 +30,12 @@ export type WorkReadDeps = { run: Runner; fetch: Fetch; brainKey: string | null;
  * branch's PRs are looked up only once claims can be read, since a run takes nothing before then and each lookup
  * spends GitHub's limit; open PRs only when there are tickets to check. `claimsNote` says why claims couldn't be read.
  */
-export async function readWorkFacts(cfg: Config, deps: WorkReadDeps, tickets: string[]): Promise<{ facts: Facts; claimsNote: string | null }> {
+export async function readWorkFacts(cfg: Config, deps: WorkReadDeps, tickets: string[], alsoBranches: string[] = []): Promise<{ facts: Facts; claimsNote: string | null }> {
   const { branches, worktrees } = await readBranches(deps.run, cfg);
   const claimsRead = await readClaims(deps.fetch, cfg, deps.brainKey, tickets);
   const lookups = new Set<string>();
   if (!("unreadable" in claimsRead)) {
+    for (const b of alsoBranches) lookups.add(b);
     for (const id of tickets) {
       for (const b of branches) if (mentionsTicket(b.name, id)) lookups.add(b.name);
       for (const w of worktrees) if (w.branch && (mentionsTicket(w.branch, id) || mentionsTicket(w.path, id))) lookups.add(w.branch);
@@ -121,9 +122,11 @@ export function prePublishReasons(input: { briefed: Briefed; leftIn: LeftIn; own
     if (input.fresh.description !== briefed.description) out.push("its description is not the one the brief carried");
   }
   out.push(...workReasons(briefed.identifier, withoutOwnWork(input.facts, input.own)).map((r) => `not nobody's work: ${r}`));
-  // A PR from the run's own branch that merged or closed was a person's act on the run's work: a retry must not open another.
+  // A PR of the run's own that merged or closed was a person's act on the run's work: a retry must not open another.
+  // Only a PR at the run's gated commit is this run's: the branch's name is the ticket's and title's, so an earlier
+  // run's PR from it, merged or closed before this run was labelled, is no act on this run's work.
   const ownPrs = input.facts.prsOfBranch(input.own.branch);
-  if (ownPrs && !ownPrs.open && (ownPrs.merged || ownPrs.closedHeads.length > 0)) out.push(`a PR from the run's own branch ${input.own.branch} was ${ownPrs.merged ? "merged" : "closed"}`);
+  if (ownPrs && ownPrs.closedHeads.includes(input.own.head)) out.push(`a PR of the run's gated commit, from its branch ${input.own.branch}, was merged or closed`);
   return out;
 }
 
@@ -144,7 +147,8 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   const row = board.tickets.find((t) => t.identifier === input.briefed.identifier) ?? null;
   const text = await strict<{ issue: { identifier: string; title: string; description: string | null } | null }>(deps.gql, ISSUE_TEXT_QUERY, { id: input.briefed.identifier });
   const fresh = text.issue && text.issue.identifier === input.briefed.identifier ? { title: text.issue.title, description: text.issue.description ?? "" } : null;
-  const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [input.briefed.identifier]);
+  // The run's own branch is looked up by name, whatever its claim's label says, so a PR of the run's own is always seen.
+  const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [input.briefed.identifier], [input.own.branch]);
   // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not handed over.
   const claims = facts.claims(input.briefed.identifier);
   if (claimsNote !== null || "unreadable" in claims) throw new Error(`the ticket's claims couldn't be read: ${claimsNote ?? ("unreadable" in claims ? claims.unreadable : "")}`);

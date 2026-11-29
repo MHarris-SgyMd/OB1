@@ -361,6 +361,9 @@ export async function run(input: RunInput): Promise<RunResult> {
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: w.init.sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
     if (r2End.kind === "finished") {
+      // The branch's ref is set back to `head` as a plain ref first, so the resume's import (a fast-forward from it) can't
+      // write through a symbolic ref planted since the first import.
+      git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
       const re = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
       const head2 = re.ok ? resolveHead(git, bareRepo, branch) : null;
       if (re.ok && head2 !== null) {
