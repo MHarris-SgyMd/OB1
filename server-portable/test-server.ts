@@ -5970,21 +5970,27 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const { sayListenPass } = await import("./telemetry.ts");
     const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
     let passSaidThrew = "";
+    const passSaidFrom = performance.timeOrigin + performance.now();
     try {
-      sayListenPass(UNANSWERED, { state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1 });
+      // The first, inside a span of the suite's own: a pass is no request's, and its record is under none.
+      traceApi.getTracer("test-server").startActiveSpan("a span a pass's line is said within", (within) => {
+        sayListenPass(UNANSWERED, { state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1 });
+        within.end();
+      });
       sayListenPass("listen pass: answered again, 125 s after it first had no answer", { state: "answered", after_s: 125 });
       sayListenPass("listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for", { state: "unasked", streams: 2 });
       sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
+    const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
     assert(passSaidThrew === "" && passSaid.length === 4 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13"
-      && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass")
+      && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
       && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore,
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again; its body the door, the event, what the line says as fields and the line itself; under no span; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();

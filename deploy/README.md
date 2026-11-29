@@ -2241,25 +2241,31 @@ The cause is one of:
 
 Each of these lines is also a log record where log records are sent:
 `ob1.listen_pass`, at `WARN`, and at `INFO` for the line that says a pass was
-answered again; its body the line as `message` and what it says as fields
-(`state`, and with it `cause`, `requests` and `unanswered`, or `after_s`, or
-`streams`, or `error`), under no span. On the container's own stderr a line is
-lost when the container is recreated. An outage lasts until a pass is answered: its cause is the first
-one met, and is not said again if it changes; and a time with no stream held,
-when nothing is asked, neither ends it nor adds a line. `listen`'s `pass` says
+answered again; under no span. Its body is the line as `message` and what it
+says as fields: `door`, `event` (`listen_pass`), `state`, and with the state
+`cause`, `requests` and `unanswered`, or `after_s`, or `streams`, or `error`.
+Loki carries no label for a record's name, so the body's
+`"event":"listen_pass"` is what finds one. On the container's own stderr a
+line is lost when the container is recreated.
+
+An outage lasts until a pass is answered. Its cause is the first one met, and
+is not said again if it changes, so the cause named may no longer be the
+cause. While one is open the server goes on asking once a minute though no
+stream is held, of no caller, so that the outage ends when the REST core
+answers again and not whenever a stream is next held. `listen`'s `pass` says
 since when (below), where keyed `/health` shows `listen` at all: with the REST
 core away, or the forwarder's key refused, it answers `ok` with no record.
 
 Where the server sends metrics, one says how long in every case:
 `ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label, counted
 from the pass that first had no answer (`ob1_mcp_listen_pass_unanswered_seconds`
-in the profile's Prometheus, measured on a scratch stack). It reads 0 once a pass is answered, while no caller holds a stream to
-ask of, and from the end of the stop's drain; a server restarted while the
-REST core is away holds no stream, and reads 0. Because it falls to 0 whenever
-no stream is held, its most over some minutes is what to read: above three
-minutes, three passes have gone unanswered with a stream held. An alert rule
-reads it so ("Alerts", below), and a panel of the dashboard's Requests row
-shows it.
+in the profile's Prometheus, measured on a scratch stack). It reads 0 once a
+pass is answered, while no caller holds a stream, and from the end of the
+stop's drain; a server restarted while the REST core is away holds no stream,
+and reads 0. Above 0, an outage is open and a stream is held: the REST core
+has answered no pass for that long. Because it falls to 0 whenever no stream
+is held, its most over some minutes is what to read. An alert rule reads it
+so ("Alerts", below), and a panel of the dashboard's Requests row shows it.
 
 Where a pass asks in more than one request and only some have no answer, the
 line says so: `listen pass: the REST core did not say whether some callers
@@ -2302,7 +2308,8 @@ counts in name order; `open` is their sum. And `pass`, of the asking above:
 `answered`, when the REST core last answered a request of a pass, and
 `unanswered_since`, when the pass was made that first had a request with no
 answer, set until a pass is answered; both are null before the first pass.
-It stands through a time with no stream held, nothing being asked then. It
+It stands through a time with no stream held, the REST core being asked
+after of no caller then. It
 rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
 reading: with the REST core away (that request's line is `error`, `FAILED`),
@@ -2818,18 +2825,23 @@ folder, each evaluated every 30 s:
   after the loss begins and firing 10 after that (measured: Loki stopped, the
   first failure counted 4.6 minutes on, the rule pending 2.7 minutes after
   that).
-- **The listen pass is not answered** (SMD-4493): a server that holds listen
-  streams asked the REST core which of their callers stand, and at some time
-  in the last 5 minutes had had no answer for more than 3, for 2 more
-  minutes. No stream is ended for a revoked caller meanwhile, and the
-  server's own line names the cause ("Traces, metrics and log records"
-  above). It is normal again within 5 minutes of a pass being answered, or
-  of the last stream's end (measured on a scratch stack whose MCP server
-  held a stream, the forwarder's key then revoked: one line in the 18
-  minutes watched, the rule pending within about a minute of the gauge
-  passing 180 s and firing 2 minutes on, some 5 to 6 minutes into the outage;
-  its return to normal was not seen). No server holds a stream yet, and with
-  none sending the gauge the rule reads normal.
+- **The listen pass is not answered** (SMD-4493): the REST core has not said
+  which callers of a server's listen streams stand, for more than 3 minutes
+  at some time in the last 5 with a stream held, and for 2 minutes more. The
+  streams of the callers it had no answer for are kept meanwhile, a revoked
+  caller's among them, and the server's own line names the cause ("Traces,
+  metrics and log records" above). It is normal again about 5 minutes after
+  a pass is answered, or after the last stream's end. It reads the gauge's
+  most over 5 minutes, so it needs metrics exported more often than that
+  (`OTEL_METRIC_EXPORT_INTERVAL`, a minute as it comes). Measured on a
+  scratch stack that exported every 5 s, the registry's key table held under
+  a lock for 7 minutes with a stream held: pending between 175 and 235 s
+  into the outage, firing between 295 and 345 s, its summary "… has had no
+  answer for 5m 45s", and normal again about 5 minutes after the pass was
+  answered; at a minute's export each can come a minute later. No server
+  holds a stream yet, and with none sending the gauge the rule reads normal.
+  A rollback to the release before this rule leaves it in Grafana, as any
+  rule taken out of the file is left (below).
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires

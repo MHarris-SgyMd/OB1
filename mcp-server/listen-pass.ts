@@ -8,6 +8,11 @@
 // nothing, and so does no answer: any answer but a 200 that gives each pair asked back with its standing, a call
 // that throws, or one past the pass's own deadline. The streams are then kept and the next pass asks again.
 //
+// An outage, once met, is asked after until it ends: with no stream held, and so no caller to ask of, the pass then
+// asks of one pair that names no caller (the maintainer's word of 2026-11-29). Left unasked, an outage still open as
+// the last stream ended stood for as long as none was held, the REST core long since well; and the stream that came
+// next read as unanswered for all that time (review pass 3).
+//
 // What it says: one line as an outage begins and one as it ends, where its own once a minute would write one a
 // minute; and one line while streams are held for callers no digest was given for, which it cannot ask of.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
@@ -36,13 +41,21 @@ const BYTES_A_REQUEST = 768 * 1024;
 
 type Pair = { name: string; digest: string };
 
+/**
+ * The pair asked of while an outage is open and no caller holds a stream: it names no caller, a digest of noughts
+ * being no key's, and the route reads the registry for it as for any, so its answer says the REST core answers
+ * again. Whatever it is answered, nothing is ended for it.
+ */
+const NO_CALLER: Pair = { name: "listen-pass", digest: "0".repeat(64) };
+
 /** What the pass asks with: the REST client, as much of it as the pass uses. Given whole, so the entry has nothing to pass on by hand. */
 export type PassRest = { call: (name: "callers_standing", input: { callers: Pair[] }, init: { signal: AbortSignal }) => Promise<{ status: number; body: unknown }> };
 
 /**
  * What keyed /health says of the pass: `answered`, when the REST core last answered a request of one; and
  * `unanswered_since`, when the pass was made that first had a request with no answer, until a pass is answered
- * whole. It stands through a time with no stream held, when nothing is asked.
+ * whole. Through a time with no stream held the pass goes on asking, of no caller, so it stands only while the
+ * REST core does not answer.
  */
 export type PassView = { answered: string | null; unanswered_since: string | null };
 
@@ -56,7 +69,7 @@ export interface ListenPass {
   start: () => void;
   /** Stops the timer: the entry's, as its stop's drain ends. */
   stop: () => void;
-  /** The seconds since the pass that first had a request with no answer, 0 once a pass is answered whole and while there is no caller to ask of: what the entry's metric reads. */
+  /** The seconds since the pass that first had a request with no answer, 0 once a pass is answered whole and while no caller holds a stream to be kept by it: what the entry's metric reads. */
   unansweredS: () => number;
 }
 
@@ -135,11 +148,14 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     const unasked = streams.unasked();
     if (unasked > 0 && !unaskedSaid) warn(`listen pass: ${unasked} listen stream${unasked === 1 ? "" : "s"} held for a caller the REST core's whoami gave no digest for (a REST core from before SMD-4493 gives none): not asked of, and kept until the stream's own end`, { state: "unasked", streams: unasked });
     unaskedSaid = unasked > 0;
-    const requests = requestsOf(streams.held());
-    // No caller to ask of: nothing is asked, and an outage under way stays one until a pass is answered. (Review
-    // pass 1 ended it here, unsaid; with streams coming and going while the registry was away its beginning was then
-    // said again each time, and the entry's metric never passed a second: review pass 2.)
-    if (requests.length === 0) return nothing;
+    const callers = streams.held();
+    // No caller to ask of. With no outage open nothing is asked. With one open, one pair that names no caller is,
+    // so that the outage ends when the REST core answers and not whenever a stream is next held. (Review pass 1
+    // ended it here, unsaid, and its beginning was said again each time a stream came back; review pass 2 let it
+    // stand unasked, and it stood for a day with the REST core well.)
+    const noCaller = callers.length === 0;
+    if (noCaller && unansweredSince === null) return nothing;
+    const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);
     const toEnd: Pair[] = [];
     let [answered, why] = [0, ""];
     for (const asked of requests) {
@@ -158,7 +174,7 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
         continue;
       }
       answered++;
-      for (const [i, standing] of standings.entries()) if (standing !== "stands") toEnd.push(asked[i]);
+      if (!noCaller) for (const [i, standing] of standings.entries()) if (standing !== "stands") toEnd.push(asked[i]);
     }
     // The stop's drain ended while the pass asked: nothing is ended, the streams being the stop's, and nothing is
     // said or kept of this pass, no other following it.

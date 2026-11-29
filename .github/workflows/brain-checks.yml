@@ -5205,7 +5205,9 @@ jobs:
       # answers the 0 of its own `or vector(0)`. The step holds that the query
       # answers and that its witness as written, the servers'
       # process_uptime_seconds, reads a series, and nothing of the count's own
-      # name, matchers or sum. Loki refuses every record with its
+      # name, matchers or sum. The panel beside it, of how long that server's
+      # pass has had no answer (SMD-4493), is held the same way and no more.
+      # Loki refuses every record with its
       # disk past 90% (PR 3c, measured), so the runner's is read once lgtm's
       # image is pulled (in the background since the job's start, SMD-3199),
       # before Loki starts, and room made where it is tight. The step is the
