@@ -3,11 +3,12 @@
  * A run takes about an hour, and a person may act on its ticket meanwhile. So before the runner pushes, it reads the
  * ticket and its work again, as the selection read them:
  *
- *   - the ticket is still in the state the runner left it in (In Progress, or Backlog when that move failed), still
- *     labelled for the runner by the maintainer, unassigned and undelegated, with no open blocker, and its title and
- *     description are the text the brief carried;
- *   - "nobody's work" (CLAUDE.md step 1) holds, counting no claim but the run's own: no branch, worktree, open PR or
- *     other claim names the ticket.
+ *   - the ticket is still in the state the runner left it in (In Progress, or either In Progress or Backlog when the
+ *     move's reply was lost), still labelled for the runner by the maintainer, unassigned and undelegated, with no
+ *     open blocker, and its title and description are the text the brief carried;
+ *   - "nobody's work" (CLAUDE.md step 1) holds, counting none of the run's own work (its claim, its branch at the
+ *     gated commit, the App's PR from it): no other branch, worktree, open PR or claim names the ticket, and no PR
+ *     from the run's branch was merged or closed.
  *
  * Any reason found hands the ticket to a person (publish.ts `precheck`); a read that throws leaves the publish owed,
  * to be tried again, and so do claims that can't be read, which are the brain's outage, not someone's work. The readers are facts.ts's and the rules select.ts's, so the selection and this check read the
@@ -62,17 +63,34 @@ export async function readWorkFacts(cfg: Config, deps: WorkReadDeps, tickets: st
 /** The ticket's text as the run's brief carried it. */
 export type Briefed = { identifier: string; title: string; description: string };
 
-/** The state the runner left the ticket in: In Progress, or Backlog when its best-effort move to In Progress failed (live.ts). */
-export type LeftIn = typeof IN_PROGRESS.name | typeof BACKLOG.name;
-const STATE_TYPE: Record<LeftIn, string> = { [IN_PROGRESS.name]: IN_PROGRESS.type, [BACKLOG.name]: BACKLOG.type };
+/**
+ * Where the runner left the ticket: In Progress once its move landed, or `unknown` when the move failed (live.ts). A
+ * failed move may still have landed, its reply lost, so `unknown` takes the ticket in In Progress or in Backlog.
+ */
+export type LeftIn = typeof IN_PROGRESS.name | "unknown";
+const LEFT_IN: Record<LeftIn, { name: string; type: string }[]> = { [IN_PROGRESS.name]: [IN_PROGRESS], unknown: [IN_PROGRESS, BACKLOG] };
 
-/** The facts with the run's own claim taken out, so "nobody's work" counts every claim but the one the run works under. */
-export function withoutClaim(facts: Facts, claimId: string): Facts {
+/**
+ * The run's own work, which "nobody's work" leaves out: its claim, its branch as the runner pushes it (at the gated
+ * commit), and the draft PR the App opened from that branch. An owed publish runs the reads again before it retries,
+ * after its push or its PR may have landed; without this it would find its own branch or PR and hand itself over.
+ */
+export type OwnWork = { claimId: string; branch: string; head: string; bot: string | null };
+
+/**
+ * The facts with the run's own work taken out (OwnWork): its claim, by id; its branch, only while that branch is at the
+ * gated commit (anywhere else, someone or something else moved it); and an open PR from that branch, only if the App
+ * opened it. Everything else counts as the selection counts it.
+ */
+export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
+  const bot = own.bot?.toLowerCase() ?? null;
   return {
     ...facts,
+    branches: facts.branches.filter((b) => !(b.name === own.branch && b.sha === own.head)),
+    openPrs: facts.openPrs.filter((p) => !(p.head === own.branch && bot !== null && p.author.toLowerCase() === bot)),
     claims: (id) => {
       const read: ClaimsRead = facts.claims(id);
-      return "unreadable" in read ? read : { ...read, claims: read.claims.filter((c) => c.id !== claimId) };
+      return "unreadable" in read ? read : { ...read, claims: read.claims.filter((c) => c.id !== own.claimId) };
     },
   };
 }
@@ -82,11 +100,12 @@ export function withoutClaim(facts: Facts, claimId: string): Facts {
  * reads it now (null when it is off the board: unlabelled, closed, or out of the initiative), `fresh` its title and
  * description now. Pure, so the self-check covers each reason offline.
  */
-export function prePublishReasons(input: { briefed: Briefed; leftIn: LeftIn; claimId: string; row: Ticket | null; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts }): string[] {
+export function prePublishReasons(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork; row: Ticket | null; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts }): string[] {
   const { briefed, row } = input;
   if (row === null) return [`${briefed.identifier} is no longer on the board: unlabelled, closed, or moved out of the initiative`];
   const out: string[] = [];
-  if (row.stateName !== input.leftIn || row.stateType !== STATE_TYPE[input.leftIn]) out.push(`it is in ${row.stateName} (${row.stateType}), not ${input.leftIn}, where the runner left it`);
+  const states = LEFT_IN[input.leftIn];
+  if (!states.some((st) => row.stateName === st.name && row.stateType === st.type)) out.push(`it is in ${row.stateName} (${row.stateType}), not ${states.map((st) => st.name).join(" or ")}, where the runner left it`);
   // The label's own checks, as the selection makes them: still labelled, not handed back, its history whole, and no add
   // by anyone but the maintainer or edit of the text since the label's last add.
   out.push(...labelReasons(row, input.rules));
@@ -101,7 +120,10 @@ export function prePublishReasons(input: { briefed: Briefed; leftIn: LeftIn; cla
     if (input.fresh.title !== briefed.title) out.push("its title is not the one the brief carried");
     if (input.fresh.description !== briefed.description) out.push("its description is not the one the brief carried");
   }
-  out.push(...workReasons(briefed.identifier, withoutClaim(input.facts, input.claimId)).map((r) => `not nobody's work: ${r}`));
+  out.push(...workReasons(briefed.identifier, withoutOwnWork(input.facts, input.own)).map((r) => `not nobody's work: ${r}`));
+  // A PR from the run's own branch that merged or closed was a person's act on the run's work: a retry must not open another.
+  const ownPrs = input.facts.prsOfBranch(input.own.branch);
+  if (ownPrs && !ownPrs.open && (ownPrs.merged || ownPrs.closedHeads.length > 0)) out.push(`a PR from the run's own branch ${input.own.branch} was ${ownPrs.merged ? "merged" : "closed"}`);
   return out;
 }
 
@@ -116,7 +138,7 @@ export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
  * `prePublishReasons`. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails throws,
  * which leaves the publish owed.
  */
-export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; claimId: string }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string }> {
+export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string }> {
   const board = await readBoard(deps.gql, deps.cfg);
   const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
   const row = board.tickets.find((t) => t.identifier === input.briefed.identifier) ?? null;

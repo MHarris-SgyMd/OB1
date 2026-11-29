@@ -14,9 +14,9 @@
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildResumeBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, readRecord, reviewCheckout } from "./record.ts";
@@ -223,6 +223,26 @@ export async function selfCheck(): Promise<number> {
       ok(record.head !== tagged && result.publishable?.head === record.head, "the commit gated and handed on is the branch's, not the tag's");
       const kept = readFileSync(diffFile(result.dir), "utf8");
       ok(kept.includes("f.txt") && !kept.includes("bad.exe"), "the diff the review read and the run kept is the branch's too");
+      // The same after a resume: the resumed commit's diff is taken by its id too.
+      const resumeFull = ({ root, branch: b, bundlePath }: ActCtx): void => {
+        writeFileSync(join(root, "g.txt"), "fixed\n");
+        git(["-C", root, "add", "g.txt"]);
+        if (git(["-C", root, "commit", "-q", "-m", "[core] address review (SMD-9)"]).code !== 0) throw new Error("commit failed");
+        if (git(["-C", root, "bundle", "create", bundlePath, refOf(b)]).code !== 0) throw new Error("bundle create failed");
+      };
+      const resumed = await runScenario({ repo, worker: { first: { act: actFull, report: WORKED, cost: 2 }, resume: { act: resumeFull, report: WORKED, cost: 3 } }, review: { report: "Finding: do X." } });
+      const kept2 = readFileSync(diffFile(resumed.result.dir), "utf8");
+      ok(resumed.result.gatePassed === true && resumed.record.head !== tagged && kept2.includes("g.txt") && !kept2.includes("bad.exe"), "after a resume, the commit gated and the diff kept are the resumed branch's, not the tag's");
+    });
+
+    await section("a branch ref planted as a symbolic ref to main is replaced, and main is left as it was", async () => {
+      const repo = freshRepo();
+      const branch = branchFor(CLEAN_TICKET.identifier, CLEAN_TICKET.title);
+      git(["-C", repo.bare, "symbolic-ref", refOf(branch), "refs/heads/main"]);
+      const { result } = await runScenario({ repo, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(result.gatePassed === true, "the run imports and gates its branch");
+      ok(git(["-C", repo.bare, "rev-parse", "--verify", "--quiet", "refs/heads/main"]).stdout.trim() === repo.base, "main is still the base: neither the delete nor the import went through the symbolic ref");
+      ok(git(["-C", repo.bare, "symbolic-ref", "--quiet", refOf(branch)]).code !== 0, "the branch is a plain ref now");
     });
 
     await section("the same ticket can run again against the same bare repo (a stale branch ref does not block it)", async () => {
@@ -328,6 +348,25 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "resume's bundle was unusable"), "a note records the fallback to the pre-resume branch");
     });
 
+    await section("a resume whose import lands but whose bundle can't be kept: the branch is put back at the commit gated", async () => {
+      // verifyImportKeep imports, then copies the bundle beside the record. A copy that fails after the import moved the
+      // ref falls back to the pre-resume commit; the ref is put back too, so the branch the hand-back names is the one gated.
+      let preResume = "";
+      const firstAct = commitAndBundle("v1\n");
+      const resumeAct = commitAndBundle("v2\n", "[core] address review (SMD-9)");
+      const { result, record, bare, branch } = await runScenario({
+        worker: {
+          first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 },
+          // A directory where the kept bundle goes makes the copy fail after the import.
+          resume: { act: (ctx) => { const kept = bundleFile(dirname(ctx.root)); rmSync(kept, { force: true }); mkdirSync(kept); resumeAct(ctx); }, report: "addressed", cost: 3 },
+        },
+        review: { report: "Finding: do X." },
+      });
+      ok(result.gatePassed === true && record.head === preResume && result.publishable?.head === preResume, "the pre-resume commit is the one gated and handed on");
+      ok(git(["-C", bare, "rev-parse", "--verify", "--quiet", refOf(branch)]).stdout.trim() === preResume, "the branch's ref is back at it, not at the resume's ungated commit");
+      ok(note(record, "resume's bundle was unusable") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]), "a note says so, and the findings stay open");
+    });
+
     await section("a resume that writes no fresh bundle falls back (the first run's bundle is not reused)", async () => {
       // The resume reuses the first run's bundle path. If the resumed worker writes none, the first run's bundle must not
       // be re-verified as the fix — run.ts clears the path before the resume, so verify fails and the findings stay open.
@@ -398,7 +437,7 @@ export async function selfCheck(): Promise<number> {
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2 half\n", "[core] address review (SMD-9)"), report: API_TEXT, result: { ...API_401, totalCostUsd: 2.5 } } },
         review: { report: "Finding: do X." },
       });
-      ok(workerSessions(record) === 2 && note(record, "the resumed worker ended on an API error") && note(record, "keeping the pre-resume branch"), "the resume ran, and a note records the fallback");
+      ok(workerSessions(record) === 2 && note(record, "the resumed worker ended on an API error") && note(record, "keeping the pre-resume commit"), "the resume ran, and a note records the fallback");
       const diff = readFileSync(diffFile(dir), "utf8");
       ok(diff.includes("+v1") && !diff.includes("v2 half"), "the resume's bundle is not imported: the kept diff is the first run's");
       ok(result.gatePassed === true, "the gate passes on the pre-resume branch, the finding listed open");

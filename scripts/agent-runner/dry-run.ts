@@ -196,8 +196,11 @@ export function parseConfig(text: string, home: string): Config | { error: strin
     const parts = out.repo.split("/");
     if (parts.length !== 2 || parts.some((p) => !/^[A-Za-z0-9_.-]+$/.test(p) || p === "." || p === "..")) return { error: "repo must be owner/name" };
   }
-  const app = [out.githubAppId, out.githubAppInstallationId, out.githubAppSlug, out.githubAppBotUserId];
-  if (app.some((v) => v !== null) && app.some((v) => v === null)) return { error: "githubAppId, githubAppInstallationId, githubAppSlug and githubAppBotUserId come together: give all four, or none" };
+  const app = [out.githubAppId, out.githubAppInstallationId, out.githubAppSlug];
+  if (app.some((v) => v !== null) && app.some((v) => v === null)) return { error: "githubAppId, githubAppInstallationId and githubAppSlug come together: give all three, or none" };
+  // The bot user's id comes only with the App. It may be missing (a config from before cut 3b-2a): the sessions then
+  // commit as the placeholder, and check-github-app says it is missing.
+  if (out.githubAppBotUserId !== null && out.githubAppSlug === null) return { error: "githubAppBotUserId names the App's bot user: give it with the App's three keys, or not at all" };
   for (const key of ["githubAppId", "githubAppInstallationId", "githubAppBotUserId"] as const) {
     if (typeof out[key] === "string" && !/^[1-9][0-9]{0,15}$/.test(out[key] as string)) return { error: `${key} must be the number GitHub shows, in a string` };
   }
@@ -562,7 +565,8 @@ async function selfCheck(): Promise<number> {
     const app = { githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
     const withApp = conf(app);
     await ok(() => !("error" in withApp) && withApp.githubAppId === "123456" && withApp.githubAppInstallationId === "7890" && withApp.githubAppSlug === "ob1-agent-runner" && withApp.githubAppBotUserId === "4242", "the App's id, installation, slug and bot user id are read");
-    await ok(() => ["githubAppId", "githubAppInstallationId", "githubAppSlug", "githubAppBotUserId"].every((k) => { const r = conf({ ...app, [k]: null }); return "error" in r && r.error.includes("all four"); }), "the App's keys come together: one missing is refused");
+    await ok(() => ["githubAppId", "githubAppInstallationId", "githubAppSlug"].every((k) => { const r = conf({ ...app, [k]: null }); return "error" in r && r.error.includes("all three"); }), "the App's three keys come together: one missing is refused");
+    await ok(() => { const old = conf({ ...app, githubAppBotUserId: null }); return !("error" in old) && old.githubAppBotUserId === null && "error" in conf({ githubAppBotUserId: "4242" }); }, "the bot user's id may be missing beside the three (a config from before it), but never without them");
     await ok(() => ["0", "12a", "-1", "1".repeat(17)].every((v) => "error" in conf({ ...app, githubAppId: v })) && "error" in conf({ ...app, githubAppInstallationId: "x" }) && ["0", "x", "4242[bot]"].every((v) => "error" in conf({ ...app, githubAppBotUserId: v })) && ["Bad", "a b", "-a", "a-", "a/b", "a[bot]"].every((v) => "error" in conf({ ...app, githubAppSlug: v })), "an id that isn't a number, or a slug that isn't one, is refused");
     const nulls = conf({ githubAppSlug: null, restUrl: null });
     await ok(() => !("error" in nulls) && nulls.githubAppSlug === null && nulls.restUrl === null && "error" in conf({ initiative: null }) && "error" in conf({ team: null }), "null is taken for a key whose default is null, and refused for any other");

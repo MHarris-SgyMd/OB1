@@ -321,7 +321,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // resume's import is a fast-forward.
   git(["-C", bareRepo, "config", "gc.auto", "0"]);
   git(["-C", bareRepo, "config", "maintenance.auto", "false"]);
-  git(["-C", bareRepo, "update-ref", "-d", refOf(branch)]);
+  // --no-deref: a ref planted as a symbolic ref to `main` would otherwise delete `main`, and the import write through to it.
+  git(["-C", bareRepo, "update-ref", "-d", "--no-deref", refOf(branch)]);
   const imported = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
   // A missing or bad bundle ends the run (a way-out worker writes none). The note carries only the runner's own words:
   // the worker's report is model text, which the record keeps in the session's stream, never in a note (record.ts).
@@ -366,16 +367,23 @@ export async function run(input: RunInput): Promise<RunResult> {
         head = head2;
         const diff2 = takeDiff(git, bareRepo, base, head);
         if (diff2.ok) writeDiff(dir, diff2.text);
+        else updateRecord(dir, (r) => { r.notes.push(`the resumed commit's diff couldn't be taken (${diff2.problem}); the kept diff is the first run's`); });
         workerReport = r2.report || w.report;
         findingsFixed = true;
       } else if (re.ok) {
-        // The pre-resume commit is still `head`: the gate reads it, whatever the ref now holds.
         updateRecord(dir, (r) => { r.notes.push(`the resume's import left ${refOf(branch)} unresolvable; keeping the pre-resume commit, findings listed open`); });
       } else {
-        updateRecord(dir, (r) => { r.notes.push(`the resume's bundle was unusable (${trunc(re.problem ?? "")}); keeping the pre-resume branch, findings listed open`); });
+        updateRecord(dir, (r) => { r.notes.push(`the resume's bundle was unusable (${trunc(re.problem ?? "")}); keeping the pre-resume commit, findings listed open`); });
       }
     } else {
-      updateRecord(dir, (r) => { r.notes.push(`the resumed worker ${r2End.why}; keeping the pre-resume branch, findings listed open`); });
+      updateRecord(dir, (r) => { r.notes.push(`the resumed worker ${r2End.why}; keeping the pre-resume commit, findings listed open`); });
+    }
+    // A resume not taken leaves `head` the pre-resume commit, which the gate reads. Its import may still have moved the
+    // branch's ref (the import landed, then the bundle's copy failed), so put the ref back: the branch in the bare
+    // repository, which the hand-back names, is then the commit gated.
+    if (!findingsFixed && resolveHead(git, bareRepo, branch) !== head) {
+      const back = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
+      if (back.code !== 0) updateRecord(dir, (r) => { r.notes.push(`${refOf(branch)} couldn't be put back at the pre-resume commit (${trunc(back.stderr)}); it may hold the resume's ungated commit`); });
     }
   } else if (findings.length > 0) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (no budget to resume: $${decision.leftover.toFixed(2)} left)`); });

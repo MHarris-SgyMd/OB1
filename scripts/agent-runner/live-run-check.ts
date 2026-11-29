@@ -138,7 +138,7 @@ export async function selfCheck(): Promise<number> {
   const noApp = { githubAppId: null, githubAppInstallationId: null, githubAppSlug: null, githubAppBotUserId: null } as unknown as Config;
   const withApp = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" } as unknown as Config;
   await ok(() => { const b = runBot(withApp); return b.app && b.name === "ob1-agent-runner[bot]" && b.email === "362792923+ob1-agent-runner[bot]@users.noreply.github.com"; }, "with the App configured, the sessions commit as its bot user, at the noreply address GitHub attributes to it");
-  await ok(() => { const b = runBot(noApp); return !b.app && b.name === PLACEHOLDER_BOT.name && b.email === PLACEHOLDER_BOT.email; }, "with none, as the placeholder");
+  await ok(() => { const b = runBot(noApp); const old = runBot({ ...withApp, githubAppBotUserId: null }); return !b.app && b.name === PLACEHOLDER_BOT.name && b.email === PLACEHOLDER_BOT.email && !old.app && old.email === PLACEHOLDER_BOT.email; }, "with none, or with the App but not its bot user's id, as the placeholder");
 
   console.log(`${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;

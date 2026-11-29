@@ -265,7 +265,7 @@ export function excludeMayReach(pattern: string, fence: keyof typeof COVERS): bo
  * to a caller with write access to the ruleset) is not taken as one the App can't bypass; nor is one that a repository
  * role short of admin may bypass, since whether that reaches an App's installation isn't documented.
  */
-export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: string; githubAppSlug: string; githubAppBotUserId: string }): { ok: boolean; lines: string[] } {
+export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: string; githubAppSlug: string; githubAppBotUserId: string | null }): { ok: boolean; lines: string[] } {
   const lines: string[] = [];
   let ok = true;
   const say = (good: boolean, text: string): void => {
@@ -285,7 +285,8 @@ export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: s
   }
   // The bot user the sessions commit as (live-run.ts `runBot`): its id is the config's, so GitHub shows the commits as the App's.
   const login = botLogin(cfg.githubAppSlug);
-  if (!facts.bot) say(false, `the App's bot user couldn't be read (GET /users/${login})${because("bot")}`);
+  if (cfg.githubAppBotUserId === null) say(false, `the config gives no githubAppBotUserId, so the sessions commit as a placeholder, not as ${login}: add the id GitHub answers for GET /users/${login}${facts.bot && typeof facts.bot.id === "number" && facts.bot.login === login ? ` (${facts.bot.id})` : ""}`);
+  else if (!facts.bot) say(false, `the App's bot user couldn't be read (GET /users/${login})${because("bot")}`);
   else {
     const same = facts.bot.login === login && facts.bot.type === "Bot" && String(facts.bot.id) === cfg.githubAppBotUserId && typeof facts.bot.id === "number";
     say(same, same ? `the App's bot user is ${login}, id ${cfg.githubAppBotUserId}: the sessions' commits are attributed to it` : `the App's bot user is ${said(JSON.stringify(facts.bot.login ?? null), 80)}, type ${said(JSON.stringify(facts.bot.type ?? null), 20)}, id ${said(JSON.stringify(facts.bot.id ?? null), 30)}, not ${login} (a Bot) with the config's githubAppBotUserId ${cfg.githubAppBotUserId}`);
@@ -357,7 +358,7 @@ export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: s
  * the offline self-check. Both tokens are revoked once read; nothing else is written.
  */
 export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch): Promise<{ ok: boolean; lines: string[] }> {
-  if (!cfg.githubAppId || !cfg.githubAppInstallationId || !cfg.githubAppSlug || !cfg.githubAppBotUserId) return { ok: false, lines: ["✗ the config names no GitHub App (githubAppId, githubAppInstallationId, githubAppSlug, githubAppBotUserId)"] };
+  if (!cfg.githubAppId || !cfg.githubAppInstallationId || !cfg.githubAppSlug) return { ok: false, lines: ["✗ the config names no GitHub App (githubAppId, githubAppInstallationId, githubAppSlug)"] };
   const app: App = { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo };
   // A GET that says why it failed: GitHub's status, or the transport's words, never a bare null.
   const get = async (path: string, bearer: string | null): Promise<{ ok: true; body: unknown } | { ok: false; why: string }> => {
@@ -779,6 +780,8 @@ export function selfCheck(): number {
         return !r.ok && r.lines.some((l) => l.startsWith("✗") && l.includes(text));
       };
       ok(says({ bot: { login: "ob1-agent-runner[bot]", type: "Bot", id: 4243 } }, "githubAppBotUserId 4242"), "a bot user id other than the config's is ✗");
+      const noId = appFindings(good, { ...cfgA, githubAppBotUserId: null });
+      ok(!noId.ok && noId.lines.some((l) => l.startsWith("✗") && l.includes("gives no githubAppBotUserId") && l.includes("(4242)")), "a config without the bot user's id (one from before it) is ✗, naming the id to add");
       ok(says({ bot: { login: "ob1-agent-runner[bot]", type: "Bot", id: "4242" } }, "githubAppBotUserId"), "an id GitHub gives as a string, not its number, is ✗");
       ok(says({ bot: { login: "other[bot]", type: "Bot", id: 4242 } }, "not ob1-agent-runner[bot]") && says({ bot: { login: "ob1-agent-runner[bot]", type: "User", id: 4242 } }, "a Bot"), "another login, or a user that isn't a Bot, is ✗");
       ok(says({ bot: null, why: { bot: "GitHub answered 404" } }, "GET /users/ob1-agent-runner[bot]") && says({ bot: undefined }, "couldn't be read"), "a bot user that couldn't be read is ✗, with GitHub's reason");

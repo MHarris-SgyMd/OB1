@@ -33,7 +33,8 @@ export type Config = {
   /**
    * The runner's GitHub App (decision 13, amended 2026-11-24): its id, its installation on this repo, its slug, whose
    * `<slug>[bot]` login its PRs carry, and that bot user's id, which names it in the commits the sessions make
-   * (github.ts `botIdentity`). All four or none; null until SMD-4089 makes the App.
+   * (github.ts `botIdentity`). The first three come together, null until SMD-4089 makes the App; the bot user's id
+   * comes only with them, and while it is missing the sessions commit as a placeholder.
    */
   githubAppId: string | null;
   githubAppInstallationId: string | null;

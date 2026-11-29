@@ -41,7 +41,7 @@ export type GateInput = {
   bareRepo: string;
   /** The run's base commit. */
   base: string;
-  /** The imported branch ref, `refs/heads/agent/smd-<n>-<slug>`. */
+  /** What to gate: the imported branch's commit, by id (run.ts reads it once from `refs/heads/agent/smd-<n>-<slug>`). */
   branch: string;
   /** The bot the commits must be by, from the runner's git config. */
   bot: { name: string; email: string };
