@@ -667,7 +667,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const limitReached = (): boolean => LIMIT > 0 && taken.size + claiming.n >= LIMIT;
   const outage = new ProviderOutage(undefined, undefined, true);
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
-  /** Each worker's tags call for the thought it holds, behind abortInHand (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1). */
+  /** Each worker's tags call for the thought it holds, and a follower's shape note (PR 4b-1), behind abortInHand (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1). */
   const inCall = inHandCalls(() => detach.aborted || stopping);
   // At the first stop a call waiting for a slot goes back to the pool rather than the stop waiting out others' calls
   // (SMD-3379 PR 2b-1).
