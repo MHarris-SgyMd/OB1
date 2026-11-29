@@ -40,7 +40,8 @@
 --
 -- DECIDED IN THIS BUILD (the ticket left each to it)
 --   * The item's own due time is compared before the key, as D5 words it (a
---     blocker's own due time outranks what it gates). So inside one urgency
+--     blocker's own due time outranks what it gates); the maintainer kept it
+--     there on 2026-11-29, over the key before it. So inside one urgency
 --     window a sooner own due time now also outranks the unblocks step, where
 --     137 compared the step first: the one place the order moves with no
 --     gated level in play.
@@ -492,6 +493,9 @@ BEGIN
                    -- What put it above a row whose score's place is better, row against row: its gate, where the chain
                    -- without the gated key has that row first too; else its own due time, read before the step. A
                    -- place number alone misses a row that passes one row and is passed by another (review pass 2).
+                   -- In the gates arm the score's place always holds: the own due time is compared before the gated
+                   -- key, so the key reorders only rows tied on level, urgency and due time, which the chain without
+                   -- it orders as the score does. It is kept so the two arms read alike (review pass 3).
                    'moved_by', (SELECT COALESCE(jsonb_agg(m.why ORDER BY m.why), '[]')
                                   FROM (SELECT 'gates' AS why WHERE EXISTS (SELECT 1 FROM ranked o WHERE o.rank > r.rank AND o.score_rank < r.score_rank AND o.ungated_rank < r.ungated_rank)
                                         UNION ALL

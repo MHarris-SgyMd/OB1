@@ -7834,9 +7834,9 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && (logged[0][1] as Record<string, unknown>).include_blocked === true && (logged[0][1] as Record<string, unknown>).include_started === true,
       `each flag reaches its own argument, and one log row carries the scope, the limit and the items (${JSON.stringify(a)}; ${JSON.stringify(logged)})`);
   }
-  // 156 (SMD-4594): what a row gates. The store's reader takes `gates` and `score_rank`, absent as null (a brain before
-  // 156) and a malformed one as a fault; the line of a row ranked ahead of its score names the item it blocks, with
-  // its level, its due time and how far on it is, and a row at or behind its score's place says nothing of it.
+  // 156 (SMD-4594): what a row gates. The store's reader takes `gates`, `score_rank` and `moved_by`, absent as none (a
+  // brain before 156) and a malformed one as a fault; the line of a row something moved above a better score says
+  // what: the item it blocks, with its level, its due time and how far on it is, its own due time, or both.
   {
     const { normaliseAgenda } = await import("./store.ts");
     const answer = (items: unknown[]) => ({ items, total: items.length, unknown: 0, left_out: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, board_sync: null, claims_read: true, claims_live: 0,

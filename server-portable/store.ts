@@ -2066,8 +2066,8 @@ export type AgendaItem = {
    */
   gates: AgendaGate | null;
   /**
-   * The place its score alone gave it (137's order: effective, the sooner due time, the count). A rank ahead of it is
-   * a row the new order moved up: the list does not follow `effective` (docs/priority.md, D6). Null from a brain before 156.
+   * The place its score alone gave it (137's order: effective, the sooner due time, the count). The list does not
+   * follow `effective` (docs/priority.md, D6), and `movedBy` says why a row stands above a better one. Null from a brain before 156.
    */
   scoreRank: number | null;
   /**
@@ -2129,7 +2129,7 @@ const claimsOf = (v: unknown, what: string): AgendaClaim[] => {
   });
 };
 
-const scoreRankOf = (n: number, what: string): number => {
+const placeOf = (n: number, what: string): number => {
   if (!Number.isInteger(n) || n < 1) throw new Error(`${what} answered an agenda item this server cannot read`);
   return n;
 };
@@ -2182,7 +2182,7 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
       owner: typeof i.owner === "string" ? i.owner : null,
       effective: e.effective, level: e.level, inheritedFrom: e.inheritedFrom && { ...e.inheritedFrom, unreviewed: null }, fromItem: fromItemTerm(e.terms), dueAt: e.dueAt, dueFrom: e.dueFrom, urgency: e.urgency,
       overdue: e.overdue, unblocks: e.unblocks, gates: gateOf(i.gates, what),
-      scoreRank: i.score_rank === null || i.score_rank === undefined ? null : scoreRankOf(num(i.score_rank), what),
+      scoreRank: i.score_rank === null || i.score_rank === undefined ? null : placeOf(num(i.score_rank), what),
       movedBy: movedOf(i.moved_by, what),
       terms: e.terms, winner: e.winner,
       claimed: claimsOf(i.claimed, what), lapsedClaim: claimsOf(i.lapsed_claim, what), blockers: i.blockers as string[],
