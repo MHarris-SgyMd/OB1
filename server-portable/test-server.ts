@@ -5897,6 +5897,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       endListenStream({ agent: "desk", end: "client", heldMs: 4_250.4, trace: TRACE });
       endListenStream({ agent: "a\nb", end: "nonsense" as never, heldMs: -5, trace: "not-a-trace" });
       endListenStream({ end: "stop", heldMs: 90_000 });
+      endListenStream({ agent: "desk", end: "revoked", heldMs: 3_000 });
       try {
         // A name that is no string is `?`, a number's or a null's alike; a record that is null is left unsaid, with
         // no line, no point and no log record, and nothing is thrown for any of them.
@@ -5915,11 +5916,12 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const endsTo = performance.timeOrigin + performance.now();
     const endsSaid = endLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const endsWithoutTs = endsSaid.map((e) => { const { ts: _ts, ...rest } = e; return rest; });
-    assert(endsSaid.length === 5 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
+    assert(endsSaid.length === 6 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
       && endsWithoutTs.map((e) => JSON.stringify(e)).join(" ") === [
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "client", held_ms: 4250, trace: TRACE }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "a?b", end: "?", held_ms: 0 }),
         JSON.stringify({ door: "mcp", event: "listen_end", end: "stop", held_ms: 90000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "revoked", held_ms: 3000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "client", held_ms: 1 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "stop", held_ms: 2 }),
       ].join(" ")
@@ -5930,13 +5932,13 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const heldHistograms = metricsNow.filter((m) => m.descriptor.name === "ob1.mcp.listen_stream.duration");
     const heldPoints = heldHistograms.flatMap((m) => m.dataPoints as unknown[]) as { attributes: Record<string, unknown>; value: { count: number; sum: number; buckets: { boundaries: number[] } } }[];
     const heldBy = (end: string) => heldPoints.find((p) => p.attributes["ob1.end"] === end);
-    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 4 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
+    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 5 && heldBy("revoked")?.value.count === 1 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
       && heldBy("client")?.value.count === 2 && Math.abs((heldBy("client")?.value.sum ?? 0) - 4.251) < 1e-9 && heldBy("stop")?.value.count === 2 && Math.abs((heldBy("stop")?.value.sum ?? 0) - 90.002) < 1e-9 && heldBy("?")?.value.count === 1 && heldBy("?")?.value.sum === 0 && heldBy("server")?.value.count === 1
       && heldBy("client")?.value.buckets.boundaries.join() === "1,5,15,60,300,900,3600,14400,43200,86400" && requestPointsBefore > 0 && requestPointsNow() === requestPointsBefore,
       `…and each end one point on ob1.mcp.listen_stream.duration, in seconds from one to a day, labelled with how it ended and nothing else, none for a record that is null; none on the request-duration histogram, which counts the requests it did (${JSON.stringify(heldPoints.map((p) => [p.attributes, p.value.count, p.value.sum]))}; ${requestPointsBefore} request point(s) before, ${requestPointsNow()} after)`);
     const endRecords = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_end");
-    assert(endThrew === "" && endRecords.length === 6 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
-      && JSON.stringify(endRecords.slice(0, 5).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[5].body as Record<string, unknown>).end === "server"
+    assert(endThrew === "" && endRecords.length === 7 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
+      && JSON.stringify(endRecords.slice(0, 6).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[6].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
 
