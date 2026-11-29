@@ -23,7 +23,8 @@ plugin({
       return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
     });
     if (passMs !== undefined) {
-      if (!/^[1-9]\d*$/.test(passMs)) throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_PASS_MS is ${JSON.stringify(passMs)}, not a whole number of milliseconds`);
+      // Past a timer's most, Bun makes the interval a millisecond (review pass 1: 156 requests in 600 ms).
+      if (!/^[1-9]\d*$/.test(passMs) || Number(passMs) > 2_147_483_647) throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_PASS_MS is ${JSON.stringify(passMs)}, not a whole number of milliseconds from 1 to 2147483647`);
       build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-pass\.ts$/ }, async (args) => {
         const source = await Bun.file(args.path).text();
         if (!source.includes(MINUTE)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${MINUTE}\` to shorten`);

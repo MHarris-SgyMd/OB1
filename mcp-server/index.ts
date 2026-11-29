@@ -99,7 +99,7 @@ const listenStreams = createListenStreams();
  * caller that holds one still stands, and the streams of those that do not are ended. Made only where the server
  * holds streams; its timer keeps no process alive, and is stopped as the stop's drain ends.
  */
-const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, call: (name, input, init) => rest.call(name, input, init), stopped: () => stop.drainEnded, warn: (line) => console.warn(line) }) : null;
+const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line) => console.warn(line) }) : null;
 const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });
 
 let bunServer: Stoppable | undefined;

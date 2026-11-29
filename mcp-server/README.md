@@ -144,7 +144,9 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   holds listen streams (none does until SMD-4347's last PR) adds `listen` too
   (SMD-4458): how many are `open`, the two bounds (`max`, `perCaller`) and
   `callers`, one `{ name, open }` for each caller that holds a stream, the most
-  first. Any key that may read the record sees every caller's name. The same
+  first; and `pass` (SMD-4493), when the REST core last answered the pass that
+  asks which callers stand, and since when it has not. Any key that may read
+  the record sees every caller's name. The same
   total is a metric, `ob1.mcp.listen_streams`, where the server sends metrics;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended

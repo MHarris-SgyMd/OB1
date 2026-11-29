@@ -17,7 +17,8 @@ export const LISTEN_PASS_INTERVAL_MS = 60_000;
 
 /**
  * How long one request of a pass may take: its own deadline, where the REST client's, as this server makes it, is
- * ten minutes. Well under the interval, so no pass is still asking when the next is due.
+ * ten minutes. A pass is one request as a rule; one of several is still asking when the next is due only if six
+ * run to their deadlines, and then the next pass is that one (`run`, below).
  */
 export const LISTEN_PASS_DEADLINE_MS = 10_000;
 
@@ -27,23 +28,28 @@ const PAIRS_A_REQUEST = 256;
 /**
  * The most bytes of pairs in one request, by their JSON: under the route's bound of 1 MiB on a body, which it
  * refuses whole past it. A name has no bound of its own, so callers whose names are long are asked of in more than
- * one request.
+ * one request; and a caller whose one pair is past the route's bound is refused there at every pass, its streams
+ * never ended by one.
  */
 const BYTES_A_REQUEST = 768 * 1024;
 
 type Pair = { name: string; digest: string };
 
-/** What the pass asks with: the REST client's `call`, as much of it as the pass uses. */
-export type PassCall = (name: "callers_standing", input: { callers: Pair[] }, init: { signal: AbortSignal }) => Promise<{ status: number; body: unknown }>;
+/** What the pass asks with: the REST client, as much of it as the pass uses. Given whole, so the entry has nothing to pass on by hand. */
+export type PassRest = { call: (name: "callers_standing", input: { callers: Pair[] }, init: { signal: AbortSignal }) => Promise<{ status: number; body: unknown }> };
 
-/** What keyed /health says of the pass: when one was last answered whole, and since when none has been. */
+/**
+ * What keyed /health says of the pass: `answered`, when the REST core last answered a request of one; and
+ * `unanswered_since`, since when a request of one has had no answer, null while each has one and while nothing is
+ * asked.
+ */
 export type PassView = { answered: string | null; unanswered_since: string | null };
 
 /** What one pass did, for its caller and a suite: the requests it made, how many were answered, and the streams it ended. */
 export type PassResult = { asked: number; answered: number; ended: number };
 
 export interface ListenPass {
-  /** Makes one pass now: the timer's, and a suite's. */
+  /** Makes one pass now: the timer's, and a suite's. One at a time: asked for while one runs, it is that one. */
   run: () => Promise<PassResult>;
   /** Starts the timer, which keeps no process alive. */
   start: () => void;
@@ -91,20 +97,22 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
   if (status === null) return (thrown as { name?: unknown } | null)?.name === "TimeoutError" ? `no answer within ${deadlineMs / 1000} s` : "the REST core was not reached";
   if (status === 200) return "a 200 that does not give each caller asked back with its standing";
   if (status === 404) return "404: this REST core has no such route, as one from before SMD-4493 has none";
-  if (status === 401 || status === 403) return `${status}: the forwarder's key refused (OB1_FORWARDER_KEY against the REST core's key list)`;
+  if (status === 401) return "401: the forwarder's key refused, OB1_FORWARDER_KEY being no forward key of the REST core's key list, or revoked in its registry";
+  if (status === 413) return "413: a request past the route's bound on a body, as one caller's name alone can be";
   if (status === 503) return "503: the agent registry not read";
   return `${status}`;
 }
 
 /**
- * The pass over one app's streams. `call` is the REST client's; `stopped` says whether the stop's drain has ended,
- * after which no pass is made (an answer still in flight then ends nothing: the streams' own `end` refuses, they
- * being the stop's); `warn` takes its lines. It sets the streams' `passed`, which keyed /health reads.
+ * The pass over one app's streams. `rest` is the REST client; `stopped` says whether the stop's drain has ended,
+ * after which no pass is made, and one whose answer comes after ends nothing and says nothing (the streams are
+ * then the stop's); `warn` takes its lines. It sets the streams' `passed`, which keyed /health reads.
  */
-export function createListenPass(deps: { streams: ListenStreams; call: PassCall; stopped: () => boolean; warn: (line: string) => void; intervalMs?: number; deadlineMs?: number; now?: () => number }): ListenPass {
-  const { streams, call, stopped, warn } = deps;
+export function createListenPass(deps: { streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string) => void; intervalMs?: number; deadlineMs?: number; now?: () => number }): ListenPass {
+  const { streams, rest, stopped, warn } = deps;
   const now = deps.now ?? Date.now;
   const [intervalMs, deadlineMs] = [deps.intervalMs ?? LISTEN_PASS_INTERVAL_MS, deps.deadlineMs ?? LISTEN_PASS_DEADLINE_MS];
+  const everyS = Math.round(intervalMs / 1000);
   let answeredAt: number | null = null;
   let unansweredSince: number | null = null;
   /** Whether the line for streams held under no digest has been written, for as long as any is held. */
@@ -123,34 +131,45 @@ export function createListenPass(deps: { streams: ListenStreams; call: PassCall;
     if (unasked > 0 && !unaskedSaid) warn(`listen pass: ${unasked} listen stream${unasked === 1 ? "" : "s"} held for a caller the REST core's whoami gave no digest for (a REST core from before SMD-4493 gives none): not asked of, and kept until the stream's own end`);
     unaskedSaid = unasked > 0;
     const requests = requestsOf(streams.held());
-    if (requests.length === 0) return nothing;
+    if (requests.length === 0) {
+      // No caller to ask of. An outage that was under way is over as far as a pass can tell, with nothing said: one
+      // met when streams are held again is said as it begins, and its time counted from then.
+      unansweredSince = null;
+      return nothing;
+    }
     const toEnd: Pair[] = [];
     let [answered, why] = [0, ""];
     for (const asked of requests) {
       let [status, thrown]: [number | null, unknown] = [null, undefined];
       let standings: ReturnType<typeof standingsOf> = null;
       try {
-        const answer = await call("callers_standing", { callers: asked }, { signal: AbortSignal.timeout(deadlineMs) });
+        const answer = await rest.call("callers_standing", { callers: asked }, { signal: AbortSignal.timeout(deadlineMs) });
         status = answer.status;
         if (status === 200) standings = standingsOf(asked, answer.body);
       } catch (err) {
         thrown = err;
       }
       if (standings === null) {
+        // The first cause is the one said: an outage is one line.
         why ||= noAnswerOf(status, thrown, deadlineMs);
         continue;
       }
       answered++;
       for (const [i, standing] of standings.entries()) if (standing !== "stands") toEnd.push(asked[i]);
     }
-    // Where the stop's drain ended while the pass asked, `end` ends nothing: the streams are then the stop's, and the answer is dropped there.
+    // The stop's drain ended while the pass asked: nothing is ended, the streams being the stop's, and nothing is
+    // said or kept of this pass, no other following it.
+    if (stopped()) return { asked: requests.length, answered, ended: 0 };
     const ended = toEnd.length > 0 ? streams.end(toEnd) : 0;
+    if (answered > 0) answeredAt = now();
     if (answered === requests.length) {
       if (unansweredSince !== null) warn(`listen pass: answered again, after ${Math.round((now() - unansweredSince) / 1000)} s with no answer`);
-      [answeredAt, unansweredSince] = [now(), null];
+      unansweredSince = null;
     } else if (unansweredSince === null) {
       unansweredSince = now();
-      warn(`listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every ${Math.round(intervalMs / 1000)} s`);
+      warn(answered === 0
+        ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
+        : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): their listen streams are kept meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`);
     }
     return { asked: requests.length, answered, ended };
   };
@@ -163,7 +182,7 @@ export function createListenPass(deps: { streams: ListenStreams; call: PassCall;
     start: () => {
       if (timer !== undefined) return;
       // A pass that throws would be this server's fault, and must not end it: said, and the next pass is made.
-      timer = setInterval(() => void run().catch((err) => warn(`listen pass: failed, ${(err as Error)?.name ?? "Error"}; made again in ${Math.round(intervalMs / 1000)} s`)), intervalMs);
+      timer = setInterval(() => void run().catch((err) => warn(`listen pass: failed, ${(err as Error)?.name ?? "Error"}; made again in ${everyS} s`)), intervalMs);
       timer.unref();
     },
     stop: () => {
