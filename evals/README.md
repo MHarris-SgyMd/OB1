@@ -4921,8 +4921,9 @@ Two golds differed from what `docs/priority.md` had decided the same week, and t
 * `date-or-level` puts the blocker of a ticket due tomorrow first. The decided key reads the level of what a ticket
   gates before its date, which gives Q first. The maintainer decided the difference on 2026-11-29 (D12): a gated date
   that is near counts as urgency in the blocker's own score, as its own due time would. SMD-4599 builds it.
-* `low-to-critical` wants the Low first. Only the lift gives that, and it is decided as a weight that is off by
-  default (SMD-4601). That difference stands.
+* `low-to-critical` wants the Low first. Only the lift gives that, and it was decided as a weight that is off by
+  default. The maintainer decided this one too on 2026-11-29 (D13): the lift becomes the default once its guards
+  hold. SMD-4601 builds it.
 
 `true-and-soft-link` needs both the key and the mark. A mark alone leaves F and T tied on the score and on the count,
 and the key order still puts F first; with the key built, T gates a High and a marked F gates nothing. That is

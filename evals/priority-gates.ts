@@ -14,8 +14,9 @@
  * view and no recommendation (the maintainer, 2026-11-28), not computed from
  * the decided key. Two of the four differed from what docs/priority.md had
  * decided that week. `low-to-critical` wants a Low blocker of a Critical
- * ticket first, which only the lift (D7, off by default) gives; the High and
- * the Medium beside it share a tier, as their order was not asked.
+ * ticket first, which only the lift gives; D7 had kept it off by default,
+ * and D13 (2026-11-29) makes it the default once its guards hold. The High
+ * and the Medium beside it share a tier, as their order was not asked.
  * `date-or-level` puts the blocker of a ticket due tomorrow ahead of the
  * blocker of an undated High, where the key (D2) reads the level before the
  * date; the maintainer then decided D12 (2026-11-29), a gated near date as

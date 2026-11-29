@@ -143,6 +143,8 @@ On 2026-11-27 both dogfood brains listed SMD-2301 first of the Highs at 3.2, ahe
 | D10 | **A goal is a parent ticket, a project or a capability record, by circumstance.** A read takes a goal's date or level from whichever carries it. | 11-28 |
 | D11 | SMD-4086, SMD-4088 and SMD-4089 were raised to High: each blocks SMD-4087, and a blocker is not stated below what it blocks. | 11-28 |
 | D12 | **A gated date that is near is urgency in the blocker's own score,** as the blocker's own due time would be, through the windows the score already has. The key (D2) is unchanged; the near date reaches the order ahead of it, through the score. For this one term it revises D6's "no score moves" and the Urgency row's "one hop only", and it reaches search's blend and the weekly digest. | 11-29 |
+| D13 | **The lift becomes the default once its guards hold.** D7 kept it off by default; the gold for a Low blocker of a Critical ticket puts that blocker first, which only the lift gives. It ships off, and the PR that shows every guard holding turns it on. | 11-29 |
+| D14 | **Sizes are included.** A ticket that is not typical states a size (small or large), by the agent that files or plans it, and the agenda reads it inside one score. Each stated size is still scored against the outcome. | 11-29 |
 
 D5 and D6 together fix where the key sits. The agenda will compare, in order: the level plus the item's own urgency; the item's own due time; the gated level; the gated due time, from the same blocked item; the unblocks step; the count; kind and key. The other reading of "one score", the key after the whole score with the step inside it, was run and leaves the case unchanged, since 3.2 against 3.1 is the step itself.
 
@@ -189,7 +191,7 @@ Three rounds of research read each practice against its sources. The first two a
 | Pull; a limit on work in progress | Elsewhere | An admission rule for a reader of the agenda. Added to every score it changes no order |
 | Theory of constraints | Elsewhere | Its constraint is a resource or a policy, never a work item. Naming the constraint (D9) and measuring it are taken; ranking items by it is not |
 | Kanban's classes of service | Elsewhere | A pull preference with a share of capacity for each class. Three of the four are already the level, the due time and the default |
-| Shortest first; cost of delay over duration | Under test, inside one score | Proven for one worker with known durations. As three bins (small, unsized, large) it held; as a ratio across levels a small Medium passed the large High runner, against D1 |
+| Shortest first; cost of delay over duration | Taken, as three bins inside one score (D14) | Proven for one worker with known durations. As three bins (small, unsized, large) it held; as a ratio across levels a small Medium passed the large High runner, against D1 |
 | A number for cost of delay on each item | Unsustainable | Pairwise scoring of 14 requirements took about an hour and its users found it tedious (Karlsson and Ryan, 1997) |
 | Three-point estimates; a sampled criticality index | Unsustainable | Three judgements an item, and a term that differs between two reads of one board |
 | Critical ratio; slack | Merits | No result says it is best, and in one study it left about twice as many jobs late as due-date order |
@@ -218,16 +220,16 @@ Each stage reads only what is stated by then, and a key is empty while its input
 2. **SMD-4595**, a finding where a blocker is stated below what it blocks, and an optional "not a gate" mark on a link.
 3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer; **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
 4. **SMD-4599**, the start-by time as urgency in the score, with its guards, and a goal's date from a parent, a project or a capability record (D8, D10, D12).
-5. **SMD-4600**, the tally, the workability test and the size bin.
-6. **SMD-4601**, the lift as a weight, off by default, with its guards and gold (D7).
+5. **SMD-4600**, the tally, the workability test and the size bin (D14).
+6. **SMD-4601**, the lift as a weight with its guards and gold, shipped off and made the default once the guards hold (D7, D13).
 
 Before any default changes, each of these is measured on four gate cases beside SMD-3662's eval (`evals/priority-gates.ts`, SMD-4589 PR 2): small boards whose gold order, the maintainer's of 2026-11-28, turns on what a ticket blocks. The order main's agenda gives each case is recorded there, so the ticket that moves it records the new one; `evals/README.md` holds the dated results.
 
-Two of the four golds differed from the decisions as first made, and the eval keeps the gold. `date-or-level` puts the blocker of a ticket due the next day ahead of the blocker of an undated High, where D2's key reads the level before the date; D12 was decided to meet it, and SMD-4599 builds it. `low-to-critical` puts a Low blocker of a Critical ticket first, which only D7's lift gives, and that is off by default: SMD-4601 meets the case with the lift on, or D7 is revisited, which is the maintainer's.
+Two of the four golds differed from the decisions as first made, and the eval keeps the gold. `date-or-level` puts the blocker of a ticket due the next day ahead of the blocker of an undated High, where D2's key reads the level before the date; D12 was decided to meet it, and SMD-4599 builds it. `low-to-critical` puts a Low blocker of a Critical ticket first, which only D7's lift gives, and D7 kept it off by default; D13 was decided to meet it, and SMD-4601 turns the lift on once its guards hold.
 
 ### What this section will amend when it is built
 
-Nothing above this section changes until then. SMD-4594 amends decision 5's "Instead of" entry, which lists a lexicographic order as declined, and "The agenda's tie on a score" below, whose order of ties it extends. SMD-4599 amends the weights table's Urgency row, whose borrowed due time is one hop by a hand-set `due_ref` today, and the sentence that no score moves. SMD-4601, if its weight is ever turned on, amends "Level first": the level of what an item gates may set its level, while the count and the added terms still only order inside one.
+Nothing above this section changes until then. SMD-4594 amends decision 5's "Instead of" entry, which lists a lexicographic order as declined, and "The agenda's tie on a score" below, whose order of ties it extends. SMD-4599 amends the weights table's Urgency row, whose borrowed due time is one hop by a hand-set `due_ref` today, and the sentence that no score moves. SMD-4601, when its guards hold and the lift becomes the default, amends "Level first": the level of what an item gates may set its level, while the count and the added terms still only order inside one.
 
 ## What this reverses or amends
 
