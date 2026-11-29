@@ -98,13 +98,42 @@ export type RunInput = {
   deps: RunDeps;
 };
 
-/** How the run ended: the outcome (null = it reached and passed the gate, publishing left to cut 3), the gate's pass, the record, and the run's directory. */
+/**
+ * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read, which is
+ * what gets pushed, and the model text the PR body fences (the worker's last report, the review findings left open).
+ */
+export type Publishable = {
+  /** The commit the gate passed, resolved once from the branch's full ref name (record.ts `head`). */
+  head: string;
+  /** The worker's last report: the resumed run's when it finished and its bundle was kept, else the first run's. */
+  workerReport: string;
+  /** The review's findings no resume fixed, listed open in the PR body. */
+  openFindings: string[];
+};
+
+/** How the run ended: the outcome (null = it reached and passed the gate, publishing left to cut 3), the gate's pass, the record, the run's directory, and on a pass what publishing needs. */
 export type RunResult = {
   outcome: Outcome | null;
   gatePassed: boolean;
   record: RunRecord;
   dir: string;
+  /** Set only when the gate passed. */
+  publishable: Publishable | null;
 };
+
+/** A commit id as git prints one: 40 hex digits, or 64 in a SHA-256 repository. */
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The commit the imported branch holds, read once by its full ref name (`refs/heads/<branch>`), so no tag or other ref
+ * of the same short name stands in for it. The run diffs, reviews, gates and publishes this id, not the name: whatever
+ * the ref holds later, what is pushed is what was checked. Null when the ref doesn't resolve to a commit.
+ */
+export function resolveHead(git: GitRun, bareRepo: string, branch: string): string | null {
+  const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]);
+  const id = r.stdout.trim();
+  return r.code === 0 && COMMIT_ID.test(id) ? id : null;
+}
 
 /** A lone "nothing found" review report, in the one line the review brief asks for. */
 const NOTHING_FOUND = /^(no (findings|issues|problems|concerns)|nothing (found|to report|of note|wrong)|looks good|lgtm|all (good|clear))\b/i;
@@ -206,9 +235,9 @@ function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, bra
   return { ok: true, problem: null };
 }
 
-/** The textual diff of the imported branch over the base, with the gate's own flags (gate.ts checkDiff): --text, no external diff, no textconv. */
-function takeDiff(git: GitRun, bareRepo: string, base: string, branch: string): { ok: boolean; text: string; problem: string | null } {
-  const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, branch]);
+/** The textual diff of the imported commit over the base, with the gate's own flags (gate.ts checkDiff): --text, no external diff, no textconv. */
+function takeDiff(git: GitRun, bareRepo: string, base: string, head: string): { ok: boolean; text: string; problem: string | null } {
+  const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, head]);
   if (d.code !== 0) return { ok: false, text: "", problem: trunc(d.stderr) };
   return { ok: true, text: d.stdout, problem: null };
 }
@@ -253,7 +282,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (note) r.notes.push(note);
     });
     cleanup(dir);
-    return { outcome, gatePassed, record, dir };
+    return { outcome, gatePassed, record, dir, publishable: null };
   };
 
   // The ticket must be briefable: a malformed id or a character that doesn't show is a work failure before any session (brief.ts).
@@ -297,7 +326,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   // A missing or bad bundle ends the run (a way-out worker writes none). The note carries only the runner's own words:
   // the worker's report is model text, which the record keeps in the session's stream, never in a note (record.ts).
   if (!imported.ok) return finish("review", "work-failure", `the worker's bundle: ${imported.problem}`, false);
-  const diff1 = takeDiff(git, bareRepo, base, branch);
+  // From here the run reads the commit the import left, by its id (resolveHead): the diff, the review, the gate and the
+  // push all see the same objects, whatever the ref holds later.
+  let head = resolveHead(git, bareRepo, branch);
+  if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
+  const diff1 = takeDiff(git, bareRepo, base, head);
   if (!diff1.ok) return finish("review", "work-failure", `the diff couldn't be taken: ${diff1.problem}`, false);
   writeDiff(dir, diff1.text);
 
@@ -328,11 +361,16 @@ export async function run(input: RunInput): Promise<RunResult> {
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
     if (r2End.kind === "finished") {
       const re = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
-      if (re.ok) {
-        const diff2 = takeDiff(git, bareRepo, base, branch);
+      const head2 = re.ok ? resolveHead(git, bareRepo, branch) : null;
+      if (re.ok && head2 !== null) {
+        head = head2;
+        const diff2 = takeDiff(git, bareRepo, base, head);
         if (diff2.ok) writeDiff(dir, diff2.text);
         workerReport = r2.report || w.report;
         findingsFixed = true;
+      } else if (re.ok) {
+        // The pre-resume commit is still `head`: the gate reads it, whatever the ref now holds.
+        updateRecord(dir, (r) => { r.notes.push(`the resume's import left ${refOf(branch)} unresolvable; keeping the pre-resume commit, findings listed open`); });
       } else {
         updateRecord(dir, (r) => { r.notes.push(`the resume's bundle was unusable (${trunc(re.problem ?? "")}); keeping the pre-resume branch, findings listed open`); });
       }
@@ -346,12 +384,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   }
   const reviewFindings = findings.map((summary) => ({ summary, fixed: findingsFixed }));
 
-  // Step 7 — gate: on the imported branch, with the runner's own tools; nothing in it comes from the branch.
-  updateRecord(dir, (r) => { r.step = "gate"; });
+  // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
+  // is recorded before the gate reads it, so a record at step gate always names what was gated.
+  const gated = head;
+  updateRecord(dir, (r) => { r.step = "gate"; r.head = gated; });
   const result = gate({
     bareRepo,
     base,
-    branch,
+    branch: gated,
     bot,
     ticket: { identifier: ticket.identifier, verify: ticket.verify },
     workerReport,
@@ -363,6 +403,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
-  // The gate passed. Cut 2b stops here: the branch is in the bare repository; publishing (→ "published") is cut 3.
-  return finish("gate", null, `the gate passed (${result.checks.length} checks); the branch is in the bare repository. Publishing is cut 3.`, true);
+  // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
+  // "published") is the caller's (live.ts).
+  const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
+  return { ...passed, publishable: { head: gated, workerReport, openFindings: findingsFixed ? [] : findings } };
 }

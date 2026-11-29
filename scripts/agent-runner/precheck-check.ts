@@ -1,0 +1,142 @@
+/**
+ * precheck-check.ts — the offline self-check of the reads before a publish (precheck.ts, SMD-4087 cut 3b-2a): each
+ * reason `prePublishReasons` finds, the run's own claim left out of "nobody's work", and `prePublishCheck` end to end
+ * on a stubbed Linear client, git and fetch — a clean ticket publishes, a changed one is handed to a person, and claims
+ * that can't be read throw, so the publish is left owed. No key, no network. CI runs it:
+ *
+ *   bun scripts/agent-runner/precheck-check.ts --self-check
+ */
+
+import type { Gql } from "../../db/linear-api.ts";
+import type { Config, Fetch, Runner } from "./facts.ts";
+import { prePublishCheck, prePublishReasons, withoutClaim, type Briefed, type LeftIn } from "./precheck.ts";
+import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
+
+const MAINTAINER = "11111111-2222-3333-4444-555555555555";
+const RULES: Rules = { readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
+const OWN = "claim-own";
+const BRIEFED: Briefed = { identifier: "SMD-9", title: "Fix the thing", description: "## Problem\nbroken\n## Verify\n- it works" };
+const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
+
+/** The ticket as the board reads it once the runner moved it: In Progress, labelled by the maintainer, nothing changed since. */
+const row = (over: Partial<Ticket> = {}): Ticket => ({
+  identifier: "SMD-9", title: BRIEFED.title, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", stateType: "started", stateName: "In Progress",
+  assigneeId: null, delegateId: null, labelIds: ["L-ready"], history: [LABELLED], historyComplete: true, blockers: [], blockersComplete: true, ...over,
+});
+const claim = (over: Partial<Claim> = {}): Claim => ({ id: OWN, issue: "SMD-9", piece: null, holder: "agent-runner", label: "agent-runner@mac agent/smd-9-fix-the-thing", state: "live", expiresAt: "2026-12-01T00:00:00.000Z", ...over });
+const facts = (over: Partial<Facts> = {}, claims: ClaimsRead = { claims: [claim()], truncated: false }, prs: Record<string, BranchPrs> = {}): Facts => ({
+  branches: [], worktrees: [], openPrs: [], trustedAuthors: ["mharris-sgymd"], claims: () => claims, prsOfBranch: (b) => prs[b] ?? null, ...over,
+});
+const reasons = (over: { leftIn?: LeftIn; row?: Ticket | null; fresh?: { title: string; description: string } | null; facts?: Facts } = {}): string[] =>
+  prePublishReasons({ briefed: BRIEFED, leftIn: over.leftIn ?? "In Progress", claimId: OWN, row: over.row === undefined ? row() : over.row, fresh: over.fresh === undefined ? { title: BRIEFED.title, description: BRIEFED.description } : over.fresh, rules: RULES, facts: over.facts ?? facts() });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+export async function selfCheck(): Promise<number> {
+  let passed = 0;
+  let failed = 0;
+  const ok = async (check: () => unknown, what: string): Promise<void> => {
+    let pass = false;
+    let note = "";
+    try {
+      pass = Boolean(await check());
+    } catch (e) {
+      note = ` (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`;
+    }
+    if (pass) passed++;
+    else failed++;
+    console.log(`  ${pass ? "✓" : "✗"} ${what}${note}`);
+  };
+  const says = (r: string[], text: string): boolean => r.length > 0 && r.some((x) => x.includes(text));
+
+  console.log("the reasons not to publish (prePublishReasons)");
+  await ok(() => reasons().length === 0, "a ticket as the runner left it, with nobody's work but the run's own claim: no reason");
+  await ok(() => says(reasons({ row: null }), "no longer on the board"), "a ticket off the board (unlabelled, closed, or out of the initiative) is a reason");
+  await ok(() => says(reasons({ row: row({ stateType: "backlog", stateName: "Backlog" }) }), "not In Progress") && says(reasons({ row: row({ stateType: "started", stateName: "In Review" }) }), "In Review"), "a ticket moved out of In Progress is a reason");
+  await ok(() => reasons({ leftIn: "Backlog", row: row({ stateType: "backlog", stateName: "Backlog" }) }).length === 0 && says(reasons({ leftIn: "Backlog" }), "not Backlog"), "where the move to In Progress failed, Backlog is where the runner left it, and In Progress is a reason");
+  await ok(() => says(reasons({ row: row({ stateType: "unstarted", stateName: "In Progress" }) }), "not In Progress"), "a state named In Progress of another type is a reason");
+  await ok(() => says(reasons({ row: row({ labelIds: [] }) }), "not labelled agent-ready") && says(reasons({ row: row({ labelIds: ["L-ready", "L-back"] }) }), "handed back"), "the label taken off, or the hand-back label put on, is a reason");
+  await ok(() => says(reasons({ row: row({ history: [LABELLED, { ...LABELLED, createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z", addedLabelIds: [], updatedDescription: true }] }) }), "description changed"), "a description edit after the label's last add is a reason, as the selection reads it");
+  await ok(() => says(reasons({ row: row({ history: [{ ...LABELLED, actorId: "someone-else" }] }) }), "not the maintainer"), "the label added again by anyone but the maintainer is a reason");
+  await ok(() => says(reasons({ row: row({ assigneeId: "u1" }) }), "assigned") && says(reasons({ row: row({ delegateId: "a1" }) }), "delegated"), "a ticket assigned to someone, or delegated to an agent, is a reason");
+  await ok(() => says(reasons({ row: row({ blockers: [{ identifier: "SMD-8", stateType: "started" }] }) }), "blocked by SMD-8") && reasons({ row: row({ blockers: [{ identifier: "SMD-8", stateType: "completed" }] }) }).length === 0 && says(reasons({ row: row({ blockersComplete: false }) }), "more relations"), "an open blocker is a reason, a settled one isn't, and relations not read whole are");
+  await ok(() => says(reasons({ fresh: { title: "Fix another thing", description: BRIEFED.description } }), "title is not") && says(reasons({ fresh: { title: BRIEFED.title, description: `${BRIEFED.description}\n- and more` } }), "description is not") && says(reasons({ fresh: null }), "couldn't be read again"), "a title or description that isn't the brief's text, or that can't be read, is a reason");
+  await ok(() => says(reasons({ facts: facts({}, { claims: [claim(), claim({ id: "claim-other", holder: "codex", label: "codex@laptop michaelharris/smd-9-x" })], truncated: false }) }), "not nobody's work: a live claim by codex"), "another live claim on the ticket is a reason");
+  await ok(() => reasons({ facts: facts({}, { claims: [claim({ state: "lapsed" })], truncated: false }) }).length === 0, "the run's own claim is never counted, whatever its state (the renewal before publishing reads that)");
+  await ok(() => says(reasons({ facts: facts({ branches: [{ name: "michaelharris/smd-9-wip", sha: "abc" }] }) }), "branch michaelharris/smd-9-wip (no PR)"), "a branch naming the ticket, with no merged PR, is a reason");
+  await ok(() => says(reasons({ facts: facts({ openPrs: [{ number: 5, title: "[core] SMD-9 by hand", body: "", head: "x", author: "someone" }] }) }), "open PR 5"), "an open PR naming the ticket is a reason");
+  await ok(() => says(reasons({ facts: facts({}, { claims: [claim(), claim({ id: "claim-piece", piece: "PR 2", holder: "codex" })], truncated: false }) }), 'piece "PR 2"'), "another claim on a piece of the ticket is a reason");
+
+  console.log("the run's own claim left out (withoutClaim)");
+  await ok(() => {
+    const f = withoutClaim(facts({}, { claims: [claim(), claim({ id: "x" })], truncated: true }), OWN);
+    const r = f.claims("SMD-9");
+    return !("unreadable" in r) && r.claims.map((c) => c.id).join() === "x" && r.truncated;
+  }, "only the claim with the run's id is dropped; the others and the truncation stay");
+  await ok(() => { const r = withoutClaim(facts({}, { unreadable: "down" }), OWN).claims("SMD-9"); return "unreadable" in r && r.unreadable === "down"; }, "claims that couldn't be read stay unreadable");
+
+  console.log("the reads before a publish, end to end (prePublishCheck)");
+  const cfg: Config = { team: "SMD", initiative: "Initiative", maintainerLinearId: MAINTAINER, repo: "MHarris-SgyMd/OB1", githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3", mainCheckout: "/home/x/src/repo", restUrl: "http://127.0.0.1:8010/api" };
+  const node = (over: Record<string, unknown> = {}) => ({
+    identifier: "SMD-9", title: BRIEFED.title, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", state: { name: "In Progress", type: "started" }, assignee: null, delegate: null, labelIds: ["L-ready"],
+    inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
+    history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
+    ...over,
+  });
+  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null } | null; tier?: string; claims?: Response; branches?: string } = {}) => {
+    const queries: string[] = [];
+    const sent: { url: string; init?: RequestInit }[] = [];
+    const gql = (async (query: string) => {
+      queries.push(query);
+      const data = query.includes("initiatives(")
+        ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } }
+        : query.includes("issueLabels")
+          ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } }
+          : query.includes("issue(id:")
+            ? { issue: over.text === undefined ? { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description } : over.text }
+            : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: over.nodes ?? [node()] } };
+      return { data, errors: [] };
+    }) as unknown as Gql;
+    const run: Runner = async (cmd) => ({ code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? (over.branches ?? "a1a1\trefs/heads/main\n") : cmd.includes("worktree") ? "worktree /home/x/src/repo\nHEAD a1a1\nbranch refs/heads/main\n" : "a1a1 main\n" });
+    const fetch: Fetch = async (u, init) => {
+      sent.push({ url: u, init });
+      if (u === "http://127.0.0.1:8010/api/v1/brain") return json({ tier: over.tier ?? "stable" });
+      if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=SMD-9&")) return over.claims ?? json({ claims: [claim()], truncated: false });
+      if (u.startsWith("https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=open")) return json([]);
+      if (u.startsWith("https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=all")) return json([]);
+      return json({ message: "the stub doesn't know this URL" }, 404);
+    };
+    const check = () => prePublishCheck({ briefed: BRIEFED, leftIn: "In Progress", claimId: OWN }, { gql, run, fetch, brainKey: "bk", githubToken: null, cfg });
+    return { check, queries, sent };
+  };
+  await ok(async () => { const w = world(); const r = await w.check(); return r.ok && w.queries.every((q) => !/^\s*mutation\b/.test(q)) && w.sent.every((s) => (s.init?.method ?? "GET") === "GET"); }, "a ticket as the runner left it publishes, and the check writes nothing: queries and GETs alone");
+  await ok(async () => { const r = await world({ nodes: [] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a ticket gone from the board is handed to a person");
+  await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })] }).check(); return !r.ok && r.reason.includes("assigned"); }, "a ticket assigned meanwhile is handed to a person");
+  await ok(async () => { const r = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: "rewritten" } }).check(); return !r.ok && r.reason.includes("description is not"); }, "a description rewritten meanwhile is handed to a person, though the history shows no edit");
+  await ok(async () => { const r = await world({ text: null }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "a ticket whose text can't be read again is handed to a person");
+  await ok(async () => { const r = await world({ text: { identifier: "SMD-10", title: BRIEFED.title, description: BRIEFED.description } }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "another issue's text, answered for this one, is not taken for its text");
+  await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10", assignee: { id: "u1" } }), node()] }).check(); return r.ok; }, "the board's row for this ticket is the one read, not another labelled ticket's");
+  await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10" })] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a board holding only other tickets is this one gone from it");
+  await ok(async () => { const r = await world({ branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check(); return !r.ok && r.reason.includes("not nobody's work: branch michaelharris/smd-9-by-hand"); }, "a branch for the ticket pushed meanwhile is handed to a person");
+  const threw = async (w: ReturnType<typeof world>, has: string): Promise<boolean> => {
+    try {
+      await w.check();
+      return false;
+    } catch (e) {
+      return String((e as Error).message).includes(has);
+    }
+  };
+  await ok(() => threw(world({ tier: "canary" }), "claims couldn't be read"), "claims the brain won't answer as stable throw: the publish is left owed, not handed over");
+  await ok(() => threw(world({ claims: json({ message: "boom" }, 500) }), "list_claims answered 500"), "a claims read that fails throws too");
+
+  console.log(`${passed} passed, ${failed} failed`);
+  console.log(failed ? `${failed} failed` : "all passed");
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  if (!process.argv.slice(2).includes("--self-check")) {
+    console.error("usage: bun scripts/agent-runner/precheck-check.ts --self-check");
+    process.exit(2);
+  }
+  process.exit(await selfCheck());
+}

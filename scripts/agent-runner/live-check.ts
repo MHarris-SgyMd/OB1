@@ -95,14 +95,14 @@ function stubGql(s: GqlScenario, seq: string[] = []): { gql: Gql; calls: { query
  */
 function fakeResult(outcome: Outcome | null, dir = "/obr-no-such-run-dir"): RunResult {
   const record: RunRecord = {
-    run: "2026-01-02T03-04-05-000Z", ticket: "SMD-9", base: "base0", branch: "agent/smd-9-x", claimId: "claim-1", pr: null, pgid: null,
+    run: "2026-01-02T03-04-05-000Z", ticket: "SMD-9", base: "base0", branch: "agent/smd-9-x", head: outcome === "env-failure" ? null : "c".repeat(40), claimId: "claim-1", pr: null, pgid: null,
     step: outcome === null ? "gate" : outcome === "env-failure" ? "prepare" : "work", outcome,
     owed: [], startedAt: "t0", endedAt: outcome === null ? null : "t1",
     sessions: [{ role: "worker", turns: 3, costUsd: 1.5, ended: "result" }, { role: "review", turns: 1, costUsd: 0.2, ended: "result" }],
     gate: outcome === null ? { pass: true, failed: [], ciCheckFiles: [] } : outcome === "work-failure" ? { pass: false, failed: ["branch"], ciCheckFiles: [] } : null,
     notes: [],
   };
-  return { outcome, gatePassed: outcome === null, record, dir };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", openFindings: [] } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */

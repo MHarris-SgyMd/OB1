@@ -31,12 +31,14 @@ export type Config = {
   /** owner/name of this repo on GitHub. */
   repo: string;
   /**
-   * The runner's GitHub App (decision 13, amended 2026-11-24): its id, its installation on this repo, and its slug,
-   * whose `<slug>[bot]` login its PRs carry. All three or none; null until SMD-4089 makes the App.
+   * The runner's GitHub App (decision 13, amended 2026-11-24): its id, its installation on this repo, its slug, whose
+   * `<slug>[bot]` login its PRs carry, and that bot user's id, which names it in the commits the sessions make
+   * (github.ts `botIdentity`). All four or none; null until SMD-4089 makes the App.
    */
   githubAppId: string | null;
   githubAppInstallationId: string | null;
   githubAppSlug: string | null;
+  githubAppBotUserId: string | null;
   mainCheckout: string;
   /** The stable brain's REST core, as the host reaches it (its proxy's /api route); null until it is reachable. */
   restUrl: string | null;

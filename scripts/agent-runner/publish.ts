@@ -18,7 +18,7 @@
  *     (claims.ts) and the Linear comment (board.ts). It never throws: a push or PR failure, or a renewal that couldn't
  *     land, comes back as a result the caller (cut 3b's live-run wiring) turns into a hand-back or a step left owed.
  *
- * The real GitHub client is github.ts (cut 3b-1), the runner's GitHub App; the wiring into the live run is cut 3b-2.
+ * The real GitHub client is github.ts (cut 3b-1), the runner's GitHub App; the reads before a publish are precheck.ts (cut 3b-2a), and the wiring into the live run is cut 3b-2b.
  * This module is the logic and its offline self-check, with no token and no network — the same shape cuts 2c-1
  * (claims.ts) and 2c-2 (board.ts) were built in before the live run called them.
  */
@@ -237,7 +237,7 @@ export type PublishInput = {
   leaseWeekSeconds: number;
   /** The branch to push, `agent/smd-<n>-<slug>`. */
   branch: string;
-  /** The commit the gate passed: what is pushed, so a ref moved after the gate pushes nothing it didn't check. Nothing records it yet: cut 3b-2 resolves the imported branch to a commit once, runs the gate on that commit, and records it for this. */
+  /** The commit the gate passed: what is pushed, so a ref moved after the gate pushes nothing it didn't check. run.ts resolves the imported branch to it once, gates it and records it (the record's `head`, `RunResult.publishable`). */
   commit: string;
   /** The PR's base branch. Its head is `branch`, the branch just pushed: one field, so the PR can't name another. */
   baseBranch: string;
@@ -248,7 +248,7 @@ export type PublishInput = {
   /**
    * The step-8 re-checks the caller runs against Linear and the claims (the ticket is still In Progress, still
    * labelled, its description unedited since the brief, and nobody's work but this run's own). Injected so this cut's
-   * self-check drives it offline; the reads are cut 3b.
+   * self-check drives it offline; the reads are precheck.ts's `prePublishCheck`.
    */
   precheck: () => Promise<{ ok: true } | { ok: false; reason: string }>;
 };
@@ -314,14 +314,14 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
  * comment each come back as a result (owed to retry, or handed to a person), never a rejection, so a tick can't crash
  * with the claim orphaned. The pre-publish re-checks (the ticket read and "nobody's work") are the injected
  * `precheck`; the real GitHub client is github.ts (cut 3b-1), and the wiring that turns a non-published result into a
- * hand-back is cut 3b-2.
+ * hand-back is cut 3b-2b.
  */
 export async function publish(input: PublishInput, deps: PublishDeps): Promise<PublishResult> {
   const at = (): string => (deps.now ? deps.now() : new Date()).toISOString();
   const owedPublish = (why: string): PublishResult => mk({ owed: [{ kind: "publish", why: scrubDetail(why), at: at() }], reason: scrubDetail(why) });
 
   // Step 8 — the ticket is still In Progress, labelled, unedited since the brief, and nobody's work but this run's own.
-  // The check reads Linear and the claims (cut 3b), which can throw; a throw is transient, so the publish is left owed to
+  // The check reads Linear and the claims (precheck.ts), which can throw; a throw is transient, so the publish is left owed to
   // retry, never propagated — an uncaught throw here would crash the tick with the claim still held (orphaned).
   let pre: { ok: true } | { ok: false; reason: string };
   try {

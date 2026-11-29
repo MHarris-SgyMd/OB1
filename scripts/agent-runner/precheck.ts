@@ -1,0 +1,131 @@
+/**
+ * precheck.ts — the reads before a publish (SMD-4087 cut 3b-2a; docs/agent-runner.md, "A run, step by step" step 8).
+ * A run takes about an hour, and a person may act on its ticket meanwhile. So before the runner pushes, it reads the
+ * ticket and its work again, as the selection read them:
+ *
+ *   - the ticket is still in the state the runner left it in (In Progress, or Backlog when that move failed), still
+ *     labelled for the runner by the maintainer, unassigned and undelegated, with no open blocker, and its title and
+ *     description are the text the brief carried;
+ *   - "nobody's work" (CLAUDE.md step 1) holds, counting no claim but the run's own: no branch, worktree, open PR or
+ *     other claim names the ticket.
+ *
+ * Any reason found hands the ticket to a person (publish.ts `precheck`); a read that throws leaves the publish owed,
+ * to be tried again, and so do claims that can't be read, which are the brain's outage, not someone's work. The readers are facts.ts's and the rules select.ts's, so the selection and this check read the
+ * same facts the same way: `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
+ */
+
+import { strict, type Gql } from "../../db/linear-api.ts";
+import { readBoard, readBranchPrs, readBranches, readClaims, readOpenPrs, type Config, type Fetch, type Runner } from "./facts.ts";
+import { BACKLOG, IN_PROGRESS } from "./board.ts";
+import { botLogin } from "./github.ts";
+import { SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
+
+/** What the "nobody's work" reads need: git, the hermetic fetch, the runner's brain key and its optional GitHub read token. */
+export type WorkReadDeps = { run: Runner; fetch: Fetch; brainKey: string | null; githubToken: string | null };
+
+/**
+ * The "nobody's work" facts for `tickets`: this repo's and the main checkout's branches, the main checkout's worktrees,
+ * each ticket's claims, the PRs of every branch a ticket's branch, worktree or claim names, and the open PRs. A
+ * branch's PRs are looked up only once claims can be read, since a run takes nothing before then and each lookup
+ * spends GitHub's limit; open PRs only when there are tickets to check. `claimsNote` says why claims couldn't be read.
+ */
+export async function readWorkFacts(cfg: Config, deps: WorkReadDeps, tickets: string[]): Promise<{ facts: Facts; claimsNote: string | null }> {
+  const { branches, worktrees } = await readBranches(deps.run, cfg);
+  const claimsRead = await readClaims(deps.fetch, cfg, deps.brainKey, tickets);
+  const lookups = new Set<string>();
+  if (!("unreadable" in claimsRead)) {
+    for (const id of tickets) {
+      for (const b of branches) if (mentionsTicket(b.name, id)) lookups.add(b.name);
+      for (const w of worktrees) if (w.branch && (mentionsTicket(w.branch, id) || mentionsTicket(w.path, id))) lookups.add(w.branch);
+      const read = claimsRead.get(id);
+      if (!read || "unreadable" in read) continue;
+      for (const c of read.claims) {
+        const b = c.state === "released" || c.piece ? null : branchOfLabel(c.label, id);
+        if (b) lookups.add(b);
+      }
+    }
+  }
+  const prs = new Map<string, BranchPrs | null>();
+  for (const b of lookups) prs.set(b, await readBranchPrs(deps.fetch, cfg, deps.githubToken, b));
+  const openPrs = tickets.length ? await readOpenPrs(deps.fetch, cfg, deps.githubToken) : [];
+  const facts: Facts = {
+    branches,
+    worktrees,
+    openPrs,
+    trustedAuthors: [cfg.repo.split("/")[0], ...(cfg.githubAppSlug ? [botLogin(cfg.githubAppSlug)] : [])],
+    claims: (id) => ("unreadable" in claimsRead ? { unreadable: claimsRead.unreadable } : (claimsRead.get(id) ?? { unreadable: "not read" })),
+    prsOfBranch: (b) => (prs.has(b) ? (prs.get(b) ?? null) : undefined),
+  };
+  return { facts, claimsNote: "unreadable" in claimsRead ? claimsRead.unreadable : null };
+}
+
+/** The ticket's text as the run's brief carried it. */
+export type Briefed = { identifier: string; title: string; description: string };
+
+/** The state the runner left the ticket in: In Progress, or Backlog when its best-effort move to In Progress failed (live.ts). */
+export type LeftIn = typeof IN_PROGRESS.name | typeof BACKLOG.name;
+const STATE_TYPE: Record<LeftIn, string> = { [IN_PROGRESS.name]: IN_PROGRESS.type, [BACKLOG.name]: BACKLOG.type };
+
+/** The facts with the run's own claim taken out, so "nobody's work" counts every claim but the one the run works under. */
+export function withoutClaim(facts: Facts, claimId: string): Facts {
+  return {
+    ...facts,
+    claims: (id) => {
+      const read: ClaimsRead = facts.claims(id);
+      return "unreadable" in read ? read : { ...read, claims: read.claims.filter((c) => c.id !== claimId) };
+    },
+  };
+}
+
+/**
+ * Every reason the run must not publish, from the fresh reads; none means publish. `row` is the ticket as the board
+ * reads it now (null when it is off the board: unlabelled, closed, or out of the initiative), `fresh` its title and
+ * description now. Pure, so the self-check covers each reason offline.
+ */
+export function prePublishReasons(input: { briefed: Briefed; leftIn: LeftIn; claimId: string; row: Ticket | null; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts }): string[] {
+  const { briefed, row } = input;
+  if (row === null) return [`${briefed.identifier} is no longer on the board: unlabelled, closed, or moved out of the initiative`];
+  const out: string[] = [];
+  if (row.stateName !== input.leftIn || row.stateType !== STATE_TYPE[input.leftIn]) out.push(`it is in ${row.stateName} (${row.stateType}), not ${input.leftIn}, where the runner left it`);
+  // The label's own checks, as the selection makes them: still labelled, not handed back, its history whole, and no add
+  // by anyone but the maintainer or edit of the text since the label's last add.
+  out.push(...labelReasons(row, input.rules));
+  if (row.assigneeId) out.push("it was assigned to someone");
+  if (row.delegateId) out.push("it was delegated to an agent");
+  if (!row.blockersComplete) out.push("it has more relations than the runner reads, so an open blocker could be among the rest");
+  const open = row.blockers.filter((b) => !SETTLED_STATE_TYPES.includes(b.stateType));
+  if (open.length) out.push(`it is blocked by ${open.map((b) => b.identifier).join(", ")}`);
+  // The text itself, compared whole: Linear's history may fold or miss an edit, the text can't.
+  if (input.fresh === null) out.push("its title and description couldn't be read again");
+  else {
+    if (input.fresh.title !== briefed.title) out.push("its title is not the one the brief carried");
+    if (input.fresh.description !== briefed.description) out.push("its description is not the one the brief carried");
+  }
+  out.push(...workReasons(briefed.identifier, withoutClaim(input.facts, input.claimId)).map((r) => `not nobody's work: ${r}`));
+  return out;
+}
+
+/** The ticket's title and description, read fresh by its identifier. */
+const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description } }`;
+
+/** What `prePublishCheck` reads with: the Linear client and the "nobody's work" readers. */
+export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
+
+/**
+ * The reads before a publish, as publish.ts's `precheck` takes them: the board, the ticket's text, and its work, then
+ * `prePublishReasons`. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails throws,
+ * which leaves the publish owed.
+ */
+export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; claimId: string }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const board = await readBoard(deps.gql, deps.cfg);
+  const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
+  const row = board.tickets.find((t) => t.identifier === input.briefed.identifier) ?? null;
+  const text = await strict<{ issue: { identifier: string; title: string; description: string | null } | null }>(deps.gql, ISSUE_TEXT_QUERY, { id: input.briefed.identifier });
+  const fresh = text.issue && text.issue.identifier === input.briefed.identifier ? { title: text.issue.title, description: text.issue.description ?? "" } : null;
+  const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [input.briefed.identifier]);
+  // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not handed over.
+  const claims = facts.claims(input.briefed.identifier);
+  if (claimsNote !== null || "unreadable" in claims) throw new Error(`the ticket's claims couldn't be read: ${claimsNote ?? ("unreadable" in claims ? claims.unreadable : "")}`);
+  const reasons = prePublishReasons({ ...input, row, fresh, rules, facts });
+  return reasons.length === 0 ? { ok: true } : { ok: false, reason: reasons.join("; ") };
+}

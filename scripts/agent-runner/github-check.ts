@@ -624,12 +624,13 @@ export async function selfCheck(): Promise<number> {
       const badBin = bin("bad", ghScript(false));
       const emptyBin = join(dir, "none");
       mkdirSync(emptyBin);
-      const cfg = { team: "SMD", initiative: "I", maintainerLinearId: "x", repo: "MHarris-SgyMd/OB1", mainCheckout: "/x", restUrl: null, githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner" };
+      const cfg = { team: "SMD", initiative: "I", maintainerLinearId: "x", repo: "MHarris-SgyMd/OB1", mainCheckout: "/x", restUrl: null, githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
       const META = TOKEN.replace("123456", "777777");
       const bearer = (init?: RequestInit) => String((init?.headers as Record<string, string> | undefined)?.Authorization ?? "").replace(/^Bearer /, "");
-      const github = (over: { app?: Response; installation?: Response; mint?: Response; repos?: Response; revokeMeta?: number; revokePublish?: number } = {}) => {
+      const github = (over: { app?: Response; installation?: Response; mint?: Response; repos?: Response; bot?: Response; revokeMeta?: number; revokePublish?: number } = {}) => {
         const f = stubFetch((m, u, b) =>
-          m === "GET" && u.endsWith("/app") ? (over.app ?? json({ slug: "ob1-agent-runner", permissions: { contents: "write", pull_requests: "write", metadata: "read" } }))
+          m === "GET" && u === "https://api.github.com/users/ob1-agent-runner%5Bbot%5D" ? (over.bot ?? json({ login: "ob1-agent-runner[bot]", type: "Bot", id: 4242 }))
+          : m === "GET" && u.endsWith("/app") ? (over.app ?? json({ slug: "ob1-agent-runner", permissions: { contents: "write", pull_requests: "write", metadata: "read" } }))
           : m === "GET" && u.endsWith("/app/installations/7890") ? (over.installation ?? json({ repository_selection: "selected" }))
           : m === "POST" && u.endsWith("/access_tokens") ? ((b as { repositories?: unknown })?.repositories ? (over.mint ?? tokenAnswer()) : json({ token: META, permissions: { metadata: "read" } }, 201))
           : m === "GET" && u.includes("/installation/repositories") ? (over.repos ?? json({ total_count: 1, repositories: [{ full_name: "MHarris-SgyMd/OB1" }] }))
@@ -641,7 +642,15 @@ export async function selfCheck(): Promise<number> {
       };
       process.env.PATH = `${goodBin}:/usr/bin:/bin`;
       const good = await checkGithubApp(cfg, PEM, github().fetch);
-      ok(good.ok && good.lines.every((l) => l.startsWith("✓")) && good.lines.length === 7, "the App as decision 13's and the repo's three rulesets as recorded: seven ✓ and ok");
+      ok(good.ok && good.lines.every((l) => l.startsWith("✓")) && good.lines.length === 8, "the App and its bot user as decision 13's and the repo's three rulesets as recorded: eight ✓ and ok");
+      const g0 = github();
+      await checkGithubApp(cfg, PEM, g0.fetch);
+      const botRead = g0.sent.filter((x) => x.url.includes("/users/"));
+      ok(botRead.length === 1 && bearer(botRead[0].init) === "", "the bot user is read once, with no token");
+      const otherBot = await checkGithubApp(cfg, PEM, github({ bot: json({ login: "ob1-agent-runner[bot]", type: "Bot", id: 99 }) }).fetch);
+      ok(!otherBot.ok && otherBot.lines.some((l) => l.startsWith("✗") && l.includes("githubAppBotUserId 4242")), "a bot user id other than the config's fails the check");
+      const noBot = await checkGithubApp(cfg, PEM, github({ bot: json({ message: "Not Found" }, 404) }).fetch);
+      ok(!noBot.ok && noBot.lines.some((l) => l.startsWith("✗") && l.includes("bot user couldn't be read") && l.includes("404")), "a bot user GitHub doesn't know is said with its 404");
       const down = await checkGithubApp(cfg, PEM, github({ app: json({ message: "boom" }, 500) }).fetch);
       ok(!down.ok && down.lines.some((l) => l.startsWith("✗") && l.includes("GitHub answered 500")), "a 500 on GET /app is said as GitHub's 500, not as a wrong key");
       const g1 = github();

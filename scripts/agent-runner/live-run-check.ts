@@ -8,7 +8,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, STATE_DIR, ensureBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, ticketFor, type ExecCtx } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, STATE_DIR, ensureBareRepo, parseCommitlint, parseNamed, parseVerify, runBot, sessionPaths, ticketFor, type ExecCtx } from "./live-run.ts";
+import type { Config } from "./facts.ts";
 import { pathsProblem } from "./profile.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
@@ -132,6 +133,12 @@ export async function selfCheck(): Promise<number> {
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/review", "review"), 501) === null, "the review's paths pass pathsProblem");
   await ok(() => { const p = sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"); return p.record === "/Users/x/runs/R/record" && p.configDir === "/Users/x/runs/R/config" && p.tmp === "/private/tmp/obr-aabbccdd"; }, "record and config are subdirs of the run dir; the worker's tmp is the workerTmp");
   await ok(() => pathsProblem({ ...sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), record: "/Users/x/runs/R" }, 501) !== null, "the naive layout (record = the run dir, which holds the clone) is REJECTED by pathsProblem — why the subdirs are needed");
+
+  console.log("the commit identity");
+  const noApp = { githubAppId: null, githubAppInstallationId: null, githubAppSlug: null, githubAppBotUserId: null } as unknown as Config;
+  const withApp = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" } as unknown as Config;
+  await ok(() => { const b = runBot(withApp); return b.app && b.name === "ob1-agent-runner[bot]" && b.email === "362792923+ob1-agent-runner[bot]@users.noreply.github.com"; }, "with the App configured, the sessions commit as its bot user, at the noreply address GitHub attributes to it");
+  await ok(() => { const b = runBot(noApp); return !b.app && b.name === PLACEHOLDER_BOT.name && b.email === PLACEHOLDER_BOT.email; }, "with none, as the placeholder");
 
   console.log(`${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;
