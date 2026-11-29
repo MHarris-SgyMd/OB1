@@ -5627,8 +5627,16 @@ try {
   mkdirSync(join(other, "docs"), { recursive: true });
   writeFileSync(join(other, "notes.txt"), "mine\n");
   const fg = run(["--bun", process.execPath, "--dir", other, "--no-check"], { env: { BASHOPTS: "failglob:dotglob:nullglob" } });
-  assert(kw.status === 0 && /already equals/.test(kw.stdout) && fg.status === 2 && /is no copy of the hook/.test(fg.stderr) && existsSync(join(other, "notes.txt")) && untouched(),
-    `an exported keyword option or glob options change nothing the script reads (${out(kw)} | ${out(fg)})`);
+  // nocasematch (bash 4.1 and later take an exported BASHOPTS) would let LIB/ pass for lib/.
+  const otherCase = join(IH, "other-case");
+  mkdirSync(join(otherCase, "LIB"), { recursive: true });
+  writeFileSync(join(otherCase, "session-capture.mjs"), "");
+  const fgCase = run(["--bun", process.execPath, "--dir", otherCase, "--no-check"], { env: { BASHOPTS: "nocasematch" } });
+  const caseKept = existsSync(join(otherCase, "LIB"));
+  rmSync(otherCase, { recursive: true, force: true });
+  assert(kw.status === 0 && /already equals/.test(kw.stdout) && fg.status === 2 && /is no copy of the hook/.test(fg.stderr) && existsSync(join(other, "notes.txt"))
+    && fgCase.status === 2 && /is no copy of the hook/.test(fgCase.stderr) && caseKept && untouched(),
+    `an exported keyword option, glob options or nocasematch change nothing the script reads (${out(kw)} | ${out(fg)} | ${out(fgCase)})`);
   rmSync(other, { recursive: true, force: true });
   // .DS_Store: a link so named is an entry, in a copy and at a --dir's top; one the commit tracks is compared like any
   // file, named missing or differing.
@@ -5698,6 +5706,10 @@ try {
   const inMain = wtRun(join(R, "recipes", "installed"));
   const inGitDir = wtRun(join(R, ".git", "worktrees", "wt", "hook"));
   const wtOutside = wtRun(join(IH, "from-worktree"));
+  // A core.worktree that names no directory is refused with a word, never ends the run with none.
+  git("config", "core.worktree", join(TMP, "no-such-worktree"));
+  const cwGone = wtRun(join(IH, "from-worktree"));
+  git("config", "--unset", "core.worktree");
   git("worktree", "remove", "--force", join(R, "wt"));
   // A sibling worktree outside the main checkout: run from the main one, a --dir inside the sibling is refused.
   const sib = join(TMP, "install-sibling");
@@ -5705,8 +5717,9 @@ try {
   const inSibling = install("--dir", join(sib, "hook-copy"), "--plan");
   git("worktree", "remove", "--force", sib);
   assert(inMain.status === 2 && /inside the checkout's tree/.test(inMain.stderr) && inGitDir.status === 2 && /inside the checkout's tree/.test(inGitDir.stderr) && wtOutside.status === 0 && /a first install/.test(wtOutside.stdout)
-    && inSibling.status === 2 && /inside the checkout's tree/.test(inSibling.stderr) && !existsSync(join(sib, "hook-copy")),
-    `run from a worktree inside the main checkout, a --dir in the main checkout or in git's directory is refused, one outside planned; run from the main checkout, one in a sibling worktree is refused (${[inMain, inGitDir, wtOutside, inSibling].map(out).join(" | ")})`);
+    && inSibling.status === 2 && /inside the checkout's tree/.test(inSibling.stderr) && !existsSync(join(sib, "hook-copy"))
+    && cwGone.status === 2 && /cannot look inside this checkout's core\.worktree/.test(cwGone.stderr),
+    `run from a worktree inside the main checkout, a --dir in the main checkout or in git's directory is refused, one outside planned, and a core.worktree naming no directory refused with a word; run from the main checkout, one in a sibling worktree is refused (${[inMain, inGitDir, wtOutside, cwGone, inSibling].map(out).join(" | ")})`);
   // --verify: a top-level name holding a line break is an entry it names; an untracked .DS_Store in lib/ is passed over.
   writeFileSync(join(D, "two\nlines"), "made up\n");
   const lineBreakName = install("--verify");

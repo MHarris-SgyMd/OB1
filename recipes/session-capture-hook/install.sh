@@ -9,7 +9,7 @@ esac
 set -euo pipefail
 # Globbing as this script reads it, whatever the caller exported: hookShaped's globs must expand, and only to names.
 set +f +k +a    # globbing on; no keyword assignments or exports taken from a caller's SHELLOPTS
-shopt -u nullglob failglob dotglob nocaseglob 2>/dev/null || true
+shopt -u nullglob failglob dotglob nocaseglob nocasematch 2>/dev/null || true
 unset CDPATH
 
 usage() {
@@ -116,14 +116,18 @@ $GITDIR
 $COMMON"
 # Every worktree of the repository (the main one, siblings outside it, a bare repository's), and a core.worktree a
 # separate git directory or a submodule's names.
+WTS=$(git -C "$REPO" worktree list --porcelain 2>/dev/null) || refuse "git could not list this checkout's worktrees"
 ROOTS="$ROOTS
-$(git -C "$REPO" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')"
+$(printf '%s\n' "$WTS" | sed -n 's/^worktree //p')"
 if [ "${COMMON##*/}" = .git ]; then ROOTS="$ROOTS
 ${COMMON%/*}"; fi
 CW=$(git --git-dir="$COMMON" config core.worktree 2>/dev/null || true)
-if [ -n "$CW" ]; then ROOTS="$ROOTS
-$(cd "$COMMON" && cd "$CW" 2>/dev/null && pwd -P)"; fi
-SUPER=$(git -C "$REPO" rev-parse --show-superproject-working-tree 2>/dev/null || true)
+if [ -n "$CW" ]; then
+  CWD=$(cd "$COMMON" && cd "$CW" 2>/dev/null && pwd -P) || refuse "cannot look inside this checkout's core.worktree ($CW)"
+  ROOTS="$ROOTS
+$CWD"
+fi
+SUPER=$(git -C "$REPO" rev-parse --show-superproject-working-tree 2>/dev/null) || refuse "git could not say whether this checkout is a submodule"
 if [ -n "$SUPER" ]; then ROOTS="$ROOTS
 $SUPER"; fi
 up() { case $1 in */*) local p=${1%/*}; echo "${p:-/}" ;; *) echo / ;; esac; }    # always ends at /
