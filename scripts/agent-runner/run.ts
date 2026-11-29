@@ -105,7 +105,7 @@ export type RunInput = {
 export type Publishable = {
   /** The commit the gate passed, resolved once from the branch's full ref name (record.ts `head`). */
   head: string;
-  /** The worker's last report: the resumed run's when it finished and its bundle was kept, else the first run's. */
+  /** The worker's last report: the resumed run's when it finished and its bundle was kept (the first run's if it reported nothing), else the first run's. */
   workerReport: string;
   /** The review's findings no resume fixed, listed open in the PR body. */
   openFindings: string[];
@@ -272,6 +272,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   const runName = runId(deps.now());
   startRecord(state, { run: runName, ticket: ticket.identifier, base, branch });
   const dir = runDir(state, runName);
+  // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
+  if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
 
   /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing (cut 3). */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
@@ -366,7 +368,11 @@ export async function run(input: RunInput): Promise<RunResult> {
       git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
       const re = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
       const head2 = re.ok ? resolveHead(git, bareRepo, branch) : null;
-      if (re.ok && head2 !== null) {
+      if (re.ok && head2 === head) {
+        // A resume that commits nothing fixed nothing: its findings stay open, and its report (why it left them) is kept.
+        workerReport = r2.report || w.report;
+        updateRecord(dir, (r) => { r.notes.push("the resumed worker made no new commit; findings listed open"); });
+      } else if (re.ok && head2 !== null) {
         head = head2;
         const diff2 = takeDiff(git, bareRepo, base, head);
         if (diff2.ok) writeDiff(dir, diff2.text);

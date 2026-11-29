@@ -79,15 +79,17 @@ const LEFT_IN: Record<LeftIn, { name: string; type: string }[]> = { [IN_PROGRESS
 export type OwnWork = { claimId: string; branch: string; head: string; bot: string | null };
 
 /**
- * The facts with the run's own work taken out (OwnWork): its claim, by id; its branch, only while that branch is at the
- * gated commit (anywhere else, someone or something else moved it); and an open PR from that branch, only if the App
- * opened it. Everything else counts as the selection counts it.
+ * The facts with the run's own work taken out (OwnWork): its claim, by id; its branch, and a worktree on it, only while
+ * at the gated commit (anywhere else, someone or something else moved it); and an open PR from that branch, only if the
+ * App opened it. Everything else counts as the selection counts it.
  */
 export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
   const bot = own.bot?.toLowerCase() ?? null;
   return {
     ...facts,
     branches: facts.branches.filter((b) => !(b.name === own.branch && b.sha === own.head)),
+    // A worktree the maintainer checked out on the run's branch to read the draft holds nothing new while at the gated commit.
+    worktrees: facts.worktrees.filter((w) => !(w.branch === own.branch && w.sha === own.head)),
     openPrs: facts.openPrs.filter((p) => !(p.head === own.branch && bot !== null && p.author.toLowerCase() === bot)),
     claims: (id) => {
       const read: ClaimsRead = facts.claims(id);
@@ -130,22 +132,37 @@ export function prePublishReasons(input: { briefed: Briefed; leftIn: LeftIn; own
   return out;
 }
 
-/** The ticket's title and description, read fresh by its identifier. */
-const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description } }`;
+/** The ticket's title, description and state, read fresh by its identifier. */
+const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description state { name type } } }`;
+type IssueText = { issue: { identifier: string; title: string; description: string | null; state: { name: string; type: string } | null } | null };
 
 /** What `prePublishCheck` reads with: the Linear client and the "nobody's work" readers. */
 export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
 
 /**
  * The reads before a publish, as publish.ts's `precheck` takes them: the board, the ticket's text, and its work, then
- * `prePublishReasons`. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails throws,
- * which leaves the publish owed.
+ * `prePublishReasons`. A reason found is `{ ok: false }`, which hands the ticket to a person, `closed` set when the
+ * ticket was closed (the caller then releases the claim and leaves the ticket as it is); a read that fails throws,
+ * which leaves the publish owed, unless the ticket is already off the board.
  */
-export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string }> {
+export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string; closed?: true }> {
   const board = await readBoard(deps.gql, deps.cfg);
   const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
   const row = board.tickets.find((t) => t.identifier === input.briefed.identifier) ?? null;
-  const text = await strict<{ issue: { identifier: string; title: string; description: string | null } | null }>(deps.gql, ISSUE_TEXT_QUERY, { id: input.briefed.identifier });
+  if (row === null) {
+    // Off the board is a person's act whatever the text read says, so it is a reason, never owed. A ticket closed
+    // (Done, Canceled, a Duplicate) is said so, for the caller: its claim is released, the ticket left as the person left it.
+    let text: IssueText | null = null;
+    try {
+      text = await strict<IssueText>(deps.gql, ISSUE_TEXT_QUERY, { id: input.briefed.identifier });
+    } catch {
+      // A deleted ticket, or a read that failed: the reason below stands on the board alone.
+    }
+    const state = text?.issue?.identifier === input.briefed.identifier ? text.issue.state : null;
+    if (state && SETTLED_STATE_TYPES.includes(state.type)) return { ok: false, reason: `${input.briefed.identifier} was closed (${state.name})`, closed: true };
+    return { ok: false, reason: prePublishReasons({ ...input, row, fresh: null, rules, facts: NO_FACTS }).join("; ") };
+  }
+  const text = await strict<IssueText>(deps.gql, ISSUE_TEXT_QUERY, { id: input.briefed.identifier });
   const fresh = text.issue && text.issue.identifier === input.briefed.identifier ? { title: text.issue.title, description: text.issue.description ?? "" } : null;
   // The run's own branch is looked up by name, whatever its claim's label says, so a PR of the run's own is always seen.
   const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [input.briefed.identifier], [input.own.branch]);
@@ -155,3 +172,6 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   const reasons = prePublishReasons({ ...input, row, fresh, rules, facts });
   return reasons.length === 0 ? { ok: true } : { ok: false, reason: reasons.join("; ") };
 }
+
+/** No facts: `prePublishReasons` reads none for a ticket off the board. */
+const NO_FACTS: Facts = { branches: [], worktrees: [], openPrs: [], trustedAuthors: [], claims: () => ({ claims: [], truncated: false }), prsOfBranch: () => undefined };

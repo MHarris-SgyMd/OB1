@@ -50,7 +50,7 @@ export type RunRecord = {
    * cut 3b-2a has no such field: read it as null.
    */
   head?: string | null;
-  /** The claim the run works under, or null until cut 2c claims (cut 2b runs unclaimed, against the stand-in API). */
+  /** The claim the run works under (run.ts records the one it is given), or null for a run made without one. */
   claimId: string | null;
   /** The draft PR's number once published (cut 3), else null. */
   pr: number | null;

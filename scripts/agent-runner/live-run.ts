@@ -43,7 +43,7 @@ import { hostNow, stampReport } from "./install.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
-/** The commit identity a run's sessions use while the config names no GitHub App: a placeholder, under which nothing could be published as the App's. */
+/** The commit identity a run's sessions use while the config names no GitHub App, or not its bot user's id: a placeholder, under which nothing could be published as the App's. */
 export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
 
 /**
@@ -379,7 +379,7 @@ export async function main(io: Io): Promise<number> {
       `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
       `  branch:   ${branch}`,
       `  base:     ${bare.base} (the main checkout's origin/main, mirrored into ${BARE_REPO})`,
-      `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : " (placeholder: the config names no GitHub App)"}`,
+      `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : cfg.githubAppSlug ? " (placeholder: the config gives no githubAppBotUserId)" : " (placeholder: the config names no GitHub App)"}`,
       `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
       `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,
       `  stable:   ${cfg.restUrl}`,

@@ -190,6 +190,7 @@ export async function selfCheck(): Promise<number> {
       const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
       ok(/^[0-9a-f]{40}$/.test(tip) && record.head === tip, "the record names the branch's commit as the one gated");
       ok(readRecord(result.dir).head === tip, "the record on disk holds it too");
+      ok(record.claimId === "CLAIM-1", "the record names the claim the run works under");
       ok(result.publishable?.head === tip, "the commit is handed on for the push");
       ok(result.publishable?.workerReport === WORKED && result.publishable?.openFindings.length === 0, "with the worker's report, and no findings left open");
       ok(resolveHead(git, bare, branch) === tip && resolveHead(git, bare, "agent/no-such-branch") === null, "resolveHead reads the full ref, and a missing branch is null");
@@ -287,6 +288,22 @@ export async function selfCheck(): Promise<number> {
       const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
       ok(record.head === tip && result.publishable?.head === tip, "the resumed commit is the one gated and handed on");
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0, "with the resumed run's report, and the findings fixed, none open");
+    });
+
+    await section("a resume that commits nothing fixed nothing: its findings stay open", async () => {
+      // The resumed worker disagrees and re-bundles the same commit: the import succeeds, but no finding was addressed.
+      const rebundle = ({ root, branch: b, bundlePath }: ActCtx): void => {
+        if (git(["-C", root, "bundle", "create", bundlePath, b]).code !== 0) throw new Error("bundle create failed");
+      };
+      let preResume = "";
+      const firstAct = commitAndBundle("v1\n");
+      const { result, record } = await runScenario({
+        worker: { first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 }, resume: { act: rebundle, report: `${WORKED} I left both findings: I disagree with them.`, cost: 3 } },
+        review: { report: "Finding one: rename x.\nFinding two: add a test." },
+      });
+      ok(result.gatePassed === true && record.head === preResume, "the gate passes on the unchanged commit");
+      ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "both findings are handed on open, for the PR body");
+      ok(result.publishable?.workerReport.includes("I left both findings") === true && note(record, "made no new commit"), "with the resume's report saying why, and a note");
     });
 
     await section("findings without budget: no resume, the findings are listed open", async () => {

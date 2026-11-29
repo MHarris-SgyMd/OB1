@@ -89,6 +89,10 @@ export async function selfCheck(): Promise<number> {
     const earlier = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: ["e".repeat(40), "f".repeat(40)] } });
     return reasons({ facts: earlier }).length === 0;
   }, "an earlier run's merged or closed PR from the same branch name is no reason");
+  await ok(() => {
+    const tree = (sha: string): Facts => facts({ worktrees: [{ path: "/home/x/src/repo-draft", branch: BRANCH, sha }] }, { claims: [claim()], truncated: false }, { [BRANCH]: { open: true, merged: false, closedHeads: [] } });
+    return reasons({ facts: tree(HEAD) }).length === 0 && says(reasons({ facts: tree("d".repeat(40)) }), "worktree /home/x/src/repo-draft");
+  }, "a worktree on the run's branch at the gated commit (the maintainer reading the draft) is its own; at another commit, it is someone's work");
   await ok(() => { const f = withoutOwnWork(pushed(HEAD), { ...OWN_WORK, bot: null }); return f.branches.length === 0 && withoutOwnWork(withPr(BOT), { ...OWN_WORK, bot: null }).openPrs.length === 1; }, "with no App configured, no PR is taken for the run's own");
 
   console.log("the run's own claim left out");
@@ -107,7 +111,7 @@ export async function selfCheck(): Promise<number> {
     history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
     ...over,
   });
-  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null } | null; tier?: string; claims?: Response; branches?: string; openPrs?: unknown[]; branchPrs?: unknown[] } = {}) => {
+  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null; textFails?: boolean; tier?: string; claims?: Response; branches?: string; openPrs?: unknown[]; branchPrs?: unknown[] } = {}) => {
     const queries: string[] = [];
     const sent: { url: string; init?: RequestInit }[] = [];
     const gql = (async (query: string) => {
@@ -119,6 +123,7 @@ export async function selfCheck(): Promise<number> {
           : query.includes("issue(id:")
             ? { issue: over.text === undefined ? { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description } : over.text }
             : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: over.nodes ?? [node()] } };
+      if (over.textFails && query.includes("issue(id:")) return { data: { issue: null }, errors: [{ message: "Entity not found: Issue" }] };
       return { data, errors: [] };
     }) as unknown as Gql;
     const run: Runner = async (cmd) => ({ code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? (over.branches ?? "a1a1\trefs/heads/main\n") : cmd.includes("worktree") ? "worktree /home/x/src/repo\nHEAD a1a1\nbranch refs/heads/main\n" : "a1a1 main\n" });
@@ -136,7 +141,12 @@ export async function selfCheck(): Promise<number> {
     return { check, deps, queries, sent };
   };
   await ok(async () => { const w = world(); const r = await w.check(); return r.ok && w.queries.every((q) => !/^\s*mutation\b/.test(q)) && w.sent.every((s) => (s.init?.method ?? "GET") === "GET"); }, "a ticket as the runner left it publishes, and the check writes nothing: queries and GETs alone");
-  await ok(async () => { const r = await world({ nodes: [] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a ticket gone from the board is handed to a person");
+  await ok(async () => { const r = await world({ nodes: [] }).check(); return !r.ok && r.reason.includes("no longer on the board") && !("closed" in r); }, "a ticket gone from the board is handed to a person");
+  await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Canceled", type: "canceled" } } }).check(); return !r.ok && r.reason.includes("was closed (Canceled)") && "closed" in r && r.closed === true; }, "a ticket closed meanwhile is said closed, so the caller releases it and leaves it as the person left it");
+  await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Backlog", type: "backlog" } } }).check(); return !r.ok && r.reason.includes("no longer on the board") && !("closed" in r); }, "a ticket off the board but open (unlabelled) is not said closed");
+  await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-10", title: "t", description: null, state: { name: "Done", type: "completed" } } }).check(); return !r.ok && !("closed" in r) && r.reason.includes("no longer on the board"); }, "another issue answered closed is not taken for this one's state");
+  await ok(async () => { const r = await world({ nodes: [], textFails: true }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a ticket off the board whose text can't be read (deleted) is still a reason, not a read left owed");
+  await ok(async () => { try { await world({ textFails: true }).check(); return false; } catch { return true; } }, "a text read that fails for a ticket still on the board throws: the publish is left owed");
   await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })] }).check(); return !r.ok && r.reason.includes("assigned"); }, "a ticket assigned meanwhile is handed to a person");
   await ok(async () => { const r = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: "rewritten" } }).check(); return !r.ok && r.reason.includes("description is not"); }, "a description rewritten meanwhile is handed to a person, though the history shows no edit");
   await ok(async () => {
