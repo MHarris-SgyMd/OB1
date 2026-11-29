@@ -20,7 +20,7 @@
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, UNSHOWN } from "./consolidate.ts";
-import type { ActorStamp, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
@@ -2992,6 +2992,25 @@ function movedNotes(i: AgendaItem): string[] {
   const due = moved.includes("due") ? `ahead by its own due time, read before what it unblocks${gated ? "" : byScore}` : null;
   return [gated, due].filter((n): n is string => n !== null);
 }
+/**
+ * The agenda's blocked items at or above its first row's level (SMD-4594, migration 157): a heading, then a line each,
+ * naming the rows to start to free it. A key, a title and a blocker are other systems' words: quoted and cut.
+ */
+function blockedAboveLines(b: AgendaBlockedAbove | null | undefined): string[] {
+  if (!b || b.total === 0) return [];
+  const more = (n: number) => (n > 0 ? ` and ${n} more` : "");
+  const head = `Blocked${b.floor === null ? ", with nothing to start in this scope" : `, at or above the first row's level (${levelText(b.floor)})`}: ${b.total}${b.items.length < b.total ? `, the first ${b.items.length} named` : ""}.`;
+  return [head, ...b.items.map((i) => {
+    const what = i.kind === "ticket" ? `ticket ${quoted(i.key, 80)}${i.status ? ` (${quoted(i.status, 40)})` : ""}` : `open item ${quoted(i.key, 80)}`;
+    const other = i.roots - i.startableTotal;
+    const start = i.startable.length
+      ? `start ${i.startable.map((s) => `${quoted(s.key, 80)} (place ${s.rank}${s.hops > 1 ? `, ${s.hops} links back` : ""})`).join(", ")}${more(i.startableTotal - i.startable.length)}`
+      : "nothing to start";
+    const held = other > 0 ? `; ${other} more blocker${other === 1 ? "" : "s"} behind it ${other === 1 ? "is" : "are"} not on this list (claimed, started, not yet startable or out of scope)`
+      : i.roots === 0 ? "; its blockers block each other" : "";
+    return `- ${what} ${quoted(i.title)} — ${i.effective}${i.level === null ? "" : `, ${levelText(i.level)}`}${i.overdue ? ", OVERDUE" : i.dueAt ? `, due ${dueText(i.dueAt)}` : ""}: ${start}${held} [blocked by ${i.blockers.slice(0, 10).map((k) => quoted(k, 80)).join(", ")}${more(i.blockers.length - 10)}]`;
+  })];
+}
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
 function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
   // `more`: what plan_context's budget left out of this line (SMD-4191), said as "and N more"; the agenda's own lines pass none.
@@ -3038,6 +3057,7 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults): a term may cross a level.`);
   const left = [v.leftOut.blocked ? `${v.leftOut.blocked} blocked` : null, v.leftOut.claimed ? `${v.leftOut.claimed} claimed` : null, v.leftOut.started ? `${v.leftOut.started} started (include_started lists them)` : null, v.leftOut.waiting ? `${v.leftOut.waiting} not yet startable` : null].filter(Boolean);
   if (left.length) lines.push(`Left out: ${left.join(", ")}.`);
+  lines.push(...blockedAboveLines(v.blockedAbove));
   if (v.total) lines.push(v.unknown ? `${v.unknown} of ${v.total} carry no priority, stated or inherited (read as medium, not low).` : "Every item listed carries a priority.");
   lines.push(...unreviewedNotes(markFacts(itemGroups(v.items))));
   // The heartbeat's time is its last stamp (a pass running or idle stamps it too), so its outcome is said beside it.

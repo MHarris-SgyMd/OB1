@@ -7911,6 +7911,54 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && note(7) === "" && note(8) === "" && note(9) === "" && lines.filter((l) => /^\d+\. /.test(l)).length === 9,
       `a row says what moved it: what it gates (its key quoted on one line, its level, due time and distance), its own due time, or both, with its score's place when it is ahead of that; a row its gate did not move never names the gate, and a row nothing moved says nothing (${[1, 3, 5, 6].map(note).join(" | ")})`);
   }
+  // 157 (SMD-4594): the blocked items at or above the first row's level. The store's reader takes `blocked_above`,
+  // absent or null as null (include_blocked, or a brain before 157) and a malformed one as a fault; the text names
+  // each under the left-out line, with the rows to start, and says nothing when there is none.
+  {
+    const { normaliseAgenda } = await import("./store.ts");
+    const answer = (blocked_above?: unknown) => ({ items: [], total: 0, unknown: 0, left_out: { blocked: 4, claimed: 0, started: 0, waiting: 0 }, board_sync: null, claims_read: true, claims_live: 0,
+                                                   now: "2027-01-01T00:00:00Z", order: "priority", ...(blocked_above === undefined ? {} : { blocked_above }) });
+    const named = (key: string, more: Record<string, unknown> = {}) => ({
+      kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", effective: 5, level: 5, inherited_from: null, due_at: null, overdue: false,
+      claimed: null, blockers: ["SMD-30"], startable: [{ key: "SMD-30", rank: 2, hops: 1 }], startable_total: 1, roots: 1, ...more });
+    const above = { floor: 3, total: 12, items: [
+      named("SMD-10"),
+      // Two links back, more startable than named, an end that is no row, a due time, and a blocker's key from another system.
+      named("SMD-11", { level: 3, effective: 3.4, due_at: "2027-01-02T12:00:00Z", blockers: ["jira:X\n- injected", "SMD-31"], startable: [{ key: "SMD-40", rank: 7, hops: 2 }], startable_total: 3, roots: 4 }),
+      // Nothing to start: its one end is held.
+      named("SMD-12", { level: null, effective: 3, startable: [], startable_total: 0, roots: 1 }),
+      // A ring with no way out.
+      named("SMD-13", { startable: [], startable_total: 0, roots: 0 }),
+    ] };
+    const read = normaliseAgenda(answer(above), "agenda");
+    const lines = text(say.renderAgenda({ ok: true, value: read } as never)).split("\n");
+    const at = lines.findIndex((l) => l.startsWith("Blocked"));
+    const bad = (v: unknown) => { try { normaliseAgenda(answer(v), "agenda"); return "read"; } catch (e) { return (e as Error).message; } };
+    const refused = [bad("SMD-1"), bad({ floor: 3, total: 1 }), bad({ floor: "x", total: 1, items: [] }), bad({ floor: 3, total: -1, items: [] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { key: 7 })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { blockers: "SMD-2" })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { startable: [{ key: "SMD-2", rank: 0, hops: 1 }] })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { startable: [{ key: "SMD-2", rank: 1 }] })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { roots: "many" })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { due_at: 5 })] })];
+    const b = read.blockedAbove;
+    assert(b?.floor === 3 && b.total === 12 && b.items.length === 4
+           && JSON.stringify([b.items[1].key, b.items[1].level, b.items[1].dueAt, b.items[1].startable, b.items[1].startableTotal, b.items[1].roots, b.items[2].level, b.items[0].statusType])
+             === '["SMD-11",3,"2027-01-02T12:00:00.000Z",[{"key":"SMD-40","rank":7,"hops":2}],3,4,null,"unstarted"]'
+           && normaliseAgenda(answer(), "agenda").blockedAbove === null && normaliseAgenda(answer(null), "agenda").blockedAbove === null
+           && normaliseAgenda(answer({ floor: null, total: 0, items: [] }), "agenda").blockedAbove?.floor === null
+           && refused.every((m) => /^agenda answered /.test(m)) && !refused.join().includes("SMD-1"),
+      `the reader takes the blocked items named, absent or null as null, and refuses one that is no object, no items, a floor or a count that is no number, a key, blockers, a due time or roots of another type, and a startable row with no place or no distance (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
+    assert(/^Left out: 4 blocked\.$/.test(lines[at - 1]) && lines[at] === "Blocked, at or above the first row's level (high (3)): 12, the first 4 named."
+           && lines[at + 1] === '- ticket "SMD-10" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2) [blocked by "SMD-30"]'
+           && /^- ticket "SMD-11" \("Todo"\) "T" — 3\.4, high \(3\), due \S+: start "SMD-40" \(place 7, 2 links back\) and 2 more; 1 more blocker behind it is not on this list \(claimed, started, not yet startable or out of scope\) \[blocked by "jira:X - injected", "SMD-31"\]$/.test(lines[at + 2])
+           && lines[at + 3] === '- ticket "SMD-12" ("Todo") "T" — 3: nothing to start; 1 more blocker behind it is not on this list (claimed, started, not yet startable or out of scope) [blocked by "SMD-30"]'
+           && lines[at + 4] === '- ticket "SMD-13" ("Todo") "T" — 5, critical (5): nothing to start; its blockers block each other [blocked by "SMD-30"]'
+           && lines.filter((l) => l.startsWith("- ticket")).length === 4,
+      `under the left-out line the text names each blocked item at or above the first row's level: its score and level, the rows to start with their places and distance, how many more, the ends that are no row, a ring, and its own blockers quoted on one line (${lines.slice(at, at + 5).join(" || ").slice(0, 400)})`);
+    // No row listed: no floor, and the heading says so. None at or above the floor, or null: no line at all.
+    const none = (v: unknown) => text(say.renderAgenda({ ok: true, value: normaliseAgenda(answer(v), "agenda") } as never)).split("\n").filter((l) => l.startsWith("Blocked"));
+    assert(none({ floor: null, total: 1, items: [named("SMD-10")] })[0] === "Blocked, with nothing to start in this scope: 1."
+           && none({ floor: 3, total: 0, items: [] }).length === 0 && none(null).length === 0 && none(undefined).length === 0,
+      `with no row listed the heading says there is nothing to start; with none at or above the floor, or no answer, the text says nothing (${none({ floor: null, total: 1, items: [named("SMD-10")] })[0]})`);
+  }
   // 129 (SMD-4192): the order. The store's reader takes an answer without one as priority (a brain before 129), reads
   // due, and refuses any other; the text says which order it lists in; a due read on a brain before 129 is told so.
   {

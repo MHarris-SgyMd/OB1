@@ -2029,6 +2029,36 @@ export type AgendaGate = { key: string; level: number; dueAt: string | null; hop
 /** What moved an agenda row above a better score (migration 156). */
 export const AGENDA_MOVES = ["due", "gates"] as const;
 export type AgendaMove = (typeof AGENDA_MOVES)[number];
+/**
+ * A blocked item the agenda names (migration 157, SMD-4594): what it is, its score and level, its own `blockers`, and
+ * `startable`, the first of the agenda's rows at the end of its chains of blockers, each with its place and how many
+ * links back it is. `startableTotal` counts all such rows; `roots` every open blocker behind it that nothing blocks,
+ * a row or not (claimed, started, waiting, out of the scope, another system's, or a ticket the brain does not hold).
+ */
+export type AgendaBlockedItem = {
+  kind: "ticket" | "item";
+  key: string;
+  source: string;
+  title: string;
+  project: string | null;
+  status: string | null;
+  statusType: string | null;
+  effective: number;
+  level: number | null;
+  dueAt: string | null;
+  overdue: boolean;
+  claimed: AgendaClaim[];
+  blockers: string[];
+  startable: { key: string; rank: number; hops: number }[];
+  startableTotal: number;
+  roots: number;
+};
+/**
+ * The blocked items at or above the first listed row's level (migration 157): `floor` is the level that row counted
+ * (null when no row is listed, and every blocked item counts), `total` how many there are, `items` the first of them,
+ * the higher level first.
+ */
+export type AgendaBlockedAbove = { floor: number | null; total: number; items: AgendaBlockedItem[] };
 /** The agenda's orders (migration 129, SMD-4192). */
 export const AGENDA_ORDERS = ["priority", "due"] as const;
 export type AgendaOrder = (typeof AGENDA_ORDERS)[number];
@@ -2094,6 +2124,12 @@ export type AgendaResult = {
   total: number;
   unknown: number;
   leftOut: { blocked: number; claimed: number; started: number; waiting: number };
+  /**
+   * The blocked items at or above the first listed row's level, each with the startable tickets behind it (157,
+   * SMD-4594): a blocks link takes an item off the list, so without this a blocked High is only one of
+   * `leftOut.blocked`. Null with include_blocked (they are rows then), and from a brain before 157.
+   */
+  blockedAbove: AgendaBlockedAbove | null;
   boardSync: { at: string; outcome: unknown } | null;
   /** False when the role may not read work_claims (the claims group is soft): no claim was filtered or named. */
   claimsRead: boolean;
@@ -2151,6 +2187,36 @@ const gateOf = (v: unknown, what: string): AgendaGate | null => {
   return { key: o.key, level: o.level as number, dueAt: due === null ? null : isoTimestamp(due as string | Date), hops: o.hops as number };
 };
 
+/** 157's `blocked_above`: null or absent is null (include_blocked, or a brain before 157); any other shape throws. */
+const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => {
+  if (v === null || v === undefined) return null;
+  const bad = () => new Error(`${what} answered the agenda's blocked items in a shape this server cannot read`);
+  const num = (x: unknown): number => (typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" ? Number(x) : NaN);
+  const count = (x: unknown, least = 0): number => { const n = num(x); if (!Number.isInteger(n) || n < least) throw bad(); return n; };
+  const o = typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  if (!o || !Array.isArray(o.items) || (o.floor !== null && !Number.isFinite(num(o.floor)))) throw bad();
+  const items = (o.items as unknown[]).map((it): AgendaBlockedItem => {
+    const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
+    const due = i?.due_at ?? null;
+    if (!i || (i.kind !== "ticket" && i.kind !== "item") || typeof i.key !== "string" || typeof i.source !== "string" || !Number.isFinite(num(i.effective))
+        || (i.level !== null && i.level !== undefined && !Number.isInteger(num(i.level))) || (due !== null && typeof due !== "string" && !(due instanceof Date))
+        || !Array.isArray(i.blockers) || !(i.blockers as unknown[]).every((b) => typeof b === "string") || !Array.isArray(i.startable)) throw bad();
+    const startable = (i.startable as unknown[]).map((st) => {
+      const r = st !== null && typeof st === "object" ? (st as Record<string, unknown>) : undefined;
+      if (!r || typeof r.key !== "string") throw bad();
+      return { key: r.key, rank: count(r.rank, 1), hops: count(r.hops, 1) };
+    });
+    return {
+      kind: i.kind, key: i.key, source: i.source, title: typeof i.title === "string" ? i.title : "", project: typeof i.project === "string" ? i.project : null,
+      status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
+      effective: num(i.effective), level: i.level === null || i.level === undefined ? null : num(i.level), dueAt: due === null ? null : isoTimestamp(due as string | Date),
+      overdue: i.overdue === true, claimed: claimsOf(i.claimed, what), blockers: i.blockers as string[],
+      startable, startableTotal: count(i.startable_total), roots: count(i.roots),
+    };
+  });
+  return { floor: o.floor === null ? null : num(o.floor), total: count(o.total), items };
+};
+
 /** migration 124's agenda answer; anything else throws, naming the call and nothing of the answer. */
 export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
@@ -2192,6 +2258,7 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   return {
     items, total: num(o.total), unknown: num(o.unknown),
     leftOut: { blocked: num(lo.blocked), claimed: num(lo.claimed), started: num(lo.started), waiting: num(lo.waiting) },
+    blockedAbove: blockedAboveOf(o.blocked_above, what),
     boardSync: bs && (typeof bs.at === "string" || bs.at instanceof Date) ? { at: isoTimestamp(bs.at as string | Date), outcome: bs.outcome ?? null } : null,
     claimsRead: o.claims_read as boolean,
     claimsLive: o.claims_live === null ? null : num(o.claims_live),
