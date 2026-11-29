@@ -275,8 +275,10 @@ export async function installationToken(fetchImpl: Fetch, app: App, pem: string,
 }
 
 /**
- * The config keys the runner's bare repository may carry: what `git clone --bare` writes (`extensions.refstorage` with
- * the reftable format, Git 3.0's planned default), the two run.ts sets, and `git maintenance register`'s strategy. A
+ * The config keys the runner's bare repository may carry: what `git init --bare` writes (`extensions.refstorage` with
+ * the reftable format, Git 3.0's planned default), the `remote.origin` a repository made by `git clone --bare` before
+ * SMD-4574 carries until its first sweep removes it (live-run.ts sweepBareRepo), the two run.ts sets, and
+ * `git maintenance register`'s strategy. A
  * push reads the repository's config, and a key outside this list (a proxy or TLS setting, a URL rewrite, a remote named
  * by the URL pushed to, an include, a credential helper, a command, an extension such as `worktreeConfig` that brings in
  * another file) could send the token elsewhere or run code. The runner writes none, so one there means tampering. An

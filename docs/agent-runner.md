@@ -160,7 +160,7 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
    * `WORK_CLAIMED` by another key: skip the ticket, record why, and go back to step 2 for the next candidate. By the runner's own key: an orphan of an earlier run that step 0 missed. Stop, and hand both to a person.
    * `claimed` with `ticketClosed`: the ticket closed meanwhile. Release at once, and go back to step 2.
 4. **Prepare.**
-   * Clone `main` alone from the runner's bare repository into the run's directory, through git's transport rather than a copy of its object store (SMD-4574), at the base commit, on `agent/smd-<n>-<slug>`. The bare repository holds `main` and the runner's own `agent/` branches alone: it is made empty and fetched the main checkout's `origin/main`, and any other ref is deleted at each run, with the objects only that ref reached.
+   * Clone `main` alone from the runner's bare repository into the run's directory, through git's transport rather than a copy of its object store (SMD-4574), at the base commit, on `agent/smd-<n>-<slug>`. The bare repository holds `main` and the runner's own `agent/` branches alone: it is made empty and fetched the main checkout's `origin/main`, and any other ref is deleted at each run, with the objects only that ref reached. One made by `clone --bare` before SMD-4574 keeps `main` alone, since an `agent/` branch there may be the checkout's, and loses its `remote.origin`. A sweep stopped partway is finished by the next run.
    * Install the frozen dependencies in the directories CI installs, while the tree is still `origin/main`'s.
    * Write the worker's and the review's profiles into the run's record, and check each against its template (layer 5).
    * Move the ticket to In Progress.

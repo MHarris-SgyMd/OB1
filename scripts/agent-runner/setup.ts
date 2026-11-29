@@ -445,10 +445,11 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   const bareRepo = join(io.state, "repo.git");
   const bare = ensureBareRepo(io.git, bareRepo, cfg.mainCheckout);
   if (!bare.ok) return no(bare.problem);
+  // Said before the install is made, so a sweep is reported even when the install is then refused.
+  const swept = bare.swept ? [`✓ ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`] : [];
   const made = makeInstall(io.git, io.state, bareRepo, io.commit ?? bare.base);
-  if (!made.ok) return no(made.problem);
-  const lines = [`✓ ${made.path} is at ${made.commit}${made.from === null ? " (made)" : made.from === made.commit ? " (as it was)" : ` (moved from ${made.from})`}`];
-  if (bare.swept) lines.unshift(`✓ ${bare.swept} ref(s) other than main and the agent/ branches deleted from ${bareRepo}, and their objects pruned`);
+  if (!made.ok) return { ok: false, lines: [...swept, `✗ ${made.problem}`] };
+  const lines = [...swept, `✓ ${made.path} is at ${made.commit}${made.from === null ? " (made)" : made.from === made.commit ? " (as it was)" : ` (moved from ${made.from})`}`];
   if (made.changed.length) lines.push(`  The move changed ${made.changed.length} probed file(s): ${made.changed.join(", ")}.`);
   // Whether the stamp still covers it is read from the files, not from this one move: an earlier move may have gone unswept.
   const report = stampReport(io.state, made.path, null);

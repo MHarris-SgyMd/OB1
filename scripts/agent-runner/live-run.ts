@@ -8,6 +8,7 @@
  * Two modes, so the money path is never the default:
  *   --plan     load the config and keys, take the ticket (its full fields fetched from Linear and checked), provision
  *              the runner's bare repository, and print what a run WOULD do. No session, no claim, no Linear write, no spend.
+ *              Provisioning writes: it fetches main, and its sweep deletes any other ref and prunes, which is not undone.
  *   --execute  the real run: `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and
  *              review sessions on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
  *              It spends (about $13) and writes to stable and Linear. It does NOT push or open a PR — that is cut 3.
@@ -23,7 +24,7 @@
  * maintainer.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -75,45 +76,85 @@ export function gitRunner(home: string): GitRun {
 /** The refs the runner's bare repository may hold: `main`, and the run branches it imports (record.ts branchFor's `agent/` prefix). Any other is deleted at each run (sweepBareRepo). */
 export const BARE_REFS_KEPT = /^refs\/heads\/(main|agent\/.+)$/;
 
-/** The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT). A ref name holds no white space, so a line is a name. */
-export function strayRefs(listing: string): string[] {
-  return listing.split("\n").filter((r) => r !== "" && !BARE_REFS_KEPT.test(r));
+/**
+ * The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT).
+ * A ref name holds no white space, so a line is a name. `mainAlone`: keep `main` and nothing else, for a bare repository
+ * made before SMD-4574, where an `agent/` branch may be the checkout's own and not one a run imported.
+ */
+export function strayRefs(listing: string, mainAlone = false): string[] {
+  return listing.split("\n").filter((r) => r !== "" && !(mainAlone ? r === "refs/heads/main" : BARE_REFS_KEPT.test(r)));
 }
+
+/** The file in the bare repository that says a sweep began and has not finished: the next run finishes it, refs deleted or not (sweepBareRepo). */
+export const SWEEP_PENDING = "ob1-sweep-pending";
+
+/** An instant in the form `gc --prune=` reads, to the second: `2026-11-29T06:30:40Z`. */
+const pruneDate = (ms: number): string => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.000Z$/, "Z");
 
 /**
  * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only they
  * reached. A bare repository made before SMD-4574 was a `clone --bare` of the main checkout, holding its every branch,
- * the maintainer's unpushed work among them, and its tags; anything else that wrote a ref there (a `refs/replace/` or a
- * note) goes the same way. With none, it reads the refs and does nothing else; with some, it also points HEAD at main,
- * expires every reflog and prunes (`gc --prune=now`), so the objects leave the runner's disk too, and reads the refs
- * again to be sure. The per-run clones take `main` alone through git's transport whatever is here (clone.ts
- * CLONE_MAIN). Returns how many refs it deleted, or a problem.
+ * the maintainer's unpushed work among them, and its tags. Such a repository is told by the `remote.origin` that only
+ * `clone --bare` writes: it keeps `main` alone, since an `agent/` branch there may be the checkout's (a run's bundle is
+ * kept beside its record), and the remote is removed, so no fetch there can bring the checkout's branches back.
+ * Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way.
+ *
+ * With nothing to delete and no sweep pending, it reads and does nothing else. Otherwise it writes SWEEP_PENDING first,
+ * deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never pruned),
+ * and prunes what is older than the sweep's start, so an object another git process is writing meanwhile is not taken.
+ * Then it checks: no stray ref, and no object left that no ref reaches (`fsck --unreachable`), before it removes
+ * SWEEP_PENDING. A run that fails or is stopped partway leaves the file, and the next run finishes the sweep. The
+ * per-run clones take `main` alone through git's transport whatever is here (clone.ts CLONE_MAIN). Returns how many
+ * refs it deleted, or a problem.
  */
 export function sweepBareRepo(git: GitRun, bareRepo: string): { ok: true; deleted: number } | { ok: false; problem: string } {
+  const started = Date.now();
+  const origin = git(["-C", bareRepo, "config", "--get", "remote.origin.url"]);
+  const made = origin.code === 0 ? "clone" : origin.code === 1 ? "init" : null;
+  if (made === null) return { ok: false, problem: `reading the bare repo's remote failed: ${origin.stderr.trim()}` };
   const strays = (): string[] | string => {
     const refs = git(["-C", bareRepo, "for-each-ref", "--format=%(refname)"]);
-    return refs.code === 0 ? strayRefs(refs.stdout) : `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
+    return refs.code === 0 ? strayRefs(refs.stdout, made === "clone") : `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
   };
   const found = strays();
   if (typeof found === "string") return { ok: false, problem: found };
-  if (found.length === 0) return { ok: true, deleted: 0 };
+  const pending = join(bareRepo, SWEEP_PENDING);
+  if (found.length === 0 && made === "init" && !existsSync(pending)) return { ok: true, deleted: 0 };
+  writeFileSync(pending, `a sweep began at ${new Date(started).toISOString()}; the next run finishes it\n`, { mode: 0o600 });
   for (const ref of found) {
     // --no-deref: a symbolic ref (a clone's refs/remotes/origin/HEAD) is itself deleted, not the ref it names.
     const d = git(["-C", bareRepo, "update-ref", "--no-deref", "-d", ref]);
     if (d.code !== 0) return { ok: false, problem: `deleting ${ref} from the bare repo failed: ${d.stderr.trim()}` };
   }
+  // After the refs: until the remote goes, the next run still reads the repository as made by a clone, and keeps main alone.
+  if (made === "clone") {
+    const r = git(["-C", bareRepo, "config", "--remove-section", "remote.origin"]);
+    if (r.code !== 0) return { ok: false, problem: `removing the bare repo's remote failed: ${r.stderr.trim()}` };
+  }
   const steps: [string, string[]][] = [
     ["pointing the bare repo's HEAD at main", ["symbolic-ref", "HEAD", "refs/heads/main"]],
     ["expiring the bare repo's reflogs", ["reflog", "expire", "--expire=now", "--all"]],
-    ["pruning the bare repo", ["gc", "--quiet", "--prune=now"]],
   ];
   for (const [what, args] of steps) {
     const r = git(["-C", bareRepo, ...args]);
     if (r.code !== 0) return { ok: false, problem: `${what} failed: ${r.stderr.trim()}` };
   }
+  const packs = join(bareRepo, "objects", "pack");
+  try {
+    for (const f of existsSync(packs) ? readdirSync(packs) : []) if (f.endsWith(".keep")) unlinkSync(join(packs, f));
+  } catch (e) {
+    return { ok: false, problem: `removing the bare repo's .keep files failed: ${(e as Error)?.message ?? e}` };
+  }
+  const gc = git(["-C", bareRepo, "gc", "--quiet", `--prune=${pruneDate(started)}`]);
+  if (gc.code !== 0) return { ok: false, problem: `pruning the bare repo failed: ${gc.stderr.trim()}` };
   const left = strays();
   if (typeof left === "string") return { ok: false, problem: left };
   if (left.length) return { ok: false, problem: `the bare repo still holds ${left.slice(0, 5).join(", ")} after the sweep` };
+  const fsck = git(["-C", bareRepo, "fsck", "--connectivity-only", "--unreachable", "--no-progress"]);
+  if (fsck.code !== 0) return { ok: false, problem: `checking the bare repo's objects failed: ${fsck.stderr.trim()}` };
+  const loose = fsck.stdout.split("\n").filter((l) => /^(unreachable|dangling) /.test(l));
+  if (loose.length) return { ok: false, problem: `the bare repo still holds ${loose.length} object(s) no ref reaches after the sweep (${loose.slice(0, 3).join("; ")}): another git process may be writing there; the next run tries again` };
+  rmSync(pending, { force: true });
   return { ok: true, deleted: found.length };
 }
 
@@ -418,7 +459,7 @@ export async function main(io: Io): Promise<number> {
       `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
       `  branch:   ${branch}`,
       `  base:     ${bare.base} (the main checkout's origin/main, fetched into ${BARE_REPO})`,
-      ...(bare.swept ? [`  swept:    ${bare.swept} ref(s) other than main and the agent/ branches deleted from the bare repo, and their objects pruned`] : []),
+      ...(bare.swept ? [`  swept:    ${bare.swept} stray ref(s) deleted from the bare repo, and the objects only they reached pruned (SMD-4574)`] : []),
       `  bot:      ${BOT.name} <${BOT.email}> (placeholder; publishing is cut 3b-2, so no PR)`,
       `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
       `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,
@@ -426,7 +467,7 @@ export async function main(io: Io): Promise<number> {
       // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
       ...stampReport(STATE_DIR, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
       "",
-      "--plan only: no session, no claim, no Linear write, no spend. --execute claims, runs the sessions (~$13) and hands back; no PR.",
+      "--plan only: no session, no claim, no Linear write, no spend (the bare repo is provisioned, its sweep included). --execute claims, runs the sessions (~$13) and hands back; no PR.",
     ].join("\n")));
     return 0;
   }
@@ -474,6 +515,7 @@ export async function main(io: Io): Promise<number> {
   const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: BOT, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
   const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run };
 
+  if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${BARE_REPO}, and the objects only they reached pruned (SMD-4574)`);
   io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). No PR — cut 3 publishes.`));
   let result: LiveResult;
   try {
