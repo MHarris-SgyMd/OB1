@@ -3916,7 +3916,7 @@ else {
       // 153 and 155's subject-key repository (SMD-3887 PR 3b-1): ok with none set; the role unable to read it, a stored
       // value the refusal names, and a repository set without 155's link rule, each a warning; a repository set, ok.
       const repoLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+subject repository\s/.test(l))?.trim() ?? "(no subject repository row)";
-      let repoUnread: { out: string }, repoSet: { out: string }, repoNoLinks: { out: string }, repoRefused: { out: string };
+      let repoUnread: { out: string }, repoSet: { out: string }, repoNoLinks: { out: string }, repoRefused: { out: string }, repoRefusedNo155: { out: string };
       await claims.unsafe("REVOKE SELECT ON subject_repo_settings FROM ob1_pf_capture");
       try { repoUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON subject_repo_settings TO ob1_pf_capture"); }
       // The setting planted raw, the guard off, and taken out after, as test-rest-sql [16b] plants one: the setter's
@@ -3930,6 +3930,9 @@ else {
         try { repoNoLinks = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally { await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key_away_pf(text, text) RENAME TO ob1_subject_linked_key"); }
         await claims.unsafe(`ALTER TABLE subject_repo_settings DISABLE TRIGGER subject_repo_settings_history; UPDATE subject_repo_settings SET repo = 'Bad' WHERE id = ${Number(pfRepo)}; ALTER TABLE subject_repo_settings ENABLE TRIGGER subject_repo_settings_history`);
         repoRefused = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        // …and without 155: the remedy names 155 first, since set_subject_repo refuses before it (SMD-3887 PR 3b-2, review pass 1).
+        await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key(text, text) RENAME TO ob1_subject_linked_key_away_pf");
+        try { repoRefusedNo155 = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally { await claims.unsafe("ALTER FUNCTION ob1_subject_linked_key_away_pf(text, text) RENAME TO ob1_subject_linked_key"); }
       } finally {
         await claims.unsafe(`ALTER TABLE subject_repo_settings DISABLE TRIGGER subject_repo_settings_history; DELETE FROM subject_repo_settings WHERE id = ${Number(pfRepo)}; ALTER TABLE subject_repo_settings ENABLE TRIGGER subject_repo_settings_history`);
       }
@@ -3938,8 +3941,10 @@ else {
              && /✓  subject repository\s+o\/pf: a bare pr: or version: key is scoped to it, and a pr: key whose GitHub link names another repository to that one/.test(repoSet.out)
              && /!  subject repository\s+o\/pf is set but migration 155 is not applied: a key its GitHub link names for another repository is scoped to o\/pf/.test(repoNoLinks.out)
              && /!  subject repository\s+the stored repository "Bad" is refused \(a repository is lowercase.*: no bare pr: or version: key can be written/.test(repoRefused.out)
+             && /An operator key sets it again, or clears it, through set_subject_repo\./.test(repoRefused.out) && !/it refuses before 155/.test(repoRefused.out)
+             && /!  subject repository\s+the stored repository "Bad" is refused/.test(repoRefusedNo155.out) && /155_subject_key_links\.sql; then an operator key sets the repository again, or clears it, through set_subject_repo \(it refuses before 155\)\./.test(repoRefusedNo155.out)
              && (await claims`SELECT ob1_subject_repo() AS r`)[0].r === null,
-             `…and the subject repository row: none set, ok; the role unable to read it, a warning; set, ok; set without 155, a warning; a stored value the refusal names, a warning; the test's setting cleared after (${[missingBoth, repoUnread, repoSet, repoNoLinks, repoRefused].map((r) => repoLine(r.out)).join(" | ").slice(0, 600)})`);
+             `…and the subject repository row: none set, ok; the role unable to read it, a warning; set, ok; set without 155, a warning; a stored value the refusal names, a warning, its remedy naming 155 first without it; the test's setting cleared after (${[missingBoth, repoUnread, repoSet, repoNoLinks, repoRefused, repoRefusedNo155].map((r) => repoLine(r.out)).join(" | ").slice(0, 600)})`);
       // …and the schema half there (review pass 1): the table without its reader, a failure; 155 recorded without its link
       // rule, a failure whether or not a repository is set (a ledger planted as the validity rows above plant one).
       let repoNoFn: { out: string }, repoNo155: { out: string }, repoNo155Unread: { out: string };

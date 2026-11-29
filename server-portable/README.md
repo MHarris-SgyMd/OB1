@@ -1375,6 +1375,9 @@ calls does.
 | `REFUSED_CLAIM_KEY` | 403 | An ingested (importer's) key, which cannot claim. |
 | `CLAIM_CAP_UNATTRIBUTED` | 503 | `set_work_claim_cap` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `PRIORITY_UNATTRIBUTED`, for the cap setter (SMD-3606 PR 1b). |
 | `RELEASE_HOLDER_UNATTRIBUTED` | 503 | `release_holder_claims` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for the holder-release (SMD-3606 PR 3). |
+| `SUBJECT_REPO_UNATTRIBUTED` | 503 | `set_subject_repo` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong or refusing (`registry_misconfigured`, `registry_refused`: not retryable until an operator acts). |
+| `SUBJECT_REPO_TOO_MANY_KEYS` | 409 | `set_subject_repo`'s mapping would move more keys than one mapping takes: `keys`, `targets` (null where the keys alone passed the cap) and `max`. Nothing is set; batching is SMD-4559. |
+| `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
 | `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, which needs the id to classify an operator. |
 
 A whole ticket and any of its pieces are the same work; two different pieces are not.
@@ -1476,6 +1479,30 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `{holder, released, claims}`: `released` the count ended, `claims` each ended claim's id,
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
+- **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
+  migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
+  GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
+  clears it with `null`. Setting one maps every standing bare key to its scoped twin
+  (`pr:12` to `pr:<owner>/<repo>#12`) in the same call, a pull request's key to the
+  repository its own GitHub link names first; from then on a pass writes scoped keys,
+  and `thread` reads a bare key as the repository's. `remap_previous: true` also moves
+  the keys scoped to the repository it replaces, to correct a mistaken one; by default
+  they stay. The repository is trimmed and lowercased, and one 153's rule refuses is
+  refused `REFUSED_INPUT` (400) by the schema; a remap with no repository is refused
+  `REFUSED_SUBJECT_REPO_INPUT` (400, `problem` `remap_needs_repo`). Past the scope, the
+  database admits a key the operator classified `operator`, by its agent id, alone: any
+  other is refused `REFUSED_NOT_OPERATOR` (403); while the registry cannot give the
+  key's agent id the call is refused `SUBJECT_REPO_UNATTRIBUTED` (503, retryable as
+  `set_work_claim_cap`'s `CLAIM_CAP_UNATTRIBUTED`). A mapping past its cap (2,000 keys,
+  their targets counted beside them) is refused `SUBJECT_REPO_TOO_MANY_KEYS` (409:
+  `keys`, `targets`, null where the bound on the keys alone refused, and `max`), nothing
+  set; batching is SMD-4559. On a database with 153 and not 155 the call faults, nothing
+  set: 153's setter would scope a key to the setting's repository where its link names
+  another. The answer is `{changed, repo, previous, setAt, setBy, mapped, closedAlone,
+  unscopable, remapped, keys, thoughts, caller}`, with `remapSkipped` (`standing`,
+  `none_before` or `refused_before`) when `remap_previous` could move no scoped key.
+  `brain_info`'s `database.subjectRepo` shows the one standing; a replaced setting stays
+  as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
   `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`
