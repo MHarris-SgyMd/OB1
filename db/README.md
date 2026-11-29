@@ -5546,8 +5546,9 @@ decision and the pending proposals are the ticket's later cuts.
   so on each of the three lines, and the rest of the line stands. The sweep
   (`db/rebuild.ts --orphans`, the sleep scheduler) and preflight look for
   four kinds' orphaned lineage rows, and neither a proposal's nor a part's:
-  a rebuild of one of its thoughts deletes one. `brain_info` and the
-  dashboard say nothing of parts: the review surfaces bring them (PR 3).
+  a rebuild of one of its thoughts deletes one. `brain_info`, the status
+  page and preflight's `settled parts` row count the queue (PR 3a-3;
+  `server-portable/README.md`).
 - **Grants.** `rebuild_derived` reads the table once a thought's walk holds
   a part's lineage row, and locks and updates a pending part whose text has
   moved: a role that runs it (`db/rebuild.ts`, the sleep scheduler's sweep)
