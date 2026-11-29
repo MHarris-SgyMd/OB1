@@ -25,7 +25,7 @@
  * maintainer.
  */
 
-import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
 import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,7 @@ import { repoConfigProblems } from "./github.ts";
 import { REAL_DEPS, runSession, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { hostNow, stampReport } from "./install.ts";
+import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -92,12 +93,6 @@ export const SWEEP_PENDING = "ob1-sweep-pending";
 export const RUNNER_MADE = "ob1-runner-made";
 const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
 
-/**
- * The instant `gc --prune=` is given, to the second: a second before the sweep's start, rounded down
- * (`2026-11-29T06:30:39Z`). Git prunes an object whose mtime is not past the date, so an object written in the start's
- * own second is kept.
- */
-export const pruneDate = (startMs: number): string => new Date(Math.floor(startMs / 1000) * 1000 - 1000).toISOString().replace(/\.000Z$/, "Z");
 
 const LOCK_EX = 2;
 const LOCK_NB = 4;
@@ -182,7 +177,7 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
  * false (`--plan`) it refuses, naming what a sweep would delete, and writes nothing. With `apply` it writes SWEEP_PENDING
  * first, deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never
  * pruned) and the commit-graph and multi-pack-index caches, and prunes what is older than the sweep's start second
- * (pruneDate). Then it checks: no stray ref, and no object left that no ref reaches (`fsck --unreachable`), before it
+ * (prune.ts pruneUnreached). Then it checks: no stray ref, and no object left that no ref reaches (`fsck --unreachable`), before it
  * writes RUNNER_MADE and removes SWEEP_PENDING. A run that fails or is stopped partway leaves SWEEP_PENDING, and the
  * next run finishes the sweep. The caller holds lockBareRepo. The per-run clones take `main` alone through git's
  * transport whatever is here (clone.ts CLONE_MAIN). `now` is the sweep's start (a test gives its own). Returns how many
@@ -216,32 +211,15 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
     const r = git(["-C", bareRepo, "config", "--remove-section", "remote.origin"]);
     if (r.code !== 0) return { ok: false, problem: `removing the bare repo's remote failed: ${r.stderr.trim()}` };
   } else if (origin.code !== 1) return { ok: false, problem: `reading the bare repo's remote failed: ${origin.stderr.trim()}` };
-  const steps: [string, string[]][] = [
-    ["pointing the bare repo's HEAD at main", ["symbolic-ref", "HEAD", "refs/heads/main"]],
-    ["expiring the bare repo's reflogs", ["reflog", "expire", "--expire=now", "--all"]],
-  ];
-  for (const [what, args] of steps) {
-    const r = git(["-C", bareRepo, ...args]);
-    if (r.code !== 0) return { ok: false, problem: `${what} failed: ${r.stderr.trim()}` };
-  }
-  const packs = join(bareRepo, "objects", "pack");
-  try {
-    // The commit-graph and the multi-pack-index (its bitmap, reverse index and incremental chain with it) are caches git
-    // makes again from what is left: one kept from before the prune names the objects it took, and git (fsck among it)
-    // then fails reading them.
-    for (const f of existsSync(packs) ? readdirSync(packs) : []) if (f.endsWith(".keep") || f.startsWith("multi-pack-index")) rmSync(join(packs, f), { recursive: true, force: true });
-    for (const p of [join(bareRepo, "objects", "info", "commit-graph"), join(bareRepo, "objects", "info", "commit-graphs")]) rmSync(p, { recursive: true, force: true });
-  } catch (e) {
-    return { ok: false, problem: `removing the bare repo's .keep files and caches failed: ${(e as Error)?.message ?? e}` };
-  }
-  const gc = git(["-C", bareRepo, "gc", "--quiet", `--prune=${pruneDate(started)}`]);
-  if (gc.code !== 0) return { ok: false, problem: `pruning the bare repo failed: ${gc.stderr.trim()}` };
+  const head = git(["-C", bareRepo, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  if (head.code !== 0) return { ok: false, problem: `pointing the bare repo's HEAD at main failed: ${head.stderr.trim()}` };
+  const pruned = pruneUnreached(git, bareRepo, join(bareRepo, "objects"), started, "the bare repo");
+  if (pruned) return { ok: false, problem: pruned };
   const left = strays();
   if (typeof left === "string") return { ok: false, problem: left };
   if (left.length) return { ok: false, problem: `the bare repo still holds ${left.slice(0, 5).join(", ")} after the sweep` };
-  const fsck = git(["-C", bareRepo, "fsck", "--connectivity-only", "--unreachable", "--no-progress"]);
-  if (fsck.code !== 0) return { ok: false, problem: `checking the bare repo's objects failed: ${fsck.stderr.trim()}` };
-  const loose = fsck.stdout.split("\n").filter((l) => /^(unreachable|dangling) /.test(l));
+  const loose = unreachedObjects(git, bareRepo, "the bare repo");
+  if (typeof loose === "string") return { ok: false, problem: loose };
   if (loose.length) return { ok: false, problem: `the bare repo still holds ${loose.length} object(s) no ref reaches after the sweep (${loose.slice(0, 3).join("; ")}): another git process may be writing there; the next run tries again` };
   const mine = writeMark(join(bareRepo, RUNNER_MADE), RUNNER_MADE_TEXT);
   if (mine) return { ok: false, problem: mine };

@@ -5,8 +5,8 @@
  * checkout was a worktree removed when its branch merged.
  *
  *   - copyClaude puts a Claude Code binary at <state>/claude/<version>, owner-only, and answers its checksum;
- *   - makeInstall makes <state>/install, a clone of the runner's bare repository at one commit of main, or moves it to
- *     a newer commit, and names each probed file the move changed;
+ *   - makeInstall makes <state>/install, holding main of the runner's bare repository alone, at one commit of it, or
+ *     moves it to a newer commit, and names each probed file the move changed;
  *   - stampReport says, before a run is tried, whether the stamp's binary and install are still there and still as
  *     probed, and whether the host is, and names what isn't. It is not every check a run makes: the flags a run is
  *     given and the stamp's own list of probes are stampProblem's alone (probes.ts).
@@ -14,12 +14,13 @@
  * Nothing here is hashed into the probe stamp (profile.ts's PROFILE_FILES), and nothing hashed imports it.
  */
 
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { isObject, shownText } from "./guard.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 import { STAMP_FILE, developerGit, hostStamp, type Host } from "./probes.ts";
+import { pruneUnreached, unreachedObjects } from "./prune.ts";
 
 /** Where the runner keeps its copies of Claude Code, under its state directory: one file per version. */
 export const CLAUDE_DIR = "claude";
@@ -76,14 +77,25 @@ export function copyClaude(state: string, source: string, version: string): Clau
 }
 
 export type InstallResult =
-  | { ok: true; path: string; commit: string; from: string | null; changed: string[] }
+  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; tidied: number }
   | { ok: false; problem: string };
 
+/** The one ref the install holds: the source's main, where the fetch puts it. */
+export const INSTALL_REF = "refs/remotes/origin/main";
+/** The fetch that brings it, the same at a make and a move, and the one `remote.origin` names: main alone, no tags. */
+const MAIN_FETCH = `+refs/heads/main:${INSTALL_REF}`;
+/** The file in the install's `.git` that says a tidy began and has not finished: the next make or move finishes it (tidyInstall). */
+export const TIDY_PENDING = "ob1-tidy-pending";
+
 /**
- * Makes the runner's checkout, `<state>/install`, at `commit`, or moves the one there to it. It is a clone of the
- * runner's bare repository (`source`), which objects are copied into, on a detached HEAD: no branch to drift, and
- * nothing shared with a worktree a task works in. `commit` must be a commit of the source's main. A checkout with
- * changes of its own is refused, not overwritten.
+ * Makes the runner's checkout, `<state>/install`, at `commit`, or moves the one there to it, on a detached HEAD: no
+ * branch to drift, and nothing shared with a worktree a task works in. It is made empty (`git init`) and given the
+ * runner's bare repository (`source`) as its `origin`, and at a make and a move alike it fetches the source's main alone,
+ * through git's transport, so only the objects main reaches come in. A clone would copy the source's whole object
+ * store, every branch's objects with it, `--single-branch` or not (SMD-4513). `commit` must be a commit of that main. A
+ * checkout with changes of its own is refused, not overwritten.
+ * Once it is at `commit`, tidyInstall takes out anything else an install made before SMD-4513 holds; `tidied` counts the
+ * refs it deleted.
  * `changed` names each probed file that differs between the commit it was on and the one it is on now: any there
  * means the probe sweep must run again from it. `from` is null for a checkout just made.
  */
@@ -99,22 +111,29 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     const status = git(["-C", path, "status", "--porcelain"]);
     if (status.code !== 0) return fail(`${path}'s status couldn't be read`, status.stderr);
     if (status.stdout.trim() !== "") return { ok: false, problem: `${path} has changes of its own (${status.stdout.trim().split("\n").length} path(s)): it is left as it is` };
-    const fetched = git(["-C", path, "fetch", "--quiet", "--no-tags", source, "+refs/heads/main:refs/remotes/origin/main"]);
-    if (fetched.code !== 0) return fail(`fetching ${source} into ${path} failed`, fetched.stderr);
   } else {
     mkdirSync(state, { recursive: true, mode: 0o700 });
-    const cloned = git(["clone", "--quiet", "--no-hardlinks", "--no-checkout", source, path]);
-    if (cloned.code !== 0) return fail(`cloning ${source} to ${path} failed`, cloned.stderr);
+    const made = git(["init", "--quiet", path]);
+    if (made.code !== 0) {
+      rmSync(path, { recursive: true, force: true });
+      return fail(`making ${path} failed`, made.stderr);
+    }
   }
-  // A clone just made and not put at its commit is removed: left there, it has HEAD and no files, which the next try
-  // would read as a checkout with changes of its own and refuse for good. One that was there before stays as it was.
+  // An install just made and not put at its commit is removed: left there, it has no HEAD to read, or one with no
+  // files, which the next try would refuse for good. One that was there before stays as it was.
   const undo = (r: InstallResult): InstallResult => {
     if (from === null) rmSync(path, { recursive: true, force: true });
     return r;
   };
-  // Only a commit of main: the bare repository also holds the branches agent sessions wrote, and the clone copies
-  // them. The install is the code that holds a session, so it is never put at one of those.
-  const onMain = git(["-C", path, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main"]);
+  if (from === null) {
+    const remote = git(["-C", path, "remote", "add", "-t", "main", "--no-tags", "origin", source]);
+    if (remote.code !== 0) return undo(fail(`naming ${source} as ${path}'s origin failed`, remote.stderr));
+  }
+  const fetched = git(["-C", path, "fetch", "--quiet", "--no-tags", source, MAIN_FETCH]);
+  if (fetched.code !== 0) return undo(fail(`fetching ${source} into ${path} failed`, fetched.stderr));
+  // Only a commit of main: an install made before SMD-4513 holds every branch of the bare repository until its tidy,
+  // the branches agent sessions wrote among them. The install is the code that holds a session, so it is never put at one of those.
+  const onMain = git(["-C", path, "merge-base", "--is-ancestor", commit, INSTALL_REF]);
   if (onMain.code !== 0) return undo({ ok: false, problem: `${commit} is not a commit of main in ${source}: the install is put only at one` });
   const out = git(["-C", path, "checkout", "--quiet", "--detach", commit]);
   if (out.code !== 0) return undo(fail(`${path} couldn't be put at ${commit}`, out.stderr));
@@ -126,7 +145,61 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     if (diff.code !== 0) return fail("the probed files' changes couldn't be read", diff.stderr);
     changed = diff.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
   }
-  return { ok: true, path, commit, from, changed };
+  // After the checkout, so a commit the install was on and leaves is pruned with the rest when nothing else reaches it.
+  const tidied = tidyInstall(git, path, source);
+  if (!tidied.ok) return { ok: false, problem: `${path} is at ${commit}, but ${tidied.problem}. The next \`setup.ts checkout\` finishes it` };
+  return { ok: true, path, commit, from, changed, tidied: tidied.deleted };
+}
+
+/**
+ * Brings an install to what makeInstall makes (SMD-4513): `INSTALL_REF` its one ref, and `remote.origin` the source,
+ * fetching main alone with no tags. One made before SMD-4513 was a plain clone of the bare repository, made from the
+ * maintainer's main checkout: it holds that checkout's every branch as `origin/*`, its tags, and a local `main` that may
+ * carry unpushed commits, with their objects. With nothing to delete, its remote as made, and no tidy pending, it reads
+ * and does nothing else. Otherwise it writes TIDY_PENDING first, deletes every other ref (a symbolic one itself, not the
+ * ref it names), sets the remote, and prunes what no ref reaches (prune.ts pruneUnreached). Then it checks: no other
+ * ref, and no object left that no ref reaches, before it removes TIDY_PENDING; a tidy that fails or is stopped partway
+ * leaves it, and the next make or move finishes it. The caller holds the bare repository's lock (live-run.ts
+ * lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns how many refs it deleted, or a
+ * problem.
+ */
+function tidyInstall(git: GitRun, path: string, source: string): { ok: true; deleted: number } | { ok: false; problem: string } {
+  const started = Date.now();
+  const others = (): string[] | string => {
+    const refs = git(["-C", path, "for-each-ref", "--format=%(refname)"]);
+    if (refs.code !== 0) return `listing its refs failed: ${shownText(refs.stderr, 300)}`;
+    return refs.stdout.split("\n").filter((r) => r !== "" && r !== INSTALL_REF);
+  };
+  const found = others();
+  if (typeof found === "string") return { ok: false, problem: found };
+  const read = (key: string): string => git(["-C", path, "config", "--get-all", key]).stdout.trim();
+  const remoteAsMade = read("remote.origin.url") === source && read("remote.origin.fetch") === MAIN_FETCH && read("remote.origin.tagOpt") === "--no-tags";
+  const pending = join(path, ".git", TIDY_PENDING);
+  if (found.length === 0 && remoteAsMade && !existsSync(pending)) return { ok: true, deleted: 0 };
+  try {
+    writeFileSync(pending, `a tidy began at ${new Date(started).toISOString()}; the next make or move finishes it\n`, { mode: 0o600 });
+  } catch (e) {
+    return { ok: false, problem: `writing ${pending} failed: ${(e as Error).message}` };
+  }
+  for (const ref of found) {
+    const d = git(["-C", path, "update-ref", "--no-deref", "-d", ref]);
+    if (d.code !== 0) return { ok: false, problem: `deleting ${ref} failed: ${shownText(d.stderr, 300)}` };
+  }
+  const settings: [string, ...string[]][] = [["remote.origin.url", source], ["--replace-all", "remote.origin.fetch", MAIN_FETCH], ["remote.origin.tagOpt", "--no-tags"]];
+  for (const args of settings) {
+    const r = git(["-C", path, "config", ...args]);
+    if (r.code !== 0) return { ok: false, problem: `setting its ${args.find((a) => a.startsWith("remote."))} failed: ${shownText(r.stderr, 300)}` };
+  }
+  const pruned = pruneUnreached(git, path, join(path, ".git", "objects"), started, "the install");
+  if (pruned) return { ok: false, problem: pruned };
+  const left = others();
+  if (typeof left === "string") return { ok: false, problem: left };
+  if (left.length) return { ok: false, problem: `it still holds ${left.slice(0, 5).join(", ")} after its tidy` };
+  const loose = unreachedObjects(git, path, "the install");
+  if (typeof loose === "string") return { ok: false, problem: loose };
+  if (loose.length) return { ok: false, problem: `it still holds ${loose.length} object(s) no ref reaches after its tidy (${loose.slice(0, 3).join("; ")})` };
+  rmSync(pending, { force: true });
+  return { ok: true, deleted: found.length };
 }
 
 export type StampLine = { ok: boolean; text: string };
