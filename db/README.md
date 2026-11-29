@@ -5512,8 +5512,10 @@ decision and the pending proposals are the ticket's later cuts.
   - preflight's `lineage` row, in its coverage. Its read has two bounds:
     it tests at most 10,001 pending parts for a moved text and places at
     most 10,001 that wait, in no order, and says so where either is
-    reached. It still reads every part's row once at each start, no index
-    serving the status (SMD-4560).
+    reached. It can still read every part's row once at each start
+    (SMD-4560). Migration 156's index leads with the status, but the read is
+    an OR of two selections, and which way the planner takes it is not
+    measured.
 
   Each counts the stale parts and the pending ones at a text that has moved
   with no rebuild since, and says how many a decide-mode run takes up: their
@@ -5647,15 +5649,18 @@ of a part that is not the pass.
   context)`** returns the parts in one status (`NULL`: every status), oldest
   judged first and ties by id, at most 200. A part has no confidence to order
   by, so the queue is read from its head, and a part recorded during a walk
-  lands past the cursor.
+  lands past the cursor where its write began after that of the last row the
+  walk has listed (the cursor, below).
   - **Each row** is the part as its row holds it (the holder, both quotes, the
     word and its group, the reason, the pass, the decision and who made it,
     with the registry's kind now beside the kind recorded then) and both
     thoughts as they are now: id, capture time, first 200 characters, whether
     the text has moved since the part was judged, its trust (`ingested` for
     outside text, which a listing marks before it prints the text) and the
-    first thought that supersedes it, as the proposals' listing names one. A
-    part's pair says nothing of a third thought that has replaced a side.
+    thought that supersedes it now: its newest successor by capture time,
+    which every read of a thought names (068). The proposals' listing names
+    the first (SMD-4624). A part's pair says nothing of a third thought that
+    has replaced a side.
   - **A quote in its text.** `statement_in_text` and `shown_by_in_text` say
     whether the holder's text still holds the statement and the other
     thought's the words that show it, as whole words (`ob1_quote_place`,
@@ -5675,21 +5680,44 @@ of a part that is not the pass.
   - **The cursor** is two values, the last row's `judged_at` and id, both
     given or neither (a partial one is refused by name). Each row's
     `page_key` holds them as text, and `remaining` counts the selection from
-    the page's first row on. `judged_at` is not commit order: a row whose
-    write began before a page was read and committed after it is passed over
-    by that walk, and listed by the next from the top.
+    the page's first row on. `judged_at` is when the write's transaction
+    began, not commit order. A row that commits after a page was read is
+    passed over by that walk where its `judged_at` sorts at or before that
+    page's last row, and is listed by the next walk from the top; one whose
+    write began later is listed further on in the same walk.
 - **`ob1_quote_place(text, quote)`** is where a text first says a quote as
   whole words, counted from 1, and 0 where it does not: no letter or digit
-  stands on either side of it. That is the pass's own rule for a quote
+  stands beside either end of it. That is the pass's rule for a quote
   (`holdsWords`), so "The count is 5" is not found in "the count is 52", nor
   "Compatible with PostgreSQL 16" in "Incompatible with PostgreSQL 16"; the
   listing first read a plain substring and said such a text still held its
   statement (review pass 1). A letter or a digit is what the database's
   locale calls one: the stack's `en_US.utf8` and PGlite's `C.UTF-8` class
   those beyond ASCII.
+  - **An end the pass took in is not asked.** A row stores the run the pass
+    took from the text (`ownWords`). That run can begin or end on a mark the
+    pass takes in with no test of what stands beside it: an emphasis mark
+    (`*`, `_`, `~`, a backtick) at either end, the bracket that opens a
+    link's text, the parenthesis that closes a link's target. The pass
+    records `_count to 5` from `retry_count to 5`, and the helper said that
+    unmoved text did not hold it (review pass 2). Every other end is still
+    asked: "is 5." is not found in "is 5.2".
+  - **Two runs an unmoved text still does not hold** (SMD-4623, the pass's
+    side): one that ends where the pass stops reading, at 6,000 characters,
+    inside a longer word or number; and one beside a letter outside the
+    Basic Multilingual Plane.
+  - **A later place is found by one anchored search.** Unanchored,
+    `regexp_instr` finds every match before it gives the first: 6.2 s for a
+    2,000-character quote that a 2 MB text says a thousand times, and 10 ms
+    anchored (review pass 2, PostgreSQL 16).
 - **`settled_parts_listing_idx`** on `(status, judged_at, id)`: the listing's
   selection and its order, so a page of the pending queue does not read the
-  decided rows. Measured on 30,000 parts over 300 texts of about 3,400
+  decided rows. That holds under a plan made for the call's own arguments.
+  The index holds no `judge_key`, a listing of every status has no index
+  order to read, and a generic plan, which a pooled caller's repeated
+  statement can come to, cannot use the index for a term of the form
+  `p IS NULL OR column = p` (review pass 2; SMD-4610 decides these with the
+  count of the whole selection). Measured on 30,000 parts over 300 texts of about 3,400
   characters, 2,000 of them pending: a page of 20 takes 6.0 ms through the
   index and 7.6 ms without it.
 - **The page is chosen from the parts' rows alone,** then joined to its
@@ -5697,8 +5725,11 @@ of a part that is not the pass.
   both whole texts through the sort: listing every status took 676 ms on that
   table, and 12 ms chosen first.
 - **A page reads each of its thoughts once:** its text folded, its
-  fingerprint taken from that fold by 016's rule, its trust and its first
-  superseder. Most of a page's time is that fold, about 0.1 ms a thought.
+  fingerprint taken from that fold by 016's rule, its trust and its newest
+  superseder. The fingerprint is the function's rule written out, which
+  test-schema [141] holds to `content_fingerprint_of`: a later file that
+  changes what the function folds redefines this listing with it. Most of a
+  page's time is that fold, about 0.1 ms a thought.
   One answer of the pass can leave twelve parts on a pair, and each row first
   folded and hashed both of its texts for itself (review pass 1): a page of
   200 parts standing twelve to a pair takes 14 ms where it took 55, one whose
@@ -5709,6 +5740,19 @@ of a part that is not the pass.
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store will make (`server-portable/part-listing.ts`). The
   REST route and the MCP tool follow (PR 3a-2), then the decision (PR 3b).
+  - **A quote is printed whole.** The row's run holds the markup and the
+    link targets inside it, up to the store's 2,000 characters.
+  - **`WAITS` and `--status`.** The listing tells a moved text by hashing
+    it, as the decision does. The pass reads the thought's stored key first.
+    So a text changed by a raw `UPDATE` that left that key is marked `WAITS`
+    here, is not counted by `--status`, and is taken up by no run; an accept
+    is still refused. A part's `WAITS` line says why it waits. What the pass
+    does with a waiting part is said once a listing, under the headline, and
+    promises no run: the pass takes up the parts it sees waiting (review
+    pass 2: every waiting part carried the sentence, which promised a run).
+  - **`WHOLE`, of a proposal the pass settled,** says that and no cause: the
+    row carries the settle's marker alone. The proposal's note says why, and
+    `--list` prints it.
 
 It is SECURITY INVOKER and reads `settled_parts`, `thoughts` and
 `supersession_proposals`, and `ob1_agents` for a decided row whose decision
@@ -9188,7 +9232,7 @@ the CLI's rules and order (`cli.ts`'s `numberProblem` judges an in-process
 number by value, in the scanner's words), and the review flags' own rules
 — which combine, a --list word, a proposal id, the pass's note marker — in
 `reviewProblem`, an exported pure function the CLI and run() both refuse
-through. `list` and `stale` only read, and read on under an aborted signal,
+through. `list`, `parts` and `stale` only read, and read on under an aborted signal,
 as `--status` does; a decision (`accept`, `reject`) writes, and stops under
 one as a run does. A decision, like a run, resolves the worker key, so with
 OB1_WORKER_KEY set it needs `url` beside a caller's `sql`. The judge

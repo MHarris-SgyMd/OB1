@@ -51,7 +51,7 @@ import { hashKey } from "../server-portable/auth.ts";
 import { MENDER_ACTOR } from "../server-portable/core/mend.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { reviewProposal } from "../server-portable/proposal-review.ts";
-import { reviewHint } from "../server-portable/render.ts";
+import { PARTS_WAIT_KEY, reviewHint } from "../server-portable/render.ts";
 import { run as runMigrate, type MigrateOptions } from "./migrate.ts";
 import { abortedNote, run as runExtract, type ExtractOptions } from "./extract-entities.ts";
 import { currentSubjectSql, DOOR_GRANTS, filedTicketSql, heldSince, HUNG_MARK, JUDGE_ALARM, JUDGE_WINDOW_KEY, judgeHeld, judgeTrips, LEASE_MARGIN_S, MAX_ATTEMPTS, NAMING_WAIT, namedSince, POOL_GRANTS, PROBE_CAP, readJudgeWindow, recordSubject, RELEASE_WAIT, suspectWindowMs, sweepSubjects, type JudgeWindow, type SubjectSweepOptions, type SubjectWrite } from "./subject-sweep.ts";
@@ -21427,7 +21427,9 @@ if (want("16")) {
                 && listed.out.includes(`  ${now.pending} pending settled part(s), oldest judged first. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought:`)
                 && linesOf(listed.out, /^ {2}\d+\. \[pending\] (no longer holds|done or settled) \(the writer's word: [a-z]+\)$/) === now.pending
                 && linesOf(listed.out, /^ {8}ID: [0-9a-f-]{36}$/) === 2 * now.pending && linesOf(listed.out, /^ {5}part [0-9a-f-]{36} — judged by /) === now.pending
-                && linesOf(listed.out, /^ {5}WAITS: a text has moved since this part was judged — /) === now.moved && linesOf(listed.out, /^ {5}(older|newer) \[\d{4}-\d{2}-\d{2}\] \(edited since judged\) /) >= now.moved
+                && linesOf(listed.out, /^ {5}WAITS: a text has moved since this part was judged$/) === now.moved && linesOf(listed.out, /^ {5}(older|newer) \[\d{4}-\d{2}-\d{2}\] \(edited since judged\) /) >= now.moved
+                // What WAITS means is said once a page that shows a waiting part, under the headline (review pass 2).
+                && now.moved > 0 && listed.out.split("\n").filter((l) => l === `  ${PARTS_WAIT_KEY}`).length === 1 && listed.out.split(PARTS_WAIT_KEY).length === 2
                 && !/next page:/.test(listed.out) && !/\[stale/.test(listed.out),
               `--parts lists the pending parts, oldest judged first: one block each with its two thoughts' ids and its own, the thirteen at a moved text said to wait for the pass, and no next page under fifty (${now.pending} pending, ${now.moved} moved; exit ${listed.code})`);
             const staleBlock = listedStale.out.split("\n");
@@ -21436,7 +21438,7 @@ if (want("16")) {
                 && staleBlock.some((l) => /^ {5}older \[\d{4}-\d{2}-\d{2}\] holds the statement: \[16d\] The pantry «shelf is bare»\.$/.test(l)) && staleBlock.includes(`        ID: ${pantryOld}`)
                 && staleBlock.some((l) => /^ {5}newer \[\d{4}-\d{2}-\d{2}\] shows it: \[16d\] The pantry «shelf was stocked in May»\.$/.test(l)) && staleBlock.includes(`        ID: ${pantryNew}`)
                 && staleBlock.includes("        begins: [16d] The pantry shelf is bare.")
-                && staleBlock.some((l) => l.startsWith("     WAITS: a rebuild marked this part stale — it is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or,"))
+                && staleBlock.includes("     WAITS: a rebuild marked this part stale") && listedStale.out.split(PARTS_WAIT_KEY).length === 2
                 && staleBlock.some((l) => /^ {5}WHOLE: this pair also holds a whole-thought proposal, pending \(the newer thought supersedes the older\) — proposal [0-9a-f-]{36}$/.test(l)),
               `--parts stale lists the one stale part: each quote in its thought's text between its marks, the thought's first words and its id, that a rebuild marked it, and the whole-thought proposal on its pair (exit ${listedStale.code}: ${staleBlock.find((l) => l.includes("holds the statement"))?.trim()})`);
             assert(listedKeyed.code === 0 && linesOf(listedKeyed.out, /^ {2}\d+\. \[pending\] /) === now.pending && listedKeyed.out.includes(`pending settled part(s) judged by ${DKEY}, oldest judged first`)
@@ -21485,6 +21487,55 @@ if (want("16")) {
             const inProcessCode = await runConsolidate({ url: URL_!, env: denv, parts: "accepted", key: PKEY, writer: { out: (l) => inProcessSaid.push(l), err: (l) => inProcessSaid.push(l) } });
             const { listParts } = await import("../server-portable/part-listing.ts");
             const asValue = await listParts(sql, { status: "accepted", judgeKey: PKEY }), everyValue = await listParts(sql, { status: null, judgeKey: PKEY, limit: 200 }), pendingValue = await listParts(sql, { judgeKey: PKEY, limit: 200 });
+            // Review pass 2. What no row held. The listing's own catch of a cursor whose time Postgres cannot read
+            // (listParts with `after`: the CLI reads the time itself first, so it never reaches the catch) and a page
+            // past a real cursor, both as values; the empty page past the last row, in --parts' words; and --parts
+            // beside a decision: a cursor refused beside one is refused before the decision is written, and a
+            // decision is written before the page is listed (as --list holds both).
+            const { ListCursorRefused } = await import("../server-portable/store.ts");
+            const badAfter = await listParts(sql, { judgeKey: PKEY, after: { judgedAt: "0000-01-01 00:00:00+00", id: pagedOld } })
+              .then(() => "listed", (e: unknown) => (e instanceof ListCursorRefused ? "refused as the caller's" : `threw ${(e as Error).message.slice(0, 80)}`));
+            const firstValue = await listParts(sql, { judgeKey: PKEY, limit: 50 });
+            const restValue = firstValue.next ? await listParts(sql, { judgeKey: PKEY, limit: 50, after: firstValue.next }) : null;
+            const [lastPaged] = (await sql`SELECT id::text AS id, judged_at::text AS at FROM settled_parts WHERE judge_key = ${PKEY} AND status = 'pending' ORDER BY judged_at DESC, id DESC LIMIT 1`) as { id: string; at: string }[];
+            const pastLast = await decide(denv, "--parts", "pending", "--key", PKEY, "--after", handMade({ list: "parts", status: "pending", judgeKey: PKEY }, lastPaged.at, lastPaged.id));
+            const besideOld = await pagedThought("[16d] beside: an older thought for a decision beside --parts"), besideNew = await pagedThought("[16d] beside: a newer thought for a decision beside --parts");
+            const besideWhole = String((await sql`SELECT record_supersession_proposal(${besideOld}::uuid, ${besideNew}::uuid, 'newer_supersedes_older', 0.8, '[16d] beside', 0.9, ${PKEY}::text) AS id`)[0].id);
+            const besideRefused = await decide(denv, "--reject", besideWhole, "--parts", "pending", "--after", handMade({ list: "parts", status: "pending", judgeKey: null }, "0000-01-01 00:00:00+00", pagedOld));
+            const besideAfterRefusal = String((await sql`SELECT status FROM supersession_proposals WHERE id = ${besideWhole}::uuid`)[0].status);
+            const besideDecided = await decide(denv, "--reject", besideWhole, "--parts", "pending", "--key", PKEY);
+            const besideStatus = String((await sql`SELECT status FROM supersession_proposals WHERE id = ${besideWhole}::uuid`)[0].status);
+            await sql`DELETE FROM thoughts WHERE id IN (${besideOld}::uuid, ${besideNew}::uuid)`;
+            assert(badAfter === "refused as the caller's" && firstValue.parts.length === 50 && firstValue.remaining === 3 && restValue !== null && restValue.parts.length === 3 && restValue.next === null && restValue.remaining === 0
+                && restValue.parts.every((x) => !firstValue.parts.some((y) => y.id === x.id))
+                && pastLast.code === 0 && pastLast.out.includes(`  no more pending settled parts judged by ${PKEY} past this cursor — the listing ends here`)
+                && besideRefused.code === 2 && besideRefused.out.includes("this one's time is not one Postgres reads") && !/rejected /.test(besideRefused.out) && besideAfterRefusal === "pending"
+                && besideDecided.code === 0 && besideStatus === "rejected" && besideDecided.out.indexOf(`  rejected ${besideWhole}`) >= 0
+                && besideDecided.out.indexOf(`  rejected ${besideWhole}`) < besideDecided.out.indexOf("pending settled part(s)"),
+              `the listing as a value refuses a cursor whose time Postgres cannot read as the caller's and pages past a real one (${badAfter}; ${firstValue.parts.length} then ${restValue?.parts.length ?? "none"}); --parts past the last row says the listing ends there (exit ${pastLast.code}); beside a decision, a cursor refused is refused before the decision is written (exit ${besideRefused.code}, ${besideAfterRefusal}) and a decision is written before the page is listed (exit ${besideDecided.code}, ${besideStatus})`);
+            // Review pass 2. A refused run that takes the pass's place writes no follower's row. On a brain without one
+            // of the pass's tables a listing beside `follow` is refused, and the followers' rows are as they were; a
+            // follower's own run, refused the same way, ends its row with the kind, as before. The rows are put back
+            // as they stood: preflight's workers row reads them.
+            const beatRows = (await sql`SELECT key, value, updated_at::text AS at FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%' ORDER BY key`) as { key: string; value: string; at: string }[];
+            const beats = async () => JSON.stringify(await sql`SELECT key, value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%' ORDER BY key`);
+            const kinds = async () => ((await sql`SELECT value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`) as { value: string }[]).map((r) => (JSON.parse(r.value) as { refused?: string }).refused ?? "none");
+            const beatsBefore = await beats();
+            let refusedListing = -1, beatsAfterListing = "not read", refusedFollower = -1, beatsAfterFollower = "not read", kindsAfterFollower: string[] = [];
+            await sql.unsafe(`ALTER TABLE thought_entities RENAME TO thought_entities_away_16d`);
+            try {
+              refusedListing = await runConsolidate({ url: URL_!, env: denv, parts: "pending", follow: 15, writer: { out: () => {}, err: () => {} } });
+              beatsAfterListing = await beats();
+              refusedFollower = await runConsolidate({ url: URL_!, env: denv, follow: 15, writer: { out: () => {}, err: () => {} } });
+              beatsAfterFollower = await beats();
+              kindsAfterFollower = await kinds();
+            } finally {
+              await sql.unsafe(`ALTER TABLE thought_entities_away_16d RENAME TO thought_entities`);
+              await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`;
+              for (const r of beatRows) await sql`INSERT INTO ob1_config (key, value, updated_at) VALUES (${r.key}, ${r.value}, ${r.at}::timestamptz)`;
+            }
+            assert(refusedListing === 2 && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore,
+              `a listing beside follow, refused for a missing table, leaves the followers' rows as they were (exit ${refusedListing}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), where a follower's own run refused the same way ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
             await sql`DELETE FROM thoughts WHERE id = ${pagedThird}::uuid`;
             await sql`DELETE FROM thoughts WHERE id IN (${pagedOld}::uuid, ${pagedNew}::uuid)`;
             await sql`DELETE FROM ob1_agents WHERE label = '[16d] parts reviewer'`;
@@ -21512,12 +21563,12 @@ if (want("16")) {
               "     decided by: [16d] parts reviewer, operator",
               "     note: [16d] agreed",
               "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read",
-              `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass itself, which judged the pair again and found no conflict — no reviewer decided it — proposal ${pagedWhole}`,
+              `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided (its note, in the proposals' listing, says why) — proposal ${pagedWhole}`,
               "",
             ];
             const blockIs = (lines: string[], at: number) => at >= 0 && ACCEPTED_BLOCK.every((want, i) => (typeof want === "string" ? lines[at + 1 + i] === want : want.test(lines[at + 1 + i] ?? "")));
             const inProcessLines = inProcessSaid.join("\n").split("\n"), inProcessAt = inProcessLines.findIndex((l) => /^ {2}1\. \[accepted /.test(l));
-            assert(decidedPaged.every((d) => d.ok === true) && pagedSettle.settled === true && listedAccepted.code === 0 && listedAccepted.out.includes(`  1 accepted settled part(s) judged by ${PKEY}, oldest judged first.`) && blockIs(acceptedLines, acceptedAt)
+            assert(decidedPaged.every((d) => d.ok === true) && pagedSettle.settled === true && listedAccepted.code === 0 && !listedAccepted.out.includes(PARTS_WAIT_KEY) && listedAccepted.out.includes(`  1 accepted settled part(s) judged by ${PKEY}, oldest judged first.`) && blockIs(acceptedLines, acceptedAt)
                 && inProcessCode === 0 && blockIs(inProcessLines, inProcessAt) && !/agent: |model: /.test(inProcessSaid.join("\n")),
               `--parts accepted lists the one accepted part, its block line for line: the ingested side's notice before its text, what supersedes the other side, who decided it with the note, that a text has moved since, and the pair's whole-thought proposal as the pass's own rejection; run() called in process with parts prints the same block and nothing of a run's start (exit ${listedAccepted.code}, in process ${inProcessCode}; ${acceptedLines.slice(acceptedAt, acceptedAt + 3).map((l) => l.trim().slice(0, 70)).join(" | ")})`);
             const rejectedLines = listedRejected.out.split("\n");
@@ -21550,8 +21601,10 @@ if (want("16")) {
             const partsShort = await decide(denv, "--parts");
             await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the156 });
             const partsBack = await decide(denv, "--parts", "stale");
-            assert(partsShort.code === 1 && /--parts: the settled parts' listing needs migration 156 \(db\/migrations\/156_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(partsShort.out) && !/PostgresError/.test(partsShort.out)
-                && partsBoom.code !== 0 && /boom: an unrelated failure inside the listing/.test(partsBoom.out) && !/needs migration 156/.test(partsBoom.out)
+            // The hint names the listing's file by the number and the name the tree gives it (review pass 2: the row
+            // pinned the hint's own "156", so a renumber would have shipped a hint naming another change's file).
+            assert(partsShort.code === 1 && partsShort.out.includes(`--parts: the settled parts' listing needs migration ${the156.slice(0, 3)} (db/migrations/${the156}), which this brain has not applied: cd db && bun migrate.ts --url <url>`) && !/PostgresError/.test(partsShort.out)
+                && partsBoom.code !== 0 && /boom: an unrelated failure inside the listing/.test(partsBoom.out) && !/needs migration \d{3}/.test(partsBoom.out)
                 && partsBack.code === 0 && partsBack.out.includes("  1 stale settled part(s), oldest judged first."),
               `on a brain without the listing --parts names its file, not a driver error; an unrelated error inside the listing is shown as itself; the file applied again, it lists (exit ${partsShort.code}, ${partsBoom.code}, ${partsBack.code}: ${partsShort.out.trim().split("\n").at(-1)?.slice(0, 120)})`);
           }
