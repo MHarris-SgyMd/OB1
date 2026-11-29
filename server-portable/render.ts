@@ -326,7 +326,7 @@ const safeProposals: Safe<ProposalsResult> = (v) => ({
     // SMD-2707: the flags are words and booleans; the writers' names are in the text.
     sameCapturer: p.sameCapturer, writerFlags: standingFlags(p),
     // SMD-3338: who decided — whether an agent was recorded, and the kinds; the key's name is in the text.
-    reviewer: p.reviewer ? { agentRecorded: p.reviewer.agentRecorded, kind: oneOf(SAID_BY, p.reviewer.kind), kindNow: oneOf(SAID_BY, p.reviewer.kindNow) } : null,
+    reviewer: reviewerField(p.reviewer),
   })),
   reviewersRead: v.reviewersRead,
 });
@@ -1299,6 +1299,19 @@ export function renderThread(o: Outcome<ThreadResult>): Reply {
         : unknownRefusal(r), safeThread);
 }
 
+/**
+ * What the two listings' replies share, each defined once (SMD-4446 PR 3a-2, review pass 2: list_settled_parts' reply
+ * typed each again). The line that lists the next page of a keyset listing; the refusal of a cursor that is not the
+ * tool's; and what a value says of who decided a row: whether an agent was recorded, and the kinds. The key's name is
+ * in the text.
+ */
+const nextPageLine = (cursor: string | null, remaining: number): string =>
+  (cursor ? `\n\n${remaining} more follow${remaining === 1 ? "s" : ""} — pass after: ${cursor} (with the same filters) for the next page.` : "");
+const notThisCursor = (tool: string): string =>
+  `Refused: \`after\` is not a ${tool} cursor — pass the \`cursor\` a previous page ended with, as it was given, with the same filters, or leave it out for the first page.`;
+const reviewerField = (r: { agentRecorded: boolean; kind: string | null; kindNow: string | null } | null) =>
+  (r ? { agentRecorded: r.agentRecorded, kind: oneOf(SAID_BY, r.kind), kindNow: oneOf(SAID_BY, r.kindNow) } : null);
+
 export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply {
   return render(o, ({ status, lineage, judgeKey, proposals: data, cursor, remaining, pastCursor, reviewersRead }) => {
     // SMD-3338: the rows a decision closed, which alone name who decided.
@@ -1306,7 +1319,7 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
     // SMD-3248: the pass selected (109) is said with the rest of the selection.
     const onLineage = (lineage === true ? " on a lineage pair" : lineage === false ? " not on a lineage pair" : "") + (judgeKey === undefined ? "" : ` judged by ${judgeKeyText(judgeKey)}`);
     // SMD-3249: how many more follow, and the cursor that lists them.
-    const next = cursor ? `\n\n${remaining} more follow${remaining === 1 ? "s" : ""} — pass after: ${cursor} (with the same filters) for the next page.` : "";
+    const next = nextPageLine(cursor, remaining);
     if (!data.length) {
       // Review pass 1: a page whose rows all went between the listing and the writers' read still carries
       // the cursor past them; and an empty page after a cursor is the walk's end, not an empty queue — a pass to run
@@ -1397,7 +1410,7 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
     ? r.reason === "filters" && r.made && r.made.list === undefined
       // Review pass 1: the filters it was made under, so the caller passes them again (a status and lineage token, a pass key).
       ? `Refused: that cursor was made with \`status: ${r.made.status}\`${r.made.lineage === null ? "" : `, \`lineage: ${r.made.lineage}\``}${r.made.judgeKey === null ? "" : `, \`judge_key: ${judgeKeyText(r.made.judgeKey)}\``}${r.made.lineage === null && r.made.judgeKey === null ? " and no other filter" : ""} — pass the same filters with it, or leave out \`after\` to start the list again.`
-      : "Refused: `after` is not a list_supersession_proposals cursor — pass the `cursor` a previous page ended with, as it was given, with the same filters, or leave it out for the first page."
+      : notThisCursor("list_supersession_proposals")
     : unknownRefusal(r), safeProposals);
 }
 
@@ -1423,14 +1436,17 @@ const safeParts: Safe<PartsResult> = (v) => ({
   parts: v.parts.map((p) => {
     // A side's trust is one of the trust words or null, and what supersedes it an id: neither is a word of a thought.
     const side = (s: PartSide, quoteInText: boolean) => ({ id: s.id, created_at: s.created_at, edited: s.edited, quoteInText, trust: oneOf(TRUST, s.trust), supersededBy: s.supersededBy });
+    // The holder as the value gives it, read once (review pass 2: the value mended a holder that is neither word to
+    // `older`, then read the raw one for each side's quote, so both sides took the showing words').
+    const holder = p.holder === "newer" ? "newer" : "older";
     return {
-      id: p.id, status: oneOf(PART_STATUSES, p.status), holder: p.holder === "newer" ? "newer" : "older", word: oneOf(PART_WORDS, p.word), group: Object.hasOwn(PART_GROUP_WORDS, p.group) ? p.group : null,
+      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: Object.hasOwn(PART_GROUP_WORDS, p.group) ? p.group : null,
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
-      older: side(p.older, p.holder === "older" ? p.statement.inText : p.shownBy.inText), newer: side(p.newer, p.holder === "newer" ? p.statement.inText : p.shownBy.inText),
+      older: side(p.older, holder === "older" ? p.statement.inText : p.shownBy.inText), newer: side(p.newer, holder === "newer" ? p.statement.inText : p.shownBy.inText),
       whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(WHOLE_VERDICTS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
       // Who decided: whether an agent was recorded, and the kinds; the key's name is in the text (the proposals' rule).
-      reviewer: p.reviewer ? { agentRecorded: p.reviewer.agentRecorded, kind: oneOf(SAID_BY, p.reviewer.kind), kindNow: oneOf(SAID_BY, p.reviewer.kindNow) } : null,
+      reviewer: reviewerField(p.reviewer),
     };
   }),
 });
@@ -1443,33 +1459,40 @@ const safeParts: Safe<PartsResult> = (v) => ({
 export function renderSettledParts(o: Outcome<PartsResult>): Reply {
   return render(o, ({ status, judgeKey, parts, cursor, remaining, pastCursor }) => {
     const selected = `${status === "all" ? "" : `${status} `}settled parts${judgeKey === undefined ? "" : ` judged by ${judgeKeyText(judgeKey)}`}`;
-    const next = cursor ? `\n\n${remaining} more follow${remaining === 1 ? "s" : ""} — pass after: ${cursor} (with the same filters) for the next page.` : "";
     if (!parts.length) {
       if (pastCursor) return `No more ${selected} past this cursor — the listing ends here.`;
       if (judgeKey !== undefined) return `No ${selected}. Either that pass has none in this selection, or no pass has exactly this key: the match is exact, and each part names the key that judged it (judged by consolidate:…).`;
       return `No ${selected}.${status === "pending" || status === "all" ? " A decide-mode consolidation pass records them: cd db && bun consolidate.ts --url $DATABASE_URL, with OB1_CONSOLIDATE_DECIDER set." : ""}`;
     }
-    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet.\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${next}`;
+    // What WAITS means, once a page that shows a waiting part (review pass 2: every waiting part's block carried the
+    // sentence, a fifth of a stale page's text at the default ten).
+    const waits = parts.some(partWaits) ? ` ${PARTS_WAIT_KEY}` : "";
+    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet.${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "filters" && r.made && r.made.list === "parts"
       ? `Refused: that cursor was made with \`status: ${r.made.status}\`${r.made.judgeKey === null ? " and no other filter" : `, \`judge_key: ${judgeKeyText(r.made.judgeKey)}\``} — pass the same filters with it, or leave out \`after\` to start the list again.`
-      : "Refused: `after` is not a list_settled_parts cursor — pass the `cursor` a previous page ended with, as it was given, with the same filters, or leave it out for the first page."
+      : notThisCursor("list_settled_parts")
     : unknownRefusal(r), safeParts);
 }
 
 /**
  * The hint a parts listing's fault carries in the tool's text: a brain short of 156 fails naming the listing, and the
- * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read a table the listing
- * reads fails with Postgres's "permission denied", and the hint names the group that grants it, as reviewHint and
- * changesHint do (review pass 1: it had neither, and its own wording of the first). REST answers a fault as it was
+ * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
+ * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
+ * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
+ * fourth table, ob1_agents, which the listing reads for the kind of the agent that decided a part, had no hint, and
+ * a table's name was matched with nothing after it, so a longer name that begins the same would have taken its hint.
+ * The denial is matched in Postgres's English words, which the shipped image gives. REST answers a fault as it was
  * thrown, with no hint, as it does for every operation.
  */
 export const partsHint = (msg: string): string =>
   PARTS_LISTING_MISSING.test(msg) ? ` — ${PARTS_LISTING_HINT}`
-    : /permission denied for (table|relation) (settled_parts|supersession_proposals)/.test(msg)
+    : /permission denied for (table|relation) (settled_parts|supersession_proposals)\b/.test(msg)
       ? " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
-    : /permission denied for (table|relation) thoughts/.test(msg)
+    : /permission denied for (table|relation) thoughts\b/.test(msg)
       ? " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups capture)"
+    : /permission denied for (table|relation) ob1_agents\b/.test(msg)
+      ? " — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on it, as the capture group does"
     : "";
 
 /**
