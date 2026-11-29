@@ -34085,8 +34085,21 @@ if (want("38t")) await (async () => {
     const firstLine = new RegExp(`^ {2}retag \\(${RT}\\): 0 in flight, 0 pending, 3 behind their tags and not yet in the pool or due again, 0 failed — no re-tag key recorded yet: the first period records ${RT}, and re-tags these, one call to stub-sleep a thought$`);
     assert(dryFirst.some((l) => firstLine.test(l)) && /a period would begin|paused: a period would begin/.test(dryFirst.join("\n"))
         && dryOff.some((l) => /^ {2}retag: {2}off \(--retag off, OB1_SLEEP_RETAG=off\)/.test(l)) && !dryOff.some((l) => /^ {2}retag \(/.test(l))
-        && dryHeld.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}, and this stack tags under ${RT}`) && l.includes("bun retag.ts --url $DATABASE_URL --switch-key")) && !dryHeld.some((l) => /^ {2}retag \(/.test(l)),
+        && dryHeld.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}, and this stack tags under ${RT}`) && l.includes("cd db && OB1_METADATA_MODEL=stub-sleep bun retag.ts --url $DATABASE_URL --switch-key --limit 1")
+          && l.includes("to keep retag:stub-other@p1, set OB1_METADATA_MODEL back to stub-other")) && !dryHeld.some((l) => /^ {2}retag \(/.test(l)),
       `the dry run: re-tag's pool and the first period's key with its cost; --retag off says so and reads no pool; another key recorded, the hold alone with its ways out (${[...dryFirst, ...dryOff, ...dryHeld].filter((l) => /retag|re-tag/.test(l)).map((l) => l.trim().slice(0, 150)).join(" | ")})`);
+
+    // The hold's ways out by the key recorded (review pass 1): a newer tree's key is that tree's, with no switch offered
+    // that would take the corpus back; a key no run makes gets the switch alone, nothing to keep.
+    const NEWER = retagKey("stub-sleep", METADATA_PROMPT_VERSION + 1);
+    await sql`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${NEWER})`;
+    const dryNewer = (await dryOf({ retag: true })).find((l) => l.startsWith("  re-tag held (key)")) ?? "";
+    await sql`UPDATE ob1_config SET value = 'hand-set' WHERE key = 'retag_key'`;
+    const dryHand = (await dryOf({ retag: true })).find((l) => l.startsWith("  re-tag held (key)")) ?? "";
+    await sql`DELETE FROM ob1_config WHERE key = 'retag_key'`;
+    assert(dryNewer.includes(`newer than this tree's: run this stack from that tree's release`) && !dryNewer.includes("bun retag.ts")
+        && dryHand.includes("OB1_METADATA_MODEL=stub-sleep bun retag.ts --url $DATABASE_URL --switch-key --limit 1") && dryHand.includes("is no key db/retag.ts makes") && !dryHand.includes("to keep"),
+      `the key hold's ways out: a newer tree's key left to it, no switch back; a hand-set key the switch alone (${dryNewer.slice(0, 260)} | ${dryHand.slice(-260)})`);
 
     // A period re-tags (one-shot): extraction first, consolidation beside it at the drain, re-tag beside that — its first
     // call after extraction's last ended — recording this stack's key, the period open until the three are re-tagged;
@@ -34136,6 +34149,36 @@ if (want("38t")) await (async () => {
     assert(heldRowD && jobRowD === RT && liftedD && taggedD === heldIds.length && codeD === 0,
       `…under --follow the row holds re-tag (key) and carries its key; this stack's key recorded, the idle poll lifts the hold and a period re-tags them, no capture needed (held on the row ${heldRowD}; retagJob ${JSON.stringify(jobRowD)}; lifted ${liftedD}; ${taggedD} re-tagged; exit ${codeD}${heldRowD && liftedD ? "" : lastLines()})`);
 
+    // A key recorded under a running re-tag (review pass 1): its run read the key at its start, so left running it
+    // re-tagged the rest of its pass — twelve thoughts at 400 ms a call here, a corpus's first re-tag in a brain — under
+    // the key it began with, each call wasted now that another is the target. The poll reads the hold while re-tag runs:
+    // held, said, re-tag stopped after the thought in hand, and the period ends once the others drain.
+    await reset();
+    const movedIds: string[] = [];
+    for (let i = 0; i < 12; i++) movedIds.push(await tagless(`A note re-tagged as the key moves, number ${i}.`, 3 + i, 40 + (i % 10)));
+    sw.slowRetag = 400;
+    const fromJ = Date.now();
+    const acJ = new AbortController();
+    const runJ = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, signal: acJ.signal });
+    let heldJ = false, endedJ = false, lateJ = -1, rowJ = false;
+    try {
+      // Its first re-tag answered, eleven left.
+      await pollUntil(async () => retagCalls(fromJ).some((c) => c.end !== undefined), 30_000);
+      await sql`UPDATE ob1_config SET value = ${OTHER} WHERE key = 'retag_key'`;
+      const movedAt = Date.now();
+      heldJ = await pollUntil(async () => lines.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}`)), 10_000);
+      endedJ = await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 20_000);
+      // A call begun 1.5 s after the move, past a poll, the thought in hand and the stop: re-tag went on.
+      lateJ = retagCalls(movedAt + 1500).length;
+      rowJ = (await beat())?.holds?.some((h) => h.pass === "retag" && h.why === "key") === true;
+    } finally {
+      acJ.abort();
+      sw.slowRetag = 0;
+    }
+    const codeJ = await bounded(runJ, acJ);
+    assert(heldJ && endedJ && lateJ === 0 && rowJ && codeJ === 0,
+      `a key recorded under a running re-tag holds it, said, re-tag stopped after the thought in hand and the period ended, the row holding it (held ${heldJ}; period ended ${endedJ}; ${lateJ} re-tag call(s) begun 1.5 s or more after; row ${rowJ}; exit ${codeJ}${heldJ && endedJ ? "" : lastLines()})`);
+
     // Set down for the period by an end of its own: every re-tag call refused 400, its shape check's note too, so the
     // follower stops on the request's shape (exit 2) — re-tag set down (failed), said; the period ends once the others
     // drain, and a one-shot run exits 1 saying why.
@@ -34162,6 +34205,13 @@ if (want("38t")) await (async () => {
     lines.length = 0;
     const codeOff = await oneShot({ retag: false });
     const offLines = [...lines];
+    // …nor under a metadata model's name no row carries, where the scheduler runs no re-tag either, said (review pass 1):
+    // the dry run names no follower outside.
+    lines.length = 0;
+    await sleepRun({ retag: true, dryRun: true, env: { ...env, OB1_METADATA_MODEL: "stub sleep" } });
+    const unfitLines = [...lines];
+    assert(unfitLines.some((l) => l.startsWith("  re-tag: OB1_METADATA_MODEL is no model name this scheduler's row can carry")) && !unfitLines.some((l) => /re-tag follower running outside sleep/.test(l)),
+      `under a metadata model's name no row carries, re-tag does not run in sleep, said, and a re-tag follower by hand is no follower beside it (${unfitLines.filter((l) => /re-tag|retag/.test(l)).map((l) => l.trim().slice(0, 140)).join(" | ")})`);
     assert(codeF === 2 && refusedF.includes(`heartbeat:${RT}`) && refusedF.includes("a retag.ts --follow run by hand: stop it") && codeOff === 0 && !offLines.some((l) => /refused/.test(l)),
       `a re-tag follower by hand refuses the scheduler (2), named with its remedy; under --retag off it is no follower beside it, and the run goes on (exit ${codeF}: ${refusedF.trim().slice(0, 200)}; off, exit ${codeOff})`);
 

@@ -17,7 +17,7 @@
  *   --statement-timeout SECONDS (300; 0: the role's or database's own)   --work-mem MB (4)   --maintenance-work-mem MB (64)
  *   --max-wait SECONDS (60; 1 to 86,400)   among this process's calls waiting for a share of a model server's slots, consolidation's go first, and one queued this long goes first at the next turn — as the call ahead of it takes its slot — after older ones that go first; not a timeout (SMD-3379 PR 2c-2); also the most one stretch of extraction's calls holds consolidation and a model subject sweep back where they yield to it (SMD-4495)
  *   --dump-dir DIR (none)   each consolidation pass appends every verdict to DIR/<its pass key>.jsonl, consolidate.ts's --dump (SMD-3203)
- *   --retag on|off (on)   off keeps re-tag out of the periods — its check, its pool, its key on the row — the maintainer's opt-out (OB1_SLEEP_RETAG through the coordinator); re-tag is then a hand run's, a follower by hand included (SMD-2298 PR 4b-3)
+ *   --retag on|off (on)   off keeps re-tag out of the periods — its check, its pool, its key on the row — the maintainer's opt-out (OB1_SLEEP_RETAG through the coordinator); re-tag is then a hand run's, a follower by hand not refused (SMD-2298 PR 4b-3)
  *   --quiet and --budget were removed in 2.0.0: either given is refused (2), naming what replaced it; OB1_SLEEP_QUIET and OB1_SLEEP_BUDGET are read by nothing
  *   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left (SMD-4384), or with a pass a statement held (N9) or the subject sweep or re-tag held or set down, or no work but a backlog a model switch leaves aside or the sweep or re-tag held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (a pass's start checked before the first period included, but the subject sweep's and re-tag's, which set each down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start earlier, which is retried — "Refusals" below) · 75 a migration seen — migrate.ts's lock held at two polls or the ledger moved since the start — which its supervisor runs again at once; a hand run is run again once it is done (SMD-3379 PR 1c-1) · 130 a signal before one period ended, or a second signal (at once)
  *
@@ -406,10 +406,14 @@
  * model, the thoughts tagged before 061 and the captures that fell back. The
  * dry run counts it. It never switches a key: while ob1_config records
  * another — a model changed in deploy/.env, a new prompt version — re-tag is
- * held (`key`), said with the ways out (a --switch-key run by hand, which
- * re-tags the corpus under this stack's key, or the model set back), read
- * before the start's check, at each idle poll, each period's start and as
- * re-tag ends. Anything else that ends it sets it down for the period alone,
+ * held (`key`), said with the ways out (a --switch-key run by hand under
+ * this stack's model, which re-tags the corpus under its key; the model set
+ * back where the recorded key is another model's at this prompt version; a
+ * newer tree's key left to that tree), read before the start's check, at
+ * each idle poll, each period's start and each poll while re-tag runs — its
+ * run reads the key once, at its start, so a key recorded under it stops it
+ * after the thought in hand, where it re-tagged the rest of its pass under
+ * the key it began with (review pass 1). Anything else that ends it sets it down for the period alone,
  * the subject sweep's rule: its start's refusal by its kind, any other end of
  * its own `failed` — the provider refusing the request itself, its shape
  * check's stop among them — the others running on, re-armed at the next
@@ -586,7 +590,7 @@
  * stamps: one period leaves no row to go stale, as a one-shot pass does not.
  * Followers run outside sleep (the coordinator's workers, never beside it
  * there, or a hand run — a re-embed or re-tag follower, re-tag's not counted
- * under --retag off, where it is re-tag's runner) do not yield, so the two are alternatives: a run
+ * where the scheduler runs no re-tag, which it is then the runner of) do not yield, so the two are alternatives: a run
  * refuses (2) while any of their heartbeats
  * is fresh — at its start, and at every poll idle or in a period, since a
  * follower brought up beside it stamps only past its own start probe — and
@@ -655,7 +659,7 @@ import { orphanCensus, sweepOrphans, type SweepResult } from "./rebuild.ts";
 import { databaseUnavailable, outageWait, PERMANENT_REFUSALS, throughOutage, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, passStamper, type MalformedBlock, type PassOutcome, type PassStamper, type SleepMark } from "./pass-stamp.ts";
-import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagKey, startRefusalRemedy } from "./config.mjs";
+import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, parseRetagKey, reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagKey, startRefusalRemedy } from "./config.mjs";
 import { commandLine, consoleWriter, flagList, numberProblem, optionReader, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
 
@@ -1420,14 +1424,15 @@ export async function vectorCome(sql: SQL, mark: VectorMark, slackS: number): Pr
 const FOLLOWER_KEY = new RegExp(`^heartbeat:(extract|consolidate|reembed):${NAME_CHARS}{1,120}$`);
 /**
  * …and a re-tag follower's beside them, where the scheduler runs re-tag (SMD-2298 PR 4b-3): one by hand does not yield
- * to a live call either. Under --retag off it is no follower beside the scheduler but re-tag's runner, the pass a hand
- * run's, and is not counted.
+ * to a live call either. Where the scheduler runs no re-tag — --retag off, or a metadata model's name no row carries
+ * (review pass 1: refused beside one, where preflight reads its row with no retagJob and starts it) — it is no follower
+ * beside the scheduler but re-tag's runner, the pass a hand run's, and is not counted.
  */
 const FOLLOWER_KEY_RETAG = new RegExp(`^heartbeat:(extract|consolidate|reembed|retag):${NAME_CHARS}{1,120}$`);
 /** A follower run by hand — no compose service runs a re-embed or re-tag follower — whose stop ends its row at once. */
 const HAND_KEY = /^heartbeat:(reembed|retag):/;
 
-/** The claim followers stamping outside this scheduler, fresh as brain-info.ts reads a heartbeat: they do not yield to a live call. Newest first, so stale rows never hide a fresh one past the bound. A re-tag follower's counted only where the scheduler runs re-tag (`retag`). */
+/** The claim followers stamping outside this scheduler, fresh as brain-info.ts reads a heartbeat: they do not yield to a live call. Newest first, so stale rows never hide a fresh one past the bound. A re-tag follower's counted only where the scheduler runs re-tag (`retag`, its RETAG_OK). */
 async function followersOutside(sql: SQL, retag: boolean): Promise<string[]> {
   const rows = (await sql`
     SELECT key, value, extract(epoch FROM now() - updated_at)::float8 AS age_s FROM ob1_config
@@ -1915,7 +1920,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // The name not printed, as re-embed's: what makes it unfit may be a character a log should not carry either.
   else if (RETAG_UNFIT !== null) err(`  re-tag: ${RETAG_UNFIT === "model" ? "OB1_METADATA_MODEL is no model name this scheduler's row can carry (ASCII letters, digits and . _ : @ / + -, the name and the prompt version at most 120 characters as <name>@p<version>)" : `this tree's tag prompt version (${METADATA_PROMPT_VERSION}) is no whole number below 10^9`} — re-tag does not run in sleep; run bun db/retag.ts by hand, without --follow, when it has work, as preflight's retag pass row says`);
   if (DUMP) out(`  dump:   each consolidation pass appends every verdict to ${DUMP}`);
-  const outside = await atStart(() => followersOutside(sql, RETAG));
+  const outside = await atStart(() => followersOutside(sql, RETAG_OK));
   if (outside === null) { err(STOPPED_EARLY); return 130; }
   // Followers outside the scheduler do not yield to a live call, so a period
   // beside them would not pause for one: a run refuses (2) rather than start
@@ -2300,7 +2305,23 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    */
   const retagKeyLine = (named: string): string => {
     const shown = cleanForDisplay(named);
-    return `  re-tag held (key): ob1_config.retag_key is ${shown}, and this stack tags under ${JOBS.retag} (OB1_METADATA_MODEL, and this tree's tag prompt version ${METADATA_PROMPT_VERSION}) — the scheduler records the key when none is, and never switches one. To re-tag the corpus under ${JOBS.retag}, run cd db && bun retag.ts --url $DATABASE_URL --switch-key --limit 1 under this configuration, the scheduler's runs taking the rest — its --dry-run counts first what is behind it, one call to ${cleanForDisplay(cfg.metadataModel)} a thought; to keep ${shown}, set OB1_METADATA_MODEL back to its model in deploy/.env and recreate the coordinator (up -d coordinator), or run this stack from the tree whose tag prompt is its version. Read again at each idle poll and each period's start; the other passes run on`;
+    const lead = `  re-tag held (key): ob1_config.retag_key is ${shown}, and this stack tags under ${JOBS.retag} (OB1_METADATA_MODEL, and this tree's tag prompt version ${METADATA_PROMPT_VERSION}) — the scheduler records the key when none is, and never switches one.`;
+    const tail = " Read again at each idle poll, each period's start and while re-tag runs; the other passes run on";
+    // A key a newer tree recorded is that tree's to run: a switch here would take the corpus back to this tree's
+    // prompt (review pass 1, as preflight's retag pass row says it).
+    const rec = parseRetagKey(named);
+    if (rec !== null && rec.promptVersion > METADATA_PROMPT_VERSION) {
+      return `${lead} ${shown} was recorded by a tree whose tag prompt is version ${rec.promptVersion}, newer than this tree's: run this stack from that tree's release, whose scheduler re-tags under it — a --switch-key here would take the corpus back to version ${METADATA_PROMPT_VERSION}.${tail}`;
+    }
+    // The switch under this stack's own model, named, so a shell's other OB1_METADATA_MODEL records no third key (review
+    // pass 1), from a checkout at this stack's release, whose tag prompt is this version.
+    const switchRun = `cd db && OB1_METADATA_MODEL=${shellWord(cfg.metadataModel)} bun retag.ts --url $DATABASE_URL --switch-key`;
+    // Kept only where this tree could run it: another model at this tree's prompt version. An older version's key, or
+    // one no run makes (hand-set), no setting here runs under, so the switch is the way forward.
+    const keep = rec !== null && rec.promptVersion === METADATA_PROMPT_VERSION
+      ? `; to keep ${shown}, set OB1_METADATA_MODEL back to ${shellWord(rec.model)} in deploy/.env and recreate the coordinator (up -d coordinator)`
+      : rec !== null ? ` — ${shown}'s tag prompt, version ${rec.promptVersion}, is older than this tree's, which no setting here runs under` : ` — ${shown} is no key db/retag.ts makes (retag:<model>@p<version>), which no run is under`;
+    return `${lead} To re-tag the corpus under ${JOBS.retag}, run ${switchRun} --limit 1 from a checkout at this stack's release, the scheduler's runs taking the rest — its --dry-run first counts what is behind it, one call to ${cleanForDisplay(cfg.metadataModel)} a thought${keep}.${tail}`;
   };
   /** Re-tag's hold as just read: said when it changes — held, or lifted, the next period with work re-tagging — and its pool left while it stands. True when it changed, for the row's next write (sayAside). */
   const noteRetagHold = (now: { held: "key" | null; named: string | null }): boolean => {
@@ -3027,7 +3048,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    */
   let foreign: string[] = [];
   const outsideNow = async (): Promise<boolean> => {
-    const found = await reading(() => followersOutside(sql, RETAG));
+    const found = await reading(() => followersOutside(sql, RETAG_OK));
     if (found && found.length) foreign = found;
     return foreign.length > 0;
   };
@@ -4091,6 +4112,21 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         const code = ended.code || 1;
         err(`  ${ended.name} ended by itself (exit ${ended.code}) — the period stops`);
         return { pass: ended.name, code, started: ended.stop !== null, refused: ended.start && !ended.start.ok ? ended.start.refused : undefined };
+      }
+      // The key moved under a running re-tag (SMD-2298 PR 4b-3, review pass 1): its run reads ob1_config.retag_key once,
+      // at its start, so after a --switch-key by hand it would re-tag the rest of its pass under the key it began with —
+      // a corpus's first re-tag hours of calls, each wasted now that another key is the target. The period's end reads
+      // the pool under this stack's key, so it ends all the same, the hold read at the next idle poll. Read each poll
+      // while it runs, one row; held, it is stopped after the thought in hand, said.
+      const rtRunning = running.find((p) => p.name === "retag" && !p.settled);
+      if (rtRunning) {
+        const held = await reading(retagHoldNow);
+        if (held === null) return stopped();
+        if (noteRetagHold(held) && retagHeld !== null) {
+          softStop(rtRunning);
+          sayAside();
+          await sayOutcome();
+        }
       }
       // The write acted on from here: it landed at its own date, or — one
       // committed late, dated before the last read's now — at that read, and
