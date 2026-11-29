@@ -6796,6 +6796,11 @@ name's alphabet (ASCII letters, digits and `. _ : @ / + -`, with
 `<name>@<width>` at most 120 characters, a hand follower's key), which keeps
 re-embed out of sleep and says so once at its start (SMD-3486) — and a
 stopped one by the configuration its restart takes),
+`retagJob` is its own re-tag key (`retag:<model>@p<version>`, read since
+SMD-2298 PR 4b-2 and written once the scheduler runs re-tag, PR 4b-3; a row
+without one is read as a scheduler that runs no re-tag, its key bounded as
+re-embed's: `<model>@p<version>` at most 120 characters, the name in the
+alphabet),
 and `aside` carries re-embed set aside on a model switch —
 `{ reembed: { kind: "model-switch", recorded, configured } }`, the model the
 brain records and the stack's — until the record is put right (read at each
