@@ -345,9 +345,10 @@ export interface WorkerHeartbeat {
   reembedJob?: string;
   /**
    * The sleep scheduler's own re-tag key (`retag:<model>@p<version>`), on its
-   * row only (SMD-2298 PR 4b-2, written once it runs re-tag, PR 4b-3); absent
-   * on a row from a scheduler that runs no re-tag, or whose metadata model's
-   * name forms no key a row carries (retagKeyUnfit).
+   * row only (SMD-2298 PR 4b-2; written since PR 4b-3, where it runs re-tag);
+   * absent on a row from a scheduler that runs no re-tag — one before 4b-3, or
+   * under --retag off — or whose metadata model's name forms no key a row
+   * carries (retagKeyUnfit).
    */
   retagJob?: string;
   /**
@@ -464,7 +465,7 @@ const RETAG_OWN_KEY = new RegExp(`^retag:(${NAME_CHARS}{1,200})@p(0|[1-9][0-9]{0
  * they do: reembedKeyUnfit's rule for re-tag (SMD-2298 PR 4b-2). A hand
  * follower's row, `heartbeat:retag:<model>@p<version>`, is the shorter
  * bound — `<model>@p<version>` at most 120 characters — so the scheduler,
- * once it runs re-tag (PR 4b-3), sees and refuses beside any follower of the
+ * which runs re-tag since PR 4b-3, sees and refuses beside any follower of the
  * key it runs. The version is the code's own whole number
  * (METADATA_PROMPT_VERSION), never configured.
  */
@@ -474,7 +475,7 @@ export function retagKeyUnfit(model: string, promptVersion: number): "version" |
 }
 /** The sleep scheduler's own row, if it has one, fresh or not. */
 export const sleepBeatOf = (beats: readonly WorkerHeartbeat[]): WorkerHeartbeat | undefined => beats.find((b) => b.worker === "sleep");
-/** The fresh hand followers of a pass the scheduler runs, re-embed or re-tag (SMD-2298 PR 4b-2): it refuses beside any of them — re-tag's once it runs re-tag (PR 4b-3). */
+/** The fresh hand followers of a pass the scheduler runs, re-embed or re-tag (SMD-2298 PR 4b-2): it refuses beside any of them — re-tag's since it runs re-tag (PR 4b-3), unless --retag off. */
 export const handFollowersOf = (beats: readonly WorkerHeartbeat[], worker: "reembed" | "retag"): WorkerHeartbeat[] => beats.filter((b) => b.worker === worker && freshBeat(b));
 /**
  * A model switch the scheduler set aside, against the record as it stands:
@@ -633,7 +634,7 @@ export type SleepHoldWhy = (typeof SLEEP_HOLD_WHY)[number];
  * them: the subject sweep the fourth, beside consolidation (SMD-3306 PR 6b-2;
  * read since PR 6b-1, as SMD-3379 PR 1c-2's readers were before it), and the
  * re-tag pass, read for a re-tag follower's own `waitingMidPass` ahead of the
- * scheduler's (SMD-2298 PR 4a-2; PR 4b runs it).
+ * scheduler's (SMD-2298 PR 4a-2; the scheduler runs it since PR 4b-3).
  */
 export const SLEEP_PASSES = ["reembed", "extract", "consolidate", "subjects", "retag"] as const;
 /** A pass the sleep scheduler runs (SLEEP_PASSES). */

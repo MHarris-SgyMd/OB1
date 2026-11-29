@@ -2548,8 +2548,8 @@ else {
    * re-embed and consolidate rows' rule; "not yet in the pool" is the worker's
    * own backlog, db/config.mjs's RETAG_BACKLOG_SQL. A live lease, or a
    * follower's fresh heartbeat for the key (PR 4a-2), is a run going, unless
-   * the key's follower row is stale or ended (a follower gone); no sleep
-   * pass runs it yet (PR 4b), so otherwise pending rows wait for a run, one
+   * the key's follower row is stale or ended (a follower gone); the sleep
+   * scheduler's run of it is read from PR 4b-4, so otherwise pending rows wait for a run, one
    * that stopped or a rebuild's requeue; an earlier key's pool with no live
    * lease and no follower running it is no worker's. With nothing unfinished, a
    * backlog waiting is said, with the follower that takes it where one is
@@ -5986,6 +5986,21 @@ else {
       assert(/not reembed:old-embed@768, a pass to another model or width: the re-embed pass row says how it ends, if it has not\./.test(otherKeyFix) && !/--job reembed:old-embed@768/.test(otherKeyFix),
         `another model's key is not offered a --job reembed.ts refuses (${otherKeyFix})`);
       await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:old-embed@768'`;
+      // A re-tag follower by hand stopped beside a scheduler that runs re-tag — its row carries its key (SMD-2298 PR
+      // 4b-3): retired, not started again, as a re-embed follower is; under another key, the scheduler runs its own alone.
+      // A scheduler's row with no retagJob, one that runs no re-tag, leaves the follower's own fix, its start.
+      await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
+      await beat("heartbeat:retag:stub-meta@p1", v({ job: "retag:stub-meta@p1", every_s: 60, outcome: "stopped", ended: true }), 30);
+      await beat("heartbeat:retag:old-meta@p1", v({ job: "retag:old-meta@p1", every_s: 60, outcome: "stopped", ended: true }), 30);
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: true, reads: "yes", slept: { from: await at(60), to: null } }), 10);
+      const retagRetired = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "workers");
+      await beat("heartbeat:sleep", v({ every_s: 60, running: true, reads: "yes", slept: { from: await at(60), to: null } }), 10);
+      const retagStarted = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "workers");
+      assert(retagRetired.includes("retag:stub-meta@p1 stopped, and the sleep scheduler runs re-tag here instead, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:retag:stub-meta@p1' — rather than start it again.")
+          && retagRetired.includes("retag:old-meta@p1 stopped, and the sleep scheduler runs re-tag here instead, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:retag:old-meta@p1' — rather than start it again. The scheduler runs retag:stub-meta@p1 alone, not retag:old-meta@p1: the retag pass row says how retag:old-meta@p1's pass goes on, if it has not ended.")
+          && !/bun retag\.ts --url \$DATABASE_URL --follow/.test(retagRetired)
+          && !/runs re-tag here instead/.test(retagStarted) && /start it again — cd db && bun retag\.ts --url \$DATABASE_URL --follow/.test(retagStarted),
+        `a stopped re-tag follower beside a scheduler that runs re-tag is retired, another key's told the scheduler runs its own alone; beside one that runs none, started again (${retagRetired} | ${retagStarted})`);
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
 
       // The thoughts its stops hold back (SMD-2694): one gaining windows across

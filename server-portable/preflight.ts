@@ -5368,9 +5368,9 @@ if (configFailed) {
          * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. A live
          * lease, or a follower's fresh heartbeat for the key (PR 4a-2), is a
          * run in progress — but a live lease beside the key's follower row
-         * stale or ended is a follower gone, its leases named for release; no
-         * sleep pass runs it yet (PR 4b), so otherwise pending rows wait for a
-         * run: one that stopped, or a text move's rebuild requeued them (150),
+         * stale or ended is a follower gone, its leases named for release; the
+         * sleep scheduler's run of it, since PR 4b-3, is read here from PR 4b-4,
+         * so otherwise pending rows wait for a run: one that stopped, or a text move's rebuild requeued them (150),
          * which nothing here tells apart. An earlier key's pool with no live
          * lease and no follower running it is no worker's and counts as nothing
          * unfinished. With nothing unfinished, a backlog waiting for a run is
@@ -5846,6 +5846,13 @@ if (configFailed) {
                   const when = ownRunner.by === "aside" && ownRunner.beat.aside?.reembed.kind === "model-switch" ? " once its model switch is settled (the sleep row)" : sleepRuns ? "" : " once it is started again (the sleep row)";
                   return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs re-embed here instead${when}, which will not run beside a re-embed follower: it was a reembed.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.${backfill}`;
                 }
+                // A scheduler that runs re-tag — its row carries its key — will not run beside a re-tag follower (SMD-2298 PR
+                // 4b-3): one stopped is a retag.ts --follow run by hand, retired, as a re-embed follower is, not started again.
+                if ((h.stale || h.ended) && h.worker === "retag" && sleepBeat?.retagJob !== undefined) {
+                  const own = sleepBeat.retagJob;
+                  const other = h.job !== undefined && h.job !== own ? ` The scheduler runs ${own} alone, not ${h.job}: the retag pass row says how ${h.job}'s pass goes on, if it has not ended.` : "";
+                  return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs re-tag here instead${sleepRuns ? "" : " once it is started again (the sleep row)"}, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.${other}`;
+                }
                 if ((h.stale || h.ended) && sleepRuns && (h.worker === "extract" || h.worker === "consolidate")) return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs here instead, which will not run beside a follower: the coordinator runs no follower beside it, so retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.`;
                 // A re-tag follower's row, by one rule (SMD-2298 PR 4a-2 review pass 5, a definitions pass over 97 cells, after
                 // three passes patched the exceptions of the last). K is the key a follower runs here: ob1_config.retag_key,
@@ -5854,7 +5861,7 @@ if (configFailed) {
                 // the start, under K's model where this configuration names another. A row under any other key no start here
                 // rewrites, however it ended: retired, and the follower under K named, running or its start; where this
                 // configuration makes the row's own key, --switch-key beside it. A row a supervisor holds keeps its
-                // supervisor's words (none runs a re-tag follower before PR 4b).
+                // supervisor's words (none runs a re-tag follower: the sleep scheduler runs re-tag in its own process).
                 if ((h.stale || h.ended) && h.worker === "retag" && !h.restart && h.job !== undefined) {
                   const S = retagKey(metaModel, retagPromptVersion);
                   const K = recorded.retag_key || S;
