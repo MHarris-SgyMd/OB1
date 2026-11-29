@@ -17,7 +17,7 @@ import { createRestClient, DEFAULT_REST_URL } from "../rest-client/index.ts";
 import { loadPlugins, type LoadedPlugin } from "../server-portable/core/plugins.ts";
 import { listenHostFrom, routable } from "../server-portable/auth.ts";
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "../server-portable/shutdown.ts";
-import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, startTelemetry } from "../server-portable/telemetry.ts";
+import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, sayListenPass, startTelemetry } from "../server-portable/telemetry.ts";
 import { observeListenPass, observeListenStreams } from "../server-portable/tracing.ts";
 import { createMcpApp, edgeFrom, REST_TIMEOUT_MS } from "./app.ts";
 import { createListenStreams } from "./listen-streams.ts";
@@ -97,9 +97,10 @@ const listenStreams = createListenStreams();
 /**
  * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each
  * caller that holds one still stands, and the streams of those that do not are ended. Made only where the server
- * holds streams; its timer keeps no process alive, and is stopped as the stop's drain ends.
+ * holds streams; its timer keeps no process alive, and is stopped as the stop's drain ends. Each of its lines goes
+ * to stderr, and as a log record where log records are sent.
  */
-const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line) => console.warn(line) }) : null;
+const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); } }) : null;
 const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });
 
 let bunServer: Stoppable | undefined;

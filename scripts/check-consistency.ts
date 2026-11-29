@@ -13307,13 +13307,13 @@ checkDashboard();
 // only those and the rule's values; and a `$` stands nowhere Grafana expands
 // one. What Grafana refuses outright is not copied: it refuses the file and
 // lgtm does not start, which CI's observability step sees — that step reads the
-// rules back, holds four normal and the provider rule pending after its
+// rules back, holds five normal and the provider rule pending after its
 // traffic, then the Postgres rule pending with pg-exporter stopped. This holds
 // what can be read without a running profile.
 /** The labels an alert may carry beside Grafana's own (alertname, grafana_folder): what a contact point sends with it. One added is a label every notification carries, on purpose. */
 const ALERT_LABELS = ["service_name", "deployment_environment_name", "gen_ai_operation_name", "error_type"];
 /** The rules, by uid: one dropped or added is a change here, and in deploy/README.md's list, on purpose. */
-const ALERT_RULE_UIDS = ["ob1-server-silent", "ob1-server-failures", "ob1-provider-failures", "ob1-postgres-unreached", "ob1-telemetry-lost"];
+const ALERT_RULE_UIDS = ["ob1-server-silent", "ob1-server-failures", "ob1-provider-failures", "ob1-postgres-unreached", "ob1-telemetry-lost", "ob1-listen-pass-unanswered"];
 /** An annotation's template: a label (`{{ $labels.x }}`) or a value (`{{ $values.A.Value }}`), either through one of Grafana's humanizers, trim markers allowed. */
 const ALERT_TEMPLATE = /^\{\{-?\s*(?:(?:humanize|humanizePercentage|humanizeDuration)\s+)?\$(?:labels\.([A-Za-z_][A-Za-z0-9_]*)|values\.([A-Za-z0-9_]+)\.Value)\s*-?\}\}$/;
 /**

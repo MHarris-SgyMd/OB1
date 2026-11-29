@@ -2239,8 +2239,12 @@ The cause is one of:
 | `413: …`, or `a 200 that does not give each caller asked back with its standing` | Not the stack's own answer to this server: something between `mcp` and `api`. A 413 is also one caller's name past the route's bound on a body, and that caller's streams are never ended by a pass |
 | a bare status, as `500` | `api`'s own answer of that status. A 500 is a fault in `api`, an unreadable key list among them: its log says which. A 400, 403 or 405 is a request the route does not take, as `mcp` and `api` of two releases may make |
 
-These lines go to no collector, and are lost with the container when it is
-recreated. An outage lasts until a pass is answered: its cause is the first
+Each of these lines is also a log record where log records are sent:
+`ob1.listen_pass`, at `WARN`, and at `INFO` for the line that says a pass was
+answered again; its body the line as `message` and what it says as fields
+(`state`, and with it `cause`, `requests` and `unanswered`, or `after_s`, or
+`streams`, or `error`), under no span. On the container's own stderr a line is
+lost when the container is recreated. An outage lasts until a pass is answered: its cause is the first
 one met, and is not said again if it changes; and a time with no stream held,
 when nothing is asked, neither ends it nor adds a line. `listen`'s `pass` says
 since when (below), where keyed `/health` shows `listen` at all: with the REST
@@ -2254,8 +2258,9 @@ there). It reads 0 once a pass is answered, while no caller holds a stream to
 ask of, and from the end of the stop's drain; a server restarted while the
 REST core is away holds no stream, and reads 0. Because it falls to 0 whenever
 no stream is held, its most over some minutes is what to read: above three
-minutes, three passes have gone unanswered with a stream held. No alert rule
-and no panel reads it.
+minutes, three passes have gone unanswered with a stream held. An alert rule
+reads it so ("Alerts", below), and a panel of the dashboard's Requests row
+shows it.
 
 Where a pass asks in more than one request and only some have no answer, the
 line says so: `listen pass: the REST core did not say whether some callers
@@ -2648,7 +2653,9 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   and `ob1_end`.
 - **Log records** in Loki: each request's, its body the line's fields, under
   `service_name`; and, from a server that holds listen streams, each stream's
-  end (`ob1.listen_end`), which has no `outcome`.
+  end (`ob1.listen_end`) and each line of its pass (`ob1.listen_pass`,
+  SMD-4493). Neither has an `outcome`, so the dashboard's panel of records
+  that are not `ok` shows neither.
 - **The database's own numbers** in Prometheus under `job` `postgres`, from
   `pg-exporter` (postgres_exporter, pinned by digest) every 30 s:
   `pg_stat_statements_calls_total`, `_seconds_total`, `_rows_total` and the
@@ -2727,6 +2734,9 @@ panel saying what it counts:
   (none does until SMD-4347's last PR, and the REST core never will) and no
   data where none sends metrics at all. What the count is, and when a sum of
   it is too high or too low, is under "Traces, metrics and log records" above.
+  Beside it, how long that server's pass has had no answer
+  (`ob1_mcp_listen_pass_unanswered_seconds`, the most over the servers
+  picked; SMD-4493), which reads 0 and no data in the same cases.
 - **Model provider**: calls per second by model, latency p50 and p99 by
   operation, and failures by status or kind.
 - **Store**: operations per second and p99 by the store's method, and its
@@ -2771,7 +2781,7 @@ so. The records sent meanwhile are lost; free room (`compose exec lgtm sh -c
 (whether Loki takes records again by itself once under 90% is unmeasured).
 Nothing on the dashboard shows the disk itself.
 
-**Alerts** (SMD-3050): Grafana also loads five alert rules from
+**Alerts** (SMD-3050): Grafana also loads six alert rules from
 `deploy/observability/alert-rules.yaml` at each start, into the Daemonic Brain
 folder, each evaluated every 30 s:
 - **A server stopped sending metrics**: a server that sent `process.uptime`
@@ -2809,6 +2819,14 @@ folder, each evaluated every 30 s:
   after the loss begins and firing 10 after that (measured: Loki stopped, the
   first failure counted 4.6 minutes on, the rule pending 2.7 minutes after
   that).
+- **The listen pass is not answered** (SMD-4493): a server that holds listen
+  streams asked the REST core which of their callers stand, and at some time
+  in the last 5 minutes had had no answer for more than 3, for 2 more
+  minutes. No stream is ended for a revoked caller meanwhile, and the
+  server's own line names the cause ("Traces, metrics and log records"
+  above). It is normal again within 5 minutes of a pass being answered, or
+  of the last stream's end. Not measured on a stack: no server holds a
+  stream yet, and with none sending the gauge the rule reads normal.
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires
@@ -2946,7 +2964,7 @@ profile's next start.
 or `lgtm` and `pg-exporter` run on as orphans, `lgtm` on `mesh` and its port,
 `pg-exporter` on `data` signed in to Postgres; `ob1_monitor` stays either way
 (`DROP ROLE ob1_monitor`, as above). Rolling back to a release with the profile
-but before its alert rules (SMD-3050) leaves the five rules in `lgtm-data`,
+but before its alert rules (SMD-3050) leaves the six rules in `lgtm-data`,
 still evaluating and sending to any contact point, with no file to delete them
 from (measured): remove them first, or after, with the folder command under
 "Alerts" above.

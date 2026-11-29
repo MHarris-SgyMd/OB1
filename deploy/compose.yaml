@@ -2215,8 +2215,8 @@ services:
     # (docker/compose#11900, as with the proxy's table), so an upgrade that
     # changes the dashboard or a rule reaches Grafana on its `up -d`.
     labels:
-      ob1.grafana-dashboard: "sha256:20528fbab07233c0c9031e833cec9b2f1ac9730be14b98ce3760c44261389391"
-      ob1.grafana-alert-rules: "sha256:ff31383605e19b20dadd7cfb3876824c8f773cb3ca3faa9f77e9b3d889e79cdc"
+      ob1.grafana-dashboard: "sha256:19a1e7cf7fe324dc0826dda3dfc9c0b2bbacc6e78f215cb63788a9cd419041d9"
+      ob1.grafana-alert-rules: "sha256:84d328aac2f84f1947440b05e1a4b6de4624e49349a2655bae3c8edb55e16566"
       ob1.grafana-dashboard-provider: "sha256:386d684e6960c7b6d164558b23fcb7deda92aa548d557fa48c33922820976a5d"
     # `mesh` as lgtm.ob1.internal: the MCP server and the REST core send to it there, and
     # compose.grafana-public.yaml's proxy reaches its Grafana there; and
@@ -2512,7 +2512,7 @@ configs:
           {
             "type": "row",
             "id": 1,
-            "title": "Requests — every server, per request (http_server_request_duration_seconds), and the listen streams held open (ob1_mcp_listen_streams)",
+            "title": "Requests — every server, per request (http_server_request_duration_seconds), the listen streams held open (ob1_mcp_listen_streams) and how long their pass has had no answer (ob1_mcp_listen_pass_unanswered_seconds)",
             "collapsed": false,
             "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1},
             "panels": []
@@ -2610,7 +2610,7 @@ configs:
             "title": "Server failures, share of requests",
             "description": "Requests whose outcome was error, stalled or cut, as a share of all; refusals are the caller's and are left out.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
-            "gridPos": {"x": 0, "y": 17, "w": 8, "h": 7},
+            "gridPos": {"x": 0, "y": 17, "w": 6, "h": 7},
             "targets": [
               {
                 "refId": "A",
@@ -2631,7 +2631,7 @@ configs:
             "title": "Server failures, by error type",
             "description": "Each failed request's fault code (STORE_UNAVAILABLE, FAILED or EMBEDDING_PROVIDER_ERROR) or, with none, its outcome.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
-            "gridPos": {"x": 8, "y": 17, "w": 8, "h": 7},
+            "gridPos": {"x": 6, "y": 17, "w": 6, "h": 7},
             "targets": [
               {
                 "refId": "A",
@@ -2652,7 +2652,7 @@ configs:
             "title": "Listen streams open",
             "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 where no server picked sends the count, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
-            "gridPos": {"x": 16, "y": 17, "w": 8, "h": 7},
+            "gridPos": {"x": 12, "y": 17, "w": 6, "h": 7},
             "targets": [
               {
                 "refId": "A",
@@ -2662,6 +2662,27 @@ configs:
               }
             ],
             "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0, "custom": {"axisSoftMax": 1}}, "overrides": []},
+            "options": {
+              "legend": {"displayMode": "table", "placement": "right", "calcs": ["mean", "max"]},
+              "tooltip": {"mode": "multi", "sort": "desc"}
+            }
+          },
+          {
+            "type": "timeseries",
+            "id": 32,
+            "title": "Listen pass unanswered",
+            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream to ask of, and from the end of a server's stop. Above 0, no stream is ended for a revoked caller meanwhile: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "gridPos": {"x": 18, "y": 17, "w": 6, "h": 7},
+            "targets": [
+              {
+                "refId": "A",
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "expr": "(max(ob1_mcp_listen_pass_unanswered_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"})",
+                "legendFormat": "unanswered"
+              }
+            ],
+            "fieldConfig": {"defaults": {"unit": "s", "min": 0, "custom": {"axisSoftMax": 60}}, "overrides": []},
             "options": {
               "legend": {"displayMode": "table", "placement": "right", "calcs": ["mean", "max"]},
               "tooltip": {"mode": "multi", "sort": "desc"}
@@ -3360,3 +3381,28 @@ configs:
               annotations:
                 summary: "The collector has refused, failed to queue or could not store telemetry for 10 minutes ({{ humanize $$values.A.Value }} items a second)"
                 description: "Loki refuses every record once the disk under lgtm-data passes 90% full. The dashboard's Telemetry the collector could not store says which signal. deploy/README.md, The observability profile, Alerts."
+            - uid: ob1-listen-pass-unanswered
+              title: The listen pass is not answered
+              condition: B
+              data:
+                - refId: A
+                  relativeTimeRange: { from: 300, to: 0 }
+                  datasourceUid: prometheus
+                  model:
+                    refId: A
+                    instant: true
+                    expr: max by (service_name, deployment_environment_name) (max_over_time(ob1_mcp_listen_pass_unanswered_seconds[5m]))
+                - refId: B
+                  datasourceUid: __expr__
+                  model:
+                    refId: B
+                    type: threshold
+                    expression: A
+                    conditions:
+                      - evaluator: { type: gt, params: [180] }
+              noDataState: OK
+              execErrState: Error
+              for: 2m
+              annotations:
+                summary: "{{ $$labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $$values.A.Value }}"
+                description: "No listen stream is ended for a revoked caller meanwhile. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
