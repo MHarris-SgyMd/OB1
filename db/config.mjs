@@ -2625,11 +2625,20 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "supersession_proposals", privileges: Object.freeze(["SELECT", "UPDATE"]), since: "029" }),
     // A settled part (SMD-4446) is listed and decided as a proposal is, by
     // 151's SECURITY INVOKER review_settled_part, which updates the row as
-    // the caller. The server reads the table in preflight's lineage census
-    // and proposals row, and through thought_validity (154); the listing and the
-    // decision arrive with the ticket's review surfaces, and 151 carries
-    // this grant to the roles that hold the proposals' (SELECT and UPDATE
-    // both) so those surfaces need no grant of their own. An accept reads both thoughts' texts, which is
+    // the caller. The server reads the table in six places: list_settled_parts,
+    // through 156's listing, which runs as the caller and reads thoughts and the
+    // proposals too (SMD-4446 PR 3a-2); the brain's record, which counts the
+    // queue for brain_info, keyed /health and preflight's settled parts row
+    // (PR 3a-3); fetch and the search and list pages, through 157's read of the
+    // accepted parts standing on a thought, which runs as the caller and reads
+    // thoughts too (PR 3c);
+    // preflight's lineage census and its proposals row; and
+    // thought_validity, which takes a part's lineage row by its part (154)
+    // and marks a thought with its accepted parts through 157's read (158,
+    // PR 3c-3). The decision arrives with the
+    // ticket's later review surfaces, and 151 carries this grant to the roles
+    // that hold the proposals' (SELECT and UPDATE both) so those surfaces need
+    // no grant of their own. An accept reads both thoughts' texts, which is
     // the capture group's SELECT on `thoughts`: with this group alone a
     // reject is made and an accept refused there. Recording a part stays the
     // worker group's (INSERT, DELETE).

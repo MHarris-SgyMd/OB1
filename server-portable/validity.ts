@@ -10,10 +10,14 @@
 // Since migration 158 (SMD-4446 PR 3c-3) the validity axis carries the partly settled mark beside its state: the
 // accepted settled parts standing on the thought, read by the database through the one read fetch and the search and
 // list pages make (157's). The mark is checked whole, as a state is, and given under the names those pages give a
-// part (core/settled.ts): one shape for a client that reads both. It moves no state.
+// part (core/settled.ts), its type taken from theirs: a page's part less the statement, and of the thought that
+// shows it the id alone, where a page gives that thought's trust, time and superseder as well (review pass 1: "one
+// shape for a client that reads both" stood here, and the two differ in `by`). It moves no state.
 
 import { isoTimestamp } from "./store.ts";
-import { PART_GROUP_WORDS, type PartGroup } from "./part-listing.ts";
+import { partGroupOf } from "./part-listing.ts";
+import { PARTS_ON_FETCH } from "./parts-on.ts";
+import type { SettledMark } from "./core/settled.ts";
 
 /** Validity's states, in precedence order, then unknown, outside it (the record's row 2). */
 export const VALIDITY_STATES = ["superseded", "contested", "unresolved", "supported", "unchallenged", "unknown"] as const;
@@ -27,8 +31,8 @@ export const FRESHNESS_STATES = ["stale", "requested", "legacy", "current", "non
  * (review pass 1).
  */
 export const VALIDITY_CAP = 100;
-/** How many parts of one thought the mark lists: 158's c_parts, fetch's own count; `settledMore` counts the rest. */
-export const VALIDITY_PARTS = 20;
+/** How many parts of one thought the mark lists: fetch's own count, as 158's c_parts is (test-schema [143] holds that one to 20 and test-server [39] this); `settledMore` counts the rest. */
+export const VALIDITY_PARTS = PARTS_ON_FETCH;
 
 export type ValidityState = (typeof VALIDITY_STATES)[number];
 export type ReviewState = (typeof REVIEW_STATES)[number];
@@ -45,11 +49,11 @@ export type FreshnessKind = { kind: string; state: FreshnessState; produced_by: 
  * that is by capture order; when a reviewer accepted it; `editedSince`, the thought's text has moved since the part
  * was judged, the statement still in it; and `shownByInText`, the other thought still holds those words. No word of
  * either thought: fetch gives the statement and the words that show it.
+ *
+ * A page's part (SettledMark) less its statement, with the id alone of the thought that shows it: the one type, so a
+ * field renamed there is renamed here (review pass 1: the fields were declared a second time).
  */
-export type ValidityPart = {
-  id: string; group: PartGroup | null; word: string; otherIs: "older" | "newer"; by: { id: string };
-  acceptedAt: string | null; editedSince: boolean; shownByInText: boolean;
-};
+export type ValidityPart = Omit<SettledMark, "statement" | "by"> & { by: Pick<SettledMark["by"], "id"> };
 
 /** A thought the brain holds, on its three axes. */
 export type ValidityFound = {
@@ -99,8 +103,6 @@ function kindOf(v: unknown, what: string): FreshnessKind {
   return { kind: o.kind, state, produced_by: producedBy, moved, no_pool: o.no_pool };
 }
 
-const groupWord = (g: unknown): PartGroup | null => (typeof g === "string" && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
-
 function partOf(v: unknown, what: string): ValidityPart {
   const o = obj(v);
   if (!o || typeof o.part !== "string" || typeof o.other !== "string" || typeof o.word !== "string" || (o.other_is !== "older" && o.other_is !== "newer")
@@ -108,7 +110,7 @@ function partOf(v: unknown, what: string): ValidityPart {
     throw new Error(`${what} answered a settled part this server cannot read`);
   }
   return {
-    id: o.part, group: groupWord(o.group), word: o.word, otherIs: o.other_is, by: { id: o.other },
+    id: o.part, group: partGroupOf(o.group), word: o.word, otherIs: o.other_is, by: { id: o.other },
     acceptedAt: o.accepted_at == null ? null : isoTimestamp(o.accepted_at as string), editedSince: o.edited, shownByInText: o.shown_by_in_text,
   };
 }

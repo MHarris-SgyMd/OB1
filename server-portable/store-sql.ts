@@ -1724,10 +1724,10 @@ export class SqlStore implements ThoughtStore {
     return listParts(this.sql, opts);
   }
 
-  async settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>> {
+  async settledPartsAmong(ids: string[], per: number, words: boolean): Promise<Record<string, PartsOn>> {
     // Migration 157, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
-    return partsOn(this.sql, idList(ids), per);
+    return partsOn(this.sql, idList(ids), per, words);
   }
 
   async listChanges(f: ChangeFilters): Promise<AuditChange[]> {

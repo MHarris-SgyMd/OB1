@@ -632,8 +632,20 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  * apply ahead of 114. The stale parts' file is named after it (review pass
  * 2): 151 applied by hand writes its three catalog comments as it first had
  * them, naming no removal of a part, and that file amends them.
+ *
+ * That file also defines thought_validity, and the partly settled file
+ * defines it last (SMD-4446 PR 3c-3). So where 157's read of the parts
+ * standing on a thought is there, the chain ends at the partly settled file
+ * (APPLY_067_MARK; review pass 1 of PR 3c-3: the chain ended at the stale
+ * parts' file, and following it left a validity read without the mark, which
+ * preflight's own validity row, reading the function's presence, called ok).
+ * Between 151 and 157 it ends where it did: the partly settled file's guard
+ * would refuse a hand apply ahead of 157, and the migrator applies it in turn.
  */
 const APPLY_067_PARTS = "Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/154_stale_parts.sql — 151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused; and 154 amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part (bun migrate.ts --reapply runs every file in order).";
+const APPLY_067_MARK = "Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/154_stale_parts.sql, then db/migrations/158_partly_settled.sql — 151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused; 154 amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and 158 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 158 follows it (bun migrate.ts --reapply runs every file in order).";
+/** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 157's read of the parts standing on a thought. */
+const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_067 : hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS);
 /**
  * 149's thought_validity is last defined by the stale parts' file (SMD-4446),
  * which carries it whole with an arm for a settled part's lineage row. 149
@@ -2707,6 +2719,9 @@ if (configFailed) {
                      (SELECT w.prosrc LIKE '%ob1:pass-settled-is-the-pass-to-reopen%' FROM pg_proc w WHERE w.oid = to_regprocedure('public.rebuild_derived(uuid, text, boolean, text[], boolean, boolean)')) AS reopens_settled,
                      -- The settled parts' table (SMD-4446), where its file is applied: that file last defines rebuild_derived, so 067's remedy names it there.
                      to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
+                     -- …and 157's read of the parts standing on a thought: where it stands, the partly settled file last
+                     -- defines thought_validity, and 067's remedy ends at it (SMD-4446 PR 3c-3, review pass 1).
+                     to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
                      -- …and whether this role may read it: the server group's and the worker group's since 151. The census
                      -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
                      COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
@@ -2729,7 +2744,7 @@ if (configFailed) {
                 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
                WHERE ns.nspname = 'public'
                  AND (p.proname IN ('update_thought', 'record_thought_entities', 'record_supersession_proposal', 'ob1_record_vector_lineage')
-                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
+                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
             const producersCurrent = bodies.records === true && Number(bodies.n) === 6 && bodies.trigger_on === true;
             const rebuildOlder = bodies.has_063 && [["ob1_record_derivation", bodies.marks_clear], ["record_supersession_proposal", bodies.replaces_stale], ["consolidation_candidates", bodies.yields_stale]].filter(([, ok]) => ok !== true).map(([name]) => name as string);
             const reopenOlder = bodies.has_067 && bodies.reopens_settled !== true;
@@ -2943,7 +2958,7 @@ if (configFailed) {
             } else if (reopenOlder) {
               add("lineage", "warn",
                   `every derived row has its lineage row, but rebuild_derived is from before 067 (063 re-applied by hand over it): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again (SMD-2297). ${coverage}`,
-                  ledgerRemedy("067", bodies.has_parts ? APPLY_067_PARTS : APPLY_067));
+                  ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on)));
             } else if (Number(c.lineage_pairs)) {
               // 070 (SMD-2313): a proposal standing on a lineage pair — judged
               // before 066, or recorded raw — is a reviewer's alone: a pending
