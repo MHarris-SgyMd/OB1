@@ -63,6 +63,24 @@ export function observeListenStreams(read: () => number, provider: otel.MeterPro
   }
 }
 
+/**
+ * How long the MCP server's pass has gone without an answer (SMD-4493): the seconds since a request of the pass that
+ * asks which callers of listen streams still stand first had no answer, read at each export from what the pass
+ * keeps, and 0 while each request has one and while nothing is asked. A gauge, with no label: it is one server's
+ * reading and is not summed. The profile's Prometheus would have it as `ob1_mcp_listen_pass_unanswered_seconds`, by
+ * the rule its other names follow; not measured there. Keyed /health says the same as a time, but shows nothing of
+ * the streams while the REST core is away, which is when this reads above 0: so it is a metric too. Made as the
+ * count above is made, and answers as it does.
+ */
+export function observeListenPass(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
+  try {
+    provider.getMeter("ob1").createObservableGauge("ob1.mcp.listen_pass.unanswered", { unit: "s", description: "How long the MCP server's pass, which asks the REST core which callers of listen streams still stand, has had no answer" }).addCallback((reading) => reading.observe(read()));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The spans not yet ended, so the stop's cut ends each with its request (cutOpenSpans). */
 const OPEN_SPANS = new Set<WorkSpan>();
 

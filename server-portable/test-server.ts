@@ -5220,6 +5220,29 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
     assert(countsBefore === 0 && countAsked === true && heldThree.length === 1 && heldThree[0].dataPointType === DataPointType.SUM && heldThree[0].isMonotonic === false && heldThree[0].descriptor.unit === "{stream}" && heldThree[0].dataPoints.length === 1 && threePoint?.value === 3 && Object.keys(threePoint.attributes).length === 0
       && heldOne.length === 1 && heldOne[0].dataPoints[0]?.value === 1,
       `the listen streams' count: none until it is asked for, then, answered as made (${countAsked}), ob1.mcp.listen_streams, a sum of streams that may fall, one point with no labels, the count as each export reads it (${countsBefore} before; ${JSON.stringify(heldThree.map((m) => [m.descriptor.unit, m.dataPoints]))}; then ${JSON.stringify(heldOne.map((m) => m.dataPoints.map((pt) => pt.value)))})`);
+    // How long the pass has had no answer (SMD-4493): no such series until a server asks for it; then a gauge in
+    // seconds, one point with no labels, what the server reads at each export; and a meter that throws loses it alone.
+    const passGauges = () => (metricsOut.getMetrics().at(-1)?.scopeMetrics ?? []).flatMap((sm) => sm.metrics).filter((m) => m.descriptor.name === "ob1.mcp.listen_pass.unanswered");
+    const passBefore = passGauges().length;
+    const { observeListenPass } = await import("./tracing.ts");
+    let unansweredS = 0;
+    const passAsked = observeListenPass(() => unansweredS);
+    await tracing.flush();
+    const passAtRest = passGauges();
+    unansweredS = 125.5;
+    await tracing.flush();
+    const passInAnOutage = passGauges();
+    let passThrew = "";
+    let passMade: boolean | undefined;
+    try {
+      passMade = observeListenPass(() => 1, { getMeter: () => { throw new Error("a meter that throws"); } } as never);
+    } catch (e) {
+      passThrew = (e as Error).message;
+    }
+    const restPoint = passAtRest[0]?.dataPoints[0] as { value: number; attributes: Record<string, unknown> } | undefined;
+    assert(passBefore === 0 && passAsked === true && passAtRest.length === 1 && passAtRest[0].dataPointType === DataPointType.GAUGE && passAtRest[0].descriptor.unit === "s" && passAtRest[0].dataPoints.length === 1 && restPoint?.value === 0 && Object.keys(restPoint.attributes).length === 0
+      && passInAnOutage.length === 1 && passInAnOutage[0].dataPoints[0]?.value === 125.5 && passMade === false && passThrew === "",
+      `how long the listen pass has had no answer: none until it is asked for, then ob1.mcp.listen_pass.unanswered, a gauge in s, one point with no labels, 0 at rest and the seconds as each export reads them; a meter that throws loses it, said by the answer, and nothing is thrown (${passBefore} before; ${JSON.stringify(passAtRest.map((m) => [m.descriptor.unit, m.dataPoints.map((pt) => pt.value)]))}; ${JSON.stringify(passInAnOutage.map((m) => m.dataPoints.map((pt) => pt.value)))}; made ${passMade}, threw ${JSON.stringify(passThrew)})`);
     // …and a key the registry did not clear (revoked) is refused at its key too (review pass 4).
     const { agents: mirrorRegistryOf } = await import("./root.ts");
     const mirrorRegistry = mirrorRegistryOf();

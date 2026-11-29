@@ -18,7 +18,7 @@ import { loadPlugins, type LoadedPlugin } from "../server-portable/core/plugins.
 import { listenHostFrom, routable } from "../server-portable/auth.ts";
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "../server-portable/shutdown.ts";
 import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, startTelemetry } from "../server-portable/telemetry.ts";
-import { observeListenStreams } from "../server-portable/tracing.ts";
+import { observeListenPass, observeListenStreams } from "../server-portable/tracing.ts";
 import { createMcpApp, edgeFrom, REST_TIMEOUT_MS } from "./app.ts";
 import { createListenStreams } from "./listen-streams.ts";
 import { createListenPass } from "./listen-pass.ts";
@@ -114,6 +114,9 @@ if (import.meta.main) {
   // beside the next server's until the old series went stale (review pass 1).
   void startTelemetry(SERVICE_NAME).then((set) => {
     if (set && listenStreams.hold && !observeListenStreams(() => (stop.drainEnded ? 0 : listenStreams.count))) console.warn("telemetry: the count of open listen streams (ob1.mcp.listen_streams) could not be made, and is not sent (SMD-4458)");
+    // …and how long its pass has had no answer (SMD-4493), which keyed /health cannot show while the REST core is away.
+    // From the end of the stop's drain it reads 0, as the count does: no pass is made after it.
+    if (set && listenPass && !observeListenPass(() => (stop.drainEnded ? 0 : listenPass.unansweredS()))) console.warn("telemetry: how long the listen pass has had no answer (ob1.mcp.listen_pass.unanswered) could not be made, and is not sent (SMD-4493)");
   });
   listenPass?.start();
   const grace = drainBoundFrom(env.OB1_STOP_GRACE);

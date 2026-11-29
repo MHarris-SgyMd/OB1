@@ -147,7 +147,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   first; and `pass` (SMD-4493), when the REST core last answered the pass that
   asks which callers stand, and since when it has not. Any key that may read
   the record sees every caller's name. The same
-  total is a metric, `ob1.mcp.listen_streams`, where the server sends metrics;
+  total is a metric, `ob1.mcp.listen_streams`, where the server sends metrics,
+  and so is how long the pass has had no answer, `ob1.mcp.listen_pass.unanswered`;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
   (`client`, `stop`, `server` or, since SMD-4493, `revoked`) and how long it

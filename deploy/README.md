@@ -2240,7 +2240,12 @@ The cause is one of:
 These lines go to no collector, and are lost with the container when it is
 recreated. `listen`'s `pass` says since when (below), where keyed `/health`
 shows `listen` at all: with the REST core away, or the forwarder's key refused,
-it answers `ok` with no record, and the line is the only sign. Where a pass
+it answers `ok` with no record. A metric says how long in every case:
+`ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label, 0 while
+each request of a pass has an answer, while no stream is held, and from the
+end of the stop's drain (`ob1_mcp_listen_pass_unanswered_seconds` in the
+profile's Prometheus, by the rule its other names follow; not measured
+there). No alert rule and no panel reads it yet. Where a pass
 asks in more than one request and only some have no answer, the line says how
 many, and those callers' streams alone are kept. A time with no stream held
 ends an outage with no line. A stream held for a caller that the REST core's
@@ -2615,10 +2620,12 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a classic histogram (`_bucket`, `_count`, `_sum`), each label the attribute
   underscored (`ob1_tool`, `gen_ai_request_model`, `error_type`); `job` is the
   service's name, `instance` its `service.instance.id`, new at each start, and
-  a pipeline tier's `deployment_environment_name` its tier. Two more are single
+  a pipeline tier's `deployment_environment_name` its tier. Three more are single
   series with no label of their own: `process_uptime_seconds`, which every
-  server sends from its start, and `ob1_mcp_listen_streams`, which a server
-  sends only where it holds listen streams (none does yet; SMD-4458). Such a
+  server sends from its start; `ob1_mcp_listen_streams`, which a server
+  sends only where it holds listen streams (none does yet; SMD-4458); and
+  `ob1_mcp_listen_pass_unanswered_seconds`, which such a server sends too
+  (SMD-4493), its name by the same rule and not measured. Such a
   server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,

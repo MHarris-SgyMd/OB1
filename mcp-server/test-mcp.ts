@@ -985,8 +985,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const plainListenSpans = listenSpans();
     assert(plain.up && plainSays === false && plainStopped.code === 0 && !/held open/.test(plainStopped.out), `the entry as it is holds no listen stream, and stops as before (listChanged ${plainSays}; exit ${plainStopped.code}; ${plainStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
     // …and it sends no count of streams (SMD-4458): its metrics reached the collector, the uptime gauge among them, and no such series.
-    assert(pointsOf("process.uptime", 0).length >= 1 && pointsOf("ob1.mcp.listen_streams", 0).length === 0,
-      `…and its metrics, sent at its stop, hold no count of listen streams (${pointsOf("process.uptime", 0).length} uptime point(s); ${JSON.stringify(pointsOf("ob1.mcp.listen_streams", 0))})`);
+    assert(pointsOf("process.uptime", 0).length >= 1 && pointsOf("ob1.mcp.listen_streams", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.unanswered", 0).length === 0,
+      `…and its metrics, sent at its stop, hold no count of listen streams and no reading of a pass (${pointsOf("process.uptime", 0).length} uptime point(s); ${JSON.stringify(pointsOf("ob1.mcp.listen_streams", 0))})`);
     // …and nothing of a stream's end (SMD-4459): no such line, no such record, no such series.
     assert(plainListened.includes('"resultType":"complete"') && plainStopped.lines.filter((l) => l.rpc === "subscriptions/listen" && l.outcome === "ok").length === 1 && plainListenSpans === 1
       && !plainStopped.lines.some((l) => "event" in l) && recordsOf(0).length >= 1 && recordsOf(0).every((r) => r.name === "ob1.request") && histogramOf("ob1.mcp.listen_stream.duration", 0).length === 0 && histogramOf("http.server.request.duration", 0).length >= 1,
@@ -1152,10 +1152,13 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // The pass in the entry itself (SMD-4493 PR 2c-2), at a suite's interval of 150 ms where it is a minute: over
     // real connections, a caller the registry revokes has its stream ended within a pass or two, with its frame;
     // the other caller's is kept to the stop, and nothing the entry says has either caller's digest.
-    const passing = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150" });
+    const meteredAtPass = metered.length;
+    const passing = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OTEL_METRIC_EXPORT_INTERVAL: "1000" });
     const revokedStream = toEnd(await passing.send("subscriptions/listen", listenParams));
     const standingStream = toEnd(await passing.send("subscriptions/listen", listenParams, "read-raw"));
     await Bun.sleep(400);
+    // The first export of its metrics, a second in: the pass's reading at rest.
+    for (let waited = 0; pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtPass).length === 0 && waited < 5_000; waited += 50) await Bun.sleep(50);
     const bothOpen = revokedStream.endedAt() === 0 && standingStream.endedAt() === 0;
     const passHealth = await fetch(`http://127.0.0.1:${passing.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) })
       .then((res) => res.json() as Promise<{ listen?: { open?: number; pass?: { answered: string | null; unanswered_since: string | null } | null } }>)
@@ -1167,9 +1170,9 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     revokedNow.clear();
     await Bun.sleep(350);
     const standingKept = standingStream.endedAt() === 0;
-    // The registry away for four passes or so, then back: the entry's own two lines.
+    // The registry away for two exports of the entry's metrics, then back: the entry's own two lines, and its reading.
     registryAway = true;
-    await Bun.sleep(600);
+    await Bun.sleep(2_300);
     registryAway = false;
     await Bun.sleep(450);
     const passingStopped = await passing.stop();
@@ -1177,12 +1180,14 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const passingEnds = passingStopped.lines.filter((l) => l.event === "listen_end");
     const passingSaid = [...exported, ...logged, ...metered, passingStopped.out, passingStopped.err, JSON.stringify(passingStopped.lines)].join("\n");
     const passLinesOf = passingStopped.err.split("\n").filter((line) => line.startsWith("listen pass:"));
+    const unansweredRead = pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtPass);
     assert(passing.up && bothOpen && passHealth.listen?.open === 2 && typeof passHealth.listen?.pass?.answered === "string" && passHealth.listen.pass.unanswered_since === null
       && revokedText.includes('"resultType":"complete"') && revokedText.endsWith("\n\n") && endedAfterMs > 0 && endedAfterMs < 2_000 && standingKept && standingText.includes('"resultType":"complete"')
       && passingEnds.length === 2 && passingEnds.some((l) => l.end === "revoked" && l.agent === "laptop") && passingEnds.some((l) => l.end === "stop" && l.agent === "chatgpt")
       && passingStopped.code === 0 && /; 1 held stream closed; exit 0/.test(passingStopped.out) && passLinesOf.length === 2 && /^listen pass: the REST core did not say which callers stand \(503: the agent registry not read\)/.test(passLinesOf[0]) && /^listen pass: answered again, after \d+ s with no answer$/.test(passLinesOf[1])
+      && unansweredRead.length >= 3 && unansweredRead[0] === 0 && unansweredRead.at(-1) === 0 && unansweredRead.some((seconds) => seconds > 0 && seconds < 5)
       && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => passingSaid.includes(run))),
-      `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within a pass or two, recorded \`revoked\`; the other's is kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))})`);
+      `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within a pass or two, recorded \`revoked\`; the other's is kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends, and a reading above 0 of ob1.mcp.listen_pass.unanswered at the collector between two of 0; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))}; unanswered, as read: ${JSON.stringify(unansweredRead)})`);
 
     // The holding entry cut with a collector that never answers. Its streams are closed at the bound, each with its
     // frame, and its connections after them, as a server that holds none closes its own: a call's work and a job
@@ -2505,18 +2510,22 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       listed = many.slice(0, 1);
       gap.the.answer = down;
       await gap.pass.run();
+      clock += 90_000;
+      const secondsInTheFirst = gap.pass.unansweredS();
       listed = [];
       clock += 3_600_000;
       await gap.pass.run();
       const inTheGap = gapStreams.passed();
+      const secondsInTheGap = gap.pass.unansweredS();
       listed = many.slice(0, 1);
       clock += 3_600_000;
       await gap.pass.run();
       clock += 125_000;
+      const secondsInTheSecond = gap.pass.unansweredS();
       gap.the.answer = up;
       await gap.pass.run();
-      assert(gap.lines.length === 3 && /did not say which callers stand/.test(gap.lines[0]) && /did not say which callers stand/.test(gap.lines[1]) && gap.lines[2] === "listen pass: answered again, after 125 s with no answer" && inTheGap?.unanswered_since === null,
-        `an outage, a time with no stream held, and another outage: each is said as it begins, the second's time is its own, in seconds, and nothing is unanswered while nothing is asked (${JSON.stringify(gap.lines.map((l) => l.slice(0, 60)))}, ${JSON.stringify(inTheGap)})`);
+      assert(same([secondsInTheFirst, secondsInTheGap, secondsInTheSecond, gap.pass.unansweredS()], [90, 0, 125, 0]) && gap.lines.length === 3 && /did not say which callers stand/.test(gap.lines[0]) && /did not say which callers stand/.test(gap.lines[1]) && gap.lines[2] === "listen pass: answered again, after 125 s with no answer" && inTheGap?.unanswered_since === null,
+        `an outage, a time with no stream held, and another outage: each is said as it begins, the second's time is its own, in seconds, and nothing is unanswered while nothing is asked; the seconds a metric reads are 90 in the first, 0 in the gap, 125 in the second and 0 once answered (${JSON.stringify(gap.lines.map((l) => l.slice(0, 60)))}, ${JSON.stringify(inTheGap)})`);
       // One pass at a time: a pass asked for while one runs is that one.
       const oneAtATime = passOver({ ...createListenStreams(true), held: () => many.slice(0, 1), end: () => 0, unasked: () => 0 });
       oneAtATime.the.answer = async (input) => {

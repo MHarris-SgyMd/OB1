@@ -55,6 +55,8 @@ export interface ListenPass {
   start: () => void;
   /** Stops the timer: the entry's, as its stop's drain ends. */
   stop: () => void;
+  /** The seconds since a request of a pass first had no answer, 0 while each has one and while nothing is asked: what the entry's metric reads. */
+  unansweredS: () => number;
 }
 
 /** The pairs in requests of at most the route's count and under its body's bound. A pair too long for any request is one of its own, and is refused there. */
@@ -189,5 +191,6 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
     },
+    unansweredS: () => (unansweredSince === null ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
   };
 }
