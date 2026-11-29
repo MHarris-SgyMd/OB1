@@ -10,11 +10,11 @@
  *     step 1) holds, counting none of the run's own work (its claim, its branch and a worktree on it at the gated
  *     commit, the App's open PR from it).
  *
- * A ticket found closed, or deleted, answers `closed`; any other reason hands the ticket to a person (publish.ts
- * `precheck`). A read that fails leaves the publish owed, to be tried again, and so do claims that can't be read, which
- * are the brain's outage, not someone's work; only Linear's "not found" for a ticket off the board is an answer. The readers are
- * facts.ts's and the rules select.ts's, so the selection and this check read the same facts the same way:
- * `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
+ * A ticket found closed, deleted or archived answers `closed`; any other reason hands the ticket to a person
+ * (publish.ts `precheck`). A read that fails leaves the publish owed, to be tried again, and so do claims that can't be
+ * read, which are the brain's outage, not someone's work; only Linear's "not found" for a ticket off the board is an
+ * answer. The readers are facts.ts's and the rules select.ts's, so the selection and this check read the same facts
+ * the same way: `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
  */
 
 import { strict, type Gql } from "../../db/linear-api.ts";
@@ -93,7 +93,8 @@ export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
   return {
     ...facts,
     branches: facts.branches.filter((b) => !(b.name === own.branch && b.sha === own.head)),
-    // A worktree the maintainer checked out on the run's branch to read the draft holds nothing new while at the gated commit.
+    // A worktree the maintainer checked out on the run's branch to read the draft holds nothing new while at the gated
+    // commit.
     worktrees: facts.worktrees.filter((w) => !(w.branch === own.branch && w.sha === own.head)),
     openPrs: facts.openPrs.filter((p) => !(p.head === own.branch && bot !== null && p.author.toLowerCase() === bot)),
     claims: (id) => {
@@ -103,14 +104,11 @@ export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
   };
 }
 
-/** The input the reasons are judged on: the ticket as the brief carried it and as it reads now, and the run's own work. */
-export type ReasonInput = { briefed: Briefed; leftIn: LeftIn; own: OwnWork; row: Ticket | null; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts };
-
-/** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed or deleted one is said `closed` instead). */
+/** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed, deleted or archived one is said `closed` instead). */
 const offBoard = (id: string): string => `${id} is no longer on the board: unlabelled, or moved out of the initiative`;
 
-/** The reasons the ticket itself gives, from the board row and its text read again; the row is on the board. */
-export function ticketReasons(input: Omit<ReasonInput, "own" | "facts"> & { row: Ticket }): string[] {
+/** The reasons the ticket itself gives, from the board row and its text as the brief carried it and as it reads now. */
+export function ticketReasons(input: { briefed: Briefed; leftIn: LeftIn; row: Ticket; fresh: { title: string; description: string } | null; rules: Rules }): string[] {
   const { briefed, row } = input;
   const out: string[] = [];
   const states = LEFT_IN[input.leftIn];
@@ -160,7 +158,7 @@ const HIDDEN_ALL = new RegExp(HIDDEN_TEXT.source, "gu");
  * key, a URL's credentials (all of its user part, an `@` in a password included), and any run of 48 or more hex digits
  * whatever is beside it (a brain key is 64; a commit id is 40, and is left).
  */
-export function maskSecrets(text: string): string {
+function maskSecrets(text: string): string {
   const plain = text.replace(/\s+/g, " ").replace(HIDDEN_ALL, "");
   return scrubToken(maskTokens(plain), null)
     .replace(/lin_(?:api|oauth)_[A-Za-z0-9]{8,}/g, "lin_…")
@@ -202,10 +200,10 @@ export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
 
 /**
  * The reads before a publish, as publish.ts's `precheck` takes them. The board and the ticket's text first: a ticket
- * found closed answers `closed` (the caller then releases the claim and leaves the ticket as the person left it), and
- * any other reason the ticket gives answers at once, with no read of its work. Only then the work, whose reasons
- * answer too. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails throws, which
- * leaves the publish owed, unless the ticket is already off the board (a person's act whatever else the reads say).
+ * found closed, deleted or archived answers `closed` (the caller then releases the claim and leaves the ticket as the
+ * person left it), and any other reason the ticket gives answers at once, with no read of its work. Only then the work,
+ * whose reasons answer too. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails
+ * throws, which leaves the publish owed, save Linear's "not found" for a ticket off the board (it was deleted).
  */
 export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string; closed?: true }> {
   const id = input.briefed.identifier;
@@ -235,7 +233,8 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   if (ticket.length) return { ok: false, reason: sayReasons(ticket) };
   // The run's own branch is looked up by name, whatever its claim's label says, so the run's own PR is always seen.
   const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [id], [input.own.branch]);
-  // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not handed over.
+  // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not
+  // handed over.
   const claims = facts.claims(id);
   if (claimsNote !== null || "unreadable" in claims) throw new Error(`the ticket's claims couldn't be read: ${claimsNote ?? ("unreadable" in claims ? claims.unreadable : "")}`);
   const work = workReasonsFor(id, facts, input.own);

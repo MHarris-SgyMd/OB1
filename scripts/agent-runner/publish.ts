@@ -18,9 +18,10 @@
  *     (claims.ts) and the Linear comment (board.ts). It never throws: a push or PR failure, or a renewal that couldn't
  *     land, comes back as a result the caller (cut 3b's live-run wiring) turns into a hand-back or a step left owed.
  *
- * The real GitHub client is github.ts (cut 3b-1), the runner's GitHub App; the reads before a publish are precheck.ts (cut 3b-2a), and the wiring into the live run is cut 3b-2b.
- * This module is the logic and its offline self-check, with no token and no network — the same shape cuts 2c-1
- * (claims.ts) and 2c-2 (board.ts) were built in before the live run called them.
+ * The real GitHub client is github.ts (cut 3b-1), the runner's GitHub App; the reads before a publish are precheck.ts
+ * (cut 3b-2a), and the wiring into the live run is cut 3b-2b. This module is the logic and its offline self-check, with
+ * no token and no network — the same shape cuts 2c-1 (claims.ts) and 2c-2 (board.ts) were built in before the live run
+ * called them.
  */
 
 import { comment } from "./board.ts";
@@ -327,16 +328,16 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   const owedPublish = (why: string): PublishResult => mk({ owed: [{ kind: "publish", why: scrubDetail(why), at: at() }], reason: scrubDetail(why) });
 
   // Step 8 — the ticket is still In Progress, labelled, unedited since the brief, and nobody's work but this run's own.
-  // The check reads Linear and the claims (precheck.ts), which can throw; a throw is transient, so the publish is left owed to
-  // retry, never propagated — an uncaught throw here would crash the tick with the claim still held (orphaned).
+  // The check reads Linear and the claims (precheck.ts), which can throw; a throw is transient, so the publish is left
+  // owed to retry, never propagated — an uncaught throw here would crash the tick with the claim still held (orphaned).
   let pre: Awaited<ReturnType<PublishInput["precheck"]>>;
   try {
     pre = await input.precheck();
   } catch (e) {
     return owedPublish(`the pre-publish check threw: ${errText(e)}`);
   }
-  // The check's reason can carry other people's text (a claim label, a branch name): scrubbed and capped like every other.
-  // Scrubbed before it is cut, so a cut can't leave a token's head that the scrubber no longer knows.
+  // The check's reason can carry other people's text (a claim label, a branch name): scrubbed and capped like every
+  // other. Scrubbed before it is cut, so a cut can't leave a token's head that the scrubber no longer knows.
   if (!pre.ok) return mk({ handToPerson: true, closed: pre.closed === true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason)).slice(0, PRECHECK_CAP)}` });
 
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).

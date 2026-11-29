@@ -202,7 +202,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("a tag of the branch's short name is never what the run gates or hands on", async () => {
       // A ref named like the branch under refs/tags/ wins git's short-name lookup, so a read by name would gate the
-      // tag's tree. The run reads refs/heads/<branch> once, by id: the tag's refused file is never seen, nor pushed.
+      // tag's tree. The run reads refs/heads/<branch> once, by id: the tag's refused file is never gated, nor handed on.
       const repo = freshRepo();
       const branch = branchFor(CLEAN_TICKET.identifier, CLEAN_TICKET.title);
       const work = join(fixture, `tagseed-${seq++}`);
@@ -400,13 +400,8 @@ export async function selfCheck(): Promise<number> {
     await section("a resume bundle holding a second ref is refused, as the first bundle would be", async () => {
       let preResume = "";
       const firstAct = commitAndBundle("v1\n");
-      const twoRefs = ({ root, branch: b, bundlePath }: ActCtx): void => {
-        writeFileSync(join(root, "f.txt"), "v2\n");
-        git(["-C", root, "commit", "-q", "-am", "[core] address review (SMD-9)"]);
-        git(["-C", root, "bundle", "create", bundlePath, b, "main"]);
-      };
       const { record } = await runScenario({
-        worker: { first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 }, resume: { act: twoRefs, report: WORKED, cost: 3 } },
+        worker: { first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 }, resume: { act: twoRefBundle(), report: WORKED, cost: 3 } },
         review: { report: "Finding: do X." },
       });
       ok(record.head === preResume && note(record, "one ref"), "the resume is not taken, and the note says why");
@@ -510,11 +505,9 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a resume whose bundle is unusable falls back to the pre-resume branch", async () => {
-      const repo = freshRepo();
       let preResume = "";
       const firstAct = commitAndBundle("v1\n");
       const { result, record } = await runScenario({
-        repo,
         worker: { first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 }, resume: { act: junkBundle(), report: "tried to address them", cost: 3 } },
         review: { report: "Finding: do X." },
       });

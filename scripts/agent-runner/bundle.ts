@@ -136,7 +136,8 @@ export function verifyBundle(input: BundleInput): BundleResult {
   const heads = git(["-C", bareRepo, "bundle", "list-heads", bundlePath]);
   if (heads.code !== 0) return { ok: false, problem: `git bundle list-heads failed: ${oneLine(heads.stderr)}` };
   const refs = heads.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "").map((l) => l.split(/\s+/)[1] ?? "");
-  // The ref names are the agent's: shown escaped and capped, so a name can't carry a control character or a wall of text into a note.
+  // The ref names are the agent's: shown escaped and capped, so a name can't carry a control character or a wall of
+  // text into a note.
   if (refs.length !== 1) return { ok: false, problem: `the bundle must hold exactly one ref; it holds ${refs.length}${refs.length ? `: ${shownText(refs.slice(0, 3).join(", "), 200)}${refs.length > 3 ? ", …" : ""}` : ""}` };
   if (refs[0] !== refOf(branch)) return { ok: false, problem: `the bundle's ref is ${shownText(refs[0], 120)}, not the run's branch ${refOf(branch)}` };
 

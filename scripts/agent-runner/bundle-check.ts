@@ -93,13 +93,14 @@ export async function selfCheck(): Promise<number> {
         threw = true;
       }
       ok(!threw && !dr.ok, "a directory at the destination is a refusal, never a throw");
-      ok(!copyBundleIn(join(fixture, "dir-dest"), join(fixture, "copy-3.bundle")).ok, "a source that isn't a regular file is refused");
+      ok(!copyBundleIn(dirDest, join(fixture, "copy-3.bundle")).ok, "a source that isn't a regular file is refused");
+      const header = Buffer.from(`# v2 git bundle\n${"0".repeat(40)} refs/heads/agent/smd-9-x\n\n`);
       // A file of several MiB (more than one read's buffer) is copied whole.
       const big = join(fixture, "big.bin");
-      writeFileSync(big, Buffer.concat([Buffer.from(`# v2 git bundle\n${"0".repeat(40)} refs/heads/agent/smd-9-x\n\n`), randomBytes(3 * 1024 * 1024 + 123)]));
+      writeFileSync(big, Buffer.concat([header, randomBytes(3 * 1024 * 1024 + 123)]));
       const bigCopy = join(fixture, "big-copy.bin");
       ok(copyBundleIn(big, bigCopy).ok && readFileSync(bigCopy).equals(readFileSync(big)), "a file larger than one read's buffer is copied whole, byte for byte");
-      // A sparse file over the cap costs the session nothing: it is refused before a byte is written.
+      // A sparse file over the cap is refused before a byte is written.
       const sparse = join(fixture, "sparse.bundle");
       writeFileSync(sparse, "");
       truncateSync(sparse, 64 * 1024 * 1024);
@@ -108,7 +109,6 @@ export async function selfCheck(): Promise<number> {
       ok(!sr.ok && (sr.problem ?? "").includes("over the runner's cap") && !existsSync(sparseDest), "a file over the cap is refused, and nothing is written");
       ok(BUNDLE_CAP >= 512 * 1024 * 1024, "the cap leaves room for a whole-history bundle of this repo (about 184 MiB)");
       // Exactly at the cap is taken; one byte over is not.
-      const header = Buffer.from(`# v2 git bundle\n${"0".repeat(40)} refs/heads/agent/smd-9-x\n\n`);
       const atCap = join(fixture, "at-cap.bundle");
       writeFileSync(atCap, Buffer.concat([header, Buffer.alloc(4096 - header.length, 1)]));
       ok(copyBundleIn(atCap, join(fixture, "at-cap-copy.bundle"), 4096).ok && !copyBundleIn(atCap, join(fixture, "over-cap-copy.bundle"), 4095).ok, "a file of exactly the cap is copied, and one byte over it is refused");
@@ -116,8 +116,9 @@ export async function selfCheck(): Promise<number> {
       const zeros = join(fixture, "zeros.bundle");
       writeFileSync(zeros, "");
       truncateSync(zeros, 8 * 1024 * 1024);
-      const zr = copyBundleIn(zeros, join(fixture, "zeros-copy.bundle"));
-      ok(!zr.ok && (zr.problem ?? "").includes("not a git bundle") && !existsSync(join(fixture, "zeros-copy.bundle")), "a file with no bundle header (zeros, a sparse file) is refused before a byte is written");
+      const zerosDest = join(fixture, "zeros-copy.bundle");
+      const zr = copyBundleIn(zeros, zerosDest);
+      ok(!zr.ok && (zr.problem ?? "").includes("not a git bundle") && !existsSync(zerosDest), "a file with no bundle header (zeros, a sparse file) is refused before a byte is written");
       const fake = join(fixture, "fake.bundle");
       writeFileSync(fake, Buffer.concat([Buffer.from("# v2 git bundle\n"), Buffer.alloc(80 * 1024, 0x61)]));
       ok(!copyBundleIn(fake, join(fixture, "fake-copy.bundle")).ok, "a signature line with no header end in the first 64 KiB is refused");

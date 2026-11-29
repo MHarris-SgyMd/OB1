@@ -45,9 +45,9 @@ export type RunRecord = {
   /** The branch the session commits on, `agent/smd-<n>-<slug>`. */
   branch: string;
   /**
-   * The commit the gate read, by id, resolved once from the imported branch's full ref name (run.ts `resolveHead`);
-   * null until the run reaches the gate. It is what publishing pushes (publish.ts `commit`). A record written before
-   * cut 3b-2a has no such field: read it as null.
+   * The commit the gate read, by id: the imported branch's (run.ts `resolveHead`), or a taken resume's; null until the
+   * run reaches the gate. It is what publishing pushes (publish.ts `commit`). A record written before cut 3b-2a has no
+   * such field: read it as null.
    */
   head?: string | null;
   /** The claim the run works under (run.ts records the one it is given), or null for a run made without one. */

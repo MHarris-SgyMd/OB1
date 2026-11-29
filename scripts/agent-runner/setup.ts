@@ -283,7 +283,8 @@ export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: s
       .map((k) => (Object.hasOwn(APP_PERMISSIONS, k) ? `${k}: ${perms[k] === undefined ? "none" : said(perms[k], 40)} (needs ${APP_PERMISSIONS[k]})` : `${said(k, 40)}: ${said(perms[k], 40)} (allowed: none)`));
     say(off.length === 0, off.length ? `the App's permissions are not decision 13's: ${off.join(", ")}` : "the App holds contents and pull_requests write, metadata read, and nothing else (no workflows, no administration)");
   }
-  // The bot user the sessions commit as (live-run.ts `runBot`): its id is the config's, so GitHub shows the commits as the App's.
+  // The bot user the sessions commit as (live-run.ts `runBot`): its id is the config's, so GitHub shows the commits as
+  // the App's.
   const login = botLogin(cfg.githubAppSlug);
   if (cfg.githubAppBotUserId === null) say(false, `the config gives no githubAppBotUserId, so the sessions commit as a placeholder, not as ${login}: add the id GitHub answers for GET /users/${login}${facts.bot && typeof facts.bot.id === "number" && facts.bot.login === login ? ` (${facts.bot.id})` : ""}`);
   else if (!facts.bot) say(false, `the App's bot user couldn't be read (GET /users/${login})${because("bot")}`);
@@ -784,7 +785,7 @@ export function selfCheck(): number {
       ok(!noId.ok && noId.lines.some((l) => l.startsWith("✗") && l.includes("gives no githubAppBotUserId") && l.includes("(4242)")), "a config without the bot user's id (one from before it) is ✗, naming the id to add");
       ok(says({ bot: { login: "ob1-agent-runner[bot]", type: "Bot", id: "4242" } }, "githubAppBotUserId"), "an id GitHub gives as a string, not its number, is ✗");
       ok(says({ bot: { login: "other[bot]", type: "Bot", id: 4242 } }, "not ob1-agent-runner[bot]") && says({ bot: { login: "ob1-agent-runner[bot]", type: "User", id: 4242 } }, "a Bot"), "another login, or a user that isn't a Bot, is ✗");
-      ok(says({ bot: null, why: { bot: "GitHub answered 404" } }, "GET /users/ob1-agent-runner[bot]") && says({ bot: undefined }, "couldn't be read"), "a bot user that couldn't be read is ✗, with GitHub's reason");
+      ok(says({ bot: null, why: { bot: "GitHub answered 404" } }, "GET /users/ob1-agent-runner[bot]") && says({ bot: undefined }, "couldn't be read"), "a bot user that couldn't be read is ✗, naming the read");
       ok(says({ app: { slug: "other", permissions: good.app?.permissions } }, "slug"), "another App's slug is ✗");
       ok(says({ app: { slug: "ob1-agent-runner", permissions: { contents: "write", pull_requests: "write", metadata: "read", workflows: "write" } } }, "workflows: write (allowed: none)"), "a workflows permission is ✗");
       ok(says({ app: { slug: "ob1-agent-runner", permissions: { contents: "write", pull_requests: "write", metadata: "read", administration: "read" } } }, "administration: read (allowed: none)"), "an administration read is ✗");

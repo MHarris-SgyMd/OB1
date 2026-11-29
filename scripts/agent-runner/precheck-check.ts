@@ -1,8 +1,9 @@
 /**
  * precheck-check.ts — the offline self-check of the reads before a publish (precheck.ts, SMD-4087 cut 3b-2a): each
- * reason `ticketReasons` and `workReasonsFor` find, the run's own claim left out of "nobody's work", and `prePublishCheck` end to end
- * on a stubbed Linear client, git and fetch — a clean ticket publishes, a changed one is handed to a person, and claims
- * that can't be read throw, so the publish is left owed. No key, no network. CI runs it:
+ * reason `ticketReasons` and `workReasonsFor` find, the run's own work (its claim, branch and PR) left out of "nobody's
+ * work", and `prePublishCheck` end to end on a stubbed Linear client, git and fetch — a clean ticket publishes, a
+ * changed one is handed to a person, and claims that can't be read throw, so the publish is left owed. No key, no
+ * network. CI runs it:
  *
  *   bun scripts/agent-runner/precheck-check.ts --self-check
  */
@@ -217,7 +218,7 @@ export async function selfCheck(): Promise<number> {
     const beside = sayReasons([`fifty ${"9".repeat(50)}`, `OB_KEY_${"e".repeat(64)}_x`, `https://bot:p@ss@word@example.com/`, `commit ${"c0ffee12".repeat(5)}`]);
     if (beside.includes("9".repeat(50)) || beside.includes("e".repeat(64)) || beside.includes("word@example") || !beside.includes("c0ffee12".repeat(5))) return false;
     return !said.includes("1".repeat(30)) && !said.includes("2".repeat(34)) && !said.includes("d".repeat(20)) && !said.includes("A".repeat(40)) && !said.includes("x".repeat(40)) && !said.includes("a".repeat(64)) && !said.includes("s3cret") && !said.includes("c".repeat(20)) && !said.includes("\u200b");
-  }, "maskSecrets takes out hidden code points first, so a zero-width space can't keep a token whole, and masks Linear and Anthropic keys, URL credentials and long hex too");
+  }, "maskSecrets takes out hidden code points first, so a zero-width space can't keep a token whole, and masks Linear and Anthropic keys, URL credentials and long hex too, not a commit id");
   await ok(() => sayReasons(["same", "same", "other"]) === "same; other", "identical reasons are said once");
   const threw = async (w: ReturnType<typeof world>, has: string): Promise<boolean> => {
     try {

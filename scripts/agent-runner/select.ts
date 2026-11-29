@@ -56,8 +56,8 @@ export type ClaimsRead = { claims: Claim[]; truncated: boolean } | { unreadable:
 
 /**
  * The pull requests whose head is one branch: whether any is open, and of those into DEFAULT_BRANCH, whether any
- * merged and the head commits of the merged and closed ones. Null when there is none. `ended` lists every merged or
- * closed one, into any base, by when it was opened: the precheck tells the run's own PR by it.
+ * merged and the head commits of the merged and closed ones. Null when there is none. `ended` gives when each merged
+ * or closed one, into any base, was opened: precheck.ts tells by it which were opened since the run began.
  */
 export type BranchPrs = { open: boolean; merged: boolean; closedHeads: string[]; ended?: { createdAt: string }[] };
 

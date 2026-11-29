@@ -346,7 +346,7 @@ export async function selfCheck(): Promise<number> {
       const shut = makePublish(root, { precheck: false });
       shut.input.precheck = async () => ({ ok: false, reason: "SMD-1234 was closed (Done)", closed: true });
       const sr = await publish(shut.input, shut.deps);
-      ok(sr.handToPerson && sr.closed && !shut.seq.includes("renew"), "a ticket the check read closed is said closed, with no renew or push");
+      ok(sr.handToPerson && sr.closed && !shut.seq.includes("renew"), "a ticket the check read closed is said closed, and not renewed");
       // A check's reason can carry other people's text: the result carries it scrubbed and capped, whatever the check did.
       const hostile = makePublish(root, { precheck: false });
       const token = `wc_${"c".repeat(64)}`;

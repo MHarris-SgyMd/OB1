@@ -9,10 +9,10 @@
  * self-check stubs the pair. So run.ts holds the orchestration — the order, the bundle gate, the resume decision, the
  * recording, the failure paths and the cleanup — and nothing of the profile's layout, which cut 2a already proves.
  *
- * The run stops at the gate: the claim is live.ts's (cut 2c), the push and PR publish.ts's (cut 3). A run that passes the gate leaves its
- * branch in the runner's bare repository and its record at step "gate" with the verdict and no outcome — publishing is
- * what's left. A run that fails records "work-failure" or "env-failure" as the design's hand-back says; the hand-back's
- * own claim and Linear writes are cut 2c, so cut 2b only records the outcome.
+ * The run stops at the gate: the claim, the Linear moves and the hand-back are live.ts's (cut 2c), the push and the
+ * PR publish.ts's (cut 3). A run that passes the gate leaves its branch in the runner's bare repository and its record
+ * at step "gate" with the verdict and no outcome — publishing is what's left. A run that fails records "work-failure"
+ * or "env-failure" as the design's hand-back says, and only records it.
  *
  * A session finished only if its result is a plain success (`sessionEnding`, SMD-4490): Claude Code ends a session it
  * could not finish with a result too, and that result's text is the API's or Claude Code's, never a report.
@@ -99,11 +99,12 @@ export type RunInput = {
 };
 
 /**
- * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read, which is
- * what gets pushed, and the model text the PR body fences (the worker's last report, and the review's findings).
+ * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read,
+ * which is what gets pushed, and the model text the PR body fences (the worker's last report, and the review's
+ * findings).
  */
 export type Publishable = {
-  /** The commit the gate passed, resolved once from the branch's full ref name (record.ts `head`). */
+  /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's. */
   head: string;
   /** The worker's last report: the resumed run's when its commit was taken, or when it committed nothing (its words say why it left the findings); else the first run's. Either falls back to the first run's when the resume reported nothing. */
   workerReport: string;
@@ -130,15 +131,21 @@ export type RunResult = {
 /** A commit id as git prints one: 40 hex digits, or 64 in a SHA-256 repository. */
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/**
- * The commit the imported branch holds, read once by its full ref name (`refs/heads/<branch>`), so no tag or other ref
- * of the same short name stands in for it. The run diffs, reviews, gates and publishes this id, not the name: whatever
- * the ref holds later, what is pushed is what was checked. Null when the ref doesn't resolve to a commit.
- */
-export function resolveHead(git: GitRun, bareRepo: string, branch: string): string | null {
-  const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]);
+/** The commit a full ref name resolves to, by id; null when it resolves to none. */
+function commitAt(git: GitRun, bareRepo: string, ref: string): string | null {
+  const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   const id = r.stdout.trim();
   return r.code === 0 && COMMIT_ID.test(id) ? id : null;
+}
+
+/**
+ * The commit the imported branch holds, read once by its full ref name (`refs/heads/<branch>`), so no tag or other ref
+ * of the same short name stands in for it. The run diffs, reviews and gates this id, or a taken resume's (takeResume),
+ * not the name: whatever the ref holds later, what is pushed is what was checked. Null when the ref doesn't resolve to
+ * a commit.
+ */
+export function resolveHead(git: GitRun, bareRepo: string, branch: string): string | null {
+  return commitAt(git, bareRepo, refOf(branch));
 }
 
 /** A lone "nothing found" review report, in the one line the review brief asks for. */
@@ -227,7 +234,7 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   return ending;
 }
 
-/** Take out a staged copy left by a step that failed; a failure to is left for the next run's copy to take out. */
+/** Take out a staged copy a failed step left; one that can't be taken out is left for copyBundleIn's next copy. */
 function discard(path: string): void {
   try {
     rmSync(path, { force: true });
@@ -262,10 +269,10 @@ function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, bra
 }
 
 /** Where a resume's bundle is imported: the branch itself is never written by the resume. */
-export const RESUME_REF = "refs/runner/resume";
+const RESUME_REF = "refs/runner/resume";
 
 /** Whether the resume was taken, and its commit; else why not, and whether its report still speaks for the branch. */
-export type ResumeTake = { taken: true; head: string } | { taken: false; why: string; report: boolean };
+type ResumeTake = { taken: true; head: string } | { taken: false; why: string; report: boolean };
 
 /**
  * Take the resumed worker's bundle, or say why not. Its bundle is copied into the run's directory once (copyBundleIn),
@@ -274,19 +281,17 @@ export type ResumeTake = { taken: true; head: string } | { taken: false; why: st
  * renamed over the first run's kept bundle; otherwise the copy is taken out. Nothing here writes the branch: the run
  * sets it to whichever commit it gates. The staging ref is dropped on every path.
  */
-export function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
+function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
   const { dir, bundlePath, bareRepo, branch, head, git } = o;
   const unusable = (why: string): ResumeTake => ({ taken: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
   // A resumed worker that wrote no bundle took the way out, or left the findings: said so, not as a bad bundle. The
   // run keeps the reviewed commit and lists the findings open, as it has since cut 2b; whether a resume's way out
   // should hand the ticket back instead, as the resume brief says, is 3b-2b's to decide (docs, "Cuts").
-  let wrote = true;
   try {
     lstatSync(bundlePath);
   } catch {
-    wrote = false;
+    return { taken: false, why: "the resumed worker wrote no bundle", report: false };
   }
-  if (!wrote) return { taken: false, why: "the resumed worker wrote no bundle", report: false };
   const kept = bundleFile(dir);
   const staged = `${kept}.resume`;
   const copied = copyBundleIn(bundlePath, staged);
@@ -299,9 +304,8 @@ export function takeResume(o: { dir: string; bundlePath: string; bareRepo: strin
     drop();
     const fetched = git(["-C", bareRepo, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", staged, `+${refOf(branch)}:${RESUME_REF}`]);
     if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
-    const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${RESUME_REF}^{commit}`]);
-    const resumed = r.stdout.trim();
-    if (r.code !== 0 || !COMMIT_ID.test(resumed)) return unusable("its ref doesn't resolve to a commit");
+    const resumed = commitAt(git, bareRepo, RESUME_REF);
+    if (resumed === null) return unusable("its ref doesn't resolve to a commit");
     if (resumed === head) return { taken: false, why: "the resumed worker made no new commit", report: true };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
     try {
@@ -443,7 +447,8 @@ export async function run(input: RunInput): Promise<RunResult> {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
     const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the way
-    // out) is then said to have written none (takeResume), instead of the stale bundle passing and the findings counting as fixed.
+    // out) is then said to have written none (takeResume), instead of the stale bundle passing and the findings
+    // counting as fixed.
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
