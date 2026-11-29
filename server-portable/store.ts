@@ -2026,6 +2026,9 @@ export function normaliseEffectivePriority(r: unknown, what: string): EffectiveP
 export type AgendaClaim = { holder: string; piece: string | null; label: string | null; at: string };
 /** The open item an agenda row gates (migration 156, SMD-4594): its key, its counted level (1 to 5), its due time and the links between them. */
 export type AgendaGate = { key: string; level: number; dueAt: string | null; hops: number };
+/** What moved an agenda row above a better score (migration 156). */
+export const AGENDA_MOVES = ["due", "gates"] as const;
+export type AgendaMove = (typeof AGENDA_MOVES)[number];
 /** The agenda's orders (migration 129, SMD-4192). */
 export const AGENDA_ORDERS = ["priority", "due"] as const;
 export type AgendaOrder = (typeof AGENDA_ORDERS)[number];
@@ -2068,10 +2071,10 @@ export type AgendaItem = {
    */
   scoreRank: number | null;
   /**
-   * The place the order gives it with what it gates left out. A rank ahead of it is a row what it gates moved up; one
-   * ahead of `scoreRank` is a row its own due time moved up, read before the unblocks step. Null from a brain before 156.
+   * What put it above a row whose score's place is better, compared with every row below it in the whole list: `gates`,
+   * what it gates; `due`, its own due time, read before the unblocks step. Both, either or neither. Empty from a brain before 156.
    */
-  ungatedRank: number | null;
+  movedBy: AgendaMove[];
   terms: PriorityTerm[];
   winner: PriorityAssertion | null;
   claimed: AgendaClaim[];
@@ -2130,6 +2133,12 @@ const scoreRankOf = (n: number, what: string): number => {
   if (!Number.isInteger(n) || n < 1) throw new Error(`${what} answered an agenda item this server cannot read`);
   return n;
 };
+/** 156's `moved_by`: null or absent is none (a brain before 156); anything but a list of the known moves throws. */
+const movedOf = (v: unknown, what: string): AgendaMove[] => {
+  if (v === null || v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((m) => (AGENDA_MOVES as readonly unknown[]).includes(m))) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return AGENDA_MOVES.filter((m) => v.includes(m));
+};
 /** 156's `gates`: null or absent is null (none, or a brain before 156); any other shape throws. */
 const gateOf = (v: unknown, what: string): AgendaGate | null => {
   if (v === null || v === undefined) return null;
@@ -2174,7 +2183,7 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
       effective: e.effective, level: e.level, inheritedFrom: e.inheritedFrom && { ...e.inheritedFrom, unreviewed: null }, fromItem: fromItemTerm(e.terms), dueAt: e.dueAt, dueFrom: e.dueFrom, urgency: e.urgency,
       overdue: e.overdue, unblocks: e.unblocks, gates: gateOf(i.gates, what),
       scoreRank: i.score_rank === null || i.score_rank === undefined ? null : scoreRankOf(num(i.score_rank), what),
-      ungatedRank: i.ungated_rank === null || i.ungated_rank === undefined ? null : scoreRankOf(num(i.ungated_rank), what),
+      movedBy: movedOf(i.moved_by, what),
       terms: e.terms, winner: e.winner,
       claimed: claimsOf(i.claimed, what), lapsedClaim: claimsOf(i.lapsed_claim, what), blockers: i.blockers as string[],
       unreviewed: null,

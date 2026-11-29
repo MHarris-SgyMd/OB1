@@ -7979,12 +7979,12 @@ console.log("\n[20cs] Migration 156: onto a populated brain at the file before i
   for (const k of ["SMD-97611", "SMD-97612", "SMD-97613"]) await ticket(k, 2);
   await ticket("SMD-97621", 3);
   await ticket("SMD-9761", 3, ["SMD-97611", "SMD-97612", "SMD-97613"]); await ticket("SMD-9762", 3, ["SMD-97621"]);
-  type A = { items: { key: string; effective: number; rank: number; score_rank?: number; ungated_rank?: number; gates?: { key: string; level: number; hops: number } | null }[] };
+  type A = { items: { key: string; effective: number; rank: number; score_rank?: number; moved_by?: string[]; gates?: { key: string; level: number; hops: number } | null }[] };
   const read = async (args: 9 | 10) => ((args === 9
     ? await sql`SELECT agenda('{"project": "Upgrade 156"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false) AS a`
     : await sql`SELECT agenda('{"project": "Upgrade 156"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false, 'priority') AS a`)[0] as { a: A }).a;
   const keys = (a: A) => a.items.map((i) => `${i.key}:${i.effective}`).join(" ");
-  const said = (a: A) => a.items.map((i) => `${i.rank}/${i.ungated_rank ?? "-"}/${i.score_rank ?? "-"} ${i.gates ? `${i.gates.key}:${i.gates.level}:${i.gates.hops}` : i.gates === null ? "none" : "-"}`).join(" | ");
+  const said = (a: A) => a.items.map((i) => `${i.rank}/${i.score_rank ?? "-"}/${i.moved_by?.join("+") ?? "-"} ${i.gates ? `${i.gates.key}:${i.gates.level}:${i.gates.hops}` : i.gates === null ? "none" : "-"}`).join(" | ");
   const body = async () => String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0]?.prosrc ?? "");
   const made = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'ob1_gated_keys'`)[0].c);
   const before = await read(10), bodyBefore = await body();
@@ -8005,7 +8005,7 @@ console.log("\n[20cs] Migration 156: onto a populated brain at the file before i
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the156 });
   const after = await read(10), afterNine = await read(9);
   assert(keys(before) === "SMD-9761:3.2 SMD-9762:3.1" && keys(after) === "SMD-9762:3.1 SMD-9761:3.2" && keys(afterNine) === keys(after)
-      && said(before) === "1/-/- - | 2/-/- -" && said(after) === "1/2/2 SMD-97621:3:1 | 2/1/1 SMD-97611:2:1" && await made() === 1
+      && said(before) === "1/-/- - | 2/-/- -" && said(after) === "1/2/gates SMD-97621:3:1 | 2/1/ SMD-97611:2:1" && await made() === 1
       && /\(p\.gate->>'level'\)::int DESC NULLS LAST/.test(await body()) && !/ob1_gated_keys/.test(bodyBefore),
     `applied: the High blocking a High comes before the High blocking three Mediums, which the count put first; the scores stand and each row names the item read and its score's place; a nine-argument call the same (${keys(before)} → ${keys(after)} | ${said(after)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the156 });
