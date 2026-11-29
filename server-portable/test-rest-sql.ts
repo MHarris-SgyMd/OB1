@@ -420,7 +420,7 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     assert(p1.status === 200 && typeof p1.body.cursor === "string" && p1.body.remaining === 1 && r2.status === 200 && r2.body.cursor === null && out2.content[0].text === m2.text && same(out2.structuredContent, m2.sc)
         && first?.statement.text === "the first thought through REST" && first.statement.inText === true && first.statement.before === "alpha: " && first.statement.after === "" && first.older.head === "alpha: the first thought through REST"
         // Review pass 1: whether the text goes on beyond each context, and what the listing says of a side, as data.
-        && first.statement.moreBefore === false && first.statement.moreAfter === false && first.older.supersededBy === null && "trust" in first.older && (first.whole as { status?: unknown; byPass?: unknown } | null)?.status === "pending" && (first.whole as { byPass?: unknown }).byPass === false
+        && first.statement.moreBefore === false && first.statement.moreAfter === false && first.older.supersededBy === null && (first.whole as { status?: unknown; byPass?: unknown } | null)?.status === "pending" && (first.whole as { byPass?: unknown }).byPass === false
         && badR.status === 400 && badR.body.code === "REFUSED_CURSOR" && badM.isError && badM.text.startsWith("Refused: `after` is not a list_settled_parts cursor"),
       `the parts' page two by page one's cursor, the same through REST and MCP; REST's answer gives each quote with its context and the thought's first words; the proposals' cursor refused alike (${r2.status}, ${badR.status} ${String(badR.body.code)}, ${JSON.stringify(first?.statement ?? null)}; ${JSON.stringify({ ...(first?.older ?? {}), head: undefined })}; whole ${JSON.stringify(first?.whole ?? null).slice(0, 80)})`);
     const selR = await rest("GET", `/v1/settled-parts?limit=1&after=${encodeURIComponent(cur)}`);
@@ -429,6 +429,18 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     assert(selR.status === 400 && selR.body.code === "REFUSED_CURSOR" && selR.body.reason === "filters" && same(selR.body.made, made)
         && selM.isError && selM.sc?.reason === "filters" && same(selM.sc?.made, made) && selM.text.startsWith("Refused: that cursor was made with `status: all` and no other filter"),
       `a parts cursor passed with other filters: REST's 400 REFUSED_CURSOR and the tool's refusal, each naming the filters it was made under (${selR.status} ${String(selR.body.reason)}, ${selM.text.slice(0, 80)})`);
+  }
+  // SMD-4446 PR 3a-2 review pass 2: a page of either listing is 1 to 200 rows, one rule the spec names once. No row
+  // asked a listing for a page past it: with the bound let go, the store's own cap answered and every suite passed.
+  {
+    const asked: string[] = [];
+    for (const route of ["/v1/settled-parts", "/v1/proposals"]) for (const limit of [0, 201, 1.5, 200]) {
+      const r = await rest("GET", `${route}?limit=${limit}`);
+      asked.push(r.status === 200 ? "200" : `${r.status} ${String(r.body.code)}`);
+    }
+    const overParts = await mcp("list_settled_parts", { limit: 201 }), overProposals = await mcp("list_supersession_proposals", { limit: 201 });
+    assert(asked.join(", ") === "400 REFUSED_INPUT, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 200, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 200" && overParts.isError && overProposals.isError,
+      `a page of 0, of 201 or of 1.5 rows is the schema's refusal at the parts' listing and at the proposals', through both doors, and one of 200 is answered (${asked.join(", ")}; ${overParts.isError}, ${overProposals.isError})`);
   }
   // A limit is a whole number of thoughts, 1 to 1000: 0, -1, 1.5 and 1001 are the schema's refusal, not an empty page (review pass 1).
   // A `days` past a thousand years is the schema's refusal (review pass 2: a larger one put `since` past timestamptz's

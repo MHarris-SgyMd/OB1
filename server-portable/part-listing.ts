@@ -34,8 +34,9 @@ export type PartQuote = { text: string; inText: boolean; before: string | null; 
 /**
  * One thought of a part's pair as it is now: `head` its first 200 characters, `edited` whether its text has moved
  * since the part was judged, `trust` the word its text was written under (`ingested`: outside text, which a listing
- * marks before it prints the text, SMD-1724; null where none is recorded), and `supersededBy` the first thought that
- * supersedes it, by capture time, as the proposals' listing names one (094); null when none does.
+ * marks before it prints the text, SMD-1724; null where none is recorded), and `supersededBy` the thought that
+ * supersedes it now: its newest successor by capture time, as every read of a thought names one (068's rule; review
+ * pass 2: the listing named the first, as the proposals' listing does, 094); null when none does.
  */
 export type PartSide = { id: string; created_at: string | null; head: string; edited: boolean; trust: string | null; supersededBy: string | null };
 
