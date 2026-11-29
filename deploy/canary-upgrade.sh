@@ -185,8 +185,10 @@ interrupted() {
   [ "$STEP" != "step 4, the tree" ] || [ ! -e "$TREE" ] || MADE_TREE=1
   case "$STEP" in
     "the up")
-      # A signal sent to this script alone does not reach canary.sh, and is answered once its up has ended.
-      if [ "${1:-1}" = 0 ]; then echo "a signal reached this script during canary.sh's up, which went on and ended well: the canary is upgraded, and the checks after it were not made. The tree is $TREE and the dump is $DUMP. This command again makes the checks." >&2
+      # A signal sent to this script alone does not reach canary.sh, and is answered once its up has ended: the
+      # last status is then the up's. `up` holds a failed one's from the line after it on, where the last status
+      # is another command's.
+      if [ "${1:-1}" = 0 ] && [ "$up" = 0 ]; then echo "a signal reached this script during canary.sh's up, which went on and ended well: the canary is upgraded, and the checks after it were not made. The tree is $TREE and the dump is $DUMP. This command again makes the checks." >&2
       else echo "interrupted during canary.sh's up: its lines above, where it wrote any, say what it left. The tree is $TREE and the dump is $DUMP. Once it is clear what was left, $(rerun)." >&2
       fi ;;
     "the checks of a canary already there") echo "interrupted during the checks of a canary already there: they were cut short. This run changed nothing." >&2 ;;
@@ -435,8 +437,8 @@ now="$(setting "$(box api)" OB1_GIT_SHA)"
 # 6. The upgrade, in place: canary.sh's own up from the target's tree, which keeps the canary's rows.
 up=0
 umask 022
-# The handler reads the status of the last command to tell an up that ended well: until the up has ended, that
-# is this line's, which is not 0.
+# The handler reads the status of the last command, and `up`, to tell an up that ended well: until the up has
+# ended, the last status is this line's, which is not 0.
 STEP="the up"; ! true
 bash "$TREE/deploy/canary.sh" --env-file "$ENV_FILE" --runtime "$RUNTIME" ${PASS[@]+"${PASS[@]}"} up --no-refresh || up=$?
 # canary.sh answers a Ctrl-C itself, with 130: the signal was this script's too.
