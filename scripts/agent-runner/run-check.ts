@@ -14,7 +14,7 @@
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildResumeBrief, fence, type BriefTicket } from "./brief.ts";
@@ -135,6 +135,8 @@ export async function selfCheck(): Promise<number> {
       limits?: Partial<RunLimits>;
       commitlint?: RunDeps["commitlint"];
       scanSecrets?: RunDeps["scanSecrets"];
+      /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
+      wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
     };
 
     const runScenario = async (opts: ScenarioOpts) => {
@@ -156,7 +158,7 @@ export async function selfCheck(): Promise<number> {
       const runReview: RunSession = async () => outcome({ ended: opts.review.ended, report: opts.review.report, cost: opts.review.cost ?? 0.5, result: opts.review.result });
 
       const deps: RunDeps = {
-        git,
+        git: opts.wrapGit ? opts.wrapGit(git) : git,
         runWorker,
         runReview,
         workerTmp,
@@ -311,6 +313,115 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(note(taken.record, `the resume was taken: ${taken.record.head}`) && git(["-C", taken.bare, "rev-parse", "--verify", "--quiet", "refs/runner/resume"]).code !== 0, "a resume taken says so, naming its commit, and leaves no staging ref");
+    });
+
+    await section("the resume's staging ref and its copy can't be turned against the run", async () => {
+      // A staging ref planted as a symbolic ref to main: the drop before the fetch takes the ref itself out, so main is untouched.
+      {
+        const repo = freshRepo();
+        const { result, record } = await runScenario({
+          repo,
+          worker: {
+            first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 },
+            resume: { act: (ctx) => { git(["-C", repo.bare, "symbolic-ref", "refs/runner/resume", "refs/heads/main"]); commitAndBundle("v2\n", "[core] address review (SMD-9)")(ctx); }, report: WORKED, cost: 3 },
+          },
+          review: { report: "Finding: do X." },
+        });
+        ok(result.gatePassed === true && note(record, "the resume was taken") && git(["-C", repo.bare, "rev-parse", "--verify", "--quiet", "refs/heads/main"]).stdout.trim() === repo.base, "a staging ref planted as a symbolic ref to main: the resume is taken and main is untouched");
+      }
+      // A resume bundle that is a symlink (to a perfectly good bundle) is refused: the copy in opens nothing through a link.
+      {
+        let preResume = "";
+        const firstAct = commitAndBundle("v1\n");
+        const goodResume = commitAndBundle("v2\n", "[core] address review (SMD-9)");
+        const { record } = await runScenario({
+          worker: {
+            first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 },
+            resume: { act: (ctx) => { const real = `${ctx.bundlePath}.real`; goodResume({ ...ctx, bundlePath: real }); symlinkSync(real, ctx.bundlePath); }, report: WORKED, cost: 3 },
+          },
+          review: { report: "Finding: do X." },
+        });
+        ok(record.head === preResume && note(record, "resume's bundle was unusable") && note(record, "symlink"), "a resume bundle that is a symlink is refused, and the reviewed commit is gated");
+      }
+      // A directory planted where the resume's copy goes is a refusal, never a throw out of the run.
+      {
+        const { result, record } = await runScenario({
+          worker: {
+            first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 },
+            resume: { act: (ctx) => { mkdirSync(`${bundleFile(dirname(ctx.root))}.resume`); commitAndBundle("v2\n", "[core] address review (SMD-9)")(ctx); }, report: WORKED, cost: 3 },
+          },
+          review: { report: "Finding: do X." },
+        });
+        ok(result.gatePassed === true && note(record, "resume's bundle was unusable"), "a directory at the resume's copy: the resume is not taken, and the run goes on to its gate");
+      }
+    });
+
+    await section("a bundle swapped while the runner reads it: what is kept is what was imported and gated", async () => {
+      // A process the session left behind rewrites the session's bundle path the moment the runner verifies its copy.
+      // The runner reads the session's file once (copyBundleIn), so the swap changes nothing it imports or keeps.
+      const repo = freshRepo();
+      const decoy = join(fixture, `decoy-${seq++}.bundle`);
+      const tipOf = (bundle: string) => git(["-C", repo.bare, "bundle", "list-heads", bundle]).stdout.trim().split(/\s+/)[0] ?? "";
+      for (const phase of ["first", "resume"] as const) {
+        let bundles = 0;
+        const sessionBundle = { path: "" };
+        const wrapGit = (real: RunDeps["git"]): RunDeps["git"] => (args) => {
+          const out = real(args);
+          if (args.includes("bundle") && args.includes("verify")) {
+            bundles++;
+            const swapNow = phase === "first" ? bundles === 1 : bundles === 2;
+            // The decoy: a different commit on the run's branch, a valid bundle in every way.
+            if (swapNow && sessionBundle.path && existsSync(decoy)) writeFileSync(sessionBundle.path, readFileSync(decoy));
+          }
+          return out;
+        };
+        const makeDecoy = ({ root, branch: b }: ActCtx): void => {
+          const other = join(fixture, `decoy-clone-${seq++}`);
+          git(["clone", "-q", "--branch", b, root, other]);
+          writeFileSync(join(other, "f.txt"), "never gated\n");
+          git(["-C", other, "commit", "-q", "-am", "[core] decoy (SMD-9)"]);
+          git(["-C", other, "bundle", "create", decoy, b]);
+        };
+        const first = commitAndBundle("v1\n");
+        const second = commitAndBundle("v2\n", "[core] address review (SMD-9)");
+        const { result, record } = await runScenario({
+          repo,
+          wrapGit,
+          worker: {
+            first: { act: (ctx) => { first(ctx); sessionBundle.path = ctx.bundlePath; if (phase === "first") makeDecoy(ctx); }, report: WORKED, cost: 2 },
+            resume: { act: (ctx) => { second(ctx); sessionBundle.path = ctx.bundlePath; if (phase === "resume") makeDecoy(ctx); }, report: WORKED, cost: 3 },
+          },
+          review: { report: "Finding: do X." },
+        });
+        ok(result.gatePassed === true && tipOf(bundleFile(result.dir)) === record.head && tipOf(decoy) !== record.head, `swapped at the ${phase} import: the kept bundle's tip is the commit gated, not the decoy's`);
+      }
+    });
+
+    await section("a resume bundle holding a second ref is refused, as the first bundle would be", async () => {
+      let preResume = "";
+      const firstAct = commitAndBundle("v1\n");
+      const twoRefs = ({ root, branch: b, bundlePath }: ActCtx): void => {
+        writeFileSync(join(root, "f.txt"), "v2\n");
+        git(["-C", root, "commit", "-q", "-am", "[core] address review (SMD-9)"]);
+        git(["-C", root, "bundle", "create", bundlePath, b, "main"]);
+      };
+      const { record } = await runScenario({
+        worker: { first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 }, resume: { act: twoRefs, report: WORKED, cost: 3 } },
+        review: { report: "Finding: do X." },
+      });
+      ok(record.head === preResume && note(record, "one ref"), "the resume is not taken, and the note says why");
+    });
+
+    await section("a branch the bare repository won't set is an environment failure, with nothing handed on", async () => {
+      // A ref one level under the branch's name, planted during the resume, makes the branch's own ref impossible to write.
+      const { result, record } = await runScenario({
+        worker: {
+          first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 },
+          resume: { act: (ctx) => { const bare = git(["-C", ctx.root, "config", "remote.origin.url"]).stdout.trim(); git(["-C", bare, "update-ref", "-d", "--no-deref", refOf(ctx.branch)]); git(["-C", bare, "update-ref", `${refOf(ctx.branch)}/x`, "HEAD"]); commitAndBundle("v2\n", "[core] address review (SMD-9)")(ctx); }, report: WORKED, cost: 3 },
+        },
+        review: { report: "Finding: do X." },
+      });
+      ok(result.outcome === "env-failure" && result.publishable === null && note(record, "couldn't be set to the commit to gate"), "the run ends as an environment failure, before its gate, and hands nothing on");
     });
 
     await section("findings with budget but no session id to resume by are listed open, and the note says why", async () => {

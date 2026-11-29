@@ -9,7 +9,7 @@
 
 import type { Gql } from "../../db/linear-api.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
-import { REASON_CAP, REASONS_SAID, prePublishCheck, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
+import { REASON_CAP, REASONS_SAID, prePublishCheck, sayReasons, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
 import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
@@ -83,8 +83,14 @@ export async function selfCheck(): Promise<number> {
   await ok(() => {
     const own = (prs: { open: boolean; merged: boolean }, extra: Partial<Facts> = {}) => facts({ branches: [{ name: BRANCH, sha: HEAD }], ...extra }, { claims: [claim()], truncated: false }, { [BRANCH]: { ...prs, closedHeads: [], ended: [ended(BOT, "2026-11-29T01:00:00Z")] } });
     const alongside = own({ open: true, merged: false }, { openPrs: [{ number: 8, title: "t", body: "", head: BRANCH, author: BOT }] });
-    return says(reasons({ facts: own({ open: false, merged: true }) }), `the App's PR for this run, from ${BRANCH}, was merged or closed`) && says(reasons({ facts: own({ open: false, merged: false }) }), "was merged or closed") && says(reasons({ facts: alongside }), "was merged or closed");
+    return says(reasons({ facts: own({ open: false, merged: true }) }), `a PR from the run's branch ${BRANCH}, opened since the run began, was merged or closed`) && says(reasons({ facts: own({ open: false, merged: false }) }), "was merged or closed") && says(reasons({ facts: alongside }), "was merged or closed");
   }, "the App's PR for this run, merged or closed, is a reason, an open one beside it or not: a retry opens no second one");
+  await ok(() => {
+    const lapsed = Array.from({ length: 8 }, (_, i) => claim({ id: `l${i}`, holder: "codex", state: "lapsed", label: `codex@laptop michaelharris/smd-9-${i}` }));
+    const f = facts({}, { claims: [claim(), ...lapsed], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [], ended: [ended(BOT, "2026-11-29T01:00:00Z")] } });
+    const r = reasons({ facts: f });
+    return r[0].includes("opened since the run began, was merged or closed") && sayReasons(r).startsWith("a PR from the run's branch");
+  }, "the run's own PR, merged or closed, is the first reason, so the reasons' cap never hides it");
   await ok(() => {
     // A person pushed onto the draft and closed it: its head is no longer the gated commit, but it is still this run's PR.
     const moved = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: ["d".repeat(40)], ended: [ended(BOT.toUpperCase(), "2026-11-29T02:00:00Z")] } });
@@ -94,8 +100,8 @@ export async function selfCheck(): Promise<number> {
     // Branch names are the ticket's and title's: an earlier run's PR from the same name, opened before this run, is not this run's.
     const earlier = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: ["e".repeat(40)], ended: [ended(BOT, "2026-11-01T00:00:00Z")] } });
     const someone = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [HEAD], ended: [ended("someone", "2026-11-29T03:00:00Z")] } });
-    return reasons({ facts: earlier }).length === 0 && reasons({ facts: someone }).length === 0;
-  }, "an earlier run's PR from the same branch name, or a person's closed PR from it, is not the App's PR for this run");
+    return reasons({ facts: earlier }).length === 0 && says(reasons({ facts: someone }), "was merged or closed");
+  }, "an earlier run's PR from the same branch name, opened before the run, is no reason; one a person opened from it since, then closed, is");
   await ok(() => {
     const odd = (at: string, since = SINCE) => prePublishReasons({ briefed: BRIEFED, leftIn: "In Progress", own: { ...OWN_WORK, since }, row: row(), fresh: { title: BRIEFED.title, description: BRIEFED.description }, rules: RULES, facts: facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [], ended: [ended(BOT, at)] } }) });
     return says(odd("not a time"), "was merged or closed") && says(odd("2026-11-01T00:00:00Z", "not a time"), "was merged or closed");
@@ -122,7 +128,7 @@ export async function selfCheck(): Promise<number> {
     history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
     ...over,
   });
-  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null; textFails?: boolean; tier?: string; claims?: Response; branches?: string; openPrs?: unknown[]; branchPrs?: unknown[] } = {}) => {
+  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null; textFails?: boolean | "transport"; tier?: string; claims?: Response; branches?: string; openPrs?: unknown[]; branchPrs?: unknown[] } = {}) => {
     const queries: string[] = [];
     const sent: { url: string; init?: RequestInit }[] = [];
     const gql = (async (query: string) => {
@@ -134,7 +140,7 @@ export async function selfCheck(): Promise<number> {
           : query.includes("issue(id:")
             ? { issue: over.text === undefined ? { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description } : over.text }
             : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: over.nodes ?? [node()] } };
-      if (over.textFails && query.includes("issue(id:")) return { data: { issue: null }, errors: [{ message: "Entity not found: Issue" }] };
+      if (over.textFails && query.includes("issue(id:")) return { data: { issue: null }, errors: [{ message: over.textFails === "transport" ? "fetch failed: timeout" : "Entity not found: Issue" }] };
       return { data, errors: [] };
     }) as unknown as Gql;
     const run: Runner = async (cmd) => ({ code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? (over.branches ?? "a1a1\trefs/heads/main\n") : cmd.includes("worktree") ? "worktree /home/x/src/repo\nHEAD a1a1\nbranch refs/heads/main\n" : "a1a1 main\n" });
@@ -158,6 +164,7 @@ export async function selfCheck(): Promise<number> {
   await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-10", title: "t", description: null, state: { name: "Done", type: "completed" } } }).check(); return !r.ok && !("closed" in r) && r.reason.includes("no longer on the board"); }, "another issue answered closed is not taken for this one's state");
   await ok(async () => { const r = await world({ nodes: [], textFails: true }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a ticket off the board whose text can't be read (deleted) is still a reason, not a read left owed");
   await ok(async () => { try { await world({ textFails: true }).check(); return false; } catch { return true; } }, "a text read that fails for a ticket still on the board throws: the publish is left owed");
+  await ok(async () => { try { await world({ nodes: [], textFails: "transport" }).check(); return false; } catch { return true; } }, "off the board, a text read that fails for any reason but \"not found\" throws too: a closed ticket is off the board, and only its state tells it from an unlabelled one");
   await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })] }).check(); return !r.ok && r.reason.includes("assigned"); }, "a ticket assigned meanwhile is handed to a person");
   await ok(async () => { const r = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: "rewritten" } }).check(); return !r.ok && r.reason.includes("description is not"); }, "a description rewritten meanwhile is handed to a person, though the history shows no edit");
   await ok(async () => {
@@ -191,10 +198,17 @@ export async function selfCheck(): Promise<number> {
     const token = `wc_${"a".repeat(64)}`;
     const gh = `ghp_${"b".repeat(36)}`;
     const label = `@mharris [click](https://evil.example/x) ${token} ${gh} ‮${"z".repeat(600)}`;
-    const many = Array.from({ length: 50 }, (_, i) => claim({ id: `c${i}`, holder: "codex", label }));
+    const many = Array.from({ length: 50 }, (_, i) => claim({ id: `c${i}`, holder: "codex", label: `${label} ${i}` }));
     const r = await world({ claims: json({ claims: [claim(), ...many], truncated: false }) }).check();
-    return !r.ok && !r.reason.includes(token) && !r.reason.includes(gh) && !r.reason.includes("‮") && r.reason.includes("<U+202E>") && r.reason.includes("and 44 more") && r.reason.length < (REASONS_SAID + 1) * (REASON_CAP + 2);
-  }, "other agents' claim labels in the reasons are shown safe: tokens masked, hidden characters escaped, each capped, the rest counted");
+    return !r.ok && !r.reason.includes(token) && !r.reason.includes(gh) && !r.reason.includes("‮") && r.reason.includes("and 44 more") && r.reason.length < (REASONS_SAID + 1) * (REASON_CAP + 2);
+  }, "other agents' claim labels in the reasons are shown safe: tokens masked, hidden characters taken out, each capped, the rest counted");
+  await ok(() => {
+    const wc = `wc_${"1".repeat(30)}\u200b${"2".repeat(34)}`;
+    const shapes = [wc, `lin_api_${"A".repeat(40)}`, `sk-ant-api03-${"x".repeat(40)}`, "a".repeat(64), "https://user:s3cret@example.com/x", `ghs_${"c".repeat(20)}\u200b${"d".repeat(20)}`];
+    const said = sayReasons(shapes.map((x) => `a live claim by codex (${x})`));
+    return !said.includes("1".repeat(30)) && !said.includes("2".repeat(34)) && !said.includes("d".repeat(20)) && !said.includes("A".repeat(40)) && !said.includes("x".repeat(40)) && !said.includes("a".repeat(64)) && !said.includes("s3cret") && !said.includes("c".repeat(20)) && !said.includes("\u200b");
+  }, "maskSecrets takes out hidden code points first, so a zero-width space can't keep a token whole, and masks Linear and Anthropic keys, URL credentials and long hex too");
+  await ok(() => sayReasons(["same", "same", "other"]) === "same; other", "identical reasons are said once");
   const threw = async (w: ReturnType<typeof world>, has: string): Promise<boolean> => {
     try {
       await w.check();

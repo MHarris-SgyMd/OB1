@@ -342,6 +342,11 @@ export async function selfCheck(): Promise<number> {
       const r = await publish(m.input, m.deps);
       ok(!r.published && r.handToPerson, "not published, handed to a person");
       ok(!m.seq.includes("renew") && !m.seq.includes("push"), "no renew, no push");
+      ok(!r.closed, "a reason that isn't a closed ticket is not said closed");
+      const shut = makePublish(root, { precheck: false });
+      shut.input.precheck = async () => ({ ok: false, reason: "SMD-1234 was closed (Done)", closed: true });
+      const sr = await publish(shut.input, shut.deps);
+      ok(sr.handToPerson && sr.closed && !shut.seq.includes("renew"), "a ticket the check read closed is said closed, with no renew or push");
       // A check's reason can carry other people's text: the result carries it scrubbed and capped, whatever the check did.
       const hostile = makePublish(root, { precheck: false });
       const token = `wc_${"c".repeat(64)}`;
@@ -368,11 +373,13 @@ export async function selfCheck(): Promise<number> {
       const m = makePublish(root, { renew: "closed" });
       const r = await publish(m.input, m.deps);
       ok(!r.published && r.handToPerson && !r.pushed, "not published, handed to a person, not pushed");
+      ok(r.closed, "and said closed, so the caller releases the claim and leaves the ticket as it is");
     });
 
     await section("publish: the claim taken over at renew — hand to a person", async () => {
       const m = makePublish(root, { renew: "taken-over" });
       const r = await publish(m.input, m.deps);
+      ok(!r.closed, "a claim taken over is not a closed ticket");
       ok(!r.published && r.handToPerson && !r.pushed, "not published, handed to a person, not pushed");
     });
 

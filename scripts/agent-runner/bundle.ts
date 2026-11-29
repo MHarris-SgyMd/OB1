@@ -12,10 +12,50 @@
  * malicious object is refused on the way in.
  */
 
-import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, rmSync, writeSync } from "node:fs";
 import { GitRun } from "./gate.ts";
 import { oneLine } from "./text.ts";
 import { shownText } from "./guard.ts";
+
+/**
+ * Copy the session's bundle to `dest`, in the run's own directory, once: the source opened without following a link
+ * (and without blocking on a fifo), a regular file, read from that one open file; `dest` made new, owner-only, never
+ * through a link. Everything after reads the copy, so a process the session left behind can't swap the bundle between
+ * the runner's verify, its import and what it keeps. Whatever was at `dest` is taken out first.
+ */
+export function copyBundleIn(src: string, dest: string): BundleResult {
+  try {
+    rmSync(dest, { force: true });
+  } catch (e) {
+    return { ok: false, problem: `the bundle's copy couldn't be placed: ${oneLine(String((e as Error)?.message ?? e))}` };
+  }
+  let from: number;
+  try {
+    from = openSync(src, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    return { ok: false, problem: `the bundle can't be opened as a plain file (no symlink): ${String((e as Error)?.message ?? e).slice(0, 160)}` };
+  }
+  try {
+    if (!fstatSync(from).isFile()) return { ok: false, problem: "the bundle path is not a regular file" };
+    const to = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      const buf = Buffer.alloc(1 << 20);
+      for (let n = readSync(from, buf); n > 0; n = readSync(from, buf)) writeSync(to, buf, 0, n);
+    } finally {
+      closeSync(to);
+    }
+    return { ok: true, problem: null };
+  } catch (e) {
+    try {
+      rmSync(dest, { force: true });
+    } catch {
+      // Left for the next run's copy to take out.
+    }
+    return { ok: false, problem: `the bundle couldn't be copied in: ${oneLine(String((e as Error)?.message ?? e))}` };
+  } finally {
+    closeSync(from);
+  }
+}
 
 export type BundleInput = {
   /** The bundle the session wrote, in the run's temp directory. */

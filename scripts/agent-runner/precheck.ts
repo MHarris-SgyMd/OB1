@@ -6,13 +6,15 @@
  *   - the ticket is still in the state the runner left it in (In Progress, or either In Progress or Backlog when the
  *     move's reply was lost), still labelled for the runner by the maintainer, unassigned and undelegated, with no
  *     open blocker, and its title and description are the text the brief carried;
- *   - "nobody's work" (CLAUDE.md step 1) holds, counting none of the run's own work (its claim, its branch at the
- *     gated commit, the App's PR from it): no other branch, worktree, open PR or claim names the ticket, and no PR
- *     of the run's gated commit, from its branch, was merged or closed.
+ *   - no PR from the run's branch opened since the run began was merged or closed, and "nobody's work" (CLAUDE.md
+ *     step 1) holds, counting none of the run's own work (its claim, its branch and a worktree on it at the gated
+ *     commit, the App's open PR from it).
  *
- * Any reason found hands the ticket to a person (publish.ts `precheck`); a read that throws leaves the publish owed,
- * to be tried again, and so do claims that can't be read, which are the brain's outage, not someone's work. The readers are facts.ts's and the rules select.ts's, so the selection and this check read the
- * same facts the same way: `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
+ * A ticket found closed answers `closed`; any other reason hands the ticket to a person (publish.ts `precheck`). A read
+ * that fails leaves the publish owed, to be tried again, and so do claims that can't be read, which are the brain's
+ * outage, not someone's work; only Linear's "not found" for a ticket off the board is an answer. The readers are
+ * facts.ts's and the rules select.ts's, so the selection and this check read the same facts the same way:
+ * `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
  */
 
 import { strict, type Gql } from "../../db/linear-api.ts";
@@ -21,7 +23,7 @@ import { BACKLOG, IN_PROGRESS } from "./board.ts";
 import { botLogin, scrubToken } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { maskTokens } from "./text.ts";
-import { SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
+import { HIDDEN_TEXT, SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 /** What the "nobody's work" reads need: git, the hermetic fetch, the runner's brain key and its optional GitHub read token. */
 export type WorkReadDeps = { run: Runner; fetch: Fetch; brainKey: string | null; githubToken: string | null };
@@ -131,19 +133,21 @@ export function ticketReasons(input: Omit<ReasonInput, "own" | "facts"> & { row:
 }
 
 /**
- * The reasons its work gives: "nobody's work" counting none of the run's own, and the run's own PR merged or closed.
- * That PR is the one the App opened from the run's branch since the run began: a person's act on it (closing it,
- * merging it, whatever they pushed onto it) stops a retry from opening another. An earlier run's PR from the same
- * branch name, opened before this run, is not this run's.
+ * The reasons its work gives: a PR from the run's branch opened since the run began that merged or closed (the App's
+ * own, or one a person opened from the branch: either is a person's act on this run's work, whatever was pushed onto it,
+ * and a retry must not open another), then "nobody's work" counting none of the run's own. An earlier run's PR from
+ * the same branch name, opened before this run, is not this run's.
  */
 export function workReasonsFor(identifier: string, facts: Facts, own: OwnWork): string[] {
-  const out = workReasons(identifier, withoutOwnWork(facts, own)).map((r) => `not nobody's work: ${r}`);
-  const bot = own.bot?.toLowerCase() ?? null;
+  const out: string[] = [];
   const since = Date.parse(own.since);
   const ended = facts.prsOfBranch(own.branch)?.ended ?? [];
-  // An opening time that can't be read, or a run start that can't, counts the App's PR as this run's: it errs to a person.
-  const mine = ended.filter((p) => bot !== null && p.author.toLowerCase() === bot && (!Number.isFinite(since) || !Number.isFinite(Date.parse(p.createdAt)) || Date.parse(p.createdAt) >= since));
-  if (mine.length) out.push(`the App's PR for this run, from ${own.branch}, was merged or closed`);
+  // A PR from the run's branch opened since the run began, by the App or anyone, that merged or closed: a person acted on
+  // this run's work. An opening time that can't be read, or a run start that can't, counts it: it errs to a person. The
+  // decisive reason goes first, so the reasons' cap never hides it.
+  const acted = ended.filter((p) => !Number.isFinite(since) || !Number.isFinite(Date.parse(p.createdAt)) || Date.parse(p.createdAt) >= since);
+  if (acted.length) out.push(`a PR from the run's branch ${own.branch}, opened since the run began, was merged or closed`);
+  out.push(...workReasons(identifier, withoutOwnWork(facts, own)).map((r) => `not nobody's work: ${r}`));
   return out;
 }
 
@@ -151,6 +155,23 @@ export function workReasonsFor(identifier: string, facts: Facts, own: OwnWork): 
 export function prePublishReasons(input: ReasonInput): string[] {
   if (input.row === null) return [offBoard(input.briefed.identifier)];
   return [...ticketReasons({ ...input, row: input.row }), ...workReasonsFor(input.briefed.identifier, input.facts, input.own)];
+}
+
+/** Every code point that doesn't show, globally: taken out before masking, so one inside a token can't keep it whole. */
+const HIDDEN_ALL = new RegExp(HIDDEN_TEXT.source, "gu");
+
+/**
+ * Secrets' shapes masked in text other people wrote: the hidden code points taken out first (a zero-width space inside
+ * a token would hide it from the patterns), then a claim token (`wc_`), GitHub's tokens, a Linear key, an Anthropic
+ * key, a URL's credentials, and any long run of hex (a brain key is 64).
+ */
+export function maskSecrets(text: string): string {
+  const plain = text.replace(/\s+/g, " ").replace(HIDDEN_ALL, "");
+  return scrubToken(maskTokens(plain), null)
+    .replace(/lin_(?:api|oauth)_[A-Za-z0-9]{8,}/g, "lin_…")
+    .replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "sk-ant-…")
+    .replace(/(\/\/)[^\s/@:]+:[^\s/@]+@/g, "$1…@")
+    .replace(/\b[0-9a-fA-F]{48,}\b/g, "…");
 }
 
 /** At most this many reasons are said, each at most REASON_CAP characters: their text holds other people's (claim labels, branch names). */
@@ -163,10 +184,14 @@ export const REASON_CAP = 240;
  * is still third-party (other agents' claim labels, branch names), so it is for the run's record, not a Linear comment.
  */
 export function sayReasons(reasons: string[]): string {
-  const said = reasons.slice(0, REASONS_SAID).map((r) => shownText(scrubToken(maskTokens(r), null), REASON_CAP));
-  const more = reasons.length - said.length;
+  const unique = [...new Set(reasons)];
+  const said = unique.slice(0, REASONS_SAID).map((r) => shownText(maskSecrets(r), REASON_CAP));
+  const more = unique.length - said.length;
   return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
+
+/** Linear's answer for an issue that doesn't exist (deleted), as db/linear-api.ts `strict` throws it. */
+const ENTITY_NOT_FOUND = /^Linear GraphQL error: .*\bEntity not found\b/i;
 
 /** The ticket's title, description and state, read fresh by its identifier. */
 const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description state { name type } } }`;
@@ -191,8 +216,10 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   try {
     text = await strict<IssueText>(deps.gql, ISSUE_TEXT_QUERY, { id });
   } catch (e) {
-    // A ticket still on the board whose text can't be read is an outage: owed. Off the board (deleted, say), it is a reason.
-    if (row !== null) throw e;
+    // A text read that fails is an outage, so the publish is left owed: a closed ticket is off the board too, and only
+    // its state, read again later, tells it from an unlabelled one. Only Linear's own "not found" (a deleted ticket, off
+    // the board) is an answer.
+    if (row !== null || !ENTITY_NOT_FOUND.test((e as Error)?.message ?? "")) throw e;
   }
   const issue = text?.issue && text.issue.identifier === id ? text.issue : null;
   if (issue?.state && SETTLED_STATE_TYPES.includes(issue.state.type)) return { ok: false, reason: sayReasons([`${id} was closed (${issue.state.name})`]), closed: true };

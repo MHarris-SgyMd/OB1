@@ -253,7 +253,7 @@ export type PublishInput = {
    * labelled, its description unedited since the brief, and nobody's work but this run's own). Injected so this cut's
    * self-check drives it offline; the reads are precheck.ts's `prePublishCheck`.
    */
-  precheck: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+  precheck: () => Promise<{ ok: true } | { ok: false; reason: string; closed?: true }>;
 };
 
 /** How far publish got. `published` true means the PR is open and its number recorded; otherwise the caller hands back or leaves a step owed. */
@@ -270,6 +270,8 @@ export type PublishResult = {
   owed: OwedStep[];
   /** A non-retryable condition — the ticket changed, the claim was taken over, released, or closed: stop and hand to a person. */
   handToPerson: boolean;
+  /** With `handToPerson`: the ticket was closed (the precheck read it closed, or the renewal said so). The caller releases the claim and leaves the ticket as the person left it, rather than handing it back to Backlog. */
+  closed: boolean;
   reason: string;
 };
 
@@ -282,16 +284,17 @@ const mk = (over: Partial<PublishResult> & { reason: string }): PublishResult =>
   commented: false,
   owed: [],
   handToPerson: false,
+  closed: false,
   ...over,
 });
 
 /** How a renewal before publishing reads (docs step 8, CLAUDE.md step 4): clean to publish, owed to retry, or hand to a person. */
-type RenewVerdict = { ok: true } | { ok: false; handToPerson: boolean; retryable: boolean; reason: string };
+type RenewVerdict = { ok: true } | { ok: false; handToPerson: boolean; retryable: boolean; reason: string; closed?: boolean };
 
 /** Map a renew reply to the publish decision. A renewal that revived a lapsed claim another claim took over, a closed ticket, or any final refusal hands the ticket to a person; a retryable refusal or a transport error leaves the publish owed. */
 export function renewVerdict(reply: ClaimReply): RenewVerdict {
   if (reply.kind === "renewed") {
-    if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
+    if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, closed: true, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
     if (reply.revived && (reply.revived.others.length > 0 || reply.revived.unreadable || reply.revived.more > 0)) {
       return { ok: false, handToPerson: true, retryable: false, reason: `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (unreadable)" : ""}` };
     }
@@ -303,7 +306,7 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
       : { ok: false, handToPerson: true, retryable: false, reason: "the registry can't attribute the key (an operator must act)" };
   }
   if (reply.kind === "error") return { ok: false, handToPerson: false, retryable: true, reason: `the renewal couldn't reach the brain: ${reply.detail}` };
-  if (reply.kind === "ended") return { ok: false, handToPerson: true, retryable: false, reason: `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}` };
+  if (reply.kind === "ended") return { ok: false, handToPerson: true, retryable: false, closed: !!reply.ticketClosed, reason: `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}` };
   if (reply.kind === "work-claimed") return { ok: false, handToPerson: true, retryable: false, reason: "the work is held by another claim" };
   if (reply.kind === "refused") return { ok: false, handToPerson: true, retryable: false, reason: `${reply.code}: ${reply.detail}` };
   // A `claimed`/`released` reply to a renew is a shape the runner doesn't expect: hand to a person.
@@ -326,14 +329,15 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // Step 8 — the ticket is still In Progress, labelled, unedited since the brief, and nobody's work but this run's own.
   // The check reads Linear and the claims (precheck.ts), which can throw; a throw is transient, so the publish is left owed to
   // retry, never propagated — an uncaught throw here would crash the tick with the claim still held (orphaned).
-  let pre: { ok: true } | { ok: false; reason: string };
+  let pre: Awaited<ReturnType<PublishInput["precheck"]>>;
   try {
     pre = await input.precheck();
   } catch (e) {
     return owedPublish(`the pre-publish check threw: ${errText(e)}`);
   }
   // The check's reason can carry other people's text (a claim label, a branch name): scrubbed and capped like every other.
-  if (!pre.ok) return mk({ handToPerson: true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason).slice(0, PRECHECK_CAP))}` });
+  // Scrubbed before it is cut, so a cut can't leave a token's head that the scrubber no longer knows.
+  if (!pre.ok) return mk({ handToPerson: true, closed: pre.closed === true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason)).slice(0, PRECHECK_CAP)}` });
 
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;
@@ -344,7 +348,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   }
   const verdict = renewVerdict(renewReply);
   if (!verdict.ok) {
-    return mk({ handToPerson: verdict.handToPerson, owed: verdict.retryable ? [{ kind: "publish", why: `renew before publishing: ${verdict.reason}`, at: at() }] : [], reason: `renew before publishing: ${verdict.reason}` });
+    return mk({ handToPerson: verdict.handToPerson, closed: verdict.closed === true, owed: verdict.retryable ? [{ kind: "publish", why: `renew before publishing: ${verdict.reason}`, at: at() }] : [], reason: `renew before publishing: ${verdict.reason}` });
   }
 
   // Step 9 — push the branch to this repo. The GitHub client does a real git push and REST call in cut 3b, so guard

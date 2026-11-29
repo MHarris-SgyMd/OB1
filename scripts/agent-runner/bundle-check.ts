@@ -8,10 +8,10 @@
  *   bun scripts/agent-runner/bundle-check.ts --self-check
  */
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { importBundle, verifyBundle } from "./bundle.ts";
+import { copyBundleIn, importBundle, verifyBundle } from "./bundle.ts";
 import { BriefTicket, buildReviewBrief, fence } from "./brief.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -67,6 +67,32 @@ export async function selfCheck(): Promise<number> {
     section("verifyBundle accepts a plain one-branch bundle", () => {
       const r = verifyBundle(input(good));
       ok(r.ok && r.problem === null, `a full bundle of the run's branch passes${r.ok ? "" : `: ${r.problem}`}`);
+    });
+
+    section("copyBundleIn copies the session's bundle once, through no link, to a new file of its own", () => {
+      const dest = join(fixture, "copy-dest.bundle");
+      const r = copyBundleIn(good, dest);
+      ok(r.ok && readFileSync(dest).equals(readFileSync(good)), "a plain bundle is copied byte for byte");
+      const linked = join(fixture, "linked.bundle");
+      symlinkSync(good, linked);
+      ok(!copyBundleIn(linked, join(fixture, "copy-2.bundle")).ok, "a bundle path that is a symlink is refused");
+      const outside = join(fixture, "outside.txt");
+      writeFileSync(outside, "untouched\n");
+      const trap = join(fixture, "trap.bundle");
+      symlinkSync(outside, trap);
+      const t = copyBundleIn(good, trap);
+      ok(t.ok && readFileSync(outside, "utf8") === "untouched\n" && readFileSync(trap).equals(readFileSync(good)), "a link at the destination is taken out, never written through");
+      const dirDest = join(fixture, "dir-dest");
+      mkdirSync(dirDest);
+      let threw = false;
+      let dr = { ok: true, problem: null as string | null };
+      try {
+        dr = copyBundleIn(good, dirDest);
+      } catch {
+        threw = true;
+      }
+      ok(!threw && !dr.ok, "a directory at the destination is a refusal, never a throw");
+      ok(!copyBundleIn(join(fixture, "dir-dest"), join(fixture, "copy-3.bundle")).ok, "a source that isn't a regular file is refused");
     });
 
     section("verifyBundle refuses every other shape", () => {

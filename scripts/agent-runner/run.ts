@@ -18,10 +18,10 @@
  * could not finish with a result too, and that result's text is the API's or Claude Code's, never a report.
  */
 
-import { cpSync, renameSync, rmSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
-import { importBundle, refOf, verifyBundle } from "./bundle.ts";
+import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { prepareClone } from "./clone.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type Step } from "./record.ts";
@@ -221,15 +221,35 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   return ending;
 }
 
-/** Verify the bundle, import its one ref into the bare repository, and keep a copy beside the record (docs step 6/10). Returns the first failure, or ok. */
-function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, branch: string, git: GitRun): { ok: boolean; problem: string | null } {
-  const v = verifyBundle({ bundlePath, bareRepo, branch, git });
-  if (!v.ok) return v;
-  const imp = importBundle({ bundlePath, bareRepo, branch, git });
-  if (!imp.ok) return imp;
+/** Take out a staged copy left by a step that failed; a failure to is left for the next run's copy to take out. */
+function discard(path: string): void {
   try {
-    cpSync(bundlePath, bundleFile(dir));
+    rmSync(path, { force: true });
+  } catch {
+    // Left in place: copyBundleIn takes it out before its next copy.
+  }
+}
+
+/**
+ * Copy the session's bundle into the run's directory once (copyBundleIn), verify that copy, import its one ref into the
+ * bare repository, and keep it beside the record (docs step 6/10) only once imported, so what is kept is what was
+ * imported. Returns the first failure, or ok.
+ */
+function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, branch: string, git: GitRun): { ok: boolean; problem: string | null } {
+  const kept = bundleFile(dir);
+  const staged = `${kept}.incoming`;
+  const copied = copyBundleIn(bundlePath, staged);
+  if (!copied.ok) return copied;
+  const v = verifyBundle({ bundlePath: staged, bareRepo, branch, git });
+  const imp = v.ok ? importBundle({ bundlePath: staged, bareRepo, branch, git }) : v;
+  if (!imp.ok) {
+    discard(staged);
+    return imp;
+  }
+  try {
+    renameSync(staged, kept);
   } catch (e) {
+    discard(staged);
     return { ok: false, problem: `the bundle couldn't be kept: ${trunc((e as Error)?.message ?? String(e))}` };
   }
   return { ok: true, problem: null };
@@ -242,39 +262,42 @@ export const RESUME_REF = "refs/runner/resume";
 export type ResumeTake = { taken: true; head: string } | { taken: false; why: string; report: boolean };
 
 /**
- * Take the resumed worker's bundle, or say why not. Its one ref is verified as the first bundle's was, then imported
- * with fsck into a staging ref (RESUME_REF), never the branch. It is taken only when its commit is new and builds on
- * the reviewed one, and once its bundle is kept beside the record (copied under a temporary name, then renamed over the
- * first run's). Nothing here writes the branch: the run sets it to whichever commit it gates. The staging ref is
- * dropped on every path.
+ * Take the resumed worker's bundle, or say why not. Its bundle is copied into the run's directory once (copyBundleIn),
+ * and that copy is verified as the first bundle's was, then imported with fsck into a staging ref (RESUME_REF), never
+ * the branch. It is taken only when its commit is new and builds on the reviewed one, and that same copy is then
+ * renamed over the first run's kept bundle; otherwise the copy is taken out. Nothing here writes the branch: the run
+ * sets it to whichever commit it gates. The staging ref is dropped on every path.
  */
 export function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
   const { dir, bundlePath, bareRepo, branch, head, git } = o;
   const unusable = (why: string): ResumeTake => ({ taken: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
-  const v = verifyBundle({ bundlePath, bareRepo, branch, git });
-  if (!v.ok) return unusable(v.problem ?? "");
+  const kept = bundleFile(dir);
+  const staged = `${kept}.resume`;
+  const copied = copyBundleIn(bundlePath, staged);
+  if (!copied.ok) return unusable(copied.problem ?? "");
+  let taken = false;
   const drop = () => git(["-C", bareRepo, "update-ref", "-d", "--no-deref", RESUME_REF]);
-  drop();
   try {
-    const fetched = git(["-C", bareRepo, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", bundlePath, `+${refOf(branch)}:${RESUME_REF}`]);
+    const v = verifyBundle({ bundlePath: staged, bareRepo, branch, git });
+    if (!v.ok) return unusable(v.problem ?? "");
+    drop();
+    const fetched = git(["-C", bareRepo, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", staged, `+${refOf(branch)}:${RESUME_REF}`]);
     if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
     const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${RESUME_REF}^{commit}`]);
     const resumed = r.stdout.trim();
     if (r.code !== 0 || !COMMIT_ID.test(resumed)) return unusable("its ref doesn't resolve to a commit");
     if (resumed === head) return { taken: false, why: "the resumed worker made no new commit", report: true };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
-    const kept = bundleFile(dir);
-    const staged = `${kept}.resume`;
     try {
-      cpSync(bundlePath, staged);
       renameSync(staged, kept);
     } catch (e) {
-      rmSync(staged, { force: true });
       return unusable(`it couldn't be kept beside the record: ${(e as Error)?.message ?? e}`);
     }
+    taken = true;
     return { taken: true, head: resumed };
   } finally {
     drop();
+    if (!taken) discard(staged);
   }
 }
 
@@ -431,7 +454,9 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref planted meanwhile.
   const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
-  if (set.code !== 0) updateRecord(dir, (r) => { r.notes.push(`${refOf(branch)} couldn't be set to the commit gated (${trunc(set.stderr)})`); });
+  // The runner's own repository refusing its own write is the environment's failure, not the work's: nothing is gated or
+  // handed on from a branch the hand-back would name wrongly.
+  if (set.code !== 0) return finish("review", "env-failure", `${refOf(branch)} couldn't be set to the commit to gate (${trunc(set.stderr)})`, false);
 
   // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
   // is recorded before the gate reads it, so a record at step gate always names what was gated.
