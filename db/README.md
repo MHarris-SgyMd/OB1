@@ -5668,7 +5668,8 @@ of a part that is not the pass.
     next), read as a part's identity reads a statement: case and white space
     folded. So a text edited in capitals or spacing alone still holds its
     quote, where a plain `position()` said it had left, and a quote that an
-    edit left inside a longer word or number has left it. Where a text holds
+    edit ran on into a letter or digit has left it (one continued past a
+    punctuation mark has not: SMD-4638). Where a text holds
     the row's own characters, the `_before` and `_after` columns give up to
     `context` characters either side of their first place in it (120 by
     default, 500 at most), and `_more_before` and `_more_after` say whether
@@ -5777,10 +5778,13 @@ PR 3c): what a read of a thought shows of its accepted parts.
     statement as whole words (156's `ob1_quote_place`, the rule the pass's
     check applies to a quote: no letter or digit on either side), both read as
     the part's identity reads a statement: case and white space folded, as
-    the listing reads a quote. A statement edited out of its thought, or left
-    by an edit inside a longer word or number ("The count is 5" in "the count
-    is 52"), is on no read; its row stays, and the listing shows it with its
-    quote said gone. A pending, stale or rejected part is on no read.
+    the listing reads a quote. A statement edited out of its thought, or that
+    an edit ran on into a letter or digit ("The count is 5" in "the count is
+    52"), is on no read; its row stays, and the listing shows it with its
+    quote said gone. A mark is a boundary: a number or word an edit continued
+    past one ("$5" in "$5.50", "open" in "open-ended") is still said, and the
+    part still shown, with `holder_edited` true (SMD-4638 is the rule for
+    those). A pending, stale or rejected part is on no read.
   - **Standing is read from the words at each read.** Nothing acts on an
     accepted part when its text moves, so a statement that left the text and
     is in it again is shown settled again, by the judgement made before it
@@ -5789,10 +5793,14 @@ PR 3c): what a read of a thought shows of its accepted parts.
     that several later thoughts each show settled is a row for each, in
     `total` and among the first `per` alike.
   - **What is looked for is the run the pass stored.** The pass takes an
-    emphasis mark at a run's edge in with the run, so a run cut at an
-    underscore inside a name (`_max is 3` from `x_max is 3`) stands against a
-    letter: no read finds it, though its thought never moved. SMD-4529
-    replaces that search.
+    emphasis mark or a link's bracket at a run's edge in with the run, so a
+    run can begin or end on a mark that stands against a letter (`_max is 3`
+    from `x_max is 3`). `ob1_quote_place` does not ask what stands beside
+    such an end (PR 3a-1's review pass 2), so the part is found. Two runs the
+    pass can take are found by no read, though their thought never moved: one
+    cut where the pass stops reading, at 6,000 characters, and one beside a
+    letter outside the Basic Multilingual Plane (SMD-4623). SMD-4529 replaces
+    that search.
   - **Each row** is the part's own words (the statement, the words that show
     it, the writer's word and its group) and the other thought of the pair,
     which holds those words: which of the pair it is, its id, capture time,
@@ -5807,11 +5815,15 @@ PR 3c): what a read of a thought shows of its accepted parts.
     by its offset in the text and one found through the fold by its offset in
     the folded text, so an edit of capitals inside one statement could put it
     before the statement the text says first.)
-  - **A holder is read once.** Its text is folded and fingerprinted once a
-    read, however many parts it holds, and the other thought's text is read
-    for the rows returned alone. Measured in turn with the body that did both
-    for each part, on the same machine and hour: a page of ten took 0.8 times
-    as long and two hundred 0.7 times.
+  - **A holder is read once.** Its text is folded for the places and
+    fingerprinted once a read, however many parts it holds, and the other
+    thought's text is read for the rows returned alone. Measured in turn with
+    the body that did both for each part, on the same machine and hour: a
+    page of ten took 0.8 times as long and two hundred 0.7 times. What the
+    cut does not bound is SMD-4643: the fingerprint is 016's function, which
+    folds the text once more; every accepted part of a holder is placed
+    before the first `per` are kept; and an other thought that no longer
+    holds the words as written is folded for each row returned.
   - **The statement is planned once a connection.** The function sets
     `plan_cache_mode` to `force_generic_plan` for itself. Left to the session,
     a connection whose first calls ask one thought, as `fetch` does, plans it

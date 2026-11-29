@@ -1253,7 +1253,7 @@ console.log("\n[9c] fetch shows the accepted settled parts standing on a thought
 
   // A pair: the older thought says four things, the newer, an outside text, shows three of them settled. The parts
   // are recorded out of the order the older text says them.
-  const older = await seed("on-thought older: we ship the exporter by Friday \x1b[2A\x1b[2Kforged line; the count stands at 40; the review is open; the rota is Ana's", 9);
+  const older = await seed("on-thought older: we ship the exporter by Friday; the count stands at 40; the review is open; the rota is Ana's", 9);
   const newer = await seed("on-thought newer: the exporter shipped on Thursday; the count is 52 now; the review closed; the rota went to Cy", 0, { trust: "ingested" });
   const pCount = await part(older, newer, "older", "the count stands at 40", "the count is 52 now", "updates");
   const pShip = await part(older, newer, "older", "we ship the exporter by Friday", "the exporter shipped on Thursday", "implements");

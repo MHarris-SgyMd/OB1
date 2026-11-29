@@ -5,8 +5,9 @@
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
 // PR 3). One rule for every read, migration 157's: an accepted part stands on its thought while the thought's text
 // still says the statement as whole words, both read as the part's identity reads a statement, so a statement edited
-// out, or left by an edit inside a longer word or number, is on no read, and a pending, stale or rejected part never
-// is. Standing is read from the words each time: a statement that is in the text again is shown again. The parts of
+// out, or that an edit ran on into a letter or digit, is on no read, and a pending, stale or rejected part never is.
+// One an edit continued past a punctuation mark ("$5" to "$5.50") still stands, with `editedSince` true (SMD-4638).
+// Standing is read from the words each time: a statement that is in the text again is shown again. The parts of
 // a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
 //
 // fetch gives each part whole: the statement (the thought's own words), the words that show it and the thought they
@@ -19,7 +20,8 @@ import { thoughtTitle } from "../thoughts.ts";
 import type { ThoughtStore } from "../store.ts";
 import { PART_GROUP_WORDS, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, type PartOn, type PartsOn } from "../parts-on.ts";
-import { TRUST, type Trust } from "./filter.ts";
+import type { Trust } from "./filter.ts";
+import { trustWord } from "./relations.ts";
 
 /** The thought that shows a part: its id, title, time, trust (`ingested` for outside text) and the thought superseding it. */
 export type SettledBy = { id: string; title: string; trust: Trust | null; created_at: string | null; supersededBy: string | null };
@@ -37,7 +39,6 @@ export type SettledShown = {
 /** A thought's parts: the first shown, in the order its text says them, and how many more stand. */
 export type SettledHit = { settled: SettledShown[]; settledMore: number };
 
-const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
 const groupWord = (g: string): PartGroup | null => (Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 
 const shown = (p: PartOn, superseded: Record<string, string>): SettledShown => ({
@@ -49,8 +50,11 @@ const shown = (p: PartOn, superseded: Record<string, string>): SettledShown => (
 /**
  * The settled label: per result, the accepted parts standing on it, the first `per` in its text's order and how many
  * more. One read for the page, and one for the thoughts superseding the ones that show them. Best-effort, as the
- * relations label is: a brain before 157, a role without settled_parts, or a read that fails gives null: not read,
- * which the reply says, and the log says why; a result with none is absent. It labels and never ranks.
+ * relations label is: a brain before 157, a role without settled_parts, or a parts read that fails gives null: not
+ * read, which the reply says, and the log says why; a result with none is absent. The superseding read is the
+ * store's own best-effort one: SqlStore's answers none where it fails, so there `supersededBy` reads null and
+ * nothing is said (review pass 2: this said every failed read gives null; SMD-4639). A store whose read throws is
+ * taken as not read, as the parts' is. It labels and never ranks.
  */
 export async function settledOf(store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[], per: number = PARTS_ON_FETCH): Promise<Record<string, SettledHit> | null> {
   const ids = hits.map((h) => h.id);

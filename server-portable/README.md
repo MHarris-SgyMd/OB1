@@ -882,7 +882,7 @@ gone, and the whole-thought proposal on the same pair is named, one the pass
 itself settled as the pass's. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
-`status` and `judge_key`, with a cursor of its own. Nothing decides a part yet.
+`status` and `judge_key`, with a cursor of its own. Nothing decides a part through a surface yet.
 An accepted part shows on its thought when it is fetched ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
@@ -1141,14 +1141,16 @@ holds the statement** (PR 3c-1), through migration 157's `settled_parts_on` and 
     **`shownByInText`** says whether the other thought still holds the words that show it.
 - **A part stands on its thought** while the text still says the statement as whole words, with no letter or digit
   on either side of it, both read as the part's identity reads a statement: case and white space folded. A statement
-  edited out of its thought, or left by an edit inside a longer word or number, is on no read. A pending, stale or
-  rejected part never is.
+  edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
+  continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
+  (SMD-4638). A pending, stale or rejected part never is.
   - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
     settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
     migration 151's open question, for the surface that decides a part.
   - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
-    letter (`_max is 3` from `x_max is 3`) is found by no read, though its thought never moved, and the listing says
-    it gone. SMD-4529 replaces the search that stores it.
+    letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
+    (PR 3a-1's review pass 2). Two runs the pass can take are found by no read, though their thought never moved
+    (SMD-4623). SMD-4529 replaces the search that stores them.
   - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
 - **The title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A part is one
   pair's judgement: a statement that several thoughts each show settled counts once for each. The text is the

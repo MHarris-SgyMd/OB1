@@ -10161,10 +10161,11 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const on = normalisePartOn(onRow()), turnedOn = normalisePartOn(onRow({ other_is: "older", other_trust: null, other_created_at: null, judged_at: null, accepted_at: null, holder_edited: true, shown_by_in_text: false, other_head: null }));
   assert(JSON.stringify(on) === JSON.stringify({ id: P, statement: "We ship the exporter by Friday", shownBy: "the exporter shipped on Thursday", word: "implements", group: "done_or_settled", otherIs: "newer",
         other: { id: N, created_at: "2026-11-24T10:00:00.000Z", trust: "operator", head: "Status on Monday: the exporter shipped on Thursday, a day early." },
-        judgedAt: "2026-11-27T07:30:00.000Z", acceptedAt: "2026-11-28T09:00:00.000Z", holderEdited: false, shownByInText: true })
-      && turnedOn.otherIs === "older" && turnedOn.other.trust === null && turnedOn.other.created_at === null && turnedOn.other.head === "" && turnedOn.judgedAt === null && turnedOn.acceptedAt === null
+        acceptedAt: "2026-11-28T09:00:00.000Z", holderEdited: false, shownByInText: true })
+      // Review pass 2: when a part was judged is the function's column and no surface's, so the value has none.
+      && !("judgedAt" in on) && turnedOn.otherIs === "older" && turnedOn.other.trust === null && turnedOn.other.created_at === null && turnedOn.other.head === "" && turnedOn.acceptedAt === null
       && turnedOn.holderEdited === true && turnedOn.shownByInText === false && normalisePartOn(onRow({ other_is: "sideways" })).otherIs === "newer",
-    "a row of the read as a value: the part's own words, the other thought of its pair with its time, trust and first words, the part's two times, and the two flags; neither its place nor its holder, which the read groups by; a time, a trust or first words not given are none");
+    "a row of the read as a value: the part's own words, the other thought of its pair with its time, trust and first words, when the part was accepted, and the two flags; neither its place, when it was judged, nor its holder, which the read groups by; a time, a trust or first words not given are none");
 
   // The label: one read for the thoughts asked for and one for the thoughts superseding the ones that show a part.
   const asked: { ids: string[]; per: number }[] = [], supersededAsked: string[][] = [];
@@ -10192,7 +10193,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // A trust this server does not know is not given, as a relation's other thought's is not.
   const oddTrust = await settledOf(partsStore({ [O]: { total: 1, parts: [normalisePartOn(onRow({ other_trust: "of a later brain" }))] } }), [{ id: O }]);
   assert(oddTrust?.[O]?.settled[0].by.trust === null && oddTrust[O].settledMore === 0, "the trust of the thought that shows a part is one of the brain's words, or none: a word this server does not know is not given");
-  // Best-effort: a read that fails, the parts' or the superseding one after it, is not read, said once in the log.
+  // Best-effort: a parts read that fails is not read, said once in the log. So is a superseding read that throws:
+  // a fake's, here. The shipped store's never throws: it answers none on any failure, so a failure there reads as
+  // "not superseded" with no word (review pass 2: this row's label said a role without a table gives null; SMD-4639).
   const loggedParts: string[] = [];
   const realError = console.error;
   console.error = (l: unknown) => { loggedParts.push(String(l)); };
@@ -10204,7 +10207,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(failed === null && failedAfter === null && loggedParts.length === 2
       && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts"),
-    `a read that fails, on a brain without the function or a role without a table, gives null, not read, and the log says why once a read (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
+    `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws; the log says why once a read (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
   // fetch's fields: only where the thought holds a part, the count of the rest only where there is one, and null when not read.
   assert(JSON.stringify(settledResult(null, O)) === '{"settled":null}' && JSON.stringify(settledResult(labelled, N)) === "{}" && JSON.stringify(settledResult({}, O)) === "{}"
       && settledResult(labelled, O).settled?.length === 2 && settledResult(labelled, O).settledMore === 3 && !("settledMore" in settledResult({ [O]: { settled: hit!.settled, settledMore: 0 } }, O)),
@@ -10223,6 +10226,13 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === "Whether a statement of this thought is settled could not be read (for instance, a brain before migration 157, or a server role without SELECT on settled_parts): it may hold one."
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
     `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
+  // Review pass 2. The settled mark is the last of the title's marks: after who holds a ticket the thought names and
+  // after what matters among the items it names, each read or not. No fixture carried the other two, so the mark
+  // could stand ahead of both with every row passing.
+  const heldOn = { id: "22222222-2222-4222-8222-222222222222", ticket: "SMD-3379", piece: null, holder: "claude-code", ownKey: true, label: null, claimedAt: "2026-11-01T00:00:00.000Z", expiresAt: "2026-11-02T00:00:00.000Z", state: "live" };
+  const allMarks = reply({ metadata: { trust: "ingested" }, claimed: [heldOn], priority: null, ...settledResult(labelled, O) }), noneRead = reply({ claimed: null, priority: null, settled: null });
+  assert(/^\[ingested\] \[claimed: SMD-3379 by [^\]]+\] \[priority not read\] \[settled in part: 5\] A title$/.test(allMarks.title) && noneRead.title === "[claims not read] [priority not read] [settled parts not read] A title",
+    `the settled mark is the last of the title's marks, after the claimed and the priority marks, each read or not (${allMarks.title} | ${noneRead.title})`);
 }
 
 report();

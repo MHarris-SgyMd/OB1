@@ -25100,15 +25100,16 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
         && /WHERE s\.status = 'accepted' AND s\.holder_id = ANY\(p_ids\)/.test(body)
         // PR 3a-1's review pass 1: where a text says a quote is 156's helper, position() never. PR 3c-1's review pass 1:
         // it is asked once a part of the holder's folded text, the one scale every place is on, and twice of the other
-        // thought's for the rows returned; a holder's text is folded and fingerprinted once, in a CTE kept whole, as the
-        // one that carries the place is; the other thought's head is the reads' 500 characters; and the statement is
-        // planned once a connection, the function's own setting.
-        && body.split("ob1_quote_place(").length === 4 && !/position\(/.test(body) && /holders AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body) && !/texts AS/.test(body)
-        && /ob1:a-holder-is-read-once/.test(body) && body.split("content_fingerprint_of(").length === 2 && body.split("regexp_replace(h.content").length === 2 && !/exact_at/.test(body)
+        // thought's for the rows returned; a holder's text is folded for the places and fingerprinted in a CTE kept
+        // whole, one call of each (016's fingerprint folds the text once more inside it: SMD-4643), as the one that
+        // carries the place is; the other thought's head is the reads' 500 characters; and the statement is planned
+        // once a connection, the function's own setting. (Review pass 2: two pins on names of an earlier draft are out.)
+        && body.split("ob1_quote_place(").length === 4 && !/position\(/.test(body) && /holders AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body)
+        && /ob1:a-holder-is-read-once/.test(body) && body.split("content_fingerprint_of(").length === 2 && body.split("regexp_replace(h.content").length === 2
         && /ob1_quote_place\(h\.folded, lower\(btrim\(regexp_replace\(m\.statement/.test(body) && /left\(x\.content, 500\)/.test(body) && meta.cfg === "plan_cache_mode=force_generic_plan"
         // â€¦and gives its rows in one order: by thought, then where its text says each, then the part's id.
         && /ORDER BY g\.holder_id, g\.place, g\.id;\s*END\s*$/.test(body),
-      `one settled_parts_on, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the three sentinels, a holder's text folded and fingerprinted once, every place on the folded scale, its own plan-cache setting, the index on the holder for accepted rows, the read asking by that index's terms, and its rows in one order (${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
+      `one settled_parts_on, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the three sentinels, a holder's text folded for the places and fingerprinted by one call of each, every place on the folded scale, its own plan-cache setting, the index on the holder for accepted rows, the read asking by that index's terms, and its rows in one order (${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
 
     type Row = {
       holder_id: string; id: string; statement: string; shown_by: string; word: string; word_group: string; other_is: string; other_id: string; other_created_at: Date | string | null;
@@ -25205,7 +25206,7 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
 
     // The fold: a text edited in capitals and spacing alone still says the statement, as the part's identity reads
     // it. Its fingerprint has not moved, and the part's place is its place in the folded text. Both places the text
-    // says it are edited: one left as written would be found first, as the row's own characters.
+    // says it are edited, so the statement is found through the fold alone.
     await edit(O1, "[142] The exporter ships on Friday. THE   COUNT stands at 40. The review is open. The budget is 10k. Once more: the COUNT  stands at 40.");
     const folded = await on([O1], 50);
     assert(folded.length === 3 && folded.map((r) => r.id).join() === [pShip, pCount, pReview].join() && folded.every((r) => r.holder_edited === false)
@@ -25304,6 +25305,35 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought â€
     await edit(HN, "[142] The valves were shut in May");
     const valveAfter = (await on([HO]))[0]?.shown_by_in_text;
     assert(valveBefore === true && valveAfter === false, `the showing words are read in the other thought's text alone: the holder's own text saying them does not keep them shown (${valveBefore} -> ${valveAfter})`);
+
+    // Review pass 2: the other thought's time is the OTHER thought's. Both thoughts of a pair are moved back, by ten
+    // days and by five, so neither time is the holder's, nor when the part was judged or accepted: a read that gave
+    // any of those in this column passed every suite.
+    const TO = await cap("[142] times: the door is open", 102), TN = await cap("[142] times: the door was closed", 103);
+    await db.query(`UPDATE thoughts SET created_at = now() - interval '10 days' WHERE id = $1::uuid`, [TO]);
+    await db.query(`UPDATE thoughts SET created_at = now() - interval '5 days' WHERE id = $1::uuid`, [TN]);
+    const pDoor = await part(TO, TN, "older", "the door is open", "the door was closed", "updates"), pDoorBack = await part(TO, TN, "newer", "the door was closed", "the door is open", "corrects");
+    await decide(pDoor, "accept"); await decide(pDoorBack, "accept");
+    const ms = (v: Date | string | null) => (v === null ? NaN : v instanceof Date ? v.getTime() : new Date(v).getTime());
+    const capturedAt = Object.fromEntries((await q<{ id: string; at: Date | string }>(`SELECT id::text AS id, created_at AS at FROM thoughts WHERE id IN ($1::uuid, $2::uuid)`, [TO, TN])).map((r) => [r.id, ms(r.at)]));
+    const [doorOn] = await on([TO], 5), [doorBackOn] = await on([TN], 5);
+    assert(doorOn?.id === pDoor && doorBackOn?.id === pDoorBack && ms(doorOn.other_created_at) === capturedAt[TN] && ms(doorBackOn.other_created_at) === capturedAt[TO] && capturedAt[TO] < capturedAt[TN]
+        && ms(doorOn.other_created_at) !== ms(doorOn.judged_at) && ms(doorOn.other_created_at) !== ms(doorOn.accepted_at),
+      `the other thought's time is that thought's own capture time, not the holder's and not the part's: the older's part gives the newer's, and the newer's the older's (${new Date(capturedAt[TO]).toISOString()} / ${new Date(capturedAt[TN]).toISOString()})`);
+
+    // Review pass 2. What is looked for is the run the pass stored, and the pass takes a mark at a run's edge in with
+    // it: `_count to 5` from `retry_count to 5`. PR 3a-1's second review pass made 156's helper not ask what stands
+    // beside such an end, so the accepted part shows on its thought, as written and through the fold. Before it no
+    // read found one, though its thought never moved.
+    const MO = await cap("[142] marks: we set retry_count to 5 for the exporter.", 104), MN = await cap("[142] marks: the retry count went to 9", 105);
+    const pMark = await part(MO, MN, "older", "_count to 5", "the retry count went to 9", "updates");
+    await decide(pMark, "accept");
+    const [marked] = await on([MO], 5);
+    await edit(MO, "[142] marks: we set RETRY_COUNT to 5 for the exporter.");
+    const [markedFolded] = await on([MO], 5);
+    assert(marked?.id === pMark && Number(marked.place) === "[142] marks: we set retry".length + 1 && marked.holder_edited === false
+        && markedFolded?.id === pMark && Number(markedFolded.place) === Number(marked.place) && markedFolded.holder_edited === false,
+      `a part whose stored run begins with a mark the pass took in beside a letter shows on its thought, as written and through the fold (${marked?.place}, ${markedFolded?.place})`);
 
     // A re-apply is a no-op: one function, the index as it was, the read the same.
     const was = JSON.stringify(await on([O1, N1], 50));

@@ -17,7 +17,7 @@ import { SqlStore } from "./store-sql.ts";
 import { createHash } from "node:crypto";
 import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
 import { HUNG_MARK, MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
-import { createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused } from "./store.ts";
+import { createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
 import { SQL } from "bun";
 
 const URL_ = process.env.DATABASE_URL;
@@ -1553,6 +1553,8 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
   const bare = await store.captureThought({ content: "on: a thought no part names", payload: { metadata: {} }, embedding: unit(9) });
   const admin6 = new SQL({ url: URL_, max: 1 });
   await admin6`UPDATE thoughts SET created_at = now() - interval '10 days' WHERE id = ${older.id}`;
+  // Review pass 2: the newer moved back too, so neither thought's time is when a part was judged or accepted.
+  await admin6`UPDATE thoughts SET created_at = now() - interval '5 days' WHERE id = ${newer.id}`;
   const KEY = "consolidate:stub+writer@p4d6";
   const part = async (holder: string, statement: string, shown: string, word: string) =>
     String(((await admin6`SELECT record_settled_part(${older.id}::uuid, ${newer.id}::uuid, ${holder}, ${statement}, ${shown}, ${word}, 'a store row', ${KEY},
@@ -1571,9 +1573,15 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
          && !mine.parts.some((p) => p.id === pilot) && got[newer.id]?.total === 1 && got[newer.id]?.parts[0]?.id === back && got[newer.id]?.parts[0]?.otherIs === "older" && got[newer.id]?.parts[0]?.other.id === older.id,
     `none while none is accepted; then each thought that holds an accepted part, its parts in its text's order and counted, a pending one left out and a thought with none absent; a newer holder's part names the older thought (${Object.keys(none).length} → ${mine?.parts.length} of ${mine?.total})`);
   assert(row !== undefined && row.statement === "we bill monthly" && row.shownBy === "we bill annually now" && row.word === "revises" && row.group === "no_longer_holds" && row.otherIs === "newer" && row.other.id === newer.id
-         && row.other.head === "on: we bill annually now; the cap is 60 seats; the pilot closed" && /^\d{4}-\d{2}-\d{2}T/.test(row.other.created_at ?? "") && /^\d{4}-\d{2}-\d{2}T/.test(row.judgedAt ?? "") && /^\d{4}-\d{2}-\d{2}T/.test(row.acceptedAt ?? "")
-         && row.holderEdited === false && row.shownByInText === true && !("place" in row) && !("holder_id" in row),
-    `…mapped: the statement and the words that show it, the word and its group, the other thought with its first words and time, the part's two times as ISO instants, and the two flags (${JSON.stringify({ ...row, other: undefined })?.slice(0, 170)})`);
+         && row.other.head === "on: we bill annually now; the cap is 60 seats; the pilot closed" && /^\d{4}-\d{2}-\d{2}T/.test(row.acceptedAt ?? "")
+         && row.holderEdited === false && row.shownByInText === true && !("place" in row) && !("holder_id" in row) && !("judgedAt" in row),
+    `…mapped: the statement and the words that show it, the word and its group, the other thought with its first words, when the part was accepted as an ISO instant, and the two flags; no place, no holder and no time of judging (${JSON.stringify({ ...row, other: undefined })?.slice(0, 170)})`);
+  // Review pass 2: the other thought's time is the OTHER thought's, exactly. The two were moved back by ten days and
+  // by five, so a read that gave the holder's own time, or the part's, in that column fails here: it passed every suite.
+  const capturedAt = Object.fromEntries((await admin6<{ id: string; at: Date }[]>`SELECT id::text AS id, created_at AS at FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid)`).map((r) => [r.id, new Date(r.at).toISOString()]));
+  assert(row?.other.created_at === capturedAt[newer.id] && got[newer.id]?.parts[0]?.other.created_at === capturedAt[older.id] && capturedAt[older.id] !== capturedAt[newer.id]
+         && row?.other.created_at !== row?.acceptedAt,
+    `…the other thought's time is that thought's own capture time: the older's part gives the newer's, and the newer's the older's (${row?.other.created_at} / ${got[newer.id]?.parts[0]?.other.created_at})`);
   // As many of each thought as asked, the total whatever is shown; an id that is no uuid is passed over, and
   // nothing asked reads nothing.
   // A read that throws here is the row's failure, not the suite's end: the id that is no uuid must not reach Postgres.
@@ -1581,7 +1589,7 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
   const one = await read(["not-a-uuid", older.id], 1);
   assert(one[older.id]?.parts.length === 1 && one[older.id]?.parts[0].id === bill && one[older.id]?.total === 2 && Object.keys(one).length === 1
          && Object.keys(await read([], 5)).length === 0 && Object.keys(await read(["not-a-uuid"], 5)).length === 0,
-    `one part of a thought when one is asked, the total still two; an id that is no uuid is passed over, and an empty list reads nothing (${one[older.id]?.parts.length} of ${one[older.id]?.total})`);
+    `one part of a thought when one is asked, the total still two; an id that is no uuid is passed over, and an empty list reads nothing (${one[older.id]?.parts.length} of ${one[older.id]?.total}; ${String((one.threw as { message?: string } | undefined)?.message ?? "no read threw").slice(0, 120)})`);
   // A brain without the read: the store throws, naming it. The label's reader takes that as not read (core/settled.ts).
   await admin6`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
   let missing = "";
@@ -1589,7 +1597,19 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
   await admin6`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
   assert(/settled_parts_on\(.*\) does not exist/.test(missing) && (await read([older.id], 5))[older.id]?.total === 2,
     `on a brain without the read the store throws, naming the function, and reads again once it is back (${missing.slice(0, 80)})`);
-  await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid, ${bare.id}::uuid)`;
+  // Review pass 2: the other thought's first words are cut at the length the reads title a thought from, the store's
+  // THREAD_HEAD_CHARS. The function's cut is its own literal, which nothing tied to the constant: this row holds the
+  // two together, on a thought longer than the cut.
+  const LONG = `on: a long other thought. ${"word ".repeat(140)}end`;
+  const gate = await store.captureThought({ content: "on: the gate is shut", payload: { metadata: {} }, embedding: unit(10) });
+  const long = await store.captureThought({ content: LONG, payload: { metadata: {} }, embedding: unit(11) });
+  const gatePart = String(((await admin6`SELECT record_settled_part(${gate.id}::uuid, ${long.id}::uuid, 'older', 'the gate is shut', 'a long other thought', 'updates', 'a store row', ${KEY},
+      (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${gate.id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${long.id}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  await accept(gatePart);
+  const head = (await store.settledPartsAmong([gate.id], 5))[gate.id]?.parts[0]?.other.head;
+  assert(LONG.length > THREAD_HEAD_CHARS && head === LONG.slice(0, THREAD_HEAD_CHARS),
+    `the other thought's first words are cut at THREAD_HEAD_CHARS, the length the relation and thread reads title a thought from (${head?.length} of ${LONG.length}; ${THREAD_HEAD_CHARS})`);
+  await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid, ${bare.id}::uuid, ${gate.id}::uuid, ${long.id}::uuid)`;
   await admin6.close();
 }
 
