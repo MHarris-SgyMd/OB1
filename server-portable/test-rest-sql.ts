@@ -4162,7 +4162,7 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
         && mr[1].validity?.state === "unchallenged" && JSON.stringify(mr[1].validity.settled) === "[]" && mr[1].validity.settledMore === 0 && mr[2].found === false && mr[2].validity === undefined,
       `with no part accepted, each thought's mark is an empty list, a pending part in none; accepted, the part is in its thought's mark over REST under the pages' names, its time in the API's form, beside a state that stands; the other side's mark is empty and an id that is no thought has none (${markRest.status} ${mr[0]?.validity?.state} ${JSON.stringify(heldPart)})`);
     assert(!markMcp.isError && same((markMcp.sc.thoughts ?? []) as M28[], mr)
-        && markMcp.text.includes(`- ${older}: validity contested, partly settled (1 statement); review pending`) && markMcp.text.includes(`- ${newer}: validity unchallenged; review pending`)
+        && markMcp.text.includes(`- ${older}: validity contested, partly settled (1 part); review pending`) && markMcp.text.includes(`- ${newer}: validity unchallenged; review pending`)
         && markMcp.text.includes(`  - settled part ${part28}: a statement of it no longer holds (the writer's word: revises), shown by ${newer}, the newer of the pair, accepted ${String(heldPart?.acceptedAt)}`)
         && markMcp.text.split("Partly settled: a reviewer accepted that another thought settles a statement of this one").length === 2 && !markMcp.text.includes("partly settled not read")
         && !markMcp.text.includes("the deploy window is"),

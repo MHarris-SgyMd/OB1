@@ -15,7 +15,8 @@
 --
 -- WHAT
 --   thought_validity, carried whole from migration 154 (which carried 149's),
---   with one read added before its loop and one key in its answer:
+--   with one read added before its loop, one key in its answer, and the answer
+--   gathered another way:
 --   * `validity.settled` is {total, parts}: the accepted settled parts that
 --     stand on the thought, as 157's settled_parts_on reads them. Each part is
 --     {part, group, word, other, other_is, accepted_at, edited,
@@ -29,14 +30,23 @@
 --   * With none it is {total: 0, parts: []}. Where the role may not read
 --     settled_parts it is null, and `part` is in unread, as it was.
 --   * It is a mark BESIDE the state and moves none. No state, no found level
---     and no record of the three axes reads a part: a superseded thought with
---     an accepted part is superseded, and an unchallenged one is unchallenged.
---     A part never sets `supersedes` and never demotes a thought
---     (docs/subject-anchored-claims.md, row 8).
+--     and no record of the three axes reads an ACCEPTED part: a superseded
+--     thought with one is superseded, and an unchallenged one is unchallenged.
+--     (An undecided part is freshness's to read, by its lineage row and
+--     154's arm, unchanged here: pending at a moved text it reads stale, and
+--     requested once the part is stale.) A part never sets `supersedes` and
+--     never demotes a thought (docs/subject-anchored-claims.md, row 8).
 --   * One read for the call, of every id asked for, and the one read fetch and
---     the pages make: a part stands on its thought while the text still holds
---     the statement, so a statement edited out is in no mark, and a pending,
---     stale or rejected part never is.
+--     the pages make: a part stands on its thought while the text still says
+--     the statement as whole words (157), so a statement edited out, or left
+--     by an edit inside a longer word or number, is in no mark, and a pending,
+--     stale or rejected part never is. The mark counts parts, each one pair's
+--     judgement: a statement that several thoughts each show settled counts
+--     once for each.
+--   * The answer is gathered in an array and made JSON once, where 154's body
+--     appended to a JSON array at every thought, a copy of the whole answer
+--     each time (review pass 1 of PR 3c-3). The mark adds up to 5.6 kB a
+--     thought, and appended so the cap took 54 ms where it takes 39 (COST).
 --   Nothing else of the body moves. The freshness arm for a part's lineage
 --   row is 154's, unchanged.
 --
@@ -52,19 +62,24 @@
 --   key is added under `validity`. MINOR under MAINTAINING.md's versioning.
 --   This file is thought_validity's last definer from here on: 149 or
 --   154 applied by hand over it puts back the read with no mark, and
---   preflight's by-hand remedy for 149 names this file last.
+--   preflight's by-hand remedies that pass through 154, the one for 149 and
+--   the one for 067, name this file last.
 --   test-schema [143], test-upgrade [20cu].
 --
 -- COST
 --   One more read a call: 157's settled_parts_on, of every id asked for, by
 --   its index on the holder for accepted rows. Measured on 30,000 parts over
 --   3,000 thoughts of about 1,100 characters, 14,000 of them accepted, about
---   five standing on each thought: ten thoughts took 3.4 ms against 1.4 ms
---   without the mark, one 0.47 ms against 0.25 ms, and the cap of a hundred
---   41.5 ms against 14.6 ms, about 0.06 ms a part listed (the read folds
---   each text it compares). On thoughts that hold none, which is every
---   thought on the dogfood brains today, the two were within the runs'
---   spread: about 15.5 ms at the cap either way.
+--   five standing on each thought, against 154's function called in turn
+--   with it on one connection (medians of 41 calls, in two runs that agree,
+--   on a busy machine: the ratios are the figures to read). The cap of a
+--   hundred took 39 ms against 25 ms without the mark, ten thoughts 4.7 ms
+--   against 2.8 ms, and one 1.1 ms against 0.7 ms. On thoughts that hold
+--   none, which is every thought on the dogfood brains today, the cap took
+--   19.5 ms against 24 ms: the answer gathered once saves more than the
+--   read costs. Measured in review pass 1 of PR 3c-3, on 157's read as its
+--   own review left it. The figures first written here were taken over
+--   157's first read and with the answer appended.
 --
 -- Prerequisites
 --   149 (thought_validity and everything it reads), 151 (settled_parts) and
@@ -147,7 +162,10 @@ DECLARE
   r_part      boolean := has_table_privilege('settled_parts', 'SELECT');
   v_ids       uuid[];
   v_id        uuid;
-  v_out       jsonb := '[]'::jsonb;
+  -- Each thought's answer, gathered as an array and made JSON once at the end
+  -- (SMD-4446 PR 3c-3, review pass 1): appended to a jsonb array, the whole
+  -- answer was copied at every thought.
+  v_out       jsonb[] := '{}';
   v_unread    text[];
   v_t         record;
   v_fp        text;
@@ -190,9 +208,10 @@ DECLARE
   v_part_status text;
   v_part_unread boolean;
   -- partly settled (158): how many parts of a thought the read lists, and the
-  -- accepted parts standing on each thought asked for, by the thought's id.
+  -- accepted parts standing on each thought asked for, by the thought's id
+  -- (null until read, and where no thought asked for holds one).
   c_parts     constant int := 20;
-  v_settled   jsonb := '{}'::jsonb;
+  v_settled   jsonb;
 BEGIN
   IF p_ids IS NULL THEN
     RETURN jsonb_build_object('ok', false, 'error', 'NO_IDS', 'cap', c_cap);
@@ -236,7 +255,7 @@ BEGIN
   -- every read here is: a role that may not read settled_parts is never
   -- planned against it, gets null for the mark, and has `part` in unread.
   IF r_part THEN
-    SELECT COALESCE(jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)), '{}'::jsonb) INTO v_settled
+    SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled
       FROM (SELECT s.holder_id, max(s.total) AS total,
                    jsonb_agg(jsonb_build_object('part', s.id, 'group', s.word_group, 'word', s.word, 'other', s.other_id, 'other_is', s.other_is,
                                                 'accepted_at', s.accepted_at, 'edited', s.holder_edited, 'shown_by_in_text', s.shown_by_in_text)
@@ -259,7 +278,7 @@ BEGIN
       ELSE
         v_gone := jsonb_build_object('id', v_id, 'found', false, 'forgotten', NULL, 'forgotten_at', NULL, 'unread', to_jsonb(v_unread));
       END IF;
-      v_out := v_out || jsonb_build_array(v_gone);
+      v_out := array_append(v_out, v_gone);
       CONTINUE;
     END IF;
 
@@ -580,19 +599,19 @@ BEGIN
                    bool_or(COALESCE((r->>'no_pool')::boolean, false)) AS no_pool
               FROM jsonb_array_elements(v_frecs) r WHERE r->>'state' <> 'orphaned' GROUP BY r->>'kind') k;
 
-    v_out := v_out || jsonb_build_array(jsonb_build_object(
+    v_out := array_append(v_out, jsonb_build_object(
       'id', v_id, 'found', true,
       'version', jsonb_build_object('fingerprint', v_fp, 'seq', v_seq),
       'validity', jsonb_build_object('state', v_state, 'found', (ARRAY['unchallenged', 'supported', 'unresolved', 'contested', 'superseded'])[v_level], 'records', v_vrecs,
                     -- Beside the state, never in place of it: the parts standing on this thought, none as an empty
-                    -- list, and null where the role may not read them.
+                    -- list (the one place none is given its shape), and null where the role may not read them.
                     'settled', CASE WHEN r_part THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
       'review', jsonb_build_object('state', v_rstate, 'records', v_rrecs),
       'freshness', jsonb_build_object('state', v_fstate, 'kinds', v_kinds, 'records', v_frecs),
       'unread', to_jsonb(v_unread)));
   END LOOP;
 
-  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', v_out);
+  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', to_jsonb(v_out));
 END;
 $$;
 

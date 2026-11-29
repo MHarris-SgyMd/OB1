@@ -22488,7 +22488,7 @@ console.log("\n[133] Migration 148: a re-tag that came out the same settles the 
   await db.exec(`DELETE FROM derivations WHERE artifact_kind = 'metadata'`);
 }
 
-console.log("\n[134] Migration 149: thought_validity — a thought's state on three axes read from the records that exist (SMD-3887's claim-validity record): NULL NO_IDS, over 100 distinct ids TOO_MANY whole, a repeat answered once, in the order given, an unknown id found false and a forgotten one forgotten; validity unchallenged with no record (never supported), superseded by a pointer set (its writer named) and back when cleared, contested by a pending proposal on the falling side, unresolved once its text moves or the row goes stale, superseded on an accept and back on a reject (the review decided, the reviewer named), supported by a citation whose source stands and not once the source is superseded or deleted, contested and unresolved by a corrected verification by the checkpoint rule (current, earlier, unmatched) and back on a later verified; review pending, decided, checked, unchecked, none; freshness stale on a moved input, requested on a rebuild's request or a stale proposal, current once re-derived, none with no lineage; one thought unchallenged, pending and stale at once; an unread table unknown on the axes resting on it, named in unread, a role without the ledger or the verifications answered under a generic plan too, and a role without thoughts NOT_READABLE; a checkpoint compared case-blind, one at a stale stored key earlier; a source: extraction kept on a moved text, a relation's judge number, a pass-settled rejection read, an orphaned row listed; STABLE, SECURITY INVOKER, the stale parts' file its last definer since it carries the read; 149 applied again makes no second function (SMD-3887)");
+console.log("\n[134] Migration 149: thought_validity — a thought's state on three axes read from the records that exist (SMD-3887's claim-validity record): NULL NO_IDS, over 100 distinct ids TOO_MANY whole, a repeat answered once, in the order given, an unknown id found false and a forgotten one forgotten; validity unchallenged with no record (never supported), superseded by a pointer set (its writer named) and back when cleared, contested by a pending proposal on the falling side, unresolved once its text moves or the row goes stale, superseded on an accept and back on a reject (the review decided, the reviewer named), supported by a citation whose source stands and not once the source is superseded or deleted, contested and unresolved by a corrected verification by the checkpoint rule (current, earlier, unmatched) and back on a later verified; review pending, decided, checked, unchecked, none; freshness stale on a moved input, requested on a rebuild's request or a stale proposal, current once re-derived, none with no lineage; one thought unchallenged, pending and stale at once; an unread table unknown on the axes resting on it, named in unread, a role without the ledger or the verifications answered under a generic plan too, and a role without thoughts NOT_READABLE; a checkpoint compared case-blind, one at a stale stored key earlier; a source: extraction kept on a moved text, a relation's judge number, a pass-settled rejection read, an orphaned row listed; STABLE, SECURITY INVOKER, the partly settled file its last definer since it carries the read, as the stale parts' file did before it; 149 applied again makes no second function (SMD-3887)");
 {
   const file = files.find((f) => /^\d{3}_thought_validity\.sql$/.test(f)) ?? "no NNN_thought_validity.sql";
   type Rec = Record<string, unknown>;
@@ -25280,7 +25280,11 @@ console.log("\n[143] Migration 158: the validity read's partly settled mark — 
   const NUM = file.slice(0, 3);
   const staleFile = files.find((f) => f.endsWith("_stale_parts.sql")) ?? "no _stale_parts.sql";
   const validityFile = files.find((f) => /^\d{3}_thought_validity\.sql$/.test(f)) ?? "no NNN_thought_validity.sql";
+  const onFile = files.find((f) => f.endsWith("_parts_on_thoughts.sql")) ?? "no _parts_on_thoughts.sql";
   const SIG = "thought_validity(uuid[])";
+  // The sentence this file adds to the function's comment, whole (review pass 1: the rows read its first and last
+  // words with anything between).
+  const MARK_SENTENCE = ` Since migration ${file.slice(0, 3)} (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (${onFile.slice(0, 3)}) reads them, at most 20 in the order its text says them with total counting them all; {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread). It is a mark beside the state and moves none: a partly settled thought stands.`;
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("thought_validity", "settled_parts_on", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
   await db.exec(`DELETE FROM thoughts WHERE content LIKE '[143]%'`);
@@ -25296,7 +25300,7 @@ console.log("\n[143] Migration 158: the validity read's partly settled mark — 
     assert((await functionsNamed("thought_validity")) === 1 && lastDefinerOf("thought_validity") === file && definedIn(file).join() === "thought_validity" && meta.d === false && meta.v === "s"
         && /Migration 149 \/ SMD-3887\./.test(comment) && new RegExp(`Since migration ${staleFile.slice(0, 3)} \\(SMD-4446\\) a settled part's lineage row`).test(comment)
         && /validity:\{state, found, records, settled\}, review:\{state, records\}/.test(comment)
-        && new RegExp(`Since migration ${NUM} \\(SMD-4446\\) validity carries settled beside its state: [^']* a partly settled thought stands\\.$`).test(comment)
+        && comment.endsWith(MARK_SENTENCE)
         && /ob1:partly-settled-sits-beside-the-state/.test(body),
       `one thought_validity, this file its last definer and the only function it defines, STABLE and SECURITY INVOKER still; its comment keeps 149's and the stale parts' sentences, names settled in the answer's shape and says what ${NUM} adds; the sentinel (${meta.d}/${meta.v}; ${lastDefinerOf("thought_validity")}; ${definedIn(file).join()})`);
 
@@ -25304,10 +25308,11 @@ console.log("\n[143] Migration 158: the validity read's partly settled mark — 
     // of its own and before the loop over the thoughts, which reads its answer by the thought's id.
     const at = (needle: string) => body.indexOf(needle);
     assert(body.split("settled_parts_on(").length === 2 && /\n  c_parts     constant int := 20;\n/.test(body)
-        && /\n  IF r_part THEN\n    SELECT COALESCE\(jsonb_object_agg\(x\.holder_id::text, [^\n]*\n(?:[^\n]*\n){4}              FROM settled_parts_on\(v_ids, c_parts\) s\n             GROUP BY s\.holder_id\) x;\n  END IF;\n\n  FOREACH v_id IN ARRAY v_ids LOOP\n/.test(body)
+        && /\n  IF r_part THEN\n    SELECT jsonb_object_agg\(x\.holder_id::text, [^\n]*\n(?:[^\n]*\n){4}              FROM settled_parts_on\(v_ids, c_parts\) s\n             GROUP BY s\.holder_id\) x;\n  END IF;\n\n  FOREACH v_id IN ARRAY v_ids LOOP\n/.test(body)
         && at("FROM settled_parts_on(v_ids, c_parts) s") > at("v_unread := array_remove(ARRAY[") && at("v_unread := array_remove(ARRAY[") > 0
-        && body.split("v_settled").length === 4 && /'settled', CASE WHEN r_part THEN COALESCE\(v_settled -> v_id::text, jsonb_build_object\('total', 0, 'parts', '\[\]'::jsonb\)\) END\),\n/.test(body),
-      "the mark is one read for the call: 157's read asked once, of every id and for twenty parts of each, behind an IF of its own and before the loop over the thoughts, which takes each thought's parts from that answer by its id and reads the table no second time");
+        && body.split("v_settled").length === 4 && /'settled', CASE WHEN r_part THEN COALESCE\(v_settled -> v_id::text, jsonb_build_object\('total', 0, 'parts', '\[\]'::jsonb\)\) END\),\n/.test(body)
+        && /\n  v_settled   jsonb;\n/.test(body) && body.split("COALESCE(v_settled").length === 2 && !/COALESCE\(jsonb_object_agg\(x\.holder_id/.test(body),
+      "the mark is one read for the call: 157's read asked once, of every id and for twenty parts of each, behind an IF of its own and before the loop over the thoughts, which takes each thought's parts from that answer by its id and reads the table no second time; none is given its shape in one place, the key's own (review pass 1: the variable's start and the aggregate each gave it too)");
 
     // Nothing else of thought_validity moves: this file's is the stale parts' file's verbatim but for the mark's
     // three pieces, each taken out by its own text, and a piece that is not found counts against the row ([139]'s
@@ -25321,19 +25326,39 @@ console.log("\n[143] Migration 158: the validity read's partly settled mark — 
       for (const [piece, without] of pieces) { const next = out.replace(piece, without); if (next !== out) found++; out = next; }
       return { out, found };
     };
+    // Review pass 1: no piece is a span of anything. The mark's read is its code whole, under comment lines that are
+    // comment lines (a statement put in above `IF r_part THEN` was inside a `[\s\S]*?` and passed, a contested thought
+    // then reading unknown past fifty ids); the key is its line whole; the comment's sentence is the sentence. And
+    // four pieces more since the answer is gathered in an array and made JSON once.
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const MARK_READ = [
+      "  IF r_part THEN",
+      "    SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled",
+      "      FROM (SELECT s.holder_id, max(s.total) AS total,",
+      "                   jsonb_agg(jsonb_build_object('part', s.id, 'group', s.word_group, 'word', s.word, 'other', s.other_id, 'other_is', s.other_is,",
+      "                                                'accepted_at', s.accepted_at, 'edited', s.holder_edited, 'shown_by_in_text', s.shown_by_in_text)",
+      "                             ORDER BY s.place, s.id) AS parts",
+      "              FROM settled_parts_on(v_ids, c_parts) s",
+      "             GROUP BY s.holder_id) x;",
+      "  END IF;",
+    ].join("\n");
     const PIECES: [string | RegExp, string][] = [
-      [new RegExp(`  -- partly settled \\(${NUM}\\): how many parts of a thought the read lists, and the\\n  -- accepted parts standing on each thought asked for, by the thought's id\\.\\n  c_parts     constant int := 20;\\n  v_settled   jsonb := '\\{\\}'::jsonb;\\n`), ""],
-      [/\n  -- ob1:partly-settled-sits-beside-the-state[\s\S]*?\n  END IF;\n(?=\n  FOREACH v_id IN ARRAY v_ids LOOP\n)/, ""],
-      [/'records', v_vrecs,\n +-- Beside the state, never in place of it:[^\n]*\n +-- list, and null where the role may not read them\.\n +'settled', CASE WHEN r_part THEN [^\n]* END\),\n/, "'records', v_vrecs),\n"],
+      [`  -- partly settled (${NUM}): how many parts of a thought the read lists, and the\n  -- accepted parts standing on each thought asked for, by the thought's id\n  -- (null until read, and where no thought asked for holds one).\n  c_parts     constant int := 20;\n  v_settled   jsonb;\n`, ""],
+      [new RegExp(`\\n  -- ob1:partly-settled-sits-beside-the-state[^\\n]*\\n(?:  -- [^\\n]*\\n)+${esc(MARK_READ)}\\n(?=\\n  FOREACH v_id IN ARRAY v_ids LOOP\\n)`), ""],
+      [/'records', v_vrecs,\n +-- Beside the state, never in place of it: the parts standing on this thought, none as an empty\n +-- list \(the one place none is given its shape\), and null where the role may not read them\.\n +'settled', CASE WHEN r_part THEN COALESCE\(v_settled -> v_id::text, jsonb_build_object\('total', 0, 'parts', '\[\]'::jsonb\)\) END\),\n/, "'records', v_vrecs),\n"],
+      ["  -- Each thought's answer, gathered as an array and made JSON once at the end\n  -- (SMD-4446 PR 3c-3, review pass 1): appended to a jsonb array, the whole\n  -- answer was copied at every thought.\n  v_out       jsonb[] := '{}';\n", "  v_out       jsonb := '[]'::jsonb;\n"],
+      ["      v_out := array_append(v_out, v_gone);\n", "      v_out := v_out || jsonb_build_array(v_gone);\n"],
+      ["    v_out := array_append(v_out, jsonb_build_object(\n", "    v_out := v_out || jsonb_build_array(jsonb_build_object(\n"],
+      ["  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', to_jsonb(v_out));", "  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', v_out);"],
     ];
     const COMMENT_PIECES: [string | RegExp, string][] = [
       ["validity:{state, found, records, settled}, review:{state, records}", "validity:{state, found, records}, review:{state, records}"],
-      [new RegExp(` Since migration ${NUM} \\(SMD-4446\\) validity carries settled beside its state: [^']* a partly settled thought stands\\.(?=';\\n$)`), ""],
+      [`${MARK_SENTENCE}';\n`, "';\n"],
     ];
     const asStale = less(validityIn(file), PIECES), commentAsStale = less(commentIn(file), COMMENT_PIECES);
     assert(asStale.out === validityIn(staleFile) && asStale.found === PIECES.length && asStale.out.length < validityIn(file).length
         && commentAsStale.out === commentIn(staleFile) && commentAsStale.found === COMMENT_PIECES.length && commentIn(staleFile).length > 2000,
-      `this file's thought_validity is ${staleFile.slice(0, 3)}'s verbatim but for the mark, each of its ${PIECES.length} pieces there, and its comment is that file's with the key named and one sentence after (${asStale.found} and ${commentAsStale.found} found; ${asStale.out.length} vs ${validityIn(staleFile).length} chars, ${commentAsStale.out.length} vs ${commentIn(staleFile).length})`);
+      `this file's thought_validity is ${staleFile.slice(0, 3)}'s verbatim but for the mark and the answer's gathering, each of its ${PIECES.length} pieces there whole, and its comment is that file's with the key named and one sentence after (${asStale.found} and ${commentAsStale.found} found; ${asStale.out.length} vs ${validityIn(staleFile).length} chars, ${commentAsStale.out.length} vs ${commentIn(staleFile).length})`);
 
     type Part = { part: string; group: string; word: string; other: string; other_is: string; accepted_at: string; edited: boolean; shown_by_in_text: boolean };
     type Mark = { total: number; parts: Part[] };

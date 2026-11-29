@@ -3402,12 +3402,26 @@ else {
   // …and then the stale parts' file (review pass 2): 151 applied by hand writes its three catalog comments as it first
   // had them, and that file amends them. Its name is read from the tree, as the remedy for 149 is held to it.
   const STALE_PARTS_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_stale_parts.sql")) ?? "no _stale_parts.sql";
+  // …and then the partly settled file (SMD-4446 PR 3c-3, review pass 1): the stale parts' file also defines
+  // thought_validity, which the partly settled file defines last, so a chain that ended at the stale parts' file put
+  // back a validity read without the mark. Its name is read from the tree too.
+  const MARK_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
+  const CHAIN_067 = `Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/${STALE_PARTS_067}`;
+  const WHY_067 = "151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused;";
   assert(pre067.code === 0 && /!  lineage\s+every derived row has its lineage row, but rebuild_derived is from before 067 \(063 re-applied by hand over it\): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again \(SMD-2297\)/.test(pre067.out)
-         && fix(pre067.out, "lineage").includes(`Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/${STALE_PARTS_067} — 151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused; and ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part (bun migrate.ts --reapply runs every file in order).`),
-         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
+         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).`),
+         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
   // On a brain from before the parts' file, where the migrator applies it in its turn, the remedy is 067 then 150,
   // which last defines rebuild_derived there (SMD-2298).
   const parts067 = new SQL({ url: LIVE, max: 1 });
+  // Between 151 and 157, where the parts' table stands and the read of the parts on a thought does not, the chain
+  // ends at the stale parts' file: the partly settled file's guard would refuse a hand apply ahead of 157.
+  await parts067.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`);
+  let pre067NoRead: Awaited<ReturnType<typeof run>> | null = null;
+  try { pre067NoRead = await run(SQL_ENV); } finally { await parts067.unsafe(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); }
+  assert(pre067NoRead !== null && pre067NoRead.code === 0 && fix(pre067NoRead.out, "lineage").includes(`${CHAIN_067} — ${WHY_067} and ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part (bun migrate.ts --reapply runs every file in order).`)
+         && !fix(pre067NoRead.out, "lineage").includes("_partly_settled.sql"),
+         `…and on a brain where the read of the parts on a thought does not stand, the chain ends at the stale parts' file (${pre067NoRead ? fix(pre067NoRead.out, "lineage").trim().slice(0, 200) : "preflight did not run"})`);
   await parts067.unsafe(`ALTER TABLE settled_parts RENAME TO settled_parts_away`);
   const pre067NoParts = await run(SQL_ENV);
   await parts067.unsafe(`ALTER TABLE settled_parts_away RENAME TO settled_parts`);
@@ -3425,6 +3439,10 @@ else {
   const alone067 = await knowsParts();
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_settled_parts\.sql$/.test(f) });
   const after067 = await knowsParts();
+  // The chain's last two files are not followed here: this suite's brain has had its proposals' table dropped and
+  // made again by 029 alone (the row for a brain before 029, above), so the stale parts' file's guard refuses it for
+  // want of 114's column. db/test-schema.ts [143] holds that step on a whole schema: the stale parts' file applied
+  // over the partly settled file answers with no mark, and the partly settled file after it puts the mark back.
   await parts067.close();
   assert(alone067.arm === false && alone067.tags === false && alone067.kind === false && alone067.walk === false && after067.arm === true && after067.tags === true && after067.kind === true && after067.walk === true,
          `067 alone leaves the three bodies knowing no part and rebuild_derived requeueing no tags row; the settled parts' file after it puts them back, the tags' arm with the part's (${JSON.stringify(alone067)} then ${JSON.stringify(after067)})`);

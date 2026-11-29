@@ -1812,15 +1812,25 @@ REST and MCP alike:
   state: `validity.settled`, the accepted settled parts standing on the thought ("Settled
   parts on a thought", above), the first 20 in the order its text says them, and
   `validity.settledMore` for the rest; `[]` with none.
-  - **Each part** is as a search page gives one, less its statement:
-    `{id, group, word, otherIs, by: {id}, acceptedAt, editedSince, shownByInText}`. `by` is
-    the thought that shows it. `fetch` gives the statement and the words that show it.
+  - **Each part** is `{id, group, word, otherIs, by: {id}, acceptedAt, editedSince,
+    shownByInText}`: a search page's part less its statement, and with less of `by`, the
+    thought that shows it. Here `by` is that thought's id alone; a page also gives its
+    trust, time and superseder. `editedSince`: this thought's text has moved since the part
+    was judged. `shownByInText`: the other thought's text still holds the words that show
+    it. `fetch` gives the statement and those words, for a thought's first 20 parts.
+  - **It counts parts**, each one pair's judgement: a statement that two thoughts each
+    show settled counts twice.
   - **It changes no state.** A partly settled thought stands: a superseded one reads
     superseded, an unchallenged one unchallenged.
-  - **`settled: null`** says the parts weren't read: the server's role holds no SELECT on
-    `settled_parts` (`unread` names `part`), or the brain is from before 158.
-  - **MCP's text** puts `, partly settled (N statements)` after the state, gives a line to
-    each of the first three parts, and says once what the mark means.
+  - **`settled: null`** says the parts weren't read. Either the server's role holds no
+    SELECT on `settled_parts` (`unread` names `part`), or the brain's `thought_validity`
+    is from before 158: the file isn't applied, or an earlier file's read was applied by
+    hand over it. Applying 158 mends both of those.
+  - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
+    each of the first three parts, says how many of the rest the value lists, and says
+    once what the mark means. Parts that weren't read get a note that names which cause
+    it was; behind a REST core older than the MCP server the mark is absent, and the note
+    says that too.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

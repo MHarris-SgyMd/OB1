@@ -22,7 +22,7 @@
 
 import { thoughtTitle } from "../thoughts.ts";
 import type { ThoughtStore } from "../store.ts";
-import { PART_GROUP_WORDS, type PartGroup } from "../part-listing.ts";
+import { partGroupOf, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE, type PartOn, type PartsOn } from "../parts-on.ts";
 import { TRUST, type Trust } from "./filter.ts";
 
@@ -49,11 +49,10 @@ export type SettledMark = Omit<SettledShown, "shownBy" | "by"> & { by: Omit<Sett
 export type SettledHit<P = SettledShown> = { settled: P[]; settledMore: number };
 
 const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
-const groupWord = (g: string): PartGroup | null => (Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 
 /** A part as a page marks it. */
 const mark = (p: PartOn, superseded: Record<string, string>): SettledMark => ({
-  id: p.id, group: groupWord(p.group), word: p.word, statement: p.statement, otherIs: p.otherIs,
+  id: p.id, group: partGroupOf(p.group), word: p.word, statement: p.statement, otherIs: p.otherIs,
   by: { id: p.other.id, trust: trustWord(p.other.trust), created_at: p.other.created_at, supersededBy: superseded[p.other.id] ?? null },
   acceptedAt: p.acceptedAt, editedSince: p.holderEdited, shownByInText: p.shownByInText,
 });

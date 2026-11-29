@@ -5588,7 +5588,10 @@ fails), and neither its `rebuild_derived` nor 067's nor 150's has an arm for
 one. Where preflight finds `rebuild_derived` from before 067 and the parts'
 table standing, its remedy names 151 after 067, in place of 150, whose body
 151 carries, and 154 after it, which amends three catalog comments 151
-writes. It does not see 067 or 150 alone re-applied over 151:
+writes. Where 157's read stands too, it names 158 last: 154 also defines
+`thought_validity`, which 158 defines last, so 154 applied by hand leaves a
+validity read without the partly settled mark until 158 follows it. It does
+not see 067 or 150 alone re-applied over 151:
 `migrate.ts --reapply` runs every file in order.
 test-schema [136], test-upgrade [20cn].
 
@@ -5818,32 +5821,43 @@ state once the parts' store lands.
   - **None** is `{total: 0, parts: []}`. Where the role may not read
     `settled_parts` it is null, and `part` is in `unread`, as it was.
 - **It moves no state.** No state, found level or record of the three axes
-  reads a part. A superseded thought with an accepted part reads superseded,
-  and an unchallenged one unchallenged. The answer less the one key is 154's,
-  character for character.
+  reads an accepted part. A superseded thought with one reads superseded,
+  and an unchallenged one unchallenged. An undecided part is freshness's to
+  read, by its lineage row and 154's arm, as it was. The answer less the one
+  key is 154's, character for character.
 - **One read for the call**, before the loop over the thoughts and behind an
   IF of its own: a role without the parts is never planned against the
   table. It is the read `fetch` and the pages make, so the mark and the parts
-  shown there cannot disagree: a statement edited out of its thought is in
-  no mark, and a pending, stale or rejected part never is.
-- **The body is 154's, carried whole**, with three pieces added: two
-  variables, the read, and the key. Its comment is 154's with the key named
-  and one sentence after.
+  shown there cannot disagree. A part stands while its thought's text says
+  the statement as whole words: a statement edited out, or left by an edit
+  inside a longer word or number, is in no mark, and a pending, stale or
+  rejected part never is.
+- **It counts parts**, each one pair's judgement: a statement that two
+  thoughts each show settled counts twice.
+- **The body is 154's, carried whole**, with three pieces added (two
+  variables, the read, and the key) and the answer gathered another way: in
+  an array, made JSON once. 154's body appended each thought to a JSON
+  array, a copy of the whole answer every time. Its comment is 154's with
+  the key named and one sentence after.
 - **Measured** on the fixture 157 was measured on, about five parts standing
-  on each thought: ten thoughts took 3.4 ms against 1.4 ms without the mark,
-  one 0.47 ms against 0.25 ms, and the cap of a hundred 41.5 ms against
-  14.6 ms: about 0.06 ms a part listed. On thoughts that hold none, which is
-  every thought on the dogfood brains today, the two were within the runs'
-  spread: about 15.5 ms at the cap either way.
+  on each thought, against 154's function called in turn with it on one
+  connection. These are medians of 41 calls, in two runs that agree, on a
+  busy machine, so the ratios are the figures to read. The cap of a hundred
+  took 39 ms against 25 ms without the mark, ten thoughts 4.7 ms against
+  2.8 ms, and one 1.1 ms against 0.7 ms. With the answer appended as 154
+  appends it, the cap took 54 ms. On thoughts that hold none, which is every
+  thought on the dogfood brains today, the cap took 19.5 ms against 24 ms:
+  gathering the answer once saves more than the read costs.
 - **The `validity` operation gives it** as `settled` and `settledMore`
   (`server-portable/README.md`, Validity).
 
 It is SECURITY INVOKER as before. No grant changes, no table, column, trigger
 or index, and no row is written at apply time. Needs all 154 needs, and 157's
 `settled_parts_on`. This file is `thought_validity`'s last definer: 149 or
-154 applied by hand over it puts back a read with no mark, and preflight's
-by-hand remedy for 149 names 154 and then 158 after it where 157's read
-stands. test-schema [143], test-upgrade [20cu].
+154 applied by hand over it puts back a read with no mark. So preflight's
+two by-hand remedies that pass through 154 end at 158 where 157's read
+stands: the one for 149, and the one for 067, whose chain reaches 154 for
+the catalog comments. test-schema [143], test-upgrade [20cu].
 
 ### `consolidate.ts`
 

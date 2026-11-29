@@ -12,6 +12,12 @@ export type PartStatus = (typeof PART_STATUSES)[number];
 /** The two groups a part's word falls in (151's word_group; docs/subject-anchored-claims.md, row 9), in the words a reader meets. */
 export const PART_GROUP_WORDS = { no_longer_holds: "no longer holds", done_or_settled: "done or settled" } as const;
 export type PartGroup = keyof typeof PART_GROUP_WORDS;
+/**
+ * A part's group where it is one this server knows (PART_GROUP_WORDS' own keys), else null: a brain migrated ahead
+ * may name another. The one guard every read of a group makes (SMD-4446 PR 3c-3, review pass 1: the pages' read, the
+ * validity read and the renderer each kept one of their own, and the renderer's line for the validity mark none).
+ */
+export const partGroupOf = (g: unknown): PartGroup | null => (typeof g === "string" && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 
 /**
  * How many characters of a text the listing gives either side of a quote (156's p_context, which admits 0 to 500).
