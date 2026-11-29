@@ -228,11 +228,13 @@ The runner runs the gate on the branch it imported, with tools from its own inst
 * **The branch:**
   * it descends from the run's base commit and holds only the session's commits, none of them a merge;
   * each commit's author and committer is the bot, and no commit is signed;
-  * each message passes commitlint, run from the runner's install with `origin/main`'s config, and its subject names the ticket.
-* **The diff:**
+  * each message is read as its object holds it (`git cat-file commit`), UTF-8, with no `encoding` header (`git log` would show re-encoded text, not the bytes pushed); each passes commitlint, run from the runner's install with `origin/main`'s config, and its subject names the ticket.
+* **The diff,** read on every commit the branch holds, not only its net change: a push carries every commit, so a file one commit adds and the next removes reaches GitHub all the same (SMD-4573). Each commit's changes come from `git diff-tree -r -z --raw`, which gives each path's modes and blob ids as git holds them; the gate passes no path back to git, so no name (pathspec magic, a glob) can make a read miss it. Each finding names the commits that carried it.
   * none of the refused paths (layer 3), which are also what SMD-4086's criteria rule out;
-  * under a size cap, with no new dependency;
-  * no file over 1 MB, of a type CLAUDE.md refuses, or binary, no symlink or submodule, and no rename or copy (the gate reads adds, edits and deletes; a renamed file's old and new paths are both checked above);
+  * no path git can't give back as it holds it: a byte that isn't UTF-8 (git's output reads U+FFFD), a character that doesn't show, or an empty, `.` or `..` part;
+  * no file GitHub reads to show the branch and the runner doesn't: `.gitattributes` (it can collapse or hide a file in the PR's diff), `.gitmodules`, `.lfsconfig`;
+  * under a size cap (on the net diff), with no new dependency;
+  * no file over 1 MB, of a type CLAUDE.md refuses, or binary (a NUL anywhere in the blob, not only in git's first 8,000 bytes), no symlink or submodule, and no rename or copy (the gate reads adds, edits and deletes; a renamed file's old and new paths are both checked above);
   * no secret, token or key pattern in any commit's added lines (each commit scanned, not just the net diff, since the PR carries the whole branch, not only its net change; taken with `--text`, no external diff or textconv), the commit messages or any model text bound for the PR. The scan is the session hook's own (`scanForSecrets`, in `lib/secrets.mjs` and exported by `session-capture.mjs`, `wc_` tokens among its patterns).
 
   A change to a file CI runs as a check is named at the top of the PR body, since CI runs the branch's copy: `scripts/check-*.ts`, `scripts/commitlint.config.ts` or `scripts/commit-grammar.ts`.

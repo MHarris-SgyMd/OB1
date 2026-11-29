@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEP_FILE, GateDeps, GateInput, REFUSED_EXT, checkWork, gate, mentionsVerify, parseCommits, parseNameStatus,
+  DEP_FILE, GateDeps, GateInput, RENDER_FILE, REFUSED_EXT, checkWork, gate, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
@@ -254,6 +254,105 @@ export async function selfCheck(): Promise<number> {
       git(["switch", "-q", "-c", "agent/smd-9-empty"], w14);
       git(["push", "-q", "origin", "agent/smd-9-empty"], w14);
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-empty" })); return !r.pass && r.checks.some((c) => c.name === "branch holds the session's commits" && !c.pass); }, "a branch with no commits over the base fails");
+    });
+
+    // Commits a session could make that no `git add` names easily: crafted in the bare repository from raw bytes, with
+    // mktree -z and commit-tree reading their input on stdin, so a name or message can hold any byte (SMD-4573).
+    const raw = (args: string[], stdin: Buffer | string) => {
+      const r = Bun.spawnSync([GIT, "-C", bare, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" }, stdin: typeof stdin === "string" ? Buffer.from(stdin) : stdin, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.toString()}`);
+      return r.stdout.toString().trim();
+    };
+    const blobOf = (content: Buffer | string) => raw(["hash-object", "-w", "--stdin"], content);
+    const baseReadme = blobOf("base\n");
+    /** A tree of the base's README plus `entries`, each a mode, a blob or commit id, and a name of raw bytes. */
+    const treeOf = (entries: { mode: string; id: string; name: Buffer | string }[]) => {
+      const all = [{ mode: "100644", id: baseReadme, name: "README.md" }, ...entries];
+      const lines = all.map((e) => Buffer.concat([Buffer.from(`${e.mode} ${e.mode === "160000" ? "commit" : e.mode === "040000" ? "tree" : "blob"} ${e.id}\t`), Buffer.isBuffer(e.name) ? e.name : Buffer.from(e.name), Buffer.from([0])]));
+      return raw(["mktree", "-z", "--missing"], Buffer.concat(lines));
+    };
+    /** A commit on `parent` with `tree` and a message of raw bytes, by the bot, and `branch` pointed at it in the bare repository. */
+    const commitOn = (branch: string, parent: string, tree: string, message: Buffer | string, extra: string[] = []) => {
+      const id = raw(["-c", `user.name=${BOT.name}`, "-c", `user.email=${BOT.email}`, ...extra, "commit-tree", tree, "-p", parent], message);
+      raw(["update-ref", `refs/heads/${branch}`, id], "");
+      return id;
+    };
+    const fails = (branch: string, check: string, detailHas: string) => {
+      const r = gate(input({ branch }));
+      const c = r.checks.find((x) => x.name === check);
+      return !r.pass && c !== undefined && !c.pass && c.detail.includes(detailHas);
+    };
+
+    await section("the gate reads every commit, byte for byte (SMD-4573)", async () => {
+      // One commit adds a symlink, a gitlink, an .exe and a NUL-bearing file; the next takes them all away. The net diff is
+      // empty of them, but the push carries both commits.
+      const link = blobOf("/etc/hosts");
+      const bin = blobOf(Buffer.from([1, 0, 2]));
+      const exe = blobOf("MZ text\n");
+      const t1 = treeOf([{ mode: "120000", id: link, name: "link" }, { mode: "160000", id: base, name: "sub" }, { mode: "100644", id: bin, name: "data.dat" }, { mode: "100644", id: exe, name: "tool.exe" }]);
+      const c1 = commitOn("agent/smd-9-between", base, t1, "[core] add things (SMD-9)\n");
+      const t2 = treeOf([{ mode: "100644", id: blobOf("kept\n"), name: "kept.txt" }]);
+      commitOn("agent/smd-9-between", c1, t2, "[core] take them away (SMD-9)\n");
+      const between = gate(input({ branch: "agent/smd-9-between" }));
+      await ok(() => fails("agent/smd-9-between", "no symlink or submodule", "link (symlink)") && fails("agent/smd-9-between", "no symlink or submodule", "sub (submodule)"), "a symlink and a submodule one commit adds and the next removes fail, though the net diff has neither");
+      await ok(() => fails("agent/smd-9-between", "no binary file in the diff", "data.dat") && fails("agent/smd-9-between", "no refused file type", "tool.exe"), "so do a binary file and a refused type an intermediate commit carries");
+      await ok(() => (between.checks.find((c) => c.name === "no symlink or submodule")?.detail ?? "").includes(`[${c1.slice(0, 8)}]`), "each finding names the commit that carried it");
+
+      // Names a pathspec or a UTF-8 read would miss: a symlink named with pathspec magic, and one with a byte that isn't UTF-8.
+      const tm = treeOf([{ mode: "120000", id: link, name: ":(glob)z" }, { mode: "120000", id: link, name: Buffer.from([0x6c, 0xff, 0x6e, 0x6b]) }]);
+      commitOn("agent/smd-9-names", base, tm, "[core] odd names (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-names", "no symlink or submodule", ":(glob)z (symlink)"), "a symlink named with pathspec magic fails (it was read by a pathspec, which matched nothing)");
+      await ok(() => fails("agent/smd-9-names", "no path the gate can't read byte for byte", "isn't UTF-8") && fails("agent/smd-9-names", "no symlink or submodule", "(symlink)"), "a name with a byte that isn't UTF-8 fails, and its symlink is still seen");
+      const tc = treeOf([{ mode: "100644", id: blobOf("x\n"), name: "a\nb.txt" }]);
+      commitOn("agent/smd-9-ctrl", base, tc, "[core] a newline in a name (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-ctrl", "no path the gate can't read byte for byte", "doesn't show"), "a name holding a newline fails");
+
+      // Binary bytes past git's first 8,000: the whole blob is read for a NUL.
+      const late = treeOf([{ mode: "100644", id: blobOf(Buffer.concat([Buffer.alloc(8100, 0x61), Buffer.from([0, 1, 2])])), name: "notes.txt" }]);
+      commitOn("agent/smd-9-late", base, late, "[core] late NUL (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-late", "no binary file in the diff", "notes.txt"), "a NUL past git's first 8,000 bytes fails");
+
+      // A file GitHub reads to render the branch.
+      const ta = treeOf([{ mode: "100644", id: blobOf("*.txt linguist-generated\n"), name: ".gitattributes" }]);
+      commitOn("agent/smd-9-attrs", base, ta, "[core] attributes (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-attrs", "no file GitHub reads to render the branch", ".gitattributes"), "a .gitattributes fails");
+
+      // Messages: an encoding header, and bytes that aren't UTF-8 with none.
+      const plain = treeOf([{ mode: "100644", id: blobOf("y\n"), name: "y.txt" }]);
+      commitOn("agent/smd-9-enc", base, plain, "[core] encoded (SMD-9)\n", ["-c", "i18n.commitEncoding=ISO-2022-JP"]);
+      await ok(() => fails("agent/smd-9-enc", "each message is the object's own UTF-8 text", "names an encoding"), "a commit whose header names an encoding fails");
+      // commit-tree turns a message that isn't UTF-8 into UTF-8 (reading it as Latin-1), so the object is written whole,
+      // as a session's own hash-object could write it.
+      const latin = raw(["hash-object", "-t", "commit", "-w", "--stdin"], Buffer.concat([
+        Buffer.from(`tree ${plain}\nparent ${base}\nauthor ${BOT.name} <${BOT.email}> 1700000000 +0000\ncommitter ${BOT.name} <${BOT.email}> 1700000000 +0000\n\n[core] caf`),
+        Buffer.from([0xe9]),
+        Buffer.from(" (SMD-9)\n"),
+      ]));
+      raw(["update-ref", "refs/heads/agent/smd-9-latin", latin], "");
+      await ok(() => fails("agent/smd-9-latin", "each message is the object's own UTF-8 text", "isn't UTF-8"), "a message that isn't UTF-8 fails");
+      // Pass 5's e6b: a token inside an ISO-2022-JP message. git log re-encodes it into other characters, so a scan of
+      // log's text misses it; the scan reads the object's own bytes.
+      const token = "ghp_Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7fGh9j";
+      commitOn("agent/smd-9-encsecret", base, plain, Buffer.concat([Buffer.from("[core] encoded (SMD-9)\n\nkey "), Buffer.from([0x1b, 0x24, 0x42]), Buffer.from(token), Buffer.from([0x1b, 0x28, 0x42]), Buffer.from("\n")]), ["-c", "i18n.commitEncoding=ISO-2022-JP"]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-encsecret", deps: deps({ scanSecrets: (t) => (t.includes(token) ? ["github token"] : []) }) })); return !r.pass && r.checks.some((c) => c.name.startsWith("no secret") && !c.pass && c.detail.includes("message")); }, "a token hidden in an ISO-2022-JP message is found: the scan reads the object, not git log's re-encoding");
+      // An entry of diff-tree's the gate can't parse fails the read, never passes as nothing.
+      const junk = deps({ git: (args) => (args.includes("diff-tree") ? { code: 0, stdout: "not an entry\0x\0", stderr: "" } : git(args, fixture)) });
+      await ok(() => { const r = gate(input({ deps: junk })); return !r.pass && r.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("couldn't parse")); }, "a diff-tree entry the gate can't parse fails the read");
+      commitOn("agent/smd-9-utf8", base, plain, "[core] café, plainly (SMD-9)\n");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-utf8", ticket: { identifier: "SMD-9", verify: [] } })); return r.pass; }, "a crafted commit with a UTF-8 message and a plain file passes: the crafting itself fails nothing");
+    });
+
+    await section("the gate's byte-exact readers (SMD-4573)", async () => {
+      const id = "a".repeat(40);
+      const z = `:000000 120000 ${"0".repeat(40)} ${id} A\0:(glob)z\0:100644 100644 ${id} ${id} M\0dir/f.ts\0`;
+      await ok(() => { const r = parseRaw(z); return r.length === 2 && r[0]?.dstMode === "120000" && r[0]?.path === ":(glob)z" && r[1]?.status === "M" && r[1]?.path === "dir/f.ts"; }, "parseRaw reads each entry's modes, ids, status and path as git gives them");
+      await ok(() => { const r = parseRaw("not an entry\0x\0"); return r.length === 1 && r[0] === null; }, "an entry that doesn't parse is null, for the caller to fail");
+      await ok(() => pathProblem("a/b.ts") === null && pathProblem("l\uFFFDnk") !== null && pathProblem("a\u202Eb") !== null && pathProblem("a\tb") !== null && pathProblem("foo/..") !== null && pathProblem("a//b") !== null && pathProblem("./a") !== null, "pathProblem passes a plain path and names a non-UTF-8 byte, a hidden character, and an empty, . or .. part");
+      await ok(() => RENDER_FILE.test(".gitattributes") && RENDER_FILE.test("a/.GitAttributes") && RENDER_FILE.test(".gitmodules") && RENDER_FILE.test(".lfsconfig") && !RENDER_FILE.test("gitattributes.md"), "RENDER_FILE names the files GitHub reads to render, in any directory and any case");
+      const fake = (stdout: string, code = 0) => () => ({ code, stdout, stderr: "" });
+      await ok(() => rawMessage(fake("tree t\nauthor a\n\n[core] x (SMD-9)\n"), "r", "h")?.message === "[core] x (SMD-9)\n", "rawMessage gives the message after the header's end");
+      await ok(() => rawMessage(fake("tree t\nencoding ISO-2022-JP\n\nx\n"), "r", "h")?.problem?.includes("encoding") === true && rawMessage(fake("tree t\n\ncaf\uFFFD\n"), "r", "h")?.problem?.includes("UTF-8") === true && rawMessage(fake("", 1), "r", "h") === null, "rawMessage names an encoding header and a message that isn't UTF-8, and null for an object it can't read");
+      await ok(() => rawMessage(fake("tree t\n\nencoding in the body is fine\n"), "r", "h")?.problem === null, "an 'encoding' line in the message body, not the header, is no problem");
     });
 
     await section("the gate's secret, size, work and CI-file checks", async () => {
