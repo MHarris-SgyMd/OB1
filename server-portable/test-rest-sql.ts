@@ -465,9 +465,12 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
         const row = ((r.body[key] ?? []) as PageRow[]).find((h) => h.id === ids[0]);
         const marked = row?.settled?.[0];
         assert(r.status === 200 && row?.settled?.length === 1 && marked?.id === partId && marked.statement === "first thought" && marked.group === "done_or_settled" && marked.by.id === ids[1]
-            && !("shownBy" in marked) && !("title" in marked.by) && own.content[0].text === m.text && same(own.structuredContent, m.sc)
+            // Review pass 1: the part by its exact fields and its thought's, so a field under another name that carried
+            // a word of the other thought would fail here (the row read the absence of two names).
+            && Object.keys(marked).sort().join() === "acceptedAt,by,editedSince,group,id,otherIs,shownByInText,statement,word" && Object.keys(marked.by).sort().join() === "created_at,id,supersededBy,trust"
+            && own.content[0].text === m.text && same(own.structuredContent, m.sc)
             && m.text.split("⚠ Settled in part: «first thought» is done or settled, shown by ").length === 2,
-          `${tool} on a page with that thought: REST's row gives the part with its statement and the thought that shows it by id, no word or title of it; the tool's reply is that page rendered, its one line and its value (${r.status}; ${JSON.stringify(marked)?.slice(0, 120)}; ${firstDiff((own.structuredContent ?? {}) as Record<string, unknown>, (m.sc ?? {}) as Record<string, unknown>)})`);
+          `${tool} on a page with that thought: REST's row gives the part with its statement and the thought that shows it by id, those fields and no other, so no word or title of it; the tool's reply is that page rendered, its one line and its value (${r.status}; ${JSON.stringify(marked)?.slice(0, 120)}; ${firstDiff((own.structuredContent ?? {}) as Record<string, unknown>, (m.sc ?? {}) as Record<string, unknown>)})`);
       }
     } finally {
       await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;

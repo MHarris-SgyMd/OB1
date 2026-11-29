@@ -1333,6 +1333,10 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
   type Mark = { id: string; group: string | null; word: string | null; otherIs: string; by: { id: string; trust: string | null; supersededBy: string | null }; editedSince: boolean; shownByInText: boolean };
   type Hit = { id: string; similarity?: number | null; score?: number | null; fused?: number | null; settled?: Mark[] | null; settledMore?: number };
   const lineOf = (text: string) => text.split("\n").filter((l) => l.includes("⚠ Settled in part:"));
+  // A reply's rows, or none: an error reply has no value, and its row then fails where an unguarded read threw out of
+  // the section with no tally (review pass 1).
+  const rowsOf = (r: { sc?: unknown }, key: "hits" | "thoughts" = "hits"): Hit[] => ((r.sc as Record<string, unknown> | undefined)?.[key] as Hit[] | undefined) ?? [];
+  const TAIL = "— fetch this thought for the words that show each (its first 20 parts)";
 
   // A pair whose texts share a phrase no other thought holds, so one keyword page and one search hold both. The newer
   // is outside text. The older says three things; two are settled, recorded out of the order its text says them.
@@ -1344,21 +1348,25 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
 
   // The rank before any part is accepted: the order and each result's scores.
   const ASK = { query: "\"pagemark\" zq7 billing and seats", limit: 10 };
-  const ranked = async () => ((await result("search_thoughts", ASK)).sc?.hits as Hit[]).map((h) => ({ id: h.id, similarity: h.similarity, score: h.score, fused: h.fused }));
-  const before = await ranked();
+  // Review pass 1: under prefer_current too, the path plan_context always takes, and in plan_context's own order;
+  // the default search alone was compared.
+  const ranked = async (extra: Record<string, unknown> = {}) => rowsOf(await result("search_thoughts", { ...ASK, ...extra })).map((h) => ({ id: h.id, similarity: h.similarity, score: h.score, fused: h.fused }));
+  const planned = async () => (((await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 })).sc?.knowledge as { hits?: { id: string }[] } | undefined)?.hits ?? []).map((h) => h.id);
+  const before = await ranked(), beforeCurrent = await ranked({ prefer_current: true }), beforePlan = await planned();
   const plainSearch = await result("search_thoughts", ASK);
   await decide(pCap, "accept"); await decide(pBill, "accept"); await decide(pPilot, "reject");
-  const after = await ranked();
-  assert(before.length >= 2 && before.some((h) => h.id === older) && before.some((h) => h.id === newer) && JSON.stringify(after) === JSON.stringify(before) && lineOf(plainSearch.text).length === 0,
-    `a search ranks as it did once a result holds accepted parts: the same results in the same order with the same scores; and with none accepted no page prints a line (${before.length} results; ${JSON.stringify(after) === JSON.stringify(before)})`);
+  const after = await ranked(), afterCurrent = await ranked({ prefer_current: true }), afterPlan = await planned();
+  assert(before.length >= 2 && before.some((h) => h.id === older) && before.some((h) => h.id === newer) && JSON.stringify(after) === JSON.stringify(before) && lineOf(plainSearch.text).length === 0
+      && beforeCurrent.some((h) => h.id === older) && JSON.stringify(afterCurrent) === JSON.stringify(beforeCurrent) && beforePlan.includes(older) && afterPlan.join() === beforePlan.join(),
+    `a search ranks as it did once a result holds accepted parts: the same results in the same order with the same scores, by default, under prefer_current and in plan_context's order; and with none accepted no page prints a line (${before.length} results; ${JSON.stringify(after) === JSON.stringify(before)}/${JSON.stringify(afterCurrent) === JSON.stringify(beforeCurrent)}/${afterPlan.join() === beforePlan.join()})`);
 
   // search_thoughts: one line on the result that holds the parts, in its text's order, the thought that shows them
   // named by its place on the page; the value carries the parts' ids and flags and no statement.
   const st = await result("search_thoughts", ASK);
-  const stHits = st.sc?.hits as Hit[];
+  const stHits = rowsOf(st);
   const place = (hits: Hit[], id: string) => hits.findIndex((h) => h.id === id) + 1;
   const mine = stHits.find((h) => h.id === older);
-  assert(lineOf(st.text).length === 1 && lineOf(st.text)[0] === `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result ${place(stHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(stHits, newer)} — fetch shows each with the words that show it`
+  assert(lineOf(st.text).length === 1 && lineOf(st.text)[0] === `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result ${place(stHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(stHits, newer)} ${TAIL}`
       && mine?.settled?.length === 2 && mine.settled[0].id === pBill && mine.settled[0].group === "no_longer_holds" && mine.settled[0].word === "revises" && mine.settled[0].otherIs === "newer" && mine.settled[0].by.id === newer
       && mine.settled[0].by.trust === "ingested" && mine.settled[1].id === pCap && mine.settledMore === 0 && stHits.find((h) => h.id === newer)?.settled?.length === 0
       && !/we bill monthly|cap is 40/.test(JSON.stringify(stHits)) && !st.text.includes("could not be read"),
@@ -1368,19 +1376,20 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
   const plan = await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 });
   // Its value is lean (SMD-4191): per hit, how many of each label it holds.
   const planHits = (plan.sc?.knowledge as { hits?: { id: string; settled?: number | null; relations?: number | null }[] } | undefined)?.hits ?? [];
-  assert(!plan.isError && lineOf(plan.text).length === 1 && lineOf(plan.text)[0].includes("«we bill monthly» no longer holds, shown by Result ") && lineOf(plan.text)[0].includes("«the cap is 40 seats» is done or settled")
+  // Held to the reply's budget (review pass 1): the first part in its text's order on the line, the other counted.
+  assert(!plan.isError && lineOf(plan.text).length === 1 && /«we bill monthly» no longer holds, shown by Result \d+; and 1 more — fetch this thought for the words that show each/.test(lineOf(plan.text)[0]) && !lineOf(plan.text)[0].includes("the cap is 40 seats")
       && planHits.find((h) => h.id === older)?.settled === 2 && planHits.find((h) => h.id === newer)?.settled === 0,
-    `plan_context's knowledge section prints the same line on the result that holds the parts, and its value counts them, two on that result and none on the other (${lineOf(plan.text)[0]?.slice(0, 70)}; ${planHits.length} hits)`);
+    `plan_context's knowledge section prints the line on the result that holds the parts, held to its budget: the first part and how many more; and its value counts them, two on that result and none on the other (${lineOf(plan.text)[0]?.slice(0, 70)}; ${planHits.length} hits)`);
 
   // The keyword page and the list page print the same line, each naming the other result as that page does.
   const kw = await result("search_thoughts_keyword", { query: "zq7" });
-  const kwHits = kw.sc?.hits as Hit[];
+  const kwHits = rowsOf(kw);
   const ls = await result("list_thoughts", { limit: 50 });
-  const lsHits = ls.sc?.thoughts as Hit[];
+  const lsHits = rowsOf(ls, "thoughts");
   const lsLine = lineOf(ls.text).find((l) => l.includes("we bill monthly")) ?? "";
   assert(lineOf(kw.text).length === 1 && lineOf(kw.text)[0].includes(`«we bill monthly» no longer holds, shown by Result ${place(kwHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(kwHits, newer)}`)
       && kwHits.find((h) => h.id === older)?.settled?.length === 2
-      && lsLine.startsWith("   ⚠ Settled in part: «we bill monthly» no longer holds, shown by ") && lsLine.includes(`shown by item ${place(lsHits, newer)}`) && lsHits.find((h) => h.id === older)?.settled?.[0].id === pBill,
+      && lsLine.startsWith("   ⚠ Settled in part: «we bill monthly» no longer holds, shown by ") && lsLine.includes(`shown by item ${place(lsHits, newer)}`) && lsLine.endsWith(TAIL) && lsHits.find((h) => h.id === older)?.settled?.[0]?.id === pBill,
     `the keyword page and the list page print the line too, each naming the other result as that page names one, and their values carry the parts (${lineOf(kw.text)[0]?.slice(0, 60)} | ${lsLine.trim().slice(0, 60)})`);
 
   // A page whose trust floor leaves out the thought that shows a part: the line names that thought by its id, and
@@ -1393,33 +1402,65 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
   const filtered = await result("search_thoughts_keyword", { query: "zq8", min_trust: "ingested" });
   const compat = await result("search", { query: "pagemark zq7" });
   const compatValue = JSON.parse(compat.text) as { results: Record<string, unknown>[] };
-  assert((filtered.sc?.hits as Hit[]).length === 1 && (filtered.sc?.hits as Hit[])[0].id === kept && lineOf(filtered.text).length === 1
-      && lineOf(filtered.text)[0] === `⚠ Settled in part: «the rota is with Ana» no longer holds, shown by ${left} — fetch shows each with the words that show it`
-      && !/went to Cy|on Monday|filtermark newer/.test(filtered.text) && (filtered.sc?.hits as Hit[])[0].settled?.[0].by.id === left && (filtered.sc?.hits as Hit[])[0].settled?.[0].by.trust === null
-      && compatValue.results.length > 0 && compatValue.results.every((r) => !("settled" in r)) && !compat.text.includes("Settled in part"),
-    `on a page whose trust floor leaves out the thought that shows a part, the line names that thought by its id and the reply carries no word of it; the ChatGPT-shape search carries no part (${lineOf(filtered.text)[0]?.slice(0, 70)})`);
+  const fHits = rowsOf(filtered);
+  assert(fHits.length === 1 && fHits[0].id === kept && lineOf(filtered.text).length === 1
+      && lineOf(filtered.text)[0] === `⚠ Settled in part: «the rota is with Ana» no longer holds, shown by ID ${left} ${TAIL}`
+      && !/went to Cy|on Monday|filtermark newer/.test(filtered.text) && fHits[0].settled?.[0]?.by.id === left && fHits[0].settled?.[0]?.by.trust === null
+      // The ChatGPT-shape search returns the thought that holds the parts, and carries none (review pass 1: the check
+      // passed if that search did not return it).
+      && compatValue.results.some((r) => r.id === older) && compatValue.results.every((r) => !("settled" in r)) && !compat.text.includes("Settled in part"),
+    `on a page whose trust floor leaves out the thought that shows a part, the line names that thought by ID and its id and the reply carries no word of it; the ChatGPT-shape search returns the thought that holds parts and carries none (${lineOf(filtered.text)[0]?.slice(0, 70)})`);
+
+  // A thought four accepted parts stand on (review pass 1: no row held that a fetch asks for more than a page). A
+  // page shows three in its text's order and counts one more; a fetch shows the four, each with the other thought's
+  // words and its title, and counts none.
+  const many = await seed("manymark older zq9: alpha is red; beta is blue; gamma is green; delta is grey", 7);
+  const manyBy = await seed("manymark newer zq9: alpha went white; beta went black; gamma went gold; delta went pink", 0);
+  for (const [was, now] of [["delta is grey", "delta went pink"], ["beta is blue", "beta went black"], ["alpha is red", "alpha went white"], ["gamma is green", "gamma went gold"]])
+    await decide(await part(many, manyBy, "older", was, now, "updates"), "accept");
+  const manyPage = await result("search_thoughts_keyword", { query: "zq9" });
+  const manyRow = rowsOf(manyPage).find((h) => h.id === many);
+  const manyFetch = await result("fetch", { id: many });
+  const manyValue = (manyFetch.isError ? {} : JSON.parse(manyFetch.text)) as { settled?: { statement: string; shownBy?: string; by: { title?: string } }[] | null; settledMore?: number; title?: string };
+  assert(lineOf(manyPage.text).length === 1 && lineOf(manyPage.text)[0].includes(`«alpha is red» is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; «beta is blue» is done or settled`) && lineOf(manyPage.text)[0].includes(`«gamma is green» is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; and 1 more ${TAIL}`)
+      && !lineOf(manyPage.text)[0].includes("delta") && manyRow?.settled?.length === 3 && manyRow.settledMore === 1
+      && manyValue.settled?.length === 4 && !("settledMore" in manyValue) && manyValue.settled.map((p) => p.statement).join("; ") === "alpha is red; beta is blue; gamma is green; delta is grey"
+      && manyValue.settled.every((p) => typeof p.shownBy === "string" && p.shownBy.includes(" went ") && /manymark newer zq9/.test(p.by.title ?? "")) && String(manyValue.title).startsWith("[settled in part: 4] "),
+    `a thought four parts stand on: a page shows the first three in its text's order and counts one more, with none of the other thought's words; a fetch shows the four, each with the words that show it and that thought's title, and counts none left (${manyRow?.settled?.length} + ${manyRow?.settledMore}; ${manyValue.settled?.length})`);
 
   // A statement edited out of its thought leaves the line; the one still said stays.
   await sql`SELECT update_thought(${older}::uuid, ${"pagemark older zq7: we bill by the quarter; the cap is 40 seats; the pilot is open"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
   const edited = await result("search_thoughts_keyword", { query: "zq7" });
-  assert(lineOf(edited.text).length === 1 && !lineOf(edited.text)[0].includes("we bill monthly") && lineOf(edited.text)[0].includes("«the cap is 40 seats» is done or settled")
-      && (edited.sc?.hits as Hit[]).find((h) => h.id === older)?.settled?.length === 1 && (edited.sc?.hits as Hit[]).find((h) => h.id === older)?.settled?.[0].editedSince === true,
-    "a statement edited out of its thought is on no page's line; the part still said stays, and says its thought has moved since");
+  const EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
+  // Review pass 1: the line itself says the thought has moved, and the reply keys the mark once (the value alone said it).
+  assert(lineOf(edited.text).length === 1 && !lineOf(edited.text)[0].includes("we bill monthly") && lineOf(edited.text)[0].includes(`«the cap is 40 seats» is done or settled, shown by Result ${place(rowsOf(edited), newer)} (edited since judged) ${TAIL}`)
+      && edited.text.split(EDITED_KEY).length === 2 && !kw.text.includes(EDITED_KEY)
+      && rowsOf(edited).find((h) => h.id === older)?.settled?.length === 1 && rowsOf(edited).find((h) => h.id === older)?.settled?.[0]?.editedSince === true,
+    "a statement edited out of its thought is on no page's line; the part still said stays, and its line says its thought was edited since it was judged, the reply keying that mark once");
 
-  // A brain without the read: each page goes on, and says once that the parts were not read.
+  // A brain without the read: each page goes on, and says once that the parts were not read. A page or a fetch that
+  // faults here is the row's failure, not the suite's end, and the file is applied again whatever happened (review
+  // pass 1: a faulted reply threw out of the row, with no tally and the read left dropped, as [9c]'s did).
   await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
   const NOTE = "Settled parts could not be read: a result without a `⚠ Settled in part` line may still hold a statement a later record settled.";
-  const unread = [await result("search_thoughts", ASK), await result("search_thoughts_keyword", { query: "zq7" }), await result("list_thoughts", { limit: 50 }),
-    await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 })];
-  const fetchedStill = JSON.parse((await result("fetch", { id: older })).text) as { settled?: unknown; title: string };
-  await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) });
+  let unreadSays = false, unreadFault = "";
+  try {
+    const unread = [await result("search_thoughts", ASK), await result("search_thoughts_keyword", { query: "zq7" }), await result("list_thoughts", { limit: 50 }),
+      await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 })];
+    const fetchedStill = JSON.parse((await result("fetch", { id: older })).text) as { settled?: unknown; title: string };
+    // Each page's value, the keyword page's among them (review pass 1: it was not read), and rows to read it of.
+    unreadSays = unread.every((r) => !r.isError && r.text.split(NOTE).length === 2 && lineOf(r.text).length === 0)
+      && rowsOf(unread[0]).length > 0 && rowsOf(unread[0]).every((h) => h.settled === null) && rowsOf(unread[1]).length > 0 && rowsOf(unread[1]).every((h) => h.settled === null)
+      && rowsOf(unread[2], "thoughts").length > 0 && rowsOf(unread[2], "thoughts").every((h) => h.settled === null)
+      && (((unread[3].sc?.knowledge as { hits?: { settled: unknown }[] } | undefined)?.hits) ?? [{ settled: "no hits" }]).every((h) => h.settled === null)
+      && fetchedStill.settled === null;
+  } catch (e) { unreadFault = (e as Error).message.slice(0, 120); }
+  finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const readAgain = await result("search_thoughts_keyword", { query: "zq7" });
-  assert(unread.every((r) => !r.isError && r.text.split(NOTE).length === 2 && lineOf(r.text).length === 0) && (unread[0].sc?.hits as Hit[]).every((h) => h.settled === null)
-      && (unread[2].sc?.thoughts as Hit[]).every((h) => h.settled === null) && ((unread[3].sc?.knowledge as { hits: { settled: unknown }[] }).hits).every((h) => h.settled === null)
-      && fetchedStill.settled === null && lineOf(readAgain.text).length === 1,
-    "on a brain without the read each page still answers, plan_context's knowledge among them, says once that the parts were not read and prints no line, its value carrying null; the file applied, the line is back");
+  assert(unreadSays && lineOf(readAgain.text).length === 1,
+    `on a brain without the read each page still answers, plan_context's knowledge among them, says once that the parts were not read and prints no line, its value carrying null; the file applied, the line is back${unreadFault ? ` (a read faulted: ${unreadFault})` : ""}`);
 
-  await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid, ${kept}::uuid, ${left}::uuid)`;
+  await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid, ${kept}::uuid, ${left}::uuid, ${many}::uuid, ${manyBy}::uuid)`;
   await sql.close();
 }
 

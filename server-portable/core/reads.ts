@@ -24,7 +24,7 @@ import type { SettledPart } from "../part-listing.ts";
 import { parseSince } from "./since.ts";
 import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
-import { settledLabel, settledOf, settledResult } from "./settled.ts";
+import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
 import { PARTS_ON_FETCH } from "../parts-on.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
@@ -309,7 +309,7 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
   if (!thought) return refuse({ code: "NOT_FOUND", retryable: false, id });
   // Click-through relevance (034): the caller opened this id after a
   // search. Only on a hit — a fetch of a missing id labels nothing.
-  const [, claimed, threads, related, priority, settled] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOf(store, [thought], PARTS_ON_FETCH, true)]);
+  const [, claimed, threads, related, priority, settled] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought)]);
   return ok({
     id: thought.id,
     title: thoughtTitle(thought.content, thought.created_at),
@@ -342,10 +342,11 @@ export type QueryFacts = Pick<ThoughtHybridMatch, "needles" | "needleCounts" | "
 /**
  * A hybrid hit, with the newer thought that supersedes it (025), if any, and
  * the tickets it names that moved since it was written (095, SMD-2540):
- * and `settled`, the accepted settled parts standing on it (SMD-4446 PR 3c-2), null when not read;
  * `moved` null when they were not checked (superseded, a ticket row or a note
  * under one, no written time, a brain before 095), empty when checked and none
  * moved or it names none; `movedNotRead` the keys past the first 50, not checked.
+ * And `settled`, the accepted settled parts standing on it as a page marks them
+ * (SMD-4446 PR 3c-2), null when not read.
  */
 export type SearchHit = Pick<ThoughtHybridMatch, "id" | "content" | "metadata" | "created_at" | "similarity" | "matchedNeedles" | "score" | "fused" | "demoted"> & { supersededBy: string | null; moved: Moved[] | null; movedNotRead: number } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 export type SearchThoughtsResult = {
@@ -897,7 +898,7 @@ export function rankByPriority<T extends { id: string }>(rows: readonly T[], pri
 
 /**
  * A page of hybrid rows as search_thoughts' hits: which a newer thought superseded, the tickets they name that moved,
- * their claims, judged relations and priorities, each read once for the page. `labels` is a priority read already
+ * their claims, judged relations, priorities and settled parts, each read once for the page. `labels` is a priority read already
  * made (a ranked search's). Shared with plan_context's knowledge section (SMD-2684), so its hits read as these do.
  */
 export async function labelHits(ctx: Ctx, principal: Principal, data: readonly ThoughtHybridMatch[], labels?: Promise<Record<string, PriorityHit> | null> | null): Promise<SearchHit[]> {
@@ -907,7 +908,7 @@ export async function labelHits(ctx: Ctx, principal: Principal, data: readonly T
 export async function labelHitsRead(ctx: Ctx, principal: Principal, data: readonly ThoughtHybridMatch[], labels?: Promise<Record<string, PriorityHit> | null> | null,
   marks?: MarkOpts): Promise<{ hits: SearchHit[]; unread: UnreviewedRead["failed"] }> {
   const store = await ctx.store();
-  const claims = claimedOf(store, principal, data), relating = relationsOf(store, data), settling = settledOf(store, data);
+  const claims = claimedOf(store, principal, data), relating = relationsOf(store, data), settling = settledOnPage(store, data);
   const prios = labels ? labels.then((l) => ({ labels: l, unread: null })) : priorityRead(store, data, undefined, undefined, marks);
   const superseded = await store.supersededAmong(data.map((t) => t.id));
   const [moved, claimed, related, prioritised, settled] = await Promise.all([movedOf(store, data, superseded), claims, relating, prios, settling]);
@@ -1017,7 +1018,7 @@ export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, inpu
   // arm='keyword' (034 logged only the semantic path).
   const { rows } = await runSearch(ctx, principal, { tool: "search_thoughts_keyword", arm: "keyword", query, limit, offset, filter: f.filter, minTrust: min_trust });
   const store = rows.length ? await ctx.store() : null;
-  const [claimed, related, prioritised, settled] = store ? await Promise.all([claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOf(store, rows)]) : [{}, {}, {}, {}];
+  const [claimed, related, prioritised, settled] = store ? await Promise.all([claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows)]) : [{}, {}, {}, {}];
   return ok({
     query,
     offset,
@@ -1061,7 +1062,7 @@ export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type
   // 025 (SMD-1253): mark the listed thoughts a newer thought supersedes,
   // and name the replacement — the same label search_thoughts prints.
   const store = await ctx.store();
-  const [superseded, claimed, related, prioritised, settled] = await Promise.all([store.supersededAmong(page.thoughts.map((t) => t.id)), claimedOf(store, principal, page.thoughts), relationsOf(store, page.thoughts), priorityOf(store, page.thoughts), settledOf(store, page.thoughts)]);
+  const [superseded, claimed, related, prioritised, settled] = await Promise.all([store.supersededAmong(page.thoughts.map((t) => t.id)), claimedOf(store, principal, page.thoughts), relationsOf(store, page.thoughts), priorityOf(store, page.thoughts), settledOnPage(store, page.thoughts)]);
   return ok({ thoughts: page.thoughts.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor });
 }
 
