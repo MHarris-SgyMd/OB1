@@ -2,8 +2,12 @@
 # Install or upgrade the session hook's fixed copy — session-capture.mjs and lib/, together — from a commit of the
 # checkout this script sits in (SMD-4607). It installs files, never settings: the hook a harness runs is printed by
 # `--print-hook` and pasted by you (README, step 4). Run `install.sh --help` for the flags.
-if [ -z "${BASH_VERSION:-}" ]; then echo "install.sh: run it with bash, not sh; the installed copy is untouched" >&2; exit 2; fi
+# Bash, and not in POSIX mode: macOS's sh is bash in POSIX mode, which rejects the process substitution below.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
+  :*|*:posix:*|*:posix) echo "install.sh: run it with bash, not sh; the installed copy is untouched" >&2; exit 2 ;;
+esac
 set -euo pipefail
+unset CDPATH
 
 usage() {
   cat <<'EOF'
@@ -27,8 +31,8 @@ the version <commit>'s metadata.json names. The old copy is kept as <path>.bak-<
 script prints how to put it back. <path> must be a copy of the hook (session-capture.mjs and lib/ alone) or not
 exist yet. The hook's command must name <path>/session-capture.mjs: print it from there with --print-hook.
 
-Exit: 0 done, or nothing to do; 2 refused, the installed copy untouched; 1 failed (the message says where each
-copy is).
+Exit: 0 done, or nothing to do, or --verify found the copy equal; 2 refused, the installed copy untouched; 1 failed,
+or --verify found the copy different (the message says where each copy is).
 EOF
 }
 
@@ -61,8 +65,10 @@ q() { printf '%q' "$1"; }
 
 # --dir: absolute, no trailing slash, never a link, never the checkout or a directory around it.
 if [ -z "$DIR" ]; then
-  [ -n "${HOME:-}" ] || [ -n "${XDG_DATA_HOME:-}" ] || refuse "HOME is unset: give --dir"
-  DIR=${XDG_DATA_HOME:-$HOME/.local/share}/open-brain/session-capture
+  XDG=${XDG_DATA_HOME:-}
+  case $XDG in /*) ;; *) XDG= ;; esac
+  [ -n "$XDG" ] || [ -n "${HOME:-}" ] || refuse "HOME is unset: give --dir"
+  DIR=${XDG:-$HOME/.local/share}/open-brain/session-capture
 fi
 case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
 while [ "$DIR" != / ] && [ "${DIR%/}" != "$DIR" ]; do DIR=${DIR%/}; done
@@ -78,10 +84,23 @@ REL=${HERE#"$REPO"/}
 [ "$REL" != "$HERE" ] || refuse "cannot place $HERE inside its checkout $REPO"
 STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
 PARENT=${DIR%/*}
-REALDIR=$DIR
-if [ -d "$PARENT" ]; then REALDIR=$(cd "$PARENT" && pwd -P)/${DIR##*/}; fi
-case $REALDIR/ in "$REPO"/*) refuse "$DIR is inside the checkout $REPO" ;; esac
-case $REPO/ in "$REALDIR"/*) refuse "$DIR holds the checkout $REPO" ;; esac
+[ -n "$PARENT" ] || PARENT=/
+# --dir inside the checkout, or around it: each compared by inode (-ef), which sees through links and through the
+# spellings a case-insensitive filesystem treats as one — a path compare would miss both.
+up() { case $1 in */*) local p=${1%/*}; echo "${p:-/}" ;; *) echo / ;; esac; }    # always ends at /
+a=$DIR
+while [ ! -e "$a" ] && [ "$a" != / ]; do a=$(up "$a"); done
+while :; do
+  if [ "$a" -ef "$REPO" ]; then refuse "$DIR is inside the checkout $REPO"; fi
+  [ "$a" != / ] || break; a=$(up "$a")
+done
+if [ -e "$DIR" ]; then
+  a=$REPO
+  while :; do
+    if [ "$a" -ef "$DIR" ]; then refuse "$DIR holds the checkout $REPO"; fi
+    [ "$a" != / ] || break; a=$(up "$a")
+  done
+fi
 
 # origin/main by its full name: a local branch or tag called origin/main would otherwise win.
 MAIN=refs/remotes/origin/main
@@ -93,6 +112,7 @@ case $REF in
   *) SHA=$(git -C "$REPO" rev-parse --verify --quiet "$REF^{commit}") || refuse "no commit '$REF' in $REPO" ;;
 esac
 SHORT=$(git -C "$REPO" rev-parse --short "$SHA")
+case $REF in "$SHA") REF=$SHORT ;; esac
 if [ "$UNMERGED" = 0 ]; then
   git -C "$REPO" rev-parse --verify --quiet "$MAIN" >/dev/null || refuse "this checkout has no origin/main to check '$REF' against (--allow-unmerged skips the check)"
   git -C "$REPO" merge-base --is-ancestor "$SHA" "$MAIN" || refuse "'$REF' ($SHORT) is not on origin/main (--allow-unmerged installs it anyway)"
@@ -103,7 +123,7 @@ VERSION=$(git -C "$REPO" show "$SHA:$REL/metadata.json" 2>/dev/null | sed -n 's/
 FILES=$(git -c core.quotePath=false -C "$REPO" ls-tree -r --name-only "$SHA" -- "$REL/session-capture.mjs" "$REL/lib")
 printf '%s\n' "$FILES" | grep -qx "$REL/session-capture.mjs" || refuse "$SHORT has no $REL/session-capture.mjs"
 printf '%s\n' "$FILES" | grep -q "^$REL/lib/" || refuse "$SHORT has no $REL/lib/"
-if printf '%s\n' "$FILES" | grep -q '^"'; then refuse "$SHORT's $REL/lib/ has a file name git quotes (a control character in it)"; fi
+if printf '%s\n' "$FILES" | grep -q '^"'; then refuse "$SHORT's $REL/lib/ has a file name git quotes (a control character, a quote or a backslash in it)"; fi
 # Every entry a copy of the commit holds — its files and the directories they sit in — one per line, sorted.
 WANT=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
   f=${f#"$REL"/}; echo "$f"
@@ -111,26 +131,44 @@ WANT=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
 done | LC_ALL=C sort -u)
 
 # Whether a directory holds exactly the commit's entries, its files byte for byte and no link; with `say`, each
-# difference is printed.
+# difference is printed. Finder's .DS_Store files are no entries of a copy, and are passed over.
 same() {
-  local d=$1 say=${2:-} ok=0 f have
-  have=$(cd "$d" && find . -mindepth 1 | sed 's#^\./##' | LC_ALL=C sort)
+  local d=$1 say=${2:-} ok=0 f p have
+  have=$(cd "$d" && find . -mindepth 1 ! -name .DS_Store | sed 's#^\./##' | LC_ALL=C sort)
   if [ "$have" != "$WANT" ]; then
     ok=1
     if [ -n "$say" ]; then
-      LC_ALL=C comm -13 <(printf '%s\n' "$WANT") <(printf '%s\n' "$have") | sed 's/^/extra: /'
-      LC_ALL=C comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$have") | sed 's/^/missing: /'
+      LC_ALL=C comm -13 <(printf '%s\n' "$WANT") <(printf '%s\n' "$have") | sed '/^$/d; s/^/extra: /'
+      LC_ALL=C comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$have") | sed '/^$/d; s/^/missing: /'
     fi
   fi
   while IFS= read -r f; do
-    local p=$d/${f#"$REL"/}
+    p=$d/${f#"$REL"/}
+    if [ ! -e "$p" ] && [ ! -L "$p" ]; then ok=1; continue; fi    # named as missing above
     if [ -L "$p" ] || [ ! -f "$p" ] || ! git -C "$REPO" show "$SHA:$f" | cmp -s - "$p"; then
       ok=1; [ -z "$say" ] || echo "differs: ${f#"$REL"/}"
     fi
   done <<< "$FILES"
   return $ok
 }
-hookShaped() { local e; for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case ${e##*/} in session-capture.mjs|lib) ;; *) return 1 ;; esac; done; }
+# Whether a directory may be replaced as a copy of the hook: readable, and holding nothing but a session-capture.mjs
+# that is a file and a lib/ that is a directory (and Finder's .DS_Store), or empty. The three globs take every name,
+# dotfiles included: `*`, `.[!.]*` and `..?*`.
+hookShaped() {
+  local d=$1 e n=0
+  [ -r "$d" ] && [ -x "$d" ] || return 1
+  for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    n=$((n + 1))
+    case ${e##*/} in
+      session-capture.mjs) [ -f "$e" ] && [ ! -L "$e" ] || return 1 ;;
+      lib) [ -d "$e" ] && [ ! -L "$e" ] || return 1 ;;
+      .DS_Store) ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "$n" = 0 ] || [ -f "$d/session-capture.mjs" ]
+}
 
 if [ "$MODE" = verify ]; then
   [ -d "$DIR" ] || fail "$DIR is not there"
@@ -139,14 +177,14 @@ if [ "$MODE" = verify ]; then
 fi
 
 if [ -z "$BUN" ]; then BUN=$(command -v bun || command -v node || true); fi
-if [ -z "$BUN" ] || [ ! -x "$BUN" ]; then refuse "no runtime to run the hook ('${BUN:-neither bun nor node on PATH}'); give one with --bun <path>"; fi
+if [ -z "$BUN" ] || [ ! -f "$BUN" ] || [ ! -x "$BUN" ]; then refuse "no runtime to run the hook ('${BUN:-neither bun nor node on PATH}'); give one with --bun <path>"; fi
 versionOf() { "$BUN" "$1/session-capture.mjs" --version < /dev/null 2>/dev/null | sed -n 's/^session-capture \([0-9][0-9.]*\)$/\1/p' || true; }
 runCheck() { "$BUN" "$DIR/session-capture.mjs" --check < /dev/null || fail "$1, but its --check failed: the files stay; read its output above"; }
 
 CURRENT="" BACKUP=""
 if [ -e "$DIR" ]; then
   [ -d "$DIR" ] || refuse "$DIR is not a directory"
-  hookShaped "$DIR" || refuse "$DIR holds more than a copy of the hook (session-capture.mjs and lib/): is --dir right?"
+  hookShaped "$DIR" || refuse "$DIR is no copy of the hook (session-capture.mjs and lib/ alone), or cannot be read: is --dir right?"
   if same "$DIR"; then
     echo "$DIR already equals $SHORT ($REF, $VERSION): nothing to install"
     if [ "$MODE" = install ] && [ "$CHECK" = 1 ]; then runCheck "nothing to install"; fi
@@ -172,22 +210,41 @@ if [ "$MODE" = plan ]; then echo "▸ --plan: the installed copy is untouched"; 
 
 # One run at a time: the lock is a directory, made or refused in one step.
 mkdir -p "$PARENT" 2>/dev/null || refuse "cannot make $PARENT"
-mkdir "$LOCK" 2>/dev/null || refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if [ -e "$LOCK" ]; then refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"; fi
+  refuse "cannot make $LOCK in $PARENT (can it be written?)"
+fi
+# STAGE: build (the new copy being made), swap (between the renames), failed (a swap that failed and said so), swapped.
+# KEEPNEXT: a failure's message named the new copy, so it stays.
 STAGE=build
 KEEPNEXT=0
 cleanup() {
   local rc=$?
-  if [ "$STAGE" = swap ] && [ ! -e "$DIR" ] && [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
-    if mv "$BACKUP" "$DIR"; then echo "install.sh: stopped during the swap: the old copy is back in $DIR" >&2
-    else echo "install.sh: stopped during the swap: nothing is in $DIR; the old copy is $BACKUP and the new $NEXT" >&2; rmdir "$LOCK" 2>/dev/null || true; exit 1; fi
+  trap '' HUP INT QUIT TERM    # a second signal must not cut the cleanup short
+  set +e                       # nor a failing command in it
+  if [ "$STAGE" = swap ]; then
+    if [ ! -e "$DIR" ] && [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
+      if mv "$BACKUP" "$DIR"; then
+        echo "install.sh: stopped during the swap: the old copy is back in $DIR" >&2
+      else
+        echo "install.sh: stopped during the swap: nothing is in $DIR; the old copy is $BACKUP and the new $NEXT" >&2
+        rmdir "$LOCK" 2>/dev/null
+        exit 1
+      fi
+    elif [ ! -e "$DIR" ]; then
+      echo "install.sh: stopped during the swap: nothing installed in $DIR" >&2
+    elif [ ! -e "$NEXT" ]; then
+      echo "install.sh: stopped just after the swap: $DIR is the new copy${BACKUP:+, the old $BACKUP}; its --check did not run" >&2
+    fi
   fi
-  if [ "$STAGE" != swapped ] && [ "$KEEPNEXT" = 0 ] && [ -e "$DIR" ]; then rm -rf "$NEXT"; fi
-  rmdir "$LOCK" 2>/dev/null || true
+  if [ "$STAGE" != swapped ] && [ "$KEEPNEXT" = 0 ]; then rm -rf "$NEXT"; fi
+  rmdir "$LOCK" 2>/dev/null
   exit $rc
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 131' QUIT
 trap 'exit 143' TERM
 
 mkdir "$NEXT" 2>/dev/null || fail "cannot make $NEXT: nothing replaced"
@@ -206,7 +263,11 @@ if [ -n "$BACKUP" ]; then
   mv "$DIR" "$BACKUP" || fail "moving $DIR aside failed: nothing replaced"
 fi
 if [ -e "$DIR" ] || [ -L "$DIR" ] || ! mv "$NEXT" "$DIR"; then
-  if [ -n "$BACKUP" ] && [ ! -e "$DIR" ] && mv "$BACKUP" "$DIR"; then STAGE=failed; fail "the swap failed: the old copy is back in $DIR"; fi
+  # The old copy goes back only into a name still free; otherwise both copies stay where the message says.
+  if [ -n "$BACKUP" ] && [ ! -e "$DIR" ] && [ ! -L "$DIR" ] && mv "$BACKUP" "$DIR"; then
+    STAGE=failed
+    fail "the swap failed: the old copy is back in $DIR"
+  fi
   STAGE=failed KEEPNEXT=1
   fail "the swap failed: the new copy is $NEXT${BACKUP:+, the old $BACKUP}, and $DIR is as the failure left it"
 fi
