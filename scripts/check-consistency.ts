@@ -2824,7 +2824,10 @@ function checkPublishedPorts() {
       // canary-upgrade.sh (SMD-4605) takes the canary's project from `canary.sh names` and makes no project read of its
       // own: no stub, and one allowed text, the dumps' default directory, which is a directory's name and no project's.
       const upgrade = join(ROOT, "deploy", "canary-upgrade.sh");
-      if (existsSync(upgrade)) {
+      if (!existsSync(upgrade)) fail("deploy/README.md", "tells an operator to run deploy/canary-upgrade.sh, and the file is not there (SMD-4605)");
+      else {
+        const code = readFileSync(upgrade, "utf8").split("\n").map((raw) => raw.replace(/\s#.*$/, "")).filter((l) => !/^\s*(#|$)/.test(l));
+        if (code.filter((l) => /canary\.sh" .*\bnames\)"/.test(l) && /--env-file/.test(l)).length !== 1) fail("deploy/canary-upgrade.sh", "takes the canary's project from `canary.sh names` for the env file on exactly one code line (SMD-4605): it reads no project of its own");
         for (const [i, raw] of readFileSync(upgrade, "utf8").split("\n").entries()) {
           const l = raw.replace(/\s#.*$/, "").replace(/\/open-brain\/backups\b/g, "");
           if (!/^\s*(#|$)/.test(l) && l.includes(composeName)) fail(`deploy/canary-upgrade.sh:${i + 1}`, `names ${composeName} (${JSON.stringify(l.trim().slice(0, 80))}): canary-upgrade.sh takes the canary's project from \`canary.sh names\`, and the project follows the env file (SMD-2873, SMD-4605)`);
