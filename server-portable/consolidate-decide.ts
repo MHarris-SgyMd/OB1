@@ -1041,7 +1041,9 @@ export function pairHoldsPartSql(proposal: string): string {
  * pass 1: it set such a part stale at each pass's start, under the supersession advisory lock, and three findings
  * were seams of that one write): it reads the fact where it needs it. Columns: `id`, `older_id`, `newer_id`,
  * `status`, `vectorless` (a side of the pair has no vector) and `held` (partHeldSql). `pending`: movedPartsSql's.
- * Every part's row is read to find the stale ones, whatever `pending` is: no index serves the status (SMD-4560).
+ * Every part's row was read to find the stale ones, whatever `pending` is, while no index served the status
+ * (SMD-4560). Migration 156's listing index leads with it. This read is an OR of two selections, and whether it goes
+ * through that index is the planner's choice, which nothing here has measured.
  */
 export function waitingPartsSql(pending?: string): string {
   return `SELECT s.id, s.older_id, s.newer_id, s.status, (o.embedding IS NULL OR n.embedding IS NULL) AS vectorless, ${partHeldSql("s", "o", "n")} AS held

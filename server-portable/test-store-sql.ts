@@ -1518,7 +1518,8 @@ console.log("\n[10b] listSettledParts reads migration 156's listing through the 
   const row = all.parts[0];
   assert(all.parts.map((x) => x.id).join() === [a, b, c].join() && all.next === null && all.remaining === 0,
     `the default lists the pending parts, oldest judged first, with none to follow (${all.parts.length})`);
-  assert(row.status === "pending" && row.holder === "older" && row.word === "revises" && row.group === "no_longer_holds" && row.reason === "a store row" && row.judgeKey === KEY && row.reviewer === null && row.whole === null
+  // A page with no part fails this row, where reading its first part threw and ended the suite (review pass 2).
+  assert(row !== undefined && row.status === "pending" && row.holder === "older" && row.word === "revises" && row.group === "no_longer_holds" && row.reason === "a store row" && row.judgeKey === KEY && row.reviewer === null && row.whole === null
          && row.statement.text === "we bill monthly" && row.statement.inText && row.statement.before === "parts: " && row.statement.after === "; the cap is 40 seats"
          && row.shownBy.text === "we bill annually now" && row.shownBy.before === "parts: " && row.older.id === older.id && row.older.head === "parts: we bill monthly; the cap is 40 seats" && !row.older.edited
          && row.newer.id === newer.id && row.older.created_at != null && row.newer.created_at != null && row.older.created_at < row.newer.created_at && /^\d{4}-\d{2}-\d{2}T/.test(row.judgedAt),
