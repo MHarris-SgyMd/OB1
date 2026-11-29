@@ -20,9 +20,9 @@
  *
  * It reuses dry-run.ts's loaders (the config, the keys, the hermetic fetch, the Linear client) and facts.ts's hermetic
  * git, so the one thing new here is the glue: the ticket's full fields from Linear, the bare repository, and (in the
- * execute layer) the real RunDeps and LiveDeps. Publishing is cut 3b-2's to wire (github.ts is the App's client); until
- * then a run commits as a placeholder bot and never publishes, and its branch stays in the bare repository for the
- * maintainer.
+ * execute layer) the real RunDeps and LiveDeps. Publishing is cut 3b-2b's to wire (github.ts is the App's client,
+ * precheck.ts the reads before it); until then a run never publishes, and its branch stays in the bare repository for
+ * the maintainer. Its sessions commit as the App's bot user once the config names the App (`runBot`).
  */
 
 import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
@@ -39,7 +39,7 @@ import { TICKET_ID, type Ticket } from "./select.ts";
 import { branchFor } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LiveResult } from "./live.ts";
-import { repoConfigProblems } from "./github.ts";
+import { botIdentity, repoConfigProblems } from "./github.ts";
 import { REAL_DEPS, runSession, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { hostNow, stampReport } from "./install.ts";
@@ -47,8 +47,17 @@ import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
-/** The commit identity a run's sessions use: a placeholder until the wiring (cut 3b-2) sets the runner's GitHub App's own; until then a run never publishes. */
-export const BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
+/** The commit identity a run's sessions use while the config names no GitHub App, or not its bot user's id: a placeholder, under which nothing could be published as the App's. */
+export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
+
+/**
+ * The commit identity a run's sessions use, and the gate requires of every commit: the App's bot user once the config
+ * names the App (github.ts `botIdentity`), so the commits it pushes show as the App's own, else the placeholder.
+ */
+export function runBot(cfg: Config): { name: string; email: string; app: boolean } {
+  if (cfg.githubAppSlug && cfg.githubAppBotUserId) return { ...botIdentity(cfg.githubAppSlug, cfg.githubAppBotUserId), app: true };
+  return { ...PLACEHOLDER_BOT, app: false };
+}
 
 /** The runner's state, outside every checkout: the bare repository it clones per run, and the run records (docs, "Records"). */
 export const STATE_DIR = join(homedir(), ".local", "share", "open-brain", "agent-runner");
@@ -545,6 +554,7 @@ export async function main(io: Io): Promise<number> {
     // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
     if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${BARE_REPO}, and the objects only they reached pruned (SMD-4574)`);
     const branch = branchFor(built.ticket.identifier, built.ticket.title);
+    const bot = runBot(cfg);
 
     if (mode === "plan") {
       const t = built.ticket;
@@ -553,7 +563,7 @@ export async function main(io: Io): Promise<number> {
         `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
         `  branch:   ${branch}`,
         `  base:     ${bare.base} (the main checkout's origin/main, fetched into ${BARE_REPO})`,
-        `  bot:      ${BOT.name} <${BOT.email}> (placeholder; publishing is cut 3b-2, so no PR)`,
+        `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : cfg.githubAppSlug ? " (placeholder: the config gives no githubAppBotUserId)" : " (placeholder: the config names no GitHub App)"}`,
         `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
         `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,
         `  stable:   ${cfg.restUrl}`,
@@ -596,7 +606,7 @@ export async function main(io: Io): Promise<number> {
     // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL), a fixed file; prepareClone also sets the clone's own.
     mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
     const gitConfig = join(STATE_DIR, "bot.gitconfig");
-    writeFileSync(gitConfig, `[user]\n\tname = ${BOT.name}\n\temail = ${BOT.email}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n`, { mode: 0o644 });
+    writeFileSync(gitConfig, `[user]\n\tname = ${bot.name}\n\temail = ${bot.email}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n`, { mode: 0o644 });
 
     const ctx: ExecCtx = {
       install, bun: process.execPath, devGit, runnerGit: io.git,
@@ -605,7 +615,7 @@ export async function main(io: Io): Promise<number> {
       bareRepo: BARE_REPO, base: bare.base, workerTmp: shortTmp(), reviewTmp: shortTmp(),
     };
     const deps = runDepsFor(ctx, scanSecrets);
-    const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: BOT, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
+    const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
     const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run };
 
     io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). No PR — cut 3 publishes.`));

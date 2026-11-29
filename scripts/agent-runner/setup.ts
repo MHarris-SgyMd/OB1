@@ -50,7 +50,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { KEY_FILES, KEY_SHAPES, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, RUNNER_DIR } from "./dry-run.ts";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
-import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
+import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
@@ -215,8 +215,10 @@ export type AppFacts = {
   repos: string[] | null;
   /** The repo's rulesets, each read whole (with the maintainer's gh, which sees their bypass lists). */
   rulesets: { name?: unknown; target?: unknown; enforcement?: unknown; conditions?: unknown; rules?: unknown; bypass_actors?: unknown }[] | null;
+  /** GET /users/<slug>[bot], unauthenticated: the App's bot user, whose id names it in the sessions' commits. Absent in facts read before cut 3b-2a. */
+  bot?: { id?: unknown; login?: unknown; type?: unknown } | null;
   /** Why a field above is null, when the reader knows: GitHub's status, the transport's words, gh's. */
-  why?: { app?: string; installation?: string; repos?: string; rulesets?: string };
+  why?: { app?: string; installation?: string; repos?: string; rulesets?: string; bot?: string };
 };
 
 /**
@@ -264,7 +266,7 @@ export function excludeMayReach(pattern: string, fence: keyof typeof COVERS): bo
  * to a caller with write access to the ruleset) is not taken as one the App can't bypass; nor is one that a repository
  * role short of admin may bypass, since whether that reaches an App's installation isn't documented.
  */
-export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: string; githubAppSlug: string }): { ok: boolean; lines: string[] } {
+export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: string; githubAppSlug: string; githubAppBotUserId: string | null }): { ok: boolean; lines: string[] } {
   const lines: string[] = [];
   let ok = true;
   const say = (good: boolean, text: string): void => {
@@ -281,6 +283,15 @@ export function appFindings(facts: AppFacts, cfg: { repo: string; githubAppId: s
       .filter((k) => perms[k] !== APP_PERMISSIONS[k] && !(k === "metadata" && perms[k] === undefined))
       .map((k) => (Object.hasOwn(APP_PERMISSIONS, k) ? `${k}: ${perms[k] === undefined ? "none" : said(perms[k], 40)} (needs ${APP_PERMISSIONS[k]})` : `${said(k, 40)}: ${said(perms[k], 40)} (allowed: none)`));
     say(off.length === 0, off.length ? `the App's permissions are not decision 13's: ${off.join(", ")}` : "the App holds contents and pull_requests write, metadata read, and nothing else (no workflows, no administration)");
+  }
+  // The bot user the sessions commit as (live-run.ts `runBot`): its id is the config's, so GitHub shows the commits as
+  // the App's.
+  const login = botLogin(cfg.githubAppSlug);
+  if (cfg.githubAppBotUserId === null) say(false, `the config gives no githubAppBotUserId, so the sessions commit as a placeholder, not as ${login}: add the id GitHub answers for GET /users/${login}${facts.bot && typeof facts.bot.id === "number" && facts.bot.login === login ? ` (${facts.bot.id})` : ""}`);
+  else if (!facts.bot) say(false, `the App's bot user couldn't be read (GET /users/${login})${because("bot")}`);
+  else {
+    const same = facts.bot.login === login && facts.bot.type === "Bot" && String(facts.bot.id) === cfg.githubAppBotUserId && typeof facts.bot.id === "number";
+    say(same, same ? `the App's bot user is ${login}, id ${cfg.githubAppBotUserId}: the sessions' commits are attributed to it` : `the App's bot user is ${said(JSON.stringify(facts.bot.login ?? null), 80)}, type ${said(JSON.stringify(facts.bot.type ?? null), 20)}, id ${said(JSON.stringify(facts.bot.id ?? null), 30)}, not ${login} (a Bot) with the config's githubAppBotUserId ${cfg.githubAppBotUserId}`);
   }
   if (facts.installation === null) say(false, `the installation couldn't be read (GET /app/installations/<id>)${because("installation")}: a 404 means githubAppInstallationId is wrong`);
   else say(facts.installation.repository_selection === "selected", `the App is installed on selected repositories (it says ${said(JSON.stringify(facts.installation.repository_selection ?? null), 40)})`);
@@ -352,9 +363,11 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
   if (!cfg.githubAppId || !cfg.githubAppInstallationId || !cfg.githubAppSlug) return { ok: false, lines: ["✗ the config names no GitHub App (githubAppId, githubAppInstallationId, githubAppSlug)"] };
   const app: App = { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo };
   // A GET that says why it failed: GitHub's status, or the transport's words, never a bare null.
-  const get = async (path: string, bearer: string): Promise<{ ok: true; body: unknown } | { ok: false; why: string }> => {
+  const get = async (path: string, bearer: string | null): Promise<{ ok: true; body: unknown } | { ok: false; why: string }> => {
     try {
-      const res = await fetchImpl(`https://api.github.com${path}`, { ...SAFE_REQUEST, headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-runner-setup", Authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
+      const headers: Record<string, string> = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-runner-setup" };
+      if (bearer !== null) headers.Authorization = `Bearer ${bearer}`;
+      const res = await fetchImpl(`https://api.github.com${path}`, { ...SAFE_REQUEST, headers, signal: AbortSignal.timeout(TIME_LIMITS.request) });
       if (!res.ok) return { ok: false, why: `GitHub answered ${res.status}` };
       const body = await jsonOf(res);
       return body === NOT_JSON ? { ok: false, why: "GitHub answered with something that isn't JSON" } : { ok: true, body };
@@ -369,7 +382,7 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
     // Left null: the App and its installation are then said unread, the key unable to sign.
   }
   const why: NonNullable<AppFacts["why"]> = {};
-  const facts: AppFacts = { app: null, installation: null, repos: null, rulesets: null, why };
+  const facts: AppFacts = { app: null, installation: null, repos: null, rulesets: null, bot: null, why };
   if (!jwt) why.app = why.installation = "the App's key couldn't sign a JWT";
   else {
     const a = await get("/app", jwt);
@@ -379,6 +392,10 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
     if (i.ok) facts.installation = i.body as AppFacts["installation"];
     else why.installation = i.why;
   }
+  // The bot user, a public read: no token goes with it.
+  const b = await get(`/users/${encodeURIComponent(botLogin(cfg.githubAppSlug))}`, null);
+  if (b.ok && b.body && typeof b.body === "object" && !Array.isArray(b.body)) facts.bot = b.body as AppFacts["bot"];
+  else why.bot = b.ok ? "GitHub answered something that isn't a JSON object" : b.why;
   // What the installation reaches, read with a token NOT narrowed to this repo (a narrowed one lists only its own).
   const reach = await installationRepos(fetchImpl, app, pem, Date.now());
   if (reach.ok) facts.repos = reach.repos;
@@ -413,7 +430,7 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
     }
     if (read.length === ids.length) facts.rulesets = read;
   }
-  const judged = appFindings(facts, { repo: cfg.repo, githubAppId: cfg.githubAppId, githubAppSlug: cfg.githubAppSlug });
+  const judged = appFindings(facts, { repo: cfg.repo, githubAppId: cfg.githubAppId, githubAppSlug: cfg.githubAppSlug, githubAppBotUserId: cfg.githubAppBotUserId });
   const lines = [...judged.lines];
   // Last, the publish's own token, minted as a run mints it, then revoked; a revoke that didn't land is said (it
   // expires within the hour).
@@ -899,7 +916,7 @@ export function selfCheck(): number {
     });
 
     section("check-github-app's verdicts: the App as decision 13 needs it, and its fence (appFindings)", () => {
-      const cfgA = { repo: "MHarris-SgyMd/OB1", githubAppId: "123456", githubAppSlug: "ob1-agent-runner" };
+      const cfgA = { repo: "MHarris-SgyMd/OB1", githubAppId: "123456", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
       // The two rulesets as the repo records them, read back from their files.
       const tagRs = JSON.parse(readFileSync(join(import.meta.dir, "../../.github/rulesets/tags.json"), "utf8")) as Record<string, unknown>;
       const lockRs = JSON.parse(readFileSync(join(import.meta.dir, "../../.github/rulesets/main-merge.json"), "utf8")) as Record<string, unknown>;
@@ -913,14 +930,21 @@ export function selfCheck(): number {
         installation: { repository_selection: "selected" },
         repos: ["MHarris-SgyMd/OB1"],
         rulesets: [mainJson, lockRs, tagRs],
+        bot: { login: "ob1-agent-runner[bot]", type: "Bot", id: 4242 },
       };
       const judged = (over: Partial<AppFacts>) => appFindings({ ...good, ...over }, cfgA);
       const all = judged({});
-      ok(all.ok && all.lines.length === 6 && all.lines.every((l) => l.startsWith("✓")), "main.json, main-merge.json and tags.json as recorded, and the App as decision 13's: six ✓");
+      ok(all.ok && all.lines.length === 7 && all.lines.every((l) => l.startsWith("✓")), "main.json, main-merge.json and tags.json as recorded, and the App and its bot user as decision 13's: seven ✓");
       const says = (over: Partial<AppFacts>, text: string): boolean => {
         const r = judged(over);
         return !r.ok && r.lines.some((l) => l.startsWith("✗") && l.includes(text));
       };
+      ok(says({ bot: { login: "ob1-agent-runner[bot]", type: "Bot", id: 4243 } }, "githubAppBotUserId 4242"), "a bot user id other than the config's is ✗");
+      const noId = appFindings(good, { ...cfgA, githubAppBotUserId: null });
+      ok(!noId.ok && noId.lines.some((l) => l.startsWith("✗") && l.includes("gives no githubAppBotUserId") && l.includes("(4242)")), "a config without the bot user's id (one from before it) is ✗, naming the id to add");
+      ok(says({ bot: { login: "ob1-agent-runner[bot]", type: "Bot", id: "4242" } }, "githubAppBotUserId"), "an id GitHub gives as a string, not its number, is ✗");
+      ok(says({ bot: { login: "other[bot]", type: "Bot", id: 4242 } }, "not ob1-agent-runner[bot]") && says({ bot: { login: "ob1-agent-runner[bot]", type: "User", id: 4242 } }, "a Bot"), "another login, or a user that isn't a Bot, is ✗");
+      ok(says({ bot: null, why: { bot: "GitHub answered 404" } }, "GET /users/ob1-agent-runner[bot]") && says({ bot: undefined }, "couldn't be read"), "a bot user that couldn't be read is ✗, naming the read");
       ok(says({ app: { slug: "other", permissions: good.app?.permissions } }, "slug"), "another App's slug is ✗");
       ok(says({ app: { slug: "ob1-agent-runner", permissions: { contents: "write", pull_requests: "write", metadata: "read", workflows: "write" } } }, "workflows: write (allowed: none)"), "a workflows permission is ✗");
       ok(says({ app: { slug: "ob1-agent-runner", permissions: { contents: "write", pull_requests: "write", metadata: "read", administration: "read" } } }, "administration: read (allowed: none)"), "an administration read is ✗");
