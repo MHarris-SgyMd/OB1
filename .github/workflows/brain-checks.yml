@@ -328,6 +328,14 @@ jobs:
       # no network.
       - name: The agent runner's GitHub App client
         run: bun scripts/agent-runner/github-check.ts --self-check
+      # SMD-4087 cut 3b-2a: the reads before a publish (precheck.ts) — the ticket
+      # still where the runner left it, labelled, unassigned, unblocked and with
+      # the brief's text, and nobody's work but the run's own (its claim, its
+      # branch at the gated commit, the App's PR from it) — on a stubbed Linear
+      # client, git and fetch. Claims that can't be read throw, so the publish is
+      # left owed. No key, no network.
+      - name: The agent runner's reads before a publish
+        run: bun scripts/agent-runner/precheck-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.

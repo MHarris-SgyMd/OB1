@@ -48,6 +48,12 @@ export const APP_PERMISSIONS: Record<string, string> = { ...TOKEN_PERMISSIONS, m
 /** The login the App's PRs carry. */
 export const botLogin = (slug: string): string => `${slug}[bot]`;
 /**
+ * The commit identity the sessions use once the App is configured: its bot user's login and the noreply address GitHub
+ * attributes to that user (`<user id>+<slug>[bot]@users.noreply.github.com`), so the commits the App pushes show as its
+ * own. The user id is the bot user's (GET /users/<slug>[bot]), not the App's id; `setup.ts check-github-app` checks it.
+ */
+export const botIdentity = (slug: string, botUserId: string): { name: string; email: string } => ({ name: botLogin(slug), email: `${botUserId}+${botLogin(slug)}@users.noreply.github.com` });
+/**
  * An installation token's shape, read as an opaque string: `ghs_` and what follows. Since 2026 GitHub mints the
  * stateless `ghs_<app id>_<JWT>` form, about 520 characters with `_`, `.` and `-` in it, and says to treat it as
  * opaque; the legacy form was 40. Bounded, and with nothing that could end a header line.
