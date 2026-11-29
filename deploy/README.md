@@ -2253,8 +2253,7 @@ core away, or the forwarder's key refused, it answers `ok` with no record.
 Where the server sends metrics, one says how long in every case:
 `ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label, counted
 from the pass that first had no answer (`ob1_mcp_listen_pass_unanswered_seconds`
-in the profile's Prometheus, by the rule its other names follow; not measured
-there). It reads 0 once a pass is answered, while no caller holds a stream to
+in the profile's Prometheus, measured on a scratch stack). It reads 0 once a pass is answered, while no caller holds a stream to
 ask of, and from the end of the stop's drain; a server restarted while the
 REST core is away holds no stream, and reads 0. Because it falls to 0 whenever
 no stream is held, its most over some minutes is what to read: above three
@@ -2645,7 +2644,7 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   server sends from its start; `ob1_mcp_listen_streams`, which a server
   sends only where it holds listen streams (none does yet; SMD-4458); and
   `ob1_mcp_listen_pass_unanswered_seconds`, which such a server sends too
-  (SMD-4493), its name by the same rule and not measured. Such a
+  (SMD-4493), its name measured on a scratch stack. Such a
   server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,
@@ -2825,8 +2824,12 @@ folder, each evaluated every 30 s:
   minutes. No stream is ended for a revoked caller meanwhile, and the
   server's own line names the cause ("Traces, metrics and log records"
   above). It is normal again within 5 minutes of a pass being answered, or
-  of the last stream's end. Not measured on a stack: no server holds a
-  stream yet, and with none sending the gauge the rule reads normal.
+  of the last stream's end (measured on a scratch stack whose MCP server
+  held a stream, the forwarder's key then revoked: one line in the 18
+  minutes watched, the rule pending within about a minute of the gauge
+  passing 180 s and firing 2 minutes on, some 5 to 6 minutes into the outage;
+  its return to normal was not seen). No server holds a stream yet, and with
+  none sending the gauge the rule reads normal.
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires
