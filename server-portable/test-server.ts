@@ -1134,12 +1134,14 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   catalogParts = true;
   failRelease = /FROM settled_parts/;
   const partsReleaseFailed = await readDatabaseFacts(fake);
+  const { partUndecidedSql } = await import("./consolidate-decide.ts");
+  const { KNOWN_TABLES } = await import("./brain-info.ts");
   failRelease = null;
   catalogParts = false;
   assert(facts.settledParts === null && !("settledParts" in facts.unread)
       && JSON.stringify(withParts.settledParts) === JSON.stringify({ pending: 3, stale: 1, oldestPendingS: 172805 }) && JSON.stringify(leanParts.settledParts) === JSON.stringify(withParts.settledParts)
-      && /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'\)/.test(partsCatalog)
-      && partsSent.length === 2 && partsSent.every((t) => /WHERE s\.status IN \('pending', 'stale'\)/.test(t) && /min\(s\.judged_at\) FILTER \(WHERE s\.status = 'pending'\)/.test(t))
+      && /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'/.test(partsCatalog)
+      && partsSent.length === 2 && partsSent.every((t) => t.includes(`WHERE ${partUndecidedSql("s")}`) && /min\(s\.judged_at\) FILTER \(WHERE s\.status = 'pending'\)/.test(t))
       && oddParts.settledParts === null && oddParts.unread.settledParts?.reason === "error" && /not a count/.test(oddParts.unread.settledParts.message) && oddParts.proposals?.pending === 6
       && hiddenParts.settledParts === null && hiddenParts.unread.settledParts?.reason === "invisible" && /schema vault/.test(hiddenParts.unread.settledParts.message) && hiddenSent === 0
       && partsReleaseFailed.settledParts === null && partsReleaseFailed.unread.settledParts?.reason === "error" && partsReleaseFailed.proposals?.pending === 6,
@@ -1724,6 +1726,18 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
       && /^Settled parts: +no table — migration 151 is not applied$/m.test(readText)
       && /^Settled parts: +\? \(settled_parts not readable by this role\)$/m.test(partsLost) && /^Not read: +settledParts — not readable by this role: permission denied for table settled_parts$/m.test(partsLost),
     `the table's Settled parts row stands under the Proposals row and says the queue, the record carrying its counts; no table before 151; ? and a Not read entry where the role may not read it (${partsTable[partsAt]} | ${line(readText, "Settled parts")} | ${line(partsLost, "Settled parts")})`);
+  // Review pass 1. A record from a core built before the row has no such fact: the table leaves the row out and
+  // stands, where it threw for every row; a record that says null still says why.
+  const { settledParts: _noSuchFact, ...olderDatabase } = partsInfo.database as Record<string, unknown>;
+  const olderTable = (() => { try { return renderBrainInfo({ ...partsInfo, database: olderDatabase } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; } })();
+  assert(!olderTable.some((l) => l.startsWith("Settled parts:") || l.startsWith("threw")) && olderTable.some((l) => l.startsWith("Proposals:")) && olderTable.length === partsTable.length - 1
+      && olderTable.join("\n") === partsTable.filter((_, i) => i !== partsAt).join("\n"),
+    `a record with no settled parts fact, as a core built before the row sends one, gives the table without that row and every other row as it was (${olderTable.length} of ${partsTable.length} lines; ${olderTable[0].slice(0, 60)})`);
+  // The tables the read asks after are one list: the statement's keys and its IN list are KNOWN_TABLES, each name once.
+  const catalogKeys = [...partsCatalog.matchAll(/'(\w+)', (?:to_regclass\('\1'\) IS NOT NULL|EXISTS \(SELECT 1 FROM pg_attribute a\s+WHERE a\.attrelid = to_regclass\('\1'\))/g)].map((m) => m[1]);
+  const catalogIn = (/c\.relname IN \(([^)]*)\)/.exec(partsCatalog)?.[1] ?? "").split(",").map((n) => n.trim().replace(/^'|'$/g, ""));
+  assert(catalogKeys.length === KNOWN_TABLES.length && [...catalogKeys].sort().join() === [...KNOWN_TABLES].sort().join() && [...catalogIn].sort().join() === [...KNOWN_TABLES].sort().join() && new Set(KNOWN_TABLES).size === KNOWN_TABLES.length,
+    `the catalog statement asks whether each known table resolves, and where each is, of one list: its keys and its IN list are KNOWN_TABLES, ${KNOWN_TABLES.length} names each once (${catalogKeys.length}, ${catalogIn.length})`);
   // The census's row: one whose wanted edges are not its thoughts less its threads lost members to its join — a
   // thoughts table earlier on the role's search_path — and is an error, not every thread unlinked (review pass 3).
   {
@@ -10050,7 +10064,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   assert(partRows[0].status === "skip" && partRows[0].detail === "not checked — settled_parts does not exist (migration 151 not applied)" && partRows[0].fix === undefined
       && partRows[1].status === "warn" && partRows[1].detail === "could not verify: permission denied for table settled_parts"
       && partRows[1].fix === "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role)."
-      && partRows[2].status === "warn" && partRows[2].fix === "A migration or a long transaction may hold settled_parts; run preflight again once it has finished."
+      && partRows[2].status === "warn" && partRows[2].fix === "A migration or a long transaction may hold settled_parts, or the count outran the statement cap; run preflight again once it has finished."
       && partRows[3].status === "warn" && /search_path/.test(partRows[3].fix ?? "") && partRows[4].status === "warn" && /^The whole read's time ran out/.test(partRows[4].fix ?? "")
       && partRows[5].status === "warn" && partRows[5].detail === "could not verify: boom" && partRows[5].fix === "The check reads settled_parts; the message says why it failed."
       && partRows[6].status === "ok" && partRows[6].detail === partLines[5] && partRows[6].fix === undefined && partRows[7].status === "ok" && partRows[7].detail === partLines[6]
