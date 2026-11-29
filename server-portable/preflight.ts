@@ -6044,7 +6044,7 @@ if (configFailed) {
             // Only beside a scheduler that runs re-embed — its row carries the key: v1.9.0's
             // does not refuse beside one, which may be the only worker (review pass 7) —
             // or one kept out of it by its model name, which still refuses beside one (SMD-3486 review pass 1).
-            const handFollowers = h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats) : [];
+            const handFollowers = h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats, "reembed") : [];
             const handFix = `A re-embed follower run by hand runs here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside it: stop that reembed.ts --follow (Ctrl-C, or its container) — its row ends as it stops`;
             // The subject sweep's hold but a statement's, which stmtHeld says: the alarm's trip (judge), another pool
             // named (key), or set down for a period by its kind (SMD-3306 PR 6b-2) — each with a fix of its own below,

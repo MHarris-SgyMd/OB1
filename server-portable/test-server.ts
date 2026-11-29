@@ -1384,6 +1384,15 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     .map((j) => markOf("heartbeat:sleep", { reembedJob: j })?.reembedJob ?? null);
   assert(JSON.stringify(jobs) === JSON.stringify(["reembed:new-embed@1024", "reembed:org/model:tag@768", null, null, null, null, null]) && markOf("heartbeat:board-sync", { reembedJob: "reembed:new-embed@1024" })?.reembedJob === undefined,
     `the scheduler's re-embed key is carried when a model's own key, and never off another worker's row (${JSON.stringify(jobs)})`);
+  // Its own re-tag key (SMD-2298 PR 4b-2): a metadata model's own key, on its row only, else left off — a follower's
+  // row carrying one parsed, the key left off it.
+  const tagFollowerRow = markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" });
+  const retagJobs = ["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", "retag:stub-meta@p2:ctx", "retag:stub-meta@p02", "retag:stub-meta@2", "retag:my meta@p2", "reembed:new-embed@1024", "retag:stub-meta@p1000000000", 7,
+    `retag:${"x".repeat(200)}@p2`, `retag:${"x".repeat(201)}@p2`, "xretag:stub-meta@p2", " retag:stub-meta@p2"]
+    .map((j) => markOf("heartbeat:sleep", { retagJob: j })?.retagJob ?? null);
+  assert(JSON.stringify(retagJobs) === JSON.stringify(["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", null, null, null, null, null, null, null, `retag:${"x".repeat(200)}@p2`, null, null, null])
+      && tagFollowerRow !== undefined && tagFollowerRow.retagJob === undefined && markOf("heartbeat:sleep", { reembedJob: "retag:stub-meta@p2" })?.reembedJob === undefined,
+    `the scheduler's re-tag key is carried when a metadata model's own key, never off another worker's row, and never as its re-embed key (${JSON.stringify(retagJobs)})`);
   // Who runs re-embed under a key (SMD-2679 PR 4b-2, review pass 4): the one answer preflight's rows read, cell by cell.
   {
     const { reembedRunner, shellWord, switchNow } = await import("./brain-info.ts");
@@ -1475,6 +1484,29 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
       return got === want && carried === (want === null) ? null : `${JSON.stringify(m.slice(0, 20))}(${m.length})@${d}: ${got}, carried ${carried}`;
     }).filter((x) => x !== null);
     assert(unfitWrong.length === 0, `reembedKeyUnfit says a model and width form a key exactly where the sleep row and a hand follower's row carry it (${unfitWrong.join("; ") || "all"})`);
+    // Re-tag's the same (SMD-2298 PR 4b-2): retagKeyUnfit null exactly where the parse keeps the row's `retagJob` and a
+    // hand follower's row under that key — `<model>@p<version>` at most 120 — the version a whole number of at most nine digits.
+    const { retagKeyUnfit, handFollowersOf } = await import("./brain-info.ts");
+    const tagPairs: [string, number, ReturnType<typeof retagKeyUnfit>][] = [
+      ["stub-meta", 2, null], ["qwen3:8b", 0, null], ["hf.co/a/b:Q4_K_M", 12, null], ["stub-meta", 999_999_999, null],
+      ["x".repeat(117), 2, null], ["x".repeat(118), 2, "model"], ["x".repeat(109), 999_999_999, null], ["x".repeat(110), 999_999_999, "model"], ["x".repeat(200), 2, "model"],
+      ["my meta", 2, "model"], ["x $(echo SHELL-TEXT)", 2, "model"], ["", 2, "model"], ["modèle", 2, "model"],
+      ["stub-meta", -1, "version"], ["stub-meta", 1.5, "version"], ["stub-meta", NaN, "version"], ["stub-meta", 1e9, "version"],
+    ];
+    const tagUnfitWrong = tagPairs.map(([m, v, want]) => {
+      const got = retagKeyUnfit(m, v);
+      const key = `retag:${m}@p${v}`;
+      const carried = markOf("heartbeat:sleep", { retagJob: key })?.retagJob !== undefined && markOf(`heartbeat:${key}`, { job: key }) !== undefined;
+      return got === want && carried === (want === null) ? null : `${JSON.stringify(m.slice(0, 20))}(${m.length})@p${v}: ${got}, carried ${carried}`;
+    }).filter((x) => x !== null);
+    assert(tagUnfitWrong.length === 0, `retagKeyUnfit says a metadata model and prompt version form a key exactly where the sleep row and a hand follower's row carry it (${tagUnfitWrong.join("; ") || "all"})`);
+    // The hand followers the scheduler refuses beside, by the pass it runs: each its own worker's, fresh (SMD-2298 PR 4b-2).
+    const handTag = beatOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", running: true });
+    const handTagEnded = beatOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", outcome: "stopped", ended: true });
+    const all = [sleepFresh, handOwn, handCtxStale, handTag, handTagEnded];
+    const hands = [handFollowersOf(all, "reembed"), handFollowersOf(all, "retag")].map((l) => l.map((b) => b.key));
+    assert(JSON.stringify(hands) === JSON.stringify([[`heartbeat:${OWN}`], ["heartbeat:retag:stub-meta@p2"]]),
+      `handFollowersOf lists the fresh hand followers of the pass named, and no other's (${JSON.stringify(hands)})`);
     const now = [switchNow({ recorded: "a", configured: "b" }, "b"), switchNow({ recorded: "a", configured: "b" }, "c"), switchNow({ recorded: "a", configured: "b" }, undefined), switchNow({ recorded: "a", configured: "b" }, "")];
     assert(JSON.stringify(now) === JSON.stringify([{ made: true, holds: "b" }, { made: false, holds: "c" }, { made: true, holds: "a" }, { made: true, holds: "a" }]),
       `switchNow reads a switch against the record as it stands (${JSON.stringify(now)})`);

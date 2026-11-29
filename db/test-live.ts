@@ -27395,6 +27395,21 @@ if (want("29")) {
       const refusedFollow = await race(follow({ follow: 1 }, { ...base, OB1_METADATA_MODEL: "stub-meta-follow" }));
       const refusedBeat = await beat(stampKey("retag", otherKey));
       const checkNoFollow = await retag({ check: true });
+      // A follower whose own row no reader takes — a metadata model name outside the alphabet — is refused before it
+      // writes one, its key unprinted, as reembed.ts refuses one (SMD-2298 PR 4b-2, review pass 3): preflight and the
+      // sleep scheduler would not see it. Its --check, which writes no row, is not refused so. onStart hears it as
+      // usage, as every start refusal (review pass 4); and a --job no row carries, refused as a recipe this run does
+      // not write, ends no row under it either (the refusal's row ended under a key no reader takes, review pass 4).
+      const unreadableStarts: StartResult[] = [];
+      const unreadable = await race(follow({ follow: 1, onStart: (r) => unreadableStarts.push(r) }, { ...base, OB1_METADATA_MODEL: "stub meta" }));
+      const unreadableJob = await race(follow({ follow: 1, job: retagKey("stub meta", METADATA_PROMPT_VERSION) }));
+      const unreadableRows = Number((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key LIKE 'heartbeat:retag:stub meta%'`)[0].c);
+      const unreadableCheck = await race(follow({ follow: 1, check: true }, { ...base, OB1_METADATA_MODEL: "stub meta" }));
+      assert(unreadable.code === 2 && /Refusing to follow: this follower's heartbeat row would be one preflight and the sleep scheduler do not read/.test(unreadable.err)
+          && !unreadable.err.includes("stub meta") && JSON.stringify(unreadableStarts) === '[{"ok":false,"refused":"usage"}]'
+          && unreadableJob.code === 2 && /names a recipe this run does not write/.test(unreadableJob.err)
+          && unreadableRows === 0 && !/Refusing to follow/.test(unreadableCheck.err),
+        `a follower under a metadata model name no row carries is refused as usage, its key unprinted, and neither it nor a --job no row carries ends a row; its --check is not refused (exit ${unreadable.code}; ${JSON.stringify(unreadableStarts)}; --job exit ${unreadableJob.code}; ${unreadableRows} row(s); ${unreadable.err.slice(0, 200)}; check ${unreadableCheck.code})`);
       assert(checked.code === 0 && JSON.stringify(checkStarts) === '[{"ok":true,"provider":"up"}]' && !checkedPooled
           && refusedFollow.code === 2 && refusedBeat?.ended === true && refusedBeat.refused === "key"
           && checkNoFollow.code === 2 && /check is a follower run's start/.test(checkNoFollow.err),
