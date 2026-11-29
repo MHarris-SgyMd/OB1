@@ -1384,6 +1384,15 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     .map((j) => markOf("heartbeat:sleep", { reembedJob: j })?.reembedJob ?? null);
   assert(JSON.stringify(jobs) === JSON.stringify(["reembed:new-embed@1024", "reembed:org/model:tag@768", null, null, null, null, null]) && markOf("heartbeat:board-sync", { reembedJob: "reembed:new-embed@1024" })?.reembedJob === undefined,
     `the scheduler's re-embed key is carried when a model's own key, and never off another worker's row (${JSON.stringify(jobs)})`);
+  // Its own re-tag key (SMD-2298 PR 4b-2): a metadata model's own key, on its row only, else left off — a follower's
+  // row carrying one parsed, the key left off it.
+  const tagFollowerRow = markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" });
+  const retagJobs = ["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", "retag:stub-meta@p2:ctx", "retag:stub-meta@p02", "retag:stub-meta@2", "retag:my meta@p2", "reembed:new-embed@1024", "retag:stub-meta@p1000000000", 7,
+    `retag:${"x".repeat(200)}@p2`, `retag:${"x".repeat(201)}@p2`, "xretag:stub-meta@p2", " retag:stub-meta@p2"]
+    .map((j) => markOf("heartbeat:sleep", { retagJob: j })?.retagJob ?? null);
+  assert(JSON.stringify(retagJobs) === JSON.stringify(["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", null, null, null, null, null, null, null, `retag:${"x".repeat(200)}@p2`, null, null, null])
+      && tagFollowerRow !== undefined && tagFollowerRow.retagJob === undefined && markOf("heartbeat:sleep", { reembedJob: "retag:stub-meta@p2" })?.reembedJob === undefined,
+    `the scheduler's re-tag key is carried when a metadata model's own key, never off another worker's row, and never as its re-embed key (${JSON.stringify(retagJobs)})`);
   // Who runs re-embed under a key (SMD-2679 PR 4b-2, review pass 4): the one answer preflight's rows read, cell by cell.
   {
     const { reembedRunner, shellWord, switchNow } = await import("./brain-info.ts");
@@ -1475,6 +1484,29 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
       return got === want && carried === (want === null) ? null : `${JSON.stringify(m.slice(0, 20))}(${m.length})@${d}: ${got}, carried ${carried}`;
     }).filter((x) => x !== null);
     assert(unfitWrong.length === 0, `reembedKeyUnfit says a model and width form a key exactly where the sleep row and a hand follower's row carry it (${unfitWrong.join("; ") || "all"})`);
+    // Re-tag's the same (SMD-2298 PR 4b-2): retagKeyUnfit null exactly where the parse keeps the row's `retagJob` and a
+    // hand follower's row under that key — `<model>@p<version>` at most 120 — the version a whole number of at most nine digits.
+    const { retagKeyUnfit, handFollowersOf } = await import("./brain-info.ts");
+    const tagPairs: [string, number, ReturnType<typeof retagKeyUnfit>][] = [
+      ["stub-meta", 2, null], ["qwen3:8b", 0, null], ["hf.co/a/b:Q4_K_M", 12, null], ["stub-meta", 999_999_999, null],
+      ["x".repeat(117), 2, null], ["x".repeat(118), 2, "model"], ["x".repeat(109), 999_999_999, null], ["x".repeat(110), 999_999_999, "model"], ["x".repeat(200), 2, "model"],
+      ["my meta", 2, "model"], ["x $(echo SHELL-TEXT)", 2, "model"], ["", 2, "model"], ["modèle", 2, "model"],
+      ["stub-meta", -1, "version"], ["stub-meta", 1.5, "version"], ["stub-meta", NaN, "version"], ["stub-meta", 1e9, "version"],
+    ];
+    const tagUnfitWrong = tagPairs.map(([m, v, want]) => {
+      const got = retagKeyUnfit(m, v);
+      const key = `retag:${m}@p${v}`;
+      const carried = markOf("heartbeat:sleep", { retagJob: key })?.retagJob !== undefined && markOf(`heartbeat:${key}`, { job: key }) !== undefined;
+      return got === want && carried === (want === null) ? null : `${JSON.stringify(m.slice(0, 20))}(${m.length})@p${v}: ${got}, carried ${carried}`;
+    }).filter((x) => x !== null);
+    assert(tagUnfitWrong.length === 0, `retagKeyUnfit says a metadata model and prompt version form a key exactly where the sleep row and a hand follower's row carry it (${tagUnfitWrong.join("; ") || "all"})`);
+    // The hand followers the scheduler refuses beside, by the pass it runs: each its own worker's, fresh (SMD-2298 PR 4b-2).
+    const handTag = beatOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", running: true });
+    const handTagEnded = beatOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", outcome: "stopped", ended: true });
+    const all = [sleepFresh, handOwn, handCtxStale, handTag, handTagEnded];
+    const hands = [handFollowersOf(all, "reembed"), handFollowersOf(all, "retag")].map((l) => l.map((b) => b.key));
+    assert(JSON.stringify(hands) === JSON.stringify([[`heartbeat:${OWN}`], ["heartbeat:retag:stub-meta@p2"]]),
+      `handFollowersOf lists the fresh hand followers of the pass named, and no other's (${JSON.stringify(hands)})`);
     const now = [switchNow({ recorded: "a", configured: "b" }, "b"), switchNow({ recorded: "a", configured: "b" }, "c"), switchNow({ recorded: "a", configured: "b" }, undefined), switchNow({ recorded: "a", configured: "b" }, "")];
     assert(JSON.stringify(now) === JSON.stringify([{ made: true, holds: "b" }, { made: false, holds: "c" }, { made: true, holds: "a" }, { made: true, holds: "a" }]),
       `switchNow reads a switch against the record as it stands (${JSON.stringify(now)})`);
@@ -7833,6 +7865,51 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && logged.length === 1 && logged[0][2] === 7 && JSON.stringify(logged[0][3]) === '[{"kind":"ticket","key":"SMD-1","effective":4}]'
            && (logged[0][1] as Record<string, unknown>).include_blocked === true && (logged[0][1] as Record<string, unknown>).include_started === true,
       `each flag reaches its own argument, and one log row carries the scope, the limit and the items (${JSON.stringify(a)}; ${JSON.stringify(logged)})`);
+  }
+  // 156 (SMD-4594): what a row gates. The store's reader takes `gates`, `score_rank` and `moved_by`, absent as none (a
+  // brain before 156) and a malformed one as a fault; the line of a row something moved above a better score says
+  // what: the item it blocks, with its level, its due time and how far on it is, its own due time, or both.
+  {
+    const { normaliseAgenda } = await import("./store.ts");
+    const answer = (items: unknown[]) => ({ items, total: items.length, unknown: 0, left_out: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, board_sync: null, claims_read: true, claims_live: 0,
+                                            now: "2027-01-01T00:00:00Z", order: "priority" });
+    const item = (rank: number, key: string, more: Record<string, unknown>) => ({
+      rank, kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", owner: null, effective: 3.1,
+      level: 3, inherited_from: null, due_at: null, due_from: null, urgency: 0, overdue: false, unblocks: 1, terms: [{ term: "level", value: 3, level: 3 }, { term: "unblocks", value: 0.1, count: 1 }], winner: null,
+      claimed: null, lapsed_claim: null, blockers: [], ...more });
+    const read = normaliseAgenda(answer([
+      // What it gates moved it, ahead of its score's place.
+      item(1, "SMD-2", { gates: { key: "SMD-20", level: 3, due_at: null, hops: 1 }, score_rank: 2, moved_by: ["gates"] }),
+      item(2, "SMD-3", { gates: { key: "SMD-31\n- injected", level: 5, due_at: "2027-01-02T12:00:00Z", hops: 2 }, score_rank: 3, moved_by: ["gates"] }),
+      // Its own due time moved it, and it gates something too: the gate is not said to be why.
+      item(3, "SMD-6", { gates: { key: "SMD-61", level: 2, due_at: null, hops: 1 }, score_rank: 6, moved_by: ["due"] }),
+      // Its own due time alone, gating nothing.
+      item(4, "SMD-7", { gates: null, score_rank: 7, moved_by: ["due"] }),
+      // Both.
+      item(5, "SMD-8", { gates: { key: "SMD-81", level: 4, due_at: null, hops: 1 }, score_rank: 8, moved_by: ["gates", "due"] }),
+      // Above a better score by its gate, and passed by another row: at its score's own place (review pass 2).
+      item(6, "SMD-9", { gates: { key: "SMD-91", level: 4, due_at: null, hops: 1 }, score_rank: 6, moved_by: ["gates"] }),
+      // Moved down, at its place, and from a brain before 156.
+      item(7, "SMD-1", { gates: { key: "SMD-11", level: 2, due_at: null, hops: 1 }, score_rank: 1, moved_by: [] }),
+      item(8, "SMD-4", { gates: null, score_rank: 8, moved_by: [] }),
+      item(9, "SMD-5", {}),
+    ]), "agenda");
+    const lines = text(say.renderAgenda({ ok: true, value: read } as never)).split("\n");
+    const bad = (more: Record<string, unknown>) => { try { normaliseAgenda(answer([item(1, "SMD-9", more)]), "agenda"); return "read"; } catch (e) { return (e as Error).message; } };
+    const refused = [bad({ gates: { key: "SMD-1", level: 0, due_at: null, hops: 1 } }), bad({ gates: { key: "SMD-1", level: 3, due_at: null, hops: 0 } }), bad({ gates: { key: 7, level: 3, due_at: null, hops: 1 } }),
+                     bad({ gates: "SMD-1" }), bad({ gates: { key: "SMD-1", level: 3, due_at: 5, hops: 1 } }), bad({ score_rank: 0 }), bad({ score_rank: "x" }), bad({ moved_by: "gates" }), bad({ moved_by: ["SMD-1"] })];
+    assert(JSON.stringify([read.items[0], read.items[1], read.items[4], read.items[7], read.items[8]].map((i) => [i.gates?.key ?? null, i.gates?.level ?? null, i.gates?.dueAt ?? null, i.gates?.hops ?? null, i.scoreRank, i.movedBy]))
+             === '[["SMD-20",3,null,1,2,["gates"]],["SMD-31\\n- injected",5,"2027-01-02T12:00:00.000Z",2,3,["gates"]],["SMD-81",4,null,1,8,["due","gates"]],[null,null,null,null,8,[]],[null,null,null,null,null,[]]]'
+           && refused.every((m) => /^agenda answered /.test(m)) && !refused.join().includes("SMD-1"),
+      `the reader takes what a row gates, its score's place and what moved it, absent as none, and refuses a level of 0, no hops, a key or a due time of another type, a gate that is no object, a place that is no rank and a move it does not know (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
+    const note = (n: number) => /\[(.*)\]$/.exec(lines[n])?.[1] ?? "";
+    assert(/^1\. ticket SMD-2 .* — 3\.1: high \(3\); \+0\.1 unblocks 1 \[/.test(lines[1]) && note(1) === 'ahead because it blocks "SMD-20", high (3) (place 2 by score)'
+           && /^ahead because it gates "SMD-31 - injected", critical \(5\), due [^;\]]+, 2 links on \(place 3 by score\)$/.test(note(2))
+           && note(3) === "ahead by its own due time, read before what it unblocks (place 6 by score)" && note(4) === "ahead by its own due time, read before what it unblocks (place 7 by score)"
+           && note(5) === 'ahead because it blocks "SMD-81", urgent (4) (place 8 by score); ahead by its own due time, read before what it unblocks'
+           && note(6) === 'ahead because it blocks "SMD-91", urgent (4)'
+           && note(7) === "" && note(8) === "" && note(9) === "" && lines.filter((l) => /^\d+\. /.test(l)).length === 9,
+      `a row says what moved it: what it gates (its key quoted on one line, its level, due time and distance), its own due time, or both, with its score's place when it is ahead of that; a row its gate did not move never names the gate, and a row nothing moved says nothing (${[1, 3, 5, 6].map(note).join(" | ")})`);
   }
   // 129 (SMD-4192): the order. The store's reader takes an answer without one as priority (a brain before 129), reads
   // due, and refuses any other; the text says which order it lists in; a due read on a brain before 129 is told so.

@@ -1,13 +1,28 @@
 # Build context for server-portable/Dockerfile and db/Dockerfile (the ob1-server
 # and ob1-migrate images), both built from the REPO ROOT so they can reach
 # db/config.mjs — the embedding contract the server and the migrator share — and
-# releases.json.
+# releases.json. jev/Dockerfile, deploy/orchestration/runner.Dockerfile and
+# evals/auth/Dockerfile build from this root too.
 #
 # A root context means the whole repository is a candidate for upload, and this
-# repo is mostly recipes, integrations and docs that neither image touches.
+# repo is mostly recipes, integrations and docs that no image touches.
 # Without these rules the context is hundreds of megabytes of node_modules alone.
 # server-portable/.dockerignore no longer applies: Docker reads the file at the
 # context root, so its rules are folded in below.
+#
+# Every exception below (a `!` line) names a file by its path, and none holds
+# a pattern character (`*`, `?`, `[`, `]`, `^` or `\`). With one, BuildKit
+# cannot tell which excluded folders an exception reaches, and a build that
+# copies by wildcard walks them all; with none, it enters an excluded folder
+# only where an exception's path leads through it. Three Brain Checks jobs
+# (deploy-stack-auth, deploy-stack-observability, auth-poc) record each folder
+# a build opened, and a pull request that adds or deletes a file in one runs
+# them (SMD-2435 PR 3c-3). The last rule to match a file decides, so an
+# exception goes below the rule that excludes its file; and a Dockerfile
+# copies each excepted file by its name, so its build fails for one this file
+# keeps out. scripts/check-consistency.ts check 57 refuses a pattern character
+# in an exception, an exception for anything but one tracked file, and one
+# that no Dockerfile names.
 
 # Never ship dependency trees — the image installs its own from bun.lock.
 **/node_modules
@@ -59,7 +74,12 @@ db/*.ts
 # flag scanner and connection module, worker-bootstrap.ts, reembed's egress
 # bootstrap, SMD-2303, and pass-stamp.ts, its follower's heartbeat, SMD-2679),
 # and the two files outside db/ it reaches.
-!db/ingest-*.ts
+!db/ingest-contract.ts
+!db/ingest-items.ts
+!db/ingest-linear.ts
+!db/ingest-markdown.ts
+!db/ingest-records.ts
+!db/ingest-structure.ts
 !db/reembed.ts
 !db/weekly-digest.ts
 !db/worker-bootstrap.ts
@@ -95,7 +115,15 @@ db/*.ts
 # The authorization server's proof of concept (evals/auth/Dockerfile, SMD-2285)
 # builds from this root too, so its image holds the deploy's modules beside its
 # own (deploy/ is in the context already).
-!evals/auth/*.ts
+!evals/auth/better-auth.ts
+!evals/auth/cimd.ts
+!evals/auth/fetch-guard-probes.ts
+!evals/auth/flows.ts
+!evals/auth/policy.ts
+!evals/auth/proxy.ts
+!evals/auth/resources.ts
+!evals/auth/sdk-client.ts
+!evals/auth/stack.ts
 !evals/auth/package.json
 !evals/auth/bun.lock
 db/*.sh

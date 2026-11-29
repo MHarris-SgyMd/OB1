@@ -6,8 +6,10 @@
  * the runner's own keys, the pinned Claude Code and a real model.
  *
  * Two modes, so the money path is never the default:
- *   --plan     load the config and keys, take the ticket (its full fields fetched from Linear and checked), provision
- *              the runner's bare repository, and print what a run WOULD do. No session, no claim, no Linear write, no spend.
+ *   --plan     load the config and keys, take the ticket (its full fields fetched from Linear and checked), fetch main
+ *              into the runner's bare repository, and print what a run WOULD do. No session, no claim, no Linear write, no
+ *              spend. That fetch, under the lock, is its one write there: it makes no bare repository and sweeps none, and
+ *              stops when one is missing or a sweep is due (--execute and `setup.ts checkout` make and sweep it).
  *   --execute  the real run: `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and
  *              review sessions on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
  *              It spends (about $13) and writes to stable and Linear. It does NOT push or open a PR — that is cut 3.
@@ -23,7 +25,8 @@
  * the maintainer. Its sessions commit as the App's bot user once the config names the App (`runBot`).
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
 import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -57,7 +60,7 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 
 /** The runner's state, outside every checkout: the bare repository it clones per run, and the run records (docs, "Records"). */
 export const STATE_DIR = join(homedir(), ".local", "share", "open-brain", "agent-runner");
-/** The runner's own bare repository — a mirror of the repo it works, cloned from the maintainer's main checkout and fetched each run (decision 8). */
+/** The runner's own bare repository — the main checkout's `origin/main`, fetched each run, and the run branches it imports (decision 8; ensureBareRepo). */
 export const BARE_REPO = join(STATE_DIR, "repo.git");
 
 /**
@@ -81,31 +84,227 @@ export function gitRunner(home: string): GitRun {
   };
 }
 
+/** The refs the runner's bare repository may hold: `main`, and the run branches it imports (record.ts branchFor's `agent/` prefix). Any other is deleted at each run (sweepBareRepo). */
+export const BARE_REFS_KEPT = /^refs\/heads\/(main|agent\/.+)$/;
+
+/** The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT). A ref name holds no white space, so a line is a name. */
+export function strayRefs(listing: string): string[] {
+  return listing.split("\n").filter((r) => r !== "" && !BARE_REFS_KEPT.test(r));
+}
+
+/** The file in the bare repository that says a sweep began and has not finished: the next run finishes it, refs deleted or not (sweepBareRepo). */
+export const SWEEP_PENDING = "ob1-sweep-pending";
 /**
- * Provision the runner's bare repository and read the base the run builds on. First run: a bare clone of the
- * maintainer's main checkout (a local path, no network). Every run: refuse a bare repository whose config holds a key
- * outside github.ts's allowlist, then fetch `main` from the checkout, so the base is its current `origin/main`. Returns
- * the base commit, or a problem.
+ * The file in the bare repository that says the runner made it, written by ensureBareRepo's `init` and at the end of
+ * the first sweep of a repository made by `clone --bare` before SMD-4574. Without it, every ref is a stray (sweepBareRepo).
  */
-export function ensureBareRepo(git: GitRun, bareRepo: string, mainCheckout: string): { ok: true; base: string } | { ok: false; problem: string } {
+export const RUNNER_MADE = "ob1-runner-made";
+const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
+
+/**
+ * The instant `gc --prune=` is given, to the second: a second before the sweep's start, rounded down
+ * (`2026-11-29T06:30:39Z`). Git prunes an object whose mtime is not past the date, so an object written in the start's
+ * own second is kept.
+ */
+export const pruneDate = (startMs: number): string => new Date(Math.floor(startMs / 1000) * 1000 - 1000).toISOString().replace(/\.000Z$/, "Z");
+
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const LOCK_UN = 8;
+let flockFn: ((fd: number, op: number) => number) | null = null;
+/** flock(2), through Bun's FFI: Node has no binding for it. */
+function flock(fd: number, op: number): number {
+  if (!flockFn) {
+    const { symbols } = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+    flockFn = (f, o) => symbols.flock(f, o) as number;
+  }
+  return flockFn(fd, op);
+}
+
+/**
+ * One runner process at a time in the bare repository. `--execute` holds it for its whole run, `--plan` while it reads
+ * and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
+ * import, a fetch, a clone or another sweep in flight. The kernel holds it: an exclusive flock on `repo.git.lock`
+ * beside the repository, which the kernel drops when its process ends, however it ends, so no lock outlives its holder
+ * and none is taken over by a pid's word. The file holds the holder's pid for the refusal's words alone. Refused at
+ * once when held; `release` is safe to call twice.
+ */
+export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string } {
+  const path = `${bareRepo}.lock`;
+  let fd: number;
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    fd = openSync(path, "a", 0o600);
+  } catch (e) {
+    return { ok: false, problem: `opening ${path} failed: ${(e as Error).message}` };
+  }
+  let got: number;
+  try {
+    got = flock(fd, LOCK_EX | LOCK_NB);
+  } catch (e) {
+    closeSync(fd);
+    return { ok: false, problem: `locking ${path} failed: ${(e as Error).message}` };
+  }
+  if (got !== 0) {
+    closeSync(fd);
+    let holder = "";
+    try {
+      holder = readFileSync(path, "utf8").trim();
+    } catch {
+      // Unreadable: the refusal names no pid.
+    }
+    // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
+    // and the words leave room for a filesystem that refused the call.
+    const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
+    return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock` };
+  }
+  try {
+    ftruncateSync(fd, 0);
+    writeSync(fd, `${process.pid}\n`);
+  } catch {
+    // The pid is for the refusal's words; the lock holds without it.
+  }
+  let held = true;
+  const release = (): void => {
+    if (!held) return;
+    held = false;
+    try {
+      flock(fd, LOCK_UN);
+    } finally {
+      closeSync(fd);
+    }
+  };
+  return { ok: true, release };
+}
+
+/**
+ * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only the
+ * deleted refs reached. Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare
+ * repository made before SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's
+ * unpushed work among them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at
+ * all: its `main` was the checkout's local main, which may have carried unpushed commits, and an `agent/` branch there
+ * may be the checkout's. The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle
+ * is kept beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches
+ * back.
+ *
+ * With nothing to delete, no sweep pending and RUNNER_MADE there, it reads and does nothing else. Otherwise, with `apply`
+ * false (`--plan`) it refuses, naming what a sweep would delete, and writes nothing. With `apply` it writes SWEEP_PENDING
+ * first, deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never
+ * pruned) and the commit-graph and multi-pack-index caches, and prunes what is older than the sweep's start second
+ * (pruneDate). Then it checks: no stray ref, and no object left that no ref reaches (`fsck --unreachable`), before it
+ * writes RUNNER_MADE and removes SWEEP_PENDING. A run that fails or is stopped partway leaves SWEEP_PENDING, and the
+ * next run finishes the sweep. The caller holds lockBareRepo. The per-run clones take `main` alone through git's
+ * transport whatever is here (clone.ts CLONE_MAIN). `now` is the sweep's start (a test gives its own). Returns how many
+ * refs it deleted, or a problem.
+ */
+export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now = Date.now()): { ok: true; deleted: number } | { ok: false; problem: string } {
+  const started = now;
+  const made = existsSync(join(bareRepo, RUNNER_MADE)) ? "runner" : "clone";
+  const strays = (): string[] | string => {
+    const refs = git(["-C", bareRepo, "for-each-ref", "--format=%(refname)"]);
+    if (refs.code !== 0) return `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
+    return made === "clone" ? refs.stdout.split("\n").filter((r) => r !== "") : strayRefs(refs.stdout);
+  };
+  const found = strays();
+  if (typeof found === "string") return { ok: false, problem: found };
+  const pending = join(bareRepo, SWEEP_PENDING);
+  if (found.length === 0 && made === "runner" && !existsSync(pending)) return { ok: true, deleted: 0 };
+  if (!apply) {
+    const why = [found.length ? `${found.length} stray ref(s), ${found.slice(0, 3).join(", ")}${found.length > 3 ? ", …" : ""}` : "", made === "clone" ? "made by clone --bare before SMD-4574" : "", existsSync(pending) ? "a sweep left unfinished" : ""].filter(Boolean).join("; ");
+    return { ok: false, problem: `the bare repo needs a sweep (${why}). --plan changes nothing: \`setup.ts checkout\` or --execute sweeps it` };
+  }
+  const marked = writeMark(pending, `a sweep began at ${new Date(started).toISOString()}; the next run finishes it\n`);
+  if (marked) return { ok: false, problem: marked };
+  for (const ref of found) {
+    // --no-deref: a symbolic ref (a clone's refs/remotes/origin/HEAD) is itself deleted, not the ref it names.
+    const d = git(["-C", bareRepo, "update-ref", "--no-deref", "-d", ref]);
+    if (d.code !== 0) return { ok: false, problem: `deleting ${ref} from the bare repo failed: ${d.stderr.trim()}` };
+  }
+  const origin = git(["-C", bareRepo, "config", "--get", "remote.origin.url"]);
+  if (origin.code === 0) {
+    const r = git(["-C", bareRepo, "config", "--remove-section", "remote.origin"]);
+    if (r.code !== 0) return { ok: false, problem: `removing the bare repo's remote failed: ${r.stderr.trim()}` };
+  } else if (origin.code !== 1) return { ok: false, problem: `reading the bare repo's remote failed: ${origin.stderr.trim()}` };
+  const steps: [string, string[]][] = [
+    ["pointing the bare repo's HEAD at main", ["symbolic-ref", "HEAD", "refs/heads/main"]],
+    ["expiring the bare repo's reflogs", ["reflog", "expire", "--expire=now", "--all"]],
+  ];
+  for (const [what, args] of steps) {
+    const r = git(["-C", bareRepo, ...args]);
+    if (r.code !== 0) return { ok: false, problem: `${what} failed: ${r.stderr.trim()}` };
+  }
+  const packs = join(bareRepo, "objects", "pack");
+  try {
+    // The commit-graph and the multi-pack-index (its bitmap, reverse index and incremental chain with it) are caches git
+    // makes again from what is left: one kept from before the prune names the objects it took, and git (fsck among it)
+    // then fails reading them.
+    for (const f of existsSync(packs) ? readdirSync(packs) : []) if (f.endsWith(".keep") || f.startsWith("multi-pack-index")) rmSync(join(packs, f), { recursive: true, force: true });
+    for (const p of [join(bareRepo, "objects", "info", "commit-graph"), join(bareRepo, "objects", "info", "commit-graphs")]) rmSync(p, { recursive: true, force: true });
+  } catch (e) {
+    return { ok: false, problem: `removing the bare repo's .keep files and caches failed: ${(e as Error)?.message ?? e}` };
+  }
+  const gc = git(["-C", bareRepo, "gc", "--quiet", `--prune=${pruneDate(started)}`]);
+  if (gc.code !== 0) return { ok: false, problem: `pruning the bare repo failed: ${gc.stderr.trim()}` };
+  const left = strays();
+  if (typeof left === "string") return { ok: false, problem: left };
+  if (left.length) return { ok: false, problem: `the bare repo still holds ${left.slice(0, 5).join(", ")} after the sweep` };
+  const fsck = git(["-C", bareRepo, "fsck", "--connectivity-only", "--unreachable", "--no-progress"]);
+  if (fsck.code !== 0) return { ok: false, problem: `checking the bare repo's objects failed: ${fsck.stderr.trim()}` };
+  const loose = fsck.stdout.split("\n").filter((l) => /^(unreachable|dangling) /.test(l));
+  if (loose.length) return { ok: false, problem: `the bare repo still holds ${loose.length} object(s) no ref reaches after the sweep (${loose.slice(0, 3).join("; ")}): another git process may be writing there; the next run tries again` };
+  const mine = writeMark(join(bareRepo, RUNNER_MADE), RUNNER_MADE_TEXT);
+  if (mine) return { ok: false, problem: mine };
+  rmSync(pending, { force: true });
+  return { ok: true, deleted: found.length };
+}
+
+/** Write one of the bare repository's marker files, owner-only; a problem, not a throw, if it can't be written. */
+function writeMark(path: string, text: string): string | null {
+  try {
+    writeFileSync(path, text, { mode: 0o600 });
+    return null;
+  } catch (e) {
+    return `writing ${path} failed: ${(e as Error).message}`;
+  }
+}
+
+/**
+ * Provision the runner's bare repository and read the base the run builds on. First run: an empty bare repository,
+ * HEAD at main, marked RUNNER_MADE. Every run: refuse a bare repository whose config holds a key outside github.ts's
+ * allowlist, delete any ref but `main` and the run branches (sweepBareRepo), then fetch the checkout's `origin/main`
+ * into `main` (a local path, no network), so the base is its current `origin/main` and no other branch of the checkout
+ * comes in. With `sweep` false, as `--plan` calls it, it makes no bare repository and sweeps none: it refuses instead,
+ * so its one write is the fetch. The caller holds lockBareRepo. Returns the base commit and how many refs the sweep
+ * deleted, or a problem (one after a sweep says what the sweep deleted).
+ */
+export function ensureBareRepo(git: GitRun, bareRepo: string, mainCheckout: string, sweep = true): { ok: true; base: string; swept: number } | { ok: false; problem: string } {
   if (!existsSync(join(bareRepo, "HEAD"))) {
+    if (!sweep) return { ok: false, problem: `there is no bare repo at ${bareRepo} yet. --plan makes none: \`setup.ts checkout\` or --execute makes it` };
     mkdirSync(bareRepo, { recursive: true, mode: 0o700 });
-    const cloned = git(["clone", "--bare", "--quiet", mainCheckout, bareRepo]);
-    if (cloned.code !== 0) return { ok: false, problem: `bare clone of ${mainCheckout} failed: ${cloned.stderr.trim()}` };
+    // Not `clone --bare`, which brings every branch and tag of the checkout (SMD-4574): the fetch below brings main alone.
+    const made = git(["init", "--bare", "--quiet", "--initial-branch=main", bareRepo]);
+    if (made.code !== 0) return { ok: false, problem: `making the bare repo at ${bareRepo} failed: ${made.stderr.trim()}` };
+    const mine = writeMark(join(bareRepo, RUNNER_MADE), RUNNER_MADE_TEXT);
+    if (mine) return { ok: false, problem: mine };
   }
   // The bare repository's config, every scope, against the allowlist the push reads it by (github.ts): a config-based hook,
-  // an fsmonitor or a proxy planted there would otherwise run or apply at this fetch and the bundle import after it.
+  // an fsmonitor or a proxy planted there would otherwise run or apply at the sweep and the fetch below, and the bundle
+  // import after them.
   const keys = git(["-C", bareRepo, "config", "--show-scope", "--name-only", "--list"]);
   if (keys.code !== 0) return { ok: false, problem: `reading the bare repo's config failed: ${keys.stderr.trim()}` };
   const risky = repoConfigProblems(keys.stdout);
   if (risky.length) return { ok: false, problem: `the bare repo's config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
-  // Fetch the checkout's main into the bare repo's own main, so the base is the maintainer's current origin/main.
+  const swept = sweepBareRepo(git, bareRepo, sweep);
+  if (!swept.ok) return swept;
+  // Fetch the checkout's origin/main into the bare repo's own main, so the base is the maintainer's current origin/main.
   const fetched = git(["-C", bareRepo, "fetch", "--quiet", "--no-tags", mainCheckout, "refs/remotes/origin/main:refs/heads/main"]);
+  // A problem after a sweep says what the sweep did, since its deletions are not undone.
+  const after = swept.deleted ? ` (before this, the sweep deleted ${swept.deleted} stray ref(s) and pruned the objects only they reached)` : "";
   // --quiet leaves a refused update without a word: the usual one is a main here that the checkout's origin/main is not ahead of.
-  if (fetched.code !== 0) return { ok: false, problem: `fetch main into the bare repo failed: ${fetched.stderr.trim() || `git said nothing (exit ${fetched.code}); ${bareRepo}'s main may not be an ancestor of ${mainCheckout}'s origin/main`}` };
+  if (fetched.code !== 0) return { ok: false, problem: `fetch main into the bare repo failed: ${fetched.stderr.trim() || `git said nothing (exit ${fetched.code}); ${bareRepo}'s main may not be an ancestor of ${mainCheckout}'s origin/main`}${after}` };
   const rev = git(["-C", bareRepo, "rev-parse", "main"]);
-  if (rev.code !== 0 || !/^[0-9a-f]{40}$/.test(rev.stdout.trim())) return { ok: false, problem: `the bare repo has no main to build on: ${rev.stderr.trim()}` };
-  return { ok: true, base: rev.stdout.trim() };
+  if (rev.code !== 0 || !/^[0-9a-f]{40}$/.test(rev.stdout.trim())) return { ok: false, problem: `the bare repo has no main to build on: ${rev.stderr.trim()}${after}` };
+  return { ok: true, base: rev.stdout.trim(), swept: swept.deleted };
 }
 
 /** A Linear description's "Verify" section, one item per entry. The repo's tickets write Problem / Work / Verify; the Verify items are the bullets or numbered lines under the Verify heading, up to the next heading. Empty when there is none. */
@@ -367,85 +566,95 @@ export async function main(io: Io): Promise<number> {
   const built = await ticketFor(gql, row);
   if (!built.ok) return refuse(mask(built.problem));
 
-  const bare = ensureBareRepo(io.git, BARE_REPO, cfg.mainCheckout);
-  if (!bare.ok) { io.err(`live-run: ${mask(bare.problem)}`); return 1; }
-  const branch = branchFor(built.ticket.identifier, built.ticket.title);
-  const bot = runBot(cfg);
-
-  if (mode === "plan") {
-    const t = built.ticket;
-    io.out(mask([
-      `A run would take ${t.identifier} — "${t.title}"`,
-      `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
-      `  branch:   ${branch}`,
-      `  base:     ${bare.base} (the main checkout's origin/main, mirrored into ${BARE_REPO})`,
-      `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : cfg.githubAppSlug ? " (placeholder: the config gives no githubAppBotUserId)" : " (placeholder: the config names no GitHub App)"}`,
-      `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
-      `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,
-      `  stable:   ${cfg.restUrl}`,
-      // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
-      ...stampReport(STATE_DIR, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
-      "",
-      "--plan only: no session, no claim, no Linear write, no spend. --execute claims, runs the sessions (~$13) and hands back; no PR.",
-    ].join("\n")));
-    return 0;
-  }
-
-  // --execute: the real run (the ticket is agent-ready, checked above), only with the pinned Claude Code.
-  const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
-  if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
-  if (!/^[0-9a-f]{64}$/.test(sha256)) return refuse("--sha256 must be 64 hex characters");
-  let claudePath: string;
-  try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
-  const keyFile = join(io.runnerDir, "anthropic.key");
-  let keyMode: number;
-  try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
-  if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
-  const devGit = developerGit();
-  if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
-
-  // Layer 5: a real session starts only under a probe stamp that covers this Claude Code, host and install — the profile
-  // is as-probed. Any change to a profile file (probes.ts included) voids it, so the maintainer re-runs the mock probes.
-  const install = installDir();
-  const pinned: Pinned = { path: claudePath, sha256, version };
-  let stamp: unknown;
-  try { stamp = JSON.parse(readFileSync(join(STATE_DIR, STAMP_FILE), "utf8")); }
-  catch { return refuse(`no probe stamp at ${join(STATE_DIR, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
-  const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
-  if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
-
-  // The hook's secret scanner, loaded before any temp directory is made (so an import failure leaks nothing).
-  // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
-  const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
-  const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
-
-  // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL), a fixed file; prepareClone also sets the clone's own.
-  mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-  const gitConfig = join(STATE_DIR, "bot.gitconfig");
-  writeFileSync(gitConfig, `[user]\n\tname = ${bot.name}\n\temail = ${bot.email}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n`, { mode: 0o644 });
-
-  const ctx: ExecCtx = {
-    install, bun: process.execPath, devGit, runnerGit: io.git,
-    pinned, gitConfig, keyFile, home: homedir(),
-    user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo: BARE_REPO, base: bare.base, workerTmp: shortTmp(), reviewTmp: shortTmp(),
-  };
-  const deps = runDepsFor(ctx, scanSecrets);
-  const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
-  const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run };
-
-  io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). No PR — cut 3 publishes.`));
-  let result: LiveResult;
+  // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
+  // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
+  const lock = lockBareRepo(BARE_REPO);
+  if (!lock.ok) return refuse(lock.problem);
   try {
-    result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
+    const bare = ensureBareRepo(io.git, BARE_REPO, cfg.mainCheckout, mode === "execute");
+    if (!bare.ok) { io.err(`live-run: ${mask(bare.problem)}`); return 1; }
+    // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
+    if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${BARE_REPO}, and the objects only they reached pruned (SMD-4574)`);
+    const branch = branchFor(built.ticket.identifier, built.ticket.title);
+    const bot = runBot(cfg);
+
+    if (mode === "plan") {
+      const t = built.ticket;
+      io.out(mask([
+        `A run would take ${t.identifier} — "${t.title}"`,
+        `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
+        `  branch:   ${branch}`,
+        `  base:     ${bare.base} (the main checkout's origin/main, fetched into ${BARE_REPO})`,
+        `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : cfg.githubAppSlug ? " (placeholder: the config gives no githubAppBotUserId)" : " (placeholder: the config names no GitHub App)"}`,
+        `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
+        `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,
+        `  stable:   ${cfg.restUrl}`,
+        // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
+        ...stampReport(STATE_DIR, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        "",
+        "--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; no PR.",
+      ].join("\n")));
+      return 0;
+    }
+
+    // --execute: the real run (the ticket is agent-ready, checked above), only with the pinned Claude Code.
+    const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
+    if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return refuse("--sha256 must be 64 hex characters");
+    let claudePath: string;
+    try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
+    const keyFile = join(io.runnerDir, "anthropic.key");
+    let keyMode: number;
+    try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
+    if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
+    const devGit = developerGit();
+    if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
+
+    // Layer 5: a real session starts only under a probe stamp that covers this Claude Code, host and install — the profile
+    // is as-probed. Any change to a profile file (probes.ts included) voids it, so the maintainer re-runs the mock probes.
+    const install = installDir();
+    const pinned: Pinned = { path: claudePath, sha256, version };
+    let stamp: unknown;
+    try { stamp = JSON.parse(readFileSync(join(STATE_DIR, STAMP_FILE), "utf8")); }
+    catch { return refuse(`no probe stamp at ${join(STATE_DIR, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
+    const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
+    if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
+
+    // The hook's secret scanner, loaded before any temp directory is made (so an import failure leaks nothing).
+    // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
+    const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
+    const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
+
+    // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL), a fixed file; prepareClone also sets the clone's own.
+    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    const gitConfig = join(STATE_DIR, "bot.gitconfig");
+    writeFileSync(gitConfig, `[user]\n\tname = ${bot.name}\n\temail = ${bot.email}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n`, { mode: 0o644 });
+
+    const ctx: ExecCtx = {
+      install, bun: process.execPath, devGit, runnerGit: io.git,
+      pinned, gitConfig, keyFile, home: homedir(),
+      user: userInfo().username, uid: process.getuid?.() ?? 0,
+      bareRepo: BARE_REPO, base: bare.base, workerTmp: shortTmp(), reviewTmp: shortTmp(),
+    };
+    const deps = runDepsFor(ctx, scanSecrets);
+    const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
+    const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run };
+
+    io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). No PR — cut 3 publishes.`));
+    let result: LiveResult;
+    try {
+      result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
+    } finally {
+      rmSync(ctx.workerTmp, { recursive: true, force: true });
+      rmSync(ctx.reviewTmp, { recursive: true, force: true });
+    }
+    io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
+    if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
+    if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
+    return result.stage === "ran" || result.stage === "closed" ? 0 : 1;
   } finally {
-    rmSync(ctx.workerTmp, { recursive: true, force: true });
-    rmSync(ctx.reviewTmp, { recursive: true, force: true });
+    lock.release();
   }
-  io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
-  if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
-  if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
-  return result.stage === "ran" || result.stage === "closed" ? 0 : 1;
 }
 
 if (import.meta.main) {

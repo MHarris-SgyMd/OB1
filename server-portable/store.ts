@@ -2024,6 +2024,11 @@ export function normaliseEffectivePriority(r: unknown, what: string): EffectiveP
 
 /** A live or lapsed claim an agenda item names (115): the holder's key name, the piece, and when its lease ends or ended. */
 export type AgendaClaim = { holder: string; piece: string | null; label: string | null; at: string };
+/** The open item an agenda row gates (migration 156, SMD-4594): its key, its counted level (1 to 5), its due time and the links between them. */
+export type AgendaGate = { key: string; level: number; dueAt: string | null; hops: number };
+/** What moved an agenda row above a better score (migration 156). */
+export const AGENDA_MOVES = ["due", "gates"] as const;
+export type AgendaMove = (typeof AGENDA_MOVES)[number];
 /** The agenda's orders (migration 129, SMD-4192). */
 export const AGENDA_ORDERS = ["priority", "due"] as const;
 export type AgendaOrder = (typeof AGENDA_ORDERS)[number];
@@ -2055,6 +2060,21 @@ export type AgendaItem = {
   urgency: number;
   overdue: boolean;
   unblocks: number;
+  /**
+   * What it gates (migration 156, SMD-4594): the one open item behind it the order read, the highest counted level and
+   * then the soonest due time among them, and how many links on it is. Null for none, and from a brain before 156.
+   */
+  gates: AgendaGate | null;
+  /**
+   * The place its score alone gave it (137's order: effective, the sooner due time, the count). The list does not
+   * follow `effective` (docs/priority.md, D6), and `movedBy` says why a row stands above a better one. Null from a brain before 156.
+   */
+  scoreRank: number | null;
+  /**
+   * What put it above a row whose score's place is better, compared with every row below it in the whole list: `gates`,
+   * what it gates; `due`, its own due time, read before the unblocks step. Both, either or neither. Empty from a brain before 156.
+   */
+  movedBy: AgendaMove[];
   terms: PriorityTerm[];
   winner: PriorityAssertion | null;
   claimed: AgendaClaim[];
@@ -2109,6 +2129,28 @@ const claimsOf = (v: unknown, what: string): AgendaClaim[] => {
   });
 };
 
+const placeOf = (n: number, what: string): number => {
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return n;
+};
+/** 156's `moved_by`: null or absent is none (a brain before 156); anything but a list of the known moves throws. */
+const movedOf = (v: unknown, what: string): AgendaMove[] => {
+  if (v === null || v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((m) => (AGENDA_MOVES as readonly unknown[]).includes(m))) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return AGENDA_MOVES.filter((m) => v.includes(m));
+};
+/** 156's `gates`: null or absent is null (none, or a brain before 156); any other shape throws. */
+const gateOf = (v: unknown, what: string): AgendaGate | null => {
+  if (v === null || v === undefined) return null;
+  const o = typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  const due = o?.due_at ?? null;
+  if (!o || typeof o.key !== "string" || !Number.isInteger(o.level) || (o.level as number) < 1 || (o.level as number) > 5 || !Number.isInteger(o.hops) || (o.hops as number) < 1
+      || (due !== null && typeof due !== "string" && !(due instanceof Date))) {
+    throw new Error(`${what} answered what an agenda item gates in a shape this server cannot read`);
+  }
+  return { key: o.key, level: o.level as number, dueAt: due === null ? null : isoTimestamp(due as string | Date), hops: o.hops as number };
+};
+
 /** migration 124's agenda answer; anything else throws, naming the call and nothing of the answer. */
 export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
@@ -2139,7 +2181,10 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
       status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
       owner: typeof i.owner === "string" ? i.owner : null,
       effective: e.effective, level: e.level, inheritedFrom: e.inheritedFrom && { ...e.inheritedFrom, unreviewed: null }, fromItem: fromItemTerm(e.terms), dueAt: e.dueAt, dueFrom: e.dueFrom, urgency: e.urgency,
-      overdue: e.overdue, unblocks: e.unblocks, terms: e.terms, winner: e.winner,
+      overdue: e.overdue, unblocks: e.unblocks, gates: gateOf(i.gates, what),
+      scoreRank: i.score_rank === null || i.score_rank === undefined ? null : placeOf(num(i.score_rank), what),
+      movedBy: movedOf(i.moved_by, what),
+      terms: e.terms, winner: e.winner,
       claimed: claimsOf(i.claimed, what), lapsedClaim: claimsOf(i.lapsed_claim, what), blockers: i.blockers as string[],
       unreviewed: null,
     };

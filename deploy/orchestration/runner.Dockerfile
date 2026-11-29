@@ -1,7 +1,7 @@
 # The orchestration profile's import runner (SMD-2212): deploy/orchestration/runner.ts,
 # with Bun for the pipeline and python3 for the emitters that are Python.
 # Built from the repo root (compose: orchestration-runner), like the server and
-# the migrator; the root .dockerignore lets in only what is copied here.
+# the migrator; the root .dockerignore lets in what is copied here.
 FROM oven/bun:1.4.3-alpine
 # su-exec runs each step as its own user. A pipeline's emitter runs as a uid of
 # its own (runner.ts emitterUid, no passwd entry needed), which owns nothing and
@@ -21,7 +21,13 @@ WORKDIR /app
 # The pipeline's import graph, as the checkout has it, so `bun db/ingest-records.ts`
 # and `bun db/reembed.ts` run here exactly as from a checkout. Not bundled: a
 # bundle runs scripts/changes-index.ts's main block, which rewrites changes/README.md.
-COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts db/ingest-*.ts db/reembed.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
+# Each db/ module by its name, not db/ingest-*.ts: a COPY of a wildcard takes
+# what the context holds, and one of a name fails for a file the root
+# .dockerignore keeps out, where each db/*.ts here has its `!` line
+# (SMD-2435 PR 3c-3).
+COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts \
+     db/ingest-contract.ts db/ingest-items.ts db/ingest-linear.ts db/ingest-markdown.ts db/ingest-records.ts db/ingest-structure.ts \
+     db/reembed.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
 COPY server-portable/*.ts /app/server-portable/
 # The trust words (core/filter.ts, no imports of its own), which the store's
 # proposal guard ranks WRITER flags by (standing.ts, SMD-3338).
