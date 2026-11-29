@@ -448,6 +448,7 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   const made = makeInstall(io.git, io.state, bareRepo, io.commit ?? bare.base);
   if (!made.ok) return no(made.problem);
   const lines = [`✓ ${made.path} is at ${made.commit}${made.from === null ? " (made)" : made.from === made.commit ? " (as it was)" : ` (moved from ${made.from})`}`];
+  if (bare.swept) lines.unshift(`✓ ${bare.swept} ref(s) other than main and the agent/ branches deleted from ${bareRepo}, and their objects pruned`);
   if (made.changed.length) lines.push(`  The move changed ${made.changed.length} probed file(s): ${made.changed.join(", ")}.`);
   // Whether the stamp still covers it is read from the files, not from this one move: an earlier move may have gone unswept.
   const report = stampReport(io.state, made.path, null);

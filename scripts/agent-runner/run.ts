@@ -22,7 +22,7 @@ import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { importBundle, refOf, verifyBundle } from "./bundle.ts";
-import { prepareClone } from "./clone.ts";
+import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
@@ -219,11 +219,12 @@ function writeDiff(dir: string, text: string): void {
 }
 
 /**
- * A clean checkout of the base commit for the review session: a clone of the bare repository, detached at the base. It
- * never commits, so it needs no branch or identity (unlike the worker's clone). It writes nothing but through git.
+ * A clean checkout of the base commit for the review session: a clone of the bare repository's `main` alone, as the
+ * worker's is (clone.ts CLONE_MAIN), detached at the base. It never commits, so it needs no branch or identity (unlike
+ * the worker's clone). It writes nothing but through git.
  */
 export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: string, dest: string): { ok: boolean; problem: string | null } {
-  const clone = git(["clone", "--no-hardlinks", "--quiet", bareRepo, dest]);
+  const clone = git([...CLONE_MAIN, bareRepo, dest]);
   if (clone.code !== 0) return { ok: false, problem: `git clone failed: ${trunc(clone.stderr)}` };
   const sw = git(["-C", dest, "switch", "--quiet", "--detach", base]);
   if (sw.code !== 0) return { ok: false, problem: `switch --detach to the base failed: ${trunc(sw.stderr)}` };
@@ -285,7 +286,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then resume once if there is budget.
   updateRecord(dir, (r) => { r.step = "review"; });
   // Keep git from launching background maintenance on the bare repo: an auto-gc or `git maintenance run --auto` after the
-  // import's fetch would repack objects while the review checkout's --no-hardlinks clone copies them, failing it
+  // import's fetch would repack objects while the review checkout's clone reads them, failing it
   // intermittently (the bare repo is persistent and crosses the thresholds as runs accumulate). Clear any ref this
   // ticket's branch left from an earlier run too (the branch name is deterministic), so this run's bundle imports cleanly
   // rather than as a non-fast-forward of the stale branch; the earlier run's bundle is kept, so nothing is lost, and the

@@ -1,14 +1,18 @@
 /**
  * live-run-check.ts — the offline self-check of the executor's new logic (SMD-4087 cut 2c-3): the Verify and named-id
- * parsers, the brief-ticket builder on a stubbed Linear client, and the bare-repo provisioning on a stubbed git. No
+ * parsers, the brief-ticket builder on a stubbed Linear client, and the bare-repo provisioning on a stubbed git and on
+ * real git: an old bare repository's sweep, a new one, and the per-run clones taking `main` alone (SMD-4574). No
  * network, no session, no spend, so CI runs it (`bun scripts/agent-runner/live-run.ts --self-check`). The execute layer's
  * own coverage is added with it.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, STATE_DIR, ensureBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, ticketFor, type ExecCtx } from "./live-run.ts";
+import { BARE_REPO, STATE_DIR, ensureBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, strayRefs, ticketFor, type ExecCtx } from "./live-run.ts";
+import { prepareClone } from "./clone.ts";
+import { prepareReviewCheckout } from "./run.ts";
+import { fixtureGit } from "./fixture-git.ts";
 import { pathsProblem } from "./profile.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
@@ -23,11 +27,12 @@ function stubGql(issue: { identifier: string; title: string; description: string
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
-function stubGit(opts: { cloneCode?: number; fetchCode?: number; rev?: string; config?: string } = {}): { git: GitRun; calls: string[][] } {
+function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string } = {}): { git: GitRun; calls: string[][] } {
   const calls: string[][] = [];
   const git: GitRun = (args) => {
     calls.push(args);
-    if (args.includes("clone")) return { code: opts.cloneCode ?? 0, stdout: "", stderr: opts.cloneCode ? "clone boom" : "" };
+    if (args.includes("init")) return { code: opts.initCode ?? 0, stdout: "", stderr: opts.initCode ? "init boom" : "" };
+    if (args.includes("for-each-ref")) return { code: 0, stdout: opts.refs ?? "refs/heads/main\n", stderr: "" };
     if (args.includes("fetch")) return { code: opts.fetchCode ?? 0, stdout: "", stderr: opts.fetchCode ? "fetch boom" : "" };
     if (args.includes("rev-parse")) return { code: 0, stdout: `${opts.rev ?? "a".repeat(40)}\n`, stderr: "" };
     if (args.includes("config")) return { code: 0, stdout: opts.config ?? "local\tcore.bare\nlocal\tremote.origin.url\n", stderr: "" };
@@ -93,13 +98,14 @@ export async function selfCheck(): Promise<number> {
     await ok(() => {
       const { git, calls } = stubGit({ rev: "b".repeat(40) });
       const r = ensureBareRepo(git, join(tmp, "a.git"), "/some/checkout");
-      return r.ok && r.base === "b".repeat(40) && calls.some((c) => c.includes("clone")) && calls.some((c) => c.includes("fetch"));
-    }, "a missing bare repo is cloned, then fetched, and the base is its main");
+      const init = calls.find((c) => c.includes("init"));
+      return r.ok && r.base === "b".repeat(40) && r.swept === 0 && init?.includes("--bare") && init.includes("--initial-branch=main") && !calls.some((c) => c.includes("clone")) && calls.some((c) => c.includes("fetch"));
+    }, "a missing bare repo is made empty (init, HEAD at main; never a clone of the checkout), then fetched, and the base is its main");
     await ok(() => {
-      const { git } = stubGit({ cloneCode: 1 });
+      const { git } = stubGit({ initCode: 1 });
       const r = ensureBareRepo(git, join(tmp, "b.git"), "/some/checkout");
-      return !r.ok && r.problem.includes("bare clone");
-    }, "a failed clone is a problem");
+      return !r.ok && r.problem.includes("making the bare repo") && r.problem.includes("init boom");
+    }, "a failed init is a problem");
     await ok(() => {
       const { git } = stubGit({ fetchCode: 1 });
       const r = ensureBareRepo(git, join(tmp, "c.git"), "/some/checkout");
@@ -110,8 +116,102 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, join(tmp, "d.git"), "/some/checkout");
       return !r.ok && r.problem.includes("hook.x.command (local)") && !calls.some((c) => c.includes("fetch"));
     }, "a bare repo whose config holds a key past the allowlist (a config-based hook) is refused before any fetch");
+    await ok(() => {
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/agent/smd-9-x\n" });
+      const r = ensureBareRepo(git, join(tmp, "e.git"), "/some/checkout");
+      return r.ok && r.swept === 0 && !calls.some((c) => c.includes("update-ref") || c.includes("gc"));
+    }, "a bare repo holding main and agent/ branches alone is left as it is: nothing deleted, no gc");
+    await ok(() => {
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
+      const r = ensureBareRepo(git, join(tmp, "f.git"), "/some/checkout");
+      return !r.ok && r.problem.includes("still holds refs/heads/wip") && !calls.some((c) => c.includes("fetch"));
+    }, "a ref the sweep could not remove is a problem, before any fetch");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+
+  console.log("the refs the bare repo may hold");
+  await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/agent/smd-12-a-b\n")) === "[]", "main and the runner's agent/ branches are kept");
+  await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/private-wip\nrefs/tags/v1\nrefs/replace/abc\nrefs/notes/commits\nrefs/remotes/origin/HEAD\nrefs/heads/mainx\nrefs/heads/agent\nrefs/heads/x/agent/y\nrefs/heads/main/x\n")) === JSON.stringify(["refs/heads/private-wip", "refs/tags/v1", "refs/replace/abc", "refs/notes/commits", "refs/remotes/origin/HEAD", "refs/heads/mainx", "refs/heads/agent", "refs/heads/x/agent/y", "refs/heads/main/x"]), "every other ref is a stray: a branch, a tag, a replace ref, a note, a remote, and a name that only starts or ends like a kept one");
+
+  // A real main checkout: a remote with main, the checkout cloned from it, then a branch of unpushed work in the checkout,
+  // packed, and a tag. The secret is that work's blob: no clone the runner makes may hold it, by ref or by object.
+  console.log("the bare repo and the per-run clones, on real git");
+  const GIT = fixtureGit();
+  const fx = mkdtempSync(join(tmpdir(), "obr-bare-"));
+  try {
+    const env = { PATH: "/usr/bin:/bin", HOME: fx, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Seed", GIT_AUTHOR_EMAIL: "seed@x", GIT_COMMITTER_NAME: "Seed", GIT_COMMITTER_EMAIL: "seed@x" };
+    const git: GitRun = (args) => {
+      const r = Bun.spawnSync([GIT, ...args], { env, stdout: "pipe", stderr: "pipe" });
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+    };
+    const must = (args: string[]): string => {
+      const r = git(args);
+      if (r.code !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.trim()}`);
+      return r.stdout.trim();
+    };
+    const upstream = join(fx, "upstream.git");
+    const checkout = join(fx, "checkout");
+    must(["init", "-q", "--bare", "--initial-branch=main", upstream]);
+    must(["clone", "-q", upstream, checkout]);
+    writeFileSync(join(checkout, "base.txt"), "base\n");
+    must(["-C", checkout, "add", "base.txt"]);
+    must(["-C", checkout, "commit", "-q", "-m", "base"]);
+    must(["-C", checkout, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+    const originMain = must(["-C", checkout, "rev-parse", "refs/remotes/origin/main"]);
+    must(["-C", checkout, "switch", "-q", "-c", "private-wip"]);
+    writeFileSync(join(checkout, "wip.md"), "an unpushed draft\n");
+    must(["-C", checkout, "add", "wip.md"]);
+    must(["-C", checkout, "commit", "-q", "-m", "wip"]);
+    const secret = must(["-C", checkout, "rev-parse", "HEAD:wip.md"]);
+    must(["-C", checkout, "tag", "v0-wip"]);
+    // Left on the unpushed branch, so the old bare repo's HEAD names it, as a clone --bare of a checkout at work would.
+    must(["-C", checkout, "gc", "-q"]);
+    const refsOf = (repo: string): string[] => must(["-C", repo, "for-each-ref", "--format=%(refname)"]).split("\n").filter(Boolean).sort();
+    const holds = (repo: string, sha: string): boolean => git(["-C", repo, "cat-file", "-e", sha]).code === 0;
+
+    // A bare repository as the runner made it before SMD-4574, with a run branch of the runner's own besides; a tag on
+    // main's history, which a clone would follow without --no-tags; a symbolic ref naming the run branch, which a delete
+    // through it would take with it; and a reflog on main that still names the unpushed work (as one written with
+    // core.logAllRefUpdates on would), which would keep its objects from the prune.
+    const old = join(fx, "old.git");
+    must(["clone", "-q", "--bare", checkout, old]);
+    must(["-C", old, "update-ref", "refs/heads/agent/smd-9-x", originMain]);
+    must(["-C", old, "tag", "v0-main", originMain]);
+    must(["-C", old, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/agent/smd-9-x"]);
+    must(["-C", old, "update-ref", "--create-reflog", "refs/heads/main", must(["-C", checkout, "rev-parse", "private-wip"])]);
+    must(["-C", old, "update-ref", "refs/heads/main", originMain]);
+    await ok(() => refsOf(old).includes("refs/heads/private-wip") && holds(old, secret), "(the fixture) an old bare repo holds the checkout's unpushed branch and its objects");
+
+    // The clones first, from the old bare repo as it stands: the branch is there by ref and the blob by object.
+    await ok(() => {
+      const dest = join(fx, "worker");
+      const r = prepareClone({ bareRepo: old, base: originMain, branch: "agent/smd-9-y", dest, bot: { name: "Bot", email: "bot@x" }, git });
+      const refs = refsOf(dest);
+      return r.ok && JSON.stringify(refs) === JSON.stringify(["refs/heads/agent/smd-9-y", "refs/heads/main", "refs/remotes/origin/main"]) && !holds(dest, secret);
+    }, "the worker's clone of a bare repo that holds another branch takes main alone: no other ref, and not the other branch's objects");
+    await ok(() => {
+      const dest = join(fx, "review");
+      const r = prepareReviewCheckout(git, old, originMain, dest);
+      return r.ok && JSON.stringify(refsOf(dest)) === JSON.stringify(["refs/heads/main", "refs/remotes/origin/main"]) && !holds(dest, secret);
+    }, "so does the review's checkout");
+
+    await ok(() => {
+      const r = ensureBareRepo(git, old, checkout);
+      return r.ok && r.base === originMain && r.swept === 4 && JSON.stringify(refsOf(old)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/main"]) && !holds(old, secret) && must(["-C", old, "symbolic-ref", "HEAD"]) === "refs/heads/main";
+    }, "an old bare repo is swept: the checkout's other branch, the tags and the symbolic ref deleted, the runner's agent/ branch kept, the unpushed work's objects pruned (the reflog naming them expired), HEAD at main");
+    await ok(() => {
+      const r = ensureBareRepo(git, old, checkout);
+      return r.ok && r.swept === 0 && r.base === originMain;
+    }, "the next run finds nothing to sweep");
+
+    const fresh = join(fx, "state", "repo.git");
+    await ok(() => {
+      const r = ensureBareRepo(git, fresh, checkout);
+      return r.ok && r.base === originMain && r.swept === 0 && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/main"]) && !holds(fresh, secret) && must(["-C", fresh, "symbolic-ref", "HEAD"]) === "refs/heads/main";
+    }, "a new bare repo holds the checkout's origin/main alone, HEAD at main, and none of its other branches' objects");
+  } finally {
+    rmSync(fx, { recursive: true, force: true });
   }
 
   console.log("the runner's fixed paths");

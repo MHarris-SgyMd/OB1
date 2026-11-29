@@ -48,7 +48,7 @@ export const BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" 
 
 /** The runner's state, outside every checkout: the bare repository it clones per run, and the run records (docs, "Records"). */
 export const STATE_DIR = join(homedir(), ".local", "share", "open-brain", "agent-runner");
-/** The runner's own bare repository — a mirror of the repo it works, cloned from the maintainer's main checkout and fetched each run (decision 8). */
+/** The runner's own bare repository — the main checkout's `origin/main`, fetched each run, and the run branches it imports (decision 8; ensureBareRepo). */
 export const BARE_REPO = join(STATE_DIR, "repo.git");
 
 /**
@@ -72,17 +72,64 @@ export function gitRunner(home: string): GitRun {
   };
 }
 
+/** The refs the runner's bare repository may hold: `main`, and the run branches it imports (record.ts branchFor's `agent/` prefix). Any other is deleted at each run (sweepBareRepo). */
+export const BARE_REFS_KEPT = /^refs\/heads\/(main|agent\/.+)$/;
+
+/** The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT). A ref name holds no white space, so a line is a name. */
+export function strayRefs(listing: string): string[] {
+  return listing.split("\n").filter((r) => r !== "" && !BARE_REFS_KEPT.test(r));
+}
+
 /**
- * Provision the runner's bare repository and read the base the run builds on. First run: a bare clone of the
- * maintainer's main checkout (a local path, no network). Every run: refuse a bare repository whose config holds a key
- * outside github.ts's allowlist, then fetch `main` from the checkout, so the base is its current `origin/main`. Returns
- * the base commit, or a problem.
+ * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only they
+ * reached. A bare repository made before SMD-4574 was a `clone --bare` of the main checkout, holding its every branch,
+ * the maintainer's unpushed work among them, and its tags; anything else that wrote a ref there (a `refs/replace/` or a
+ * note) goes the same way. With none, it reads the refs and does nothing else; with some, it also points HEAD at main,
+ * expires every reflog and prunes (`gc --prune=now`), so the objects leave the runner's disk too, and reads the refs
+ * again to be sure. The per-run clones take `main` alone through git's transport whatever is here (clone.ts
+ * CLONE_MAIN). Returns how many refs it deleted, or a problem.
  */
-export function ensureBareRepo(git: GitRun, bareRepo: string, mainCheckout: string): { ok: true; base: string } | { ok: false; problem: string } {
+export function sweepBareRepo(git: GitRun, bareRepo: string): { ok: true; deleted: number } | { ok: false; problem: string } {
+  const strays = (): string[] | string => {
+    const refs = git(["-C", bareRepo, "for-each-ref", "--format=%(refname)"]);
+    return refs.code === 0 ? strayRefs(refs.stdout) : `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
+  };
+  const found = strays();
+  if (typeof found === "string") return { ok: false, problem: found };
+  if (found.length === 0) return { ok: true, deleted: 0 };
+  for (const ref of found) {
+    // --no-deref: a symbolic ref (a clone's refs/remotes/origin/HEAD) is itself deleted, not the ref it names.
+    const d = git(["-C", bareRepo, "update-ref", "--no-deref", "-d", ref]);
+    if (d.code !== 0) return { ok: false, problem: `deleting ${ref} from the bare repo failed: ${d.stderr.trim()}` };
+  }
+  const steps: [string, string[]][] = [
+    ["pointing the bare repo's HEAD at main", ["symbolic-ref", "HEAD", "refs/heads/main"]],
+    ["expiring the bare repo's reflogs", ["reflog", "expire", "--expire=now", "--all"]],
+    ["pruning the bare repo", ["gc", "--quiet", "--prune=now"]],
+  ];
+  for (const [what, args] of steps) {
+    const r = git(["-C", bareRepo, ...args]);
+    if (r.code !== 0) return { ok: false, problem: `${what} failed: ${r.stderr.trim()}` };
+  }
+  const left = strays();
+  if (typeof left === "string") return { ok: false, problem: left };
+  if (left.length) return { ok: false, problem: `the bare repo still holds ${left.slice(0, 5).join(", ")} after the sweep` };
+  return { ok: true, deleted: found.length };
+}
+
+/**
+ * Provision the runner's bare repository and read the base the run builds on. First run: an empty bare repository,
+ * HEAD at main. Every run: refuse a bare repository whose config holds a key outside github.ts's allowlist, delete any
+ * ref but `main` and the run branches (sweepBareRepo), then fetch the checkout's `origin/main` into `main` (a local
+ * path, no network), so the base is its current `origin/main` and no other branch of the checkout comes in. Returns
+ * the base commit and how many refs the sweep deleted, or a problem.
+ */
+export function ensureBareRepo(git: GitRun, bareRepo: string, mainCheckout: string): { ok: true; base: string; swept: number } | { ok: false; problem: string } {
   if (!existsSync(join(bareRepo, "HEAD"))) {
     mkdirSync(bareRepo, { recursive: true, mode: 0o700 });
-    const cloned = git(["clone", "--bare", "--quiet", mainCheckout, bareRepo]);
-    if (cloned.code !== 0) return { ok: false, problem: `bare clone of ${mainCheckout} failed: ${cloned.stderr.trim()}` };
+    // Not `clone --bare`, which brings every branch and tag of the checkout (SMD-4574): the fetch below brings main alone.
+    const made = git(["init", "--bare", "--quiet", "--initial-branch=main", bareRepo]);
+    if (made.code !== 0) return { ok: false, problem: `making the bare repo at ${bareRepo} failed: ${made.stderr.trim()}` };
   }
   // The bare repository's config, every scope, against the allowlist the push reads it by (github.ts): a config-based hook,
   // an fsmonitor or a proxy planted there would otherwise run or apply at this fetch and the bundle import after it.
@@ -90,13 +137,15 @@ export function ensureBareRepo(git: GitRun, bareRepo: string, mainCheckout: stri
   if (keys.code !== 0) return { ok: false, problem: `reading the bare repo's config failed: ${keys.stderr.trim()}` };
   const risky = repoConfigProblems(keys.stdout);
   if (risky.length) return { ok: false, problem: `the bare repo's config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
+  const swept = sweepBareRepo(git, bareRepo);
+  if (!swept.ok) return swept;
   // Fetch the checkout's main into the bare repo's own main, so the base is the maintainer's current origin/main.
   const fetched = git(["-C", bareRepo, "fetch", "--quiet", "--no-tags", mainCheckout, "refs/remotes/origin/main:refs/heads/main"]);
   // --quiet leaves a refused update without a word: the usual one is a main here that the checkout's origin/main is not ahead of.
   if (fetched.code !== 0) return { ok: false, problem: `fetch main into the bare repo failed: ${fetched.stderr.trim() || `git said nothing (exit ${fetched.code}); ${bareRepo}'s main may not be an ancestor of ${mainCheckout}'s origin/main`}` };
   const rev = git(["-C", bareRepo, "rev-parse", "main"]);
   if (rev.code !== 0 || !/^[0-9a-f]{40}$/.test(rev.stdout.trim())) return { ok: false, problem: `the bare repo has no main to build on: ${rev.stderr.trim()}` };
-  return { ok: true, base: rev.stdout.trim() };
+  return { ok: true, base: rev.stdout.trim(), swept: swept.deleted };
 }
 
 /** A Linear description's "Verify" section, one item per entry. The repo's tickets write Problem / Work / Verify; the Verify items are the bullets or numbered lines under the Verify heading, up to the next heading. Empty when there is none. */
@@ -368,7 +417,8 @@ export async function main(io: Io): Promise<number> {
       `A run would take ${t.identifier} — "${t.title}"`,
       `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
       `  branch:   ${branch}`,
-      `  base:     ${bare.base} (the main checkout's origin/main, mirrored into ${BARE_REPO})`,
+      `  base:     ${bare.base} (the main checkout's origin/main, fetched into ${BARE_REPO})`,
+      ...(bare.swept ? [`  swept:    ${bare.swept} ref(s) other than main and the agent/ branches deleted from the bare repo, and their objects pruned`] : []),
       `  bot:      ${BOT.name} <${BOT.email}> (placeholder; publishing is cut 3b-2, so no PR)`,
       `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
       `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,

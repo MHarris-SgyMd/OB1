@@ -128,9 +128,9 @@ export async function selfCheck(): Promise<number> {
       ok(commit.code === 0, "a commit in the clone succeeds");
       const newSha = git(["-C", dest, "rev-parse", "HEAD"]).stdout.trim();
       ok(git(["-C", bare, "cat-file", "-e", newSha]).code !== 0, "the clone's new commit stays in the clone, not the bare repository");
-      // --no-hardlinks: the clone's object files are copies, not hard links to the bare repository's (so link count is 1).
+      // --no-local: the clone's object files are its own, written by the transport, not hard links to the bare repository's (so link count is 1).
       const found = Bun.spawnSync(["find", join(dest, ".git", "objects"), "-type", "f", "-links", "+1"], { env: { PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "ignore" });
-      ok(found.exitCode === 0 && found.stdout.toString().trim() === "", "no object file in the clone is hard-linked to the bare repository (--no-hardlinks)");
+      ok(found.exitCode === 0 && found.stdout.toString().trim() === "", "no object file in the clone is hard-linked to the bare repository (clone.ts CLONE_MAIN's --no-local)");
     });
 
     section("prepareClone reports a failure instead of throwing", () => {
