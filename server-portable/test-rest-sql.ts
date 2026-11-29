@@ -4058,9 +4058,9 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
 
 // Last: setting a repository maps every bare key in the brain, other sections' among them, so no section reads keys after it.
 // The steps CI runs on this database after this file read no pr: or version: subject, thread or setting (review pass 3 of
-// SMD-3887 PR 3b-2, checked), and this file's calls are sequential, so no subject write meets the rename of 155's link
-// function below.
-console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and a remap with none, refused 400 before the brain is asked; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear");
+// SMD-3887 PR 3b-2, checked), and no call of this file runs beside the rename of 155's link function below, so no
+// subject write meets it.
+console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): on a brain with 153 and not 155 a fault naming 155, and a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set either way; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and none given, refused 400 before the brain is asked, and a remap with none 400 on 155's answer; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear; a remap after a clear moves nothing and says so, and an agent key's remap with none is refused 403 first");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
   const maxDef = String((await sql`SELECT pg_get_functiondef('ob1_subject_repo_map_max()'::regprocedure) AS d`)[0].d);
@@ -4104,7 +4104,8 @@ console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migra
         && threadsOf(ta.body)[0]?.key === "pr:acme/app#41" && has(ta.body, a) && has(tb.body, b) && threadsOf(tc.body)[0]?.key === "version:acme/app@v7.1" && has(tc.body, c),
       `the operator sets the repository over REST, trimmed and lowercased: the bare keys mapped, a pull request's to its link's repository, and a bare key's thread read as the setting's (${set.status} ${String(set.body.repo)} mapped ${String(set.body.mapped)}; ${await keyOf(a)} ${await keyOf(b)} ${await keyOf(c)}; ${threadsOf(ta.body)[0]?.key})`);
 
-    // The same again over MCP: unchanged; an agent key refused; inputs refused before the brain is asked.
+    // The same again over MCP: unchanged; an agent key refused; inputs refused by the schema before the brain is asked,
+    // and a remap with none by 155's answer (review pass 2).
     const same = await mcp("set_subject_repo", { repo: "acme/app" });
     const byAgent = await rest("POST", "/v1/subject-repo", { repo: "acme/other" }, KEYS.rival);
     const [dots, noRepo, plain, remapNone] = await Promise.all([

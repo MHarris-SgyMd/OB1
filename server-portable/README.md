@@ -1493,14 +1493,16 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   database admits a key the operator classified `operator`, by its agent id, alone: any
   other is refused `REFUSED_NOT_OPERATOR` (403); while the registry cannot give the
   key's agent id the call is refused `SUBJECT_REPO_UNATTRIBUTED` (503, retryable as
-  `set_work_claim_cap`'s `CLAIM_CAP_UNATTRIBUTED`). A mapping past its cap (2000 keys,
+  `set_work_claim_cap`'s `CLAIM_CAP_UNATTRIBUTED`). A mapping past its cap (2,000 keys,
   their targets counted beside them) is refused `SUBJECT_REPO_TOO_MANY_KEYS` (409:
   `keys`, `targets`, null where the bound on the keys alone refused, and `max`), nothing
   set; batching is SMD-4559. On a database with 153 and not 155 the call faults, nothing
   set: 153's setter would scope a key to the setting's repository where its link names
   another. The answer is `{changed, repo, previous, setAt, setBy, mapped, closedAlone,
-  unscopable, remapped, keys, thoughts, caller}`. `brain_info`'s
-  `database.subjectRepo` shows the one standing; a replaced setting stays as history.
+  unscopable, remapped, keys, thoughts, caller}`, with `remapSkipped` (`standing`,
+  `none_before` or `refused_before`) when `remap_previous` could move no scoped key.
+  `brain_info`'s `database.subjectRepo` shows the one standing; a replaced setting stays
+  as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
   `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`

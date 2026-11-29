@@ -2170,8 +2170,9 @@ export function renderSetSubjectRepo(o: Outcome<SubjectRepoSet, SubjectRepoSetCo
     // A value 153's rule refuses (a raw write's) is quoted, cut, as brain_info's row quotes it (review pass 1 of 3b-2).
     const repoText = (r: string) => (subjectRepoValid(r) ? r : JSON.stringify(snipText(r, 160)));
     const name = (r: string | null) => (r === null ? "none (keys stay bare)" : repoText(r));
-    // remap_previous moves the keys scoped to the repository a setting replaces; the one standing replaces none (155).
-    // Neither moves a key scoped to an earlier repository, though bare keys may have moved (review pass 2 of 3b-2).
+    // remap_previous moves the keys scoped to the repository a setting replaces (155): the one standing replaces none,
+    // nor does a first setting or one after a clear, and a refused value has no key scoped to it. None of the three
+    // moves a key scoped to an earlier repository, though bare keys may have moved (review passes 2 and 3 of 3b-2).
     const noRemap = !v.remapSkipped ? ""
       : ` remap_previous moved no key scoped to an earlier repository: ${v.remapSkipped === "standing" ? "the repository given is the one standing, so it replaced none" : v.remapSkipped === "none_before" ? "no repository stood before this one, after a clear or before any setting" : "the value it replaced is one 153's rule refuses, so no key was scoped to it"}. Keys scoped to an earlier repository move when that one is set again and then replaced with remap_previous.`;
     if (!v.changed && v.mapped + v.closedAlone + v.unscopable + v.remapped === 0) {

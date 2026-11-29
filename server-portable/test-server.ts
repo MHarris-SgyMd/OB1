@@ -9385,7 +9385,7 @@ console.log("\n[36j] The operator's subject-key repository in brain_info (SMD-38
     `the thread read reads a bare key as the setting's repository, and bare when the setting cannot be read, said in the log (${asked.join(",")}; ${said[0]?.slice(0, 100)})`);
 }
 
-console.log("\n[36k] The operator's subject-key repository in the core and the words (SMD-3887 PR 3b-2, migrations 153 and 155): set_subject_repo passing the repository, the remap and the caller's key to the store; a remap with no repository refused before the store; 155's answers as values and its refusals (not an operator, too many keys) said; BAD_REPO and REMAP_NEEDS_REPO a divergence fault; the no-agent-id paths; an envelope the store cannot read a fault; the hint; the value's repository held to its shape");
+console.log("\n[36k] The operator's subject-key repository in the core and the words (SMD-3887 PR 3b-2, migrations 153 and 155): set_subject_repo passing the repository, the remap and the caller's key to the store; 155's answers as values and its refusals (not an operator, too many keys, a remap with no repository) said; BAD_REPO a divergence fault; an envelope the store cannot read a fault; the no-agent-id paths, the gate before the input's refusal; a remap that moves nothing said (the repository standing, none before it, a refused value before it); the hint; the value's repository held to its shape, padding trimmed");
 {
   const { setSubjectRepo } = await import("./core/threads.ts");
   const { normaliseSetSubjectRepo } = await import("./store.ts");
@@ -9431,11 +9431,13 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
       && remapSent?.repo === null && remapSent?.remapPrevious === true
       && /^set_subject_repo: the database refused what the schema admits \(BAD_REPO: /.test(diverged),
     `a remap with no repository asked of the store, its REMAP_NEEDS_REPO the input's refusal; BAD_REPO a fault naming the divergence (${remapNone.ok ? "ok" : remapNone.refusal.code}; ${diverged})`);
-  // An envelope 155 does not answer is a fault, never a value: an unknown error, a count missing or negative, a repo of another type, too many keys without its numbers.
+  // An envelope 155 does not answer is a fault, never a value: an unknown error, a count missing or negative, a repo of
+  // another type, too many keys without its numbers, a BAD_REPO without its message, no envelope at all.
   const strays = [{ ok: false, error: "NOPE" }, { ...setA, mapped: undefined }, { ...setA, keys: -1 }, { ...setA, repo: 7 }, { ok: false, error: "TOO_MANY_KEYS", keys: 3 }, { ok: false, error: "BAD_REPO" }, null]
     .map((a) => { try { normaliseSetSubjectRepo(a); return "read"; } catch { return "threw"; } });
   assert(strays.every((x) => x === "threw"), `an envelope set_subject_repo does not answer throws (${strays.join(",")})`);
-  // No agent id: the registry away SUBJECT_REPO_UNATTRIBUTED (retryable, or not when an operator must act); a principal with none named so; neither reaches the store.
+  // No agent id: the registry away SUBJECT_REPO_UNATTRIBUTED (retryable, or not when an operator must act); a principal
+  // with none named so; none of them reaches the store.
   const before2 = asked.length;
   const away = await setSubjectRepo(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "unreachable" } as never, { repo: "acme/app" } as never);
   const stuck = await setSubjectRepo(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "refused" } as never, { repo: "acme/app" } as never);
@@ -9464,7 +9466,8 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
       && subjectRepoValid("acme/app") && !subjectRepoValid("acme/..") && !subjectRepoValid("Acme/App"),
     `the value carries the repository now and before held to their shape, a sentence null, and the counts (${JSON.stringify(sv)} ${JSON.stringify([planted.repo, planted.previous])})`);
   // Review pass 1: remap_previous with the repository standing moves nothing, and says so; a value 153 refuses is quoted
-  // in the text and kept as a token in the value; a setter's name kept as a key's name; padding past 200 characters trimmed.
+  // in the text and kept as a token in the value; a setter's name kept as a key's name; padding trimmed before the
+  // rule's length, and a value past the raw bound of 1000 refused.
   const sameRemap = await setSubjectRepo(core(sameA) as never, P, { repo: "acme/app", remap_previous: true } as never);
   const sameRemapText = text(say.renderSetSubjectRepo(sameRemap)), sameText = text(say.renderSetSubjectRepo(same));
   const clearedBad = say.renderSetSubjectRepo({ ok: true, value: { ...(cleared.ok ? cleared.value : {}), previous: "Bad" } } as never);

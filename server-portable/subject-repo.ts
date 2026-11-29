@@ -1,6 +1,7 @@
 /**
  * The repository a scoped subject key names (SMD-3887, migration 153), in a module of its own: subject.ts reads it for
- * the key shapes, and the set_subject_repo operation's schema for its input (PR 3b-2) without subject.ts's model calls.
+ * the key shapes, and the set_subject_repo operation (PR 3b-2) — its schema for the input, its core and its words for
+ * the reply — without subject.ts's model calls.
  */
 
 /** A repository as a scoped key names it, `<owner>/<repo>`, lowercase, as GitHub names them (153's ob1:subject-key-shapes). */

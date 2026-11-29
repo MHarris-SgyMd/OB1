@@ -178,10 +178,10 @@ export type SubjectRepoSet = {
   changed: boolean; repo: string | null; previous: string | null; setAt: string | null; setBy: string | null;
   mapped: number; closedAlone: number; unscopable: number; remapped: number; keys: number; thoughts: number; caller: string;
   /**
-   * remap_previous asked where 155 has no repository to move keys from (its `v_from`, the setting this replaces): the
-   * one standing given (`standing`, review pass 1 of 3b-2), or none standing, after a clear or before any setting
-   * (`none_before`, review pass 2), or a stored value 153's rule refuses, which no key is scoped to (`refused_before`,
-   * review pass 3). Bare keys may still have moved; no scoped key did.
+   * remap_previous asked where 155 moves no scoped key (its `v_from`, the setting this replaces, is none or names no
+   * key's repository): the one standing given (`standing`, review pass 1 of 3b-2), or none standing, after a clear or
+   * before any setting (`none_before`, review pass 2), or a stored value 153's rule refuses, which no key is scoped to
+   * (`refused_before`, review pass 3). Bare keys may still have moved; no scoped key did.
    */
   remapSkipped?: "standing" | "none_before" | "refused_before";
 };
@@ -196,7 +196,7 @@ export async function setSubjectRepo(ctx: Ctx, principal: Principal, { repo, rem
   if (!result.ok) {
     if (result.error === "NOT_OPERATOR") return notOperator(principal, result.kind);
     if (result.error === "TOO_MANY_KEYS") return refuse({ code: "SUBJECT_REPO_TOO_MANY_KEYS", retryable: false, keys: result.keys, targets: result.targets, max: result.max });
-    // A remap moves keys to the new repository: with none there is nowhere to move them (153's REMAP_NEEDS_REPO).
+    // A remap moves keys to the new repository: with none there is nowhere to move them (155's REMAP_NEEDS_REPO).
     if (result.error === "REMAP_NEEDS_REPO") return refuse({ code: "REFUSED_SUBJECT_REPO_INPUT", retryable: false, problem: "remap_needs_repo" });
     // BAD_REPO is unreachable: the schema admits a repository by 153's rule alone; a database refusing one means the two
     // have diverged — a fault, not the caller's.

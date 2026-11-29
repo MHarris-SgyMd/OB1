@@ -90,8 +90,9 @@ export type Refusal =
   | { code: "CLAIM_CAP_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
   | { code: "SUBJECT_REPO_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // set_subject_repo needs the operator's agent id to classify the key, and the registry does not give it just now (SMD-3887 PR 3b-2)
   | { code: "SUBJECT_REPO_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
-  // set_subject_repo's mapping past its cap (153's ob1_subject_repo_map_max, 155's count): the bare keys it would move and
-  // their targets, two thread locks apiece; `targets` null where the bound on the keys alone refused. Nothing is set.
+  // set_subject_repo's mapping past its cap (153's ob1_subject_repo_map_max, 155's count): the keys it would move, a
+  // remap's among them, and their targets, two thread locks apiece; `targets` null where the bound on the keys alone
+  // refused. Nothing is set.
   | { code: "SUBJECT_REPO_TOO_MANY_KEYS"; retryable: false; keys: number; targets: number | null; max: number }
   | { code: "REFUSED_SUBJECT_REPO_INPUT"; retryable: false; problem: "remap_needs_repo" } // set_subject_repo: remap_previous with no repository to move the keys to
   | { code: "RELEASE_HOLDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // release_holder_claims needs the operator's agent id to classify the key, and the registry does not give it just now (SMD-3606 PR 3)
