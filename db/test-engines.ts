@@ -1067,6 +1067,25 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
     `the stamper writes holds as given, a copy, leaves them out once emptied or cleared, and keeps them on the row's end (${JSON.stringify([heldValue.holds, emptyValue.holds, clearedValue.holds, endedValue.holds])})`);
 }
 
+// The scheduler's own keys on its heartbeat (SMD-2679 PR 4b-2; re-tag's, SMD-2298 PR 4b-2): each written on every
+// stamp, the row's end included, when given, and left out when not.
+{
+  const { passStamper } = await import("./pass-stamp.ts");
+  const writes: string[] = [];
+  const fake = ((_s: TemplateStringsArray, ...v: unknown[]) => { writes.push(String(v[1])); return Promise.resolve([]); }) as never;
+  const both = passStamper({ sql: fake, worker: "sleep", intervalS: 60, reembedJob: "reembed:stub-embed@1024", retagJob: "retag:stub-meta@p2" });
+  await both.alive();
+  const aliveValue = JSON.parse(writes.at(-1) ?? "{}");
+  await both.end("stopped");
+  const endedValue = JSON.parse(writes.at(-1) ?? "{}");
+  const neither = passStamper({ sql: fake, worker: "sleep", intervalS: 60 });
+  await neither.alive();
+  const noneValue = JSON.parse(writes.at(-1) ?? "{}");
+  const keys = [aliveValue, endedValue, noneValue].map((v) => [v.reembedJob ?? null, v.retagJob ?? null]);
+  ok(JSON.stringify(keys) === JSON.stringify([["reembed:stub-embed@1024", "retag:stub-meta@p2"], ["reembed:stub-embed@1024", "retag:stub-meta@p2"], [null, null]]) && endedValue.ended === true,
+    `the stamper writes the scheduler's re-embed and re-tag keys on each stamp, its end included, when given, and neither when not (${JSON.stringify(keys)})`);
+}
+
 // ---------------------------------------------------------------------------
 // db/claim-loop.ts's claimWorker (SMD-4308): the loop around a thought, over a
 // stand-in for the database. Each statement is told apart by its text.
