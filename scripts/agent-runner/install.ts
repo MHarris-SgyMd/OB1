@@ -77,7 +77,7 @@ export function copyClaude(state: string, source: string, version: string): Clau
 }
 
 export type InstallResult =
-  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; tidied: number; tidyProblem: string | null }
+  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; tidyRan: boolean; tidied: number; tidyProblem: string | null }
   | { ok: false; problem: string };
 
 /**
@@ -103,7 +103,8 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * checkout with changes of its own is refused, not overwritten.
  * A first make builds it at INSTALL_MAKING and renames it into place once it is at `commit`.
  * Once it is at `commit`, tidyInstall takes out anything else an install made before SMD-4513 holds; `tidied` counts the
- * refs it deleted. A tidy that fails leaves the move made, and says why in `tidyProblem`; the next make or move finishes it.
+ * refs it deleted, and `tidyRan` says whether one ran (one left pending, finished, among them). A tidy that fails leaves
+ * the move made, and says why in `tidyProblem`; the next make or move finishes it.
  * `changed` names each probed file that differs between the commit it was on and the one it is on now: any there
  * means the probe sweep must run again from it. `from` is null for a checkout just made.
  */
@@ -115,7 +116,8 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   let work = path;
   if (existsSync(path)) {
     const head = git(["-C", path, "rev-parse", "HEAD"]);
-    if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) return fail(`${path} is there and is not a checkout`, head.stderr);
+    // Not removed here: it may be anything. A clone stopped partway before SMD-4513 left one with no commit.
+    if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) return fail(`${path} is there and is not a checkout at a commit (a make stopped partway before SMD-4513 leaves one so): look at it, remove it, and run \`setup.ts checkout\` again`, head.stderr);
     from = head.stdout.trim();
     const status = git(["-C", path, "status", "--porcelain"]);
     if (status.code !== 0) return fail(`${path}'s status couldn't be read`, status.stderr);
@@ -124,18 +126,16 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     mkdirSync(state, { recursive: true, mode: 0o700 });
     work = join(state, INSTALL_MAKING);
     // A make stopped partway left this: the bare repository's lock, held by the caller, means no make is running it now.
-    rmSync(work, { recursive: true, force: true });
+    const left = removed(work);
+    if (left) return { ok: false, problem: `${work}, left by a make stopped partway, couldn't be removed: ${left}` };
     const made = git(["init", "--quiet", work]);
-    if (made.code !== 0) {
-      rmSync(work, { recursive: true, force: true });
-      return fail(`making ${work} failed`, made.stderr);
-    }
+    if (made.code !== 0) return fail(`making ${work} failed${removed(work) ? " (and it couldn't be removed)" : ""}`, made.stderr);
   }
   // An install being made and not put at its commit is removed, so the next try is a first make again. One that was
   // there before stays as it was.
   const undo = (r: InstallResult): InstallResult => {
-    if (from === null) rmSync(work, { recursive: true, force: true });
-    return r;
+    const left = from === null ? removed(work) : null;
+    return left && !r.ok ? { ok: false, problem: `${r.problem}; and ${work} couldn't be removed: ${left}` } : r;
   };
   if (from === null) {
     const remote = git(["-C", work, "remote", "add", "-t", "main", "--no-tags", "origin", source]);
@@ -167,36 +167,55 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   // After the checkout, so a commit the install was on and leaves is pruned with the rest when nothing else reaches it.
   const tidied = tidyInstall(git, path, source);
   const tidyProblem = tidied.problem === null ? null : `${path} is at ${commit}, but ${tidied.problem}. The next \`setup.ts checkout\` finishes it`;
-  return { ok: true, path, commit, from, changed, tidied: tidied.deleted, tidyProblem };
+  return { ok: true, path, commit, from, changed, tidyRan: tidied.ran, tidied: tidied.deleted, tidyProblem };
 }
+
+/** Removes `path`, whatever it holds: null, or why it couldn't be (a file the runner's user can't remove), as a problem rather than a throw. */
+function removed(path: string): string | null {
+  try {
+    rmSync(path, { recursive: true, force: true });
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** The one symbolic ref a clone writes: `for-each-ref` skips it, with a warning, once the ref it names is gone. */
+const ORIGIN_HEAD = "refs/remotes/origin/HEAD";
 
 /**
  * Brings an install to what makeInstall makes (SMD-4513): `INSTALL_REF` its one ref, and `remote.origin` the source,
  * fetching main alone with no tags. One made before SMD-4513 was a plain clone of the bare repository, made from the
  * maintainer's main checkout: it holds that checkout's every branch as `origin/*`, its tags, and a local `main` that may
  * carry unpushed commits, with their objects. With nothing to delete, its remote as made, and no tidy pending, it reads
- * and does nothing else. Otherwise it writes TIDY_PENDING first, deletes every other ref (a symbolic one itself, not the
+ * and does nothing else: it then trusts the object store, which only a tidy by hand (refs deleted, no prune) would
+ * leave holding what no ref reaches. Otherwise it writes TIDY_PENDING first, deletes every other ref (a symbolic one itself, not the
  * ref it names), sets the remote, and prunes what no ref reaches (prune.ts pruneUnreached). Then it checks: no other
  * ref, and no object left that no ref reaches, before it removes TIDY_PENDING; a tidy that fails or is stopped partway
  * leaves it, and the next make or move finishes it. The caller holds the bare repository's lock (live-run.ts
- * lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns how many refs it deleted, and
- * a problem or null.
+ * lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns whether it ran, how many refs it
+ * deleted, and a problem or null.
  */
-function tidyInstall(git: GitRun, path: string, source: string): { deleted: number; problem: string | null } {
+function tidyInstall(git: GitRun, path: string, source: string): { ran: boolean; deleted: number; problem: string | null } {
   const started = Date.now();
+  let ran = false;
   let deleted = 0;
-  const no = (problem: string): { deleted: number; problem: string } => ({ deleted, problem });
+  const no = (problem: string): { ran: boolean; deleted: number; problem: string } => ({ ran, deleted, problem });
   const others = (): string[] | string => {
     const refs = git(["-C", path, "for-each-ref", "--format=%(refname)"]);
     if (refs.code !== 0) return `listing its refs failed: ${shownText(refs.stderr, 300)}`;
-    return refs.stdout.split("\n").filter((r) => r !== "" && r !== INSTALL_REF);
+    const listed = refs.stdout.split("\n").filter((r) => r !== "" && r !== INSTALL_REF);
+    // `symbolic-ref -q` answers for the ref itself, even when the ref it names is gone.
+    const head = git(["-C", path, "symbolic-ref", "-q", ORIGIN_HEAD]);
+    return head.code === 0 && !listed.includes(ORIGIN_HEAD) ? [ORIGIN_HEAD, ...listed] : listed;
   };
   const found = others();
   if (typeof found === "string") return no(found);
   const read = (key: string): string => git(["-C", path, "config", "--get-all", key]).stdout.trim();
   const remoteAsMade = read("remote.origin.url") === source && read("remote.origin.fetch") === MAIN_FETCH && read("remote.origin.tagOpt") === "--no-tags";
   const pending = join(path, ".git", TIDY_PENDING);
-  if (found.length === 0 && remoteAsMade && !existsSync(pending)) return { deleted, problem: null };
+  if (found.length === 0 && remoteAsMade && !existsSync(pending)) return { ran, deleted, problem: null };
+  ran = true;
   try {
     writeFileSync(pending, `a tidy began at ${new Date(started).toISOString()}; the next make or move finishes it\n`, { mode: 0o600 });
   } catch (e) {
@@ -221,8 +240,9 @@ function tidyInstall(git: GitRun, path: string, source: string): { deleted: numb
   const loose = unreachedObjects(git, path, "the install");
   if (typeof loose === "string") return no(loose);
   if (loose.length) return no(`it still holds ${loose.length} object(s) no ref reaches after its tidy (${loose.slice(0, 3).join("; ")})`);
-  rmSync(pending, { force: true });
-  return { deleted, problem: null };
+  const unmarked = removed(pending);
+  if (unmarked) return no(`removing ${pending} failed: ${unmarked}`);
+  return { ran, deleted, problem: null };
 }
 
 export type StampLine = { ok: boolean; text: string };
