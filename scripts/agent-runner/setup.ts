@@ -53,7 +53,7 @@ import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, installationRepos, in
 import { fixtureGit } from "./fixture-git.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
-import { STATE_DIR, ensureBareRepo, gitRunner, installDir } from "./live-run.ts";
+import { STATE_DIR, ensureBareRepo, gitRunner, installDir, lockBareRepo } from "./live-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 
@@ -425,8 +425,10 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
 }
 
 /**
- * `setup.ts checkout`: reads the runner's config for the main checkout, brings the runner's bare repository to its
- * origin/main (the one source the install clones), and makes or moves the install: to `commit`, or to that main.
+ * `setup.ts checkout`: reads the runner's config for the main checkout, makes the runner's bare repository if it is
+ * missing, sweeps it and brings it to the checkout's origin/main (live-run.ts ensureBareRepo; the one source the
+ * install clones), and makes or moves the install: to `commit`, or to that main. It holds the bare repository's lock
+ * for both (live-run.ts lockBareRepo), and says first how many refs a sweep deleted.
  * It then says what the probe stamp makes of the install as it now is.
  * Every path is the caller's, so the self-check runs it whole on a temp directory.
  */
@@ -443,11 +445,22 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   const cfg = parseConfig(text, io.home);
   if ("error" in cfg) return no(`${configPath}: ${cfg.error}`);
   const bareRepo = join(io.state, "repo.git");
-  const bare = ensureBareRepo(io.git, bareRepo, cfg.mainCheckout);
-  if (!bare.ok) return no(bare.problem);
-  const made = makeInstall(io.git, io.state, bareRepo, io.commit ?? bare.base);
-  if (!made.ok) return no(made.problem);
-  const lines = [`✓ ${made.path} is at ${made.commit}${made.from === null ? " (made)" : made.from === made.commit ? " (as it was)" : ` (moved from ${made.from})`}`];
+  // The sweep and the install's clone hold the bare repository, as a run does (live-run.ts lockBareRepo).
+  const lock = lockBareRepo(bareRepo);
+  if (!lock.ok) return no(lock.problem);
+  let swept: string[];
+  let made: ReturnType<typeof makeInstall>;
+  try {
+    const bare = ensureBareRepo(io.git, bareRepo, cfg.mainCheckout);
+    if (!bare.ok) return no(bare.problem);
+    // Said before the install is made, so a sweep is reported even when the install is then refused.
+    swept = bare.swept ? [`✓ ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`] : [];
+    made = makeInstall(io.git, io.state, bareRepo, io.commit ?? bare.base);
+  } finally {
+    lock.release();
+  }
+  if (!made.ok) return { ok: false, lines: [...swept, `✗ ${made.problem}`] };
+  const lines = [...swept, `✓ ${made.path} is at ${made.commit}${made.from === null ? " (made)" : made.from === made.commit ? " (as it was)" : ` (moved from ${made.from})`}`];
   if (made.changed.length) lines.push(`  The move changed ${made.changed.length} probed file(s): ${made.changed.join(", ")}.`);
   // Whether the stamp still covers it is read from the files, not from this one move: an earlier move may have gone unswept.
   const report = stampReport(io.state, made.path, null);

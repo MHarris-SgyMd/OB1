@@ -3536,7 +3536,10 @@ if (configFailed) {
             add("subject repository", "warn", `could not read the setting: ${setting.message}`, "The check calls subject_repo_setting(); the message says why it failed.");
           } else if (typeof setting?.refused === "string") {
             add("subject repository", "warn", `the stored repository ${JSON.stringify(String(setting.repo ?? "")).slice(0, 120)} is refused (${setting.refused.slice(0, 200)}): no bare pr: or version: key can be written, and a thread read by one reads it as written, saying so (scopeUnread)`,
-                "An operator key sets it again, or clears it, with SELECT set_subject_repo(<repo or NULL>, <its actor envelope>) (over REST and MCP in SMD-3887 PR 3b-2).");
+                // The operation refuses on a brain without 155 (review pass 1 of 3b-2): 155 first there.
+                sr.has_links ? "An operator key sets it again, or clears it, through set_subject_repo."
+                  : ledgerRemedy("155", "Apply db/migrations/155_subject_key_links.sql; then an operator key sets the repository again, or clears it, through set_subject_repo (it refuses before 155).",
+                      "Then an operator key sets the repository again, or clears it, through set_subject_repo (it refuses before 155)."));
           } else if (typeof setting?.repo === "string" && !sr.has_links) {
             add("subject repository", "warn", `${setting.repo} is set but migration 155 is not applied: a key its GitHub link names for another repository is scoped to ${setting.repo}`,
                 ledgerRemedy("155", APPLY_155));
@@ -6041,7 +6044,7 @@ if (configFailed) {
             // Only beside a scheduler that runs re-embed — its row carries the key: v1.9.0's
             // does not refuse beside one, which may be the only worker (review pass 7) —
             // or one kept out of it by its model name, which still refuses beside one (SMD-3486 review pass 1).
-            const handFollowers = h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats) : [];
+            const handFollowers = h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats, "reembed") : [];
             const handFix = `A re-embed follower run by hand runs here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside it: stop that reembed.ts --follow (Ctrl-C, or its container) — its row ends as it stops`;
             // The subject sweep's hold but a statement's, which stmtHeld says: the alarm's trip (judge), another pool
             // named (key), or set down for a period by its kind (SMD-3306 PR 6b-2) — each with a fix of its own below,

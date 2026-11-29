@@ -665,6 +665,14 @@ jobs:
         working-directory: evals
         run: bun eval-priority.ts --self-check
 
+      # The gate cases' rules (SMD-4589): the four cases against their
+      # registration, the score on hand-known orders, the recorded order
+      # against the cases. No database, no model; the seeded run is the
+      # data-layer job's.
+      - name: Priority gate cases, rules
+        working-directory: evals
+        run: bun eval-priority-gates.ts --self-check
+
       # The inferred-priority measurement's rules (SMD-3670 PR 2): the
       # registration against its pinned hash (the bar, the conventions, the
       # population and the draw), a day counted from the capture, the draw's
@@ -1673,6 +1681,19 @@ jobs:
       - name: Priority eval, seeded
         working-directory: evals
         run: bun eval-priority.ts --seeded
+        env:
+          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
+          OB1_FIXTURE_RESET: "1"
+
+      # The gate cases, seeded (SMD-4589): four small boards whose gold order
+      # turns on what a ticket blocks, planted as board-sync would, and the
+      # agenda read once. Fails when a ticket a gold orders cannot be started,
+      # a statement did not take, or a case's order differs from the recorded
+      # one, so a change to the agenda's order is recorded and never passed.
+      # Keyless. It DROPS the schema, as the check above does.
+      - name: Priority gate cases, seeded
+        working-directory: evals
+        run: bun eval-priority-gates.ts --seeded
         env:
           DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
           OB1_FIXTURE_RESET: "1"

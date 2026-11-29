@@ -275,14 +275,16 @@ export async function installationToken(fetchImpl: Fetch, app: App, pem: string,
 }
 
 /**
- * The config keys the runner's bare repository may carry: what `git clone --bare` writes (`extensions.refstorage` with
- * the reftable format, Git 3.0's planned default), the two run.ts sets, and `git maintenance register`'s strategy. A
- * push reads the repository's config, and a key outside this list (a proxy or TLS setting, a URL rewrite, a remote named
- * by the URL pushed to, an include, a credential helper, a command, an extension such as `worktreeConfig` that brings in
+ * The config keys the runner's bare repository may carry: what `git init --bare` writes (`extensions.refstorage` with
+ * the reftable format, Git 3.0's planned default), the `remote.origin.url` a repository made by `git clone --bare`
+ * before SMD-4574 carries until its first sweep removes it (live-run.ts sweepBareRepo; a bare clone writes no
+ * `remote.origin.fetch`, so none is allowed), the two run.ts sets, and `git maintenance register`'s strategy. A push
+ * reads the repository's config, and a key outside this list (a proxy or TLS setting, a URL rewrite, a remote named by
+ * the URL pushed to, an include, a credential helper, a command, an extension such as `worktreeConfig` that brings in
  * another file) could send the token elsewhere or run code. The runner writes none, so one there means tampering. An
  * allowlist, since a denylist missed `config.worktree` and `remote.<url>.url` (review pass 3).
  */
-export const REPO_CONFIG_ALLOWED = /^(core\.(repositoryformatversion|filemode|bare|ignorecase|precomposeunicode|logallrefupdates|symlinks)|remote\.origin\.(url|fetch)|gc\.auto|maintenance\.(auto|strategy)|extensions\.(objectformat|refstorage))$/i;
+export const REPO_CONFIG_ALLOWED = /^(core\.(repositoryformatversion|filemode|bare|ignorecase|precomposeunicode|logallrefupdates|symlinks)|remote\.origin\.url|gc\.auto|maintenance\.(auto|strategy)|extensions\.(objectformat|refstorage))$/i;
 
 /** The keys of `git config --show-scope --name-only --list` the push may not run with: any outside the allowlist, in any scope but the command line's (this call passes none of its own beyond the self-check's). */
 export function repoConfigProblems(listing: string): string[] {
