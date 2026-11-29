@@ -289,7 +289,7 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "resuming the worker"), "a note records the resume");
       const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
       ok(record.head === tip && result.publishable?.head === tip, "the resumed commit is the one gated and handed on");
-      ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0, "with the resumed run's report, and the findings fixed, none open");
+      ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0 && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "with the resumed run's report, none open, and both findings handed on as asked of the resume");
     });
 
     await section("a resume whose commit rewrites the reviewed one is not taken; the staging ref never outlives the run", async () => {

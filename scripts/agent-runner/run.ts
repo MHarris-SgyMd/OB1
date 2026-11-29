@@ -9,7 +9,7 @@
  * self-check stubs the pair. So run.ts holds the orchestration — the order, the bundle gate, the resume decision, the
  * recording, the failure paths and the cleanup — and nothing of the profile's layout, which cut 2a already proves.
  *
- * Cut 2b's scope stops at the gate: no claim (cut 2c), no push or PR (cut 3). A run that passes the gate leaves its
+ * The run stops at the gate: the claim is live.ts's (cut 2c), the push and PR publish.ts's (cut 3). A run that passes the gate leaves its
  * branch in the runner's bare repository and its record at step "gate" with the verdict and no outcome — publishing is
  * what's left. A run that fails records "work-failure" or "env-failure" as the design's hand-back says; the hand-back's
  * own claim and Linear writes are cut 2c, so cut 2b only records the outcome.
@@ -100,18 +100,24 @@ export type RunInput = {
 
 /**
  * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read, which is
- * what gets pushed, and the model text the PR body fences (the worker's last report, the review findings left open).
+ * what gets pushed, and the model text the PR body fences (the worker's last report, and the review's findings).
  */
 export type Publishable = {
   /** The commit the gate passed, resolved once from the branch's full ref name (record.ts `head`). */
   head: string;
-  /** The worker's last report: the resumed run's when it finished and its bundle was kept (the first run's if it reported nothing), else the first run's. */
+  /** The worker's last report: the resumed run's when its commit was taken, or when it committed nothing (its words say why it left the findings); else the first run's. Either falls back to the first run's when the resume reported nothing. */
   workerReport: string;
-  /** The review's findings no resume fixed, listed open in the PR body. */
+  /** The review's findings no resume was taken for, listed open in the PR body. */
   openFindings: string[];
+  /**
+   * The review's findings a taken resume was asked to address. It may have left some (the resume brief lets it, saying
+   * so in its report, and promises they are listed on the PR), and no review reads its changes (SMD-4573): the PR body
+   * lists them as asked of the resume, beside its report, never as fixed.
+   */
+  addressed: string[];
 };
 
-/** How the run ended: the outcome (null = it reached and passed the gate, publishing left to cut 3), the gate's pass, the record, the run's directory, and on a pass what publishing needs. */
+/** How the run ended: the outcome (null = it reached and passed the gate, publishing left to the caller), the gate's pass, the record, the run's directory, and on a pass what publishing needs. */
 export type RunResult = {
   outcome: Outcome | null;
   gatePassed: boolean;
@@ -351,7 +357,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
 
-  /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing (cut 3). */
+  /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
     const record = updateRecord(dir, (r) => {
       r.step = step;
@@ -399,7 +405,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // resume's import is a fast-forward.
   git(["-C", bareRepo, "config", "gc.auto", "0"]);
   git(["-C", bareRepo, "config", "maintenance.auto", "false"]);
-  // --no-deref: a ref planted as a symbolic ref to `main` would otherwise delete `main`, and the import write through to it.
+  // --no-deref: a ref left as a symbolic ref to `main` (no session can write the bare repository; a crash or a bug could
+  // leave one) would otherwise delete `main`, and the import write through to it.
   git(["-C", bareRepo, "update-ref", "-d", "--no-deref", refOf(branch)]);
   const imported = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
   // A missing or bad bundle ends the run (a way-out worker writes none). The note carries only the runner's own words:
@@ -426,7 +433,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
 
   // The one resume (docs step 6): with findings and at least resumeMinUsd of the worker's budget left, resume to address
-  // them, and the findings count as fixed. Otherwise they are listed open — in the gate now, and the PR body in cut 3.
+  // them: once its commit is taken the findings count as fixed for the gate, and are handed on as asked of the resume
+  // (`addressed`). Otherwise they are listed open, in the gate now and the PR body later.
   let workerReport = w.report;
   let findingsFixed = false;
   const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
@@ -435,7 +443,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
     const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the way
-    // out) then fails verify and falls back, instead of the stale bundle passing and the findings counting as fixed.
+    // out) is then said to have written none (takeResume), instead of the stale bundle passing and the findings counting as fixed.
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
@@ -462,7 +470,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   }
   const reviewFindings = findings.map((summary) => ({ summary, fixed: findingsFixed }));
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
-  // plain ref, never through a symbolic ref planted meanwhile.
+  // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
   const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
   // Nothing is gated or handed on from a branch the hand-back would name wrongly. Any failure once the worker session has
   // started is a work failure (docs, "On a failure"): an environment failure keeps the label, and a write that fails
@@ -491,5 +499,5 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
   const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
-  return { ...passed, publishable: { head: gated, workerReport, openFindings: findingsFixed ? [] : findings } };
+  return { ...passed, publishable: { head: gated, workerReport, openFindings: findingsFixed ? [] : findings, addressed: findingsFixed ? findings : [] } };
 }

@@ -151,12 +151,6 @@ export function workReasonsFor(identifier: string, facts: Facts, own: OwnWork): 
   return out;
 }
 
-/** Every reason the run must not publish, from the fresh reads; none means publish. Pure, so the self-check covers each offline. */
-export function prePublishReasons(input: ReasonInput): string[] {
-  if (input.row === null) return [offBoard(input.briefed.identifier)];
-  return [...ticketReasons({ ...input, row: input.row }), ...workReasonsFor(input.briefed.identifier, input.facts, input.own)];
-}
-
 /** Every code point that doesn't show, globally: taken out before masking, so one inside a token can't keep it whole. */
 const HIDDEN_ALL = new RegExp(HIDDEN_TEXT.source, "gu");
 
@@ -200,8 +194,8 @@ export function entityNotFound(message: string): boolean {
 }
 
 /** The ticket's title, description and state, read fresh by its identifier. */
-const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description state { name type } } }`;
-type IssueText = { issue: { identifier: string; title: string; description: string | null; state: { name: string; type: string } | null } | null };
+const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description trashed archivedAt state { name type } } }`;
+type IssueText = { issue: { identifier: string; title: string; description: string | null; trashed?: boolean | null; archivedAt?: string | null; state: { name: string; type: string } | null } | null };
 
 /** What `prePublishCheck` reads with: the Linear client and the "nobody's work" readers. */
 export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
@@ -231,6 +225,10 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   }
   const issue = text?.issue && text.issue.identifier === id ? text.issue : null;
   if (issue?.state && SETTLED_STATE_TYPES.includes(issue.state.type)) return { ok: false, reason: sayReasons([`${id} was closed (${issue.state.name})`]), closed: true };
+  // Linear keeps a deleted issue in its trash for 30 days, answering it with its old state, and an archived one the same:
+  // either is as final as closed (db/sync-linear.ts reads `trashed` alike).
+  if (issue?.trashed === true) return { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true };
+  if (issue?.archivedAt) return { ok: false, reason: sayReasons([`${id} was archived`]), closed: true };
   if (row === null) return { ok: false, reason: sayReasons([offBoard(id)]) };
   const fresh = issue ? { title: issue.title, description: issue.description ?? "" } : null;
   const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh, rules });

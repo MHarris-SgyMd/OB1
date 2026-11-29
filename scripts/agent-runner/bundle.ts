@@ -22,14 +22,18 @@ import { shownText } from "./guard.ts";
  * about 184 MiB in 2026-11, so the cap leaves room to grow while bounding what one run can write to the runner's disk.
  */
 export const BUNDLE_CAP = 1 << 30;
+/** How far into the file a bundle's header must end, and the signature line it starts with (bundle formats 2 and 3). */
+const HEADER_MAX = 64 * 1024;
+const BUNDLE_SIGNATURE = /^# v[23] git bundle\n/;
 
 /**
  * Copy the session's bundle to `dest`, in the run's own directory, once: the source opened without following a link
  * (and without blocking on a fifo), a regular file, read from that one open file; `dest` made new, owner-only, never
  * through a link. Everything after reads the copy, so a process the session left behind can't swap the bundle between
- * the runner's verify, its import and what it keeps. Whatever was at `dest` is taken out first. A file over `cap` is
- * refused before any byte is written, and the copy stops at it too (a file that grows while it is read): a sparse file the
- * session made costs it nothing, and copied whole it would fill the disk the stable brain shares.
+ * the runner's verify, its import and what it keeps. Whatever was at `dest` is taken out first. A file over `cap`, or
+ * one that doesn't open with a bundle's header, is refused before any byte is written; the copy reads no more than the
+ * size the file had when opened. A sparse file the session made costs it nothing: copied whole it would fill the disk
+ * the stable brain shares, and verified it would hold git for most of an hour.
  */
 export function copyBundleIn(src: string, dest: string, cap = BUNDLE_CAP): BundleResult {
   try {
@@ -47,15 +51,29 @@ export function copyBundleIn(src: string, dest: string, cap = BUNDLE_CAP): Bundl
     const st = fstatSync(from);
     if (!st.isFile()) return { ok: false, problem: "the bundle path is not a regular file" };
     if (st.size > cap) return { ok: false, problem: `the bundle is ${st.size} bytes, over the runner's cap of ${cap}` };
+    // The header first, before a byte is written: a bundle starts with git's signature line and ends its header (the
+    // prerequisite and ref lines) with an empty line, within a few KiB. git reads a header a byte at a time, so a file of
+    // zeros the session made for nothing would hold `git bundle verify` for most of an hour.
+    const head = Buffer.alloc(Math.min(st.size, HEADER_MAX));
+    let got = 0;
+    for (let n = 1; got < head.length && n > 0; got += n) n = readSync(from, head, got, head.length - got, null);
+    const text = head.subarray(0, got).toString("latin1");
+    if (!BUNDLE_SIGNATURE.test(text) || !text.includes("\n\n")) return { ok: false, problem: `the file is not a git bundle: no bundle header in its first ${HEADER_MAX} bytes` };
     const to = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
+      // writeSync may write less than asked: write the rest until the chunk is whole.
+      const put = (b: Buffer, n: number): void => {
+        for (let off = 0; off < n; ) off += writeSync(to, b, off, n - off);
+      };
+      put(head, got);
+      // The rest, up to the size the file had when it was opened: a file that grows meanwhile is copied as it was, and
+      // what grew is never read.
       const buf = Buffer.alloc(1 << 20);
-      let total = 0;
-      for (let n = readSync(from, buf); n > 0; n = readSync(from, buf)) {
-        total += n;
-        if (total > cap) throw new Error(`the bundle grew past the runner's cap of ${cap} bytes while it was read`);
-        // writeSync may write less than asked: write the rest until the chunk is whole.
-        for (let off = 0; off < n; ) off += writeSync(to, buf, off, n - off);
+      for (let left = st.size - got; left > 0; ) {
+        const n = readSync(from, buf, 0, Math.min(buf.length, left), null);
+        if (n <= 0) break;
+        put(buf, n);
+        left -= n;
       }
     } finally {
       closeSync(to);
@@ -74,7 +92,7 @@ export function copyBundleIn(src: string, dest: string, cap = BUNDLE_CAP): Bundl
 }
 
 export type BundleInput = {
-  /** The bundle the session wrote, in the run's temp directory. */
+  /** The bundle to read: run.ts passes the runner's own copy of what the session wrote (copyBundleIn), never the session's path. */
   bundlePath: string;
   /** The runner's bare repository, which the branch is imported into. */
   bareRepo: string;

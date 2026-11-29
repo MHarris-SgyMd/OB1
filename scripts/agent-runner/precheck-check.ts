@@ -1,6 +1,6 @@
 /**
  * precheck-check.ts — the offline self-check of the reads before a publish (precheck.ts, SMD-4087 cut 3b-2a): each
- * reason `prePublishReasons` finds, the run's own claim left out of "nobody's work", and `prePublishCheck` end to end
+ * reason `ticketReasons` and `workReasonsFor` find, the run's own claim left out of "nobody's work", and `prePublishCheck` end to end
  * on a stubbed Linear client, git and fetch — a clean ticket publishes, a changed one is handed to a person, and claims
  * that can't be read throw, so the publish is left owed. No key, no network. CI runs it:
  *
@@ -9,7 +9,7 @@
 
 import type { Gql } from "../../db/linear-api.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
-import { REASON_CAP, REASONS_SAID, entityNotFound, prePublishCheck, sayReasons, prePublishReasons, withoutOwnWork, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
+import { REASON_CAP, REASONS_SAID, entityNotFound, prePublishCheck, sayReasons, ticketReasons, withoutOwnWork, workReasonsFor, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
 import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
@@ -20,8 +20,8 @@ const HEAD = "c".repeat(40);
 const BOT = "ob1-agent-runner[bot]";
 const SINCE = "2026-11-29T00:00:00.000Z";
 const OWN_WORK: OwnWork = { claimId: OWN, branch: BRANCH, head: HEAD, bot: BOT, since: SINCE };
-/** A merged or closed PR from the run's branch, by `author`, opened at `at`. */
-const ended = (author: string, at: string) => ({ author, createdAt: at });
+/** A merged or closed PR from the run's branch, opened at `at` (the first argument names who opened it, for the reader: the rule reads only the time). */
+const ended = (_by: string, at: string) => ({ createdAt: at });
 const BRIEFED: Briefed = { identifier: "SMD-9", title: "Fix the thing", description: "## Problem\nbroken\n## Verify\n- it works" };
 const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
 
@@ -34,8 +34,11 @@ const claim = (over: Partial<Claim> = {}): Claim => ({ id: OWN, issue: "SMD-9", 
 const facts = (over: Partial<Facts> = {}, claims: ClaimsRead = { claims: [claim()], truncated: false }, prs: Record<string, BranchPrs> = {}): Facts => ({
   branches: [], worktrees: [], openPrs: [], trustedAuthors: ["mharris-sgymd"], claims: () => claims, prsOfBranch: (b) => prs[b] ?? null, ...over,
 });
-const reasons = (over: { leftIn?: LeftIn; row?: Ticket | null; fresh?: { title: string; description: string } | null; facts?: Facts } = {}): string[] =>
-  prePublishReasons({ briefed: BRIEFED, leftIn: over.leftIn ?? "In Progress", own: OWN_WORK, row: over.row === undefined ? row() : over.row, fresh: over.fresh === undefined ? { title: BRIEFED.title, description: BRIEFED.description } : over.fresh, rules: RULES, facts: over.facts ?? facts() });
+/** The ticket's reasons then its work's, from the two pure functions prePublishCheck calls (it reads the work only when the ticket gives none). */
+const prePublishReasons = (input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork; row: Ticket; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts }): string[] =>
+  [...ticketReasons(input), ...workReasonsFor(input.briefed.identifier, input.facts, input.own)];
+const reasons = (over: { leftIn?: LeftIn; row?: Ticket; fresh?: { title: string; description: string } | null; facts?: Facts } = {}): string[] =>
+  prePublishReasons({ briefed: BRIEFED, leftIn: over.leftIn ?? "In Progress", own: OWN_WORK, row: over.row ?? row(), fresh: over.fresh === undefined ? { title: BRIEFED.title, description: BRIEFED.description } : over.fresh, rules: RULES, facts: over.facts ?? facts() });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 export async function selfCheck(): Promise<number> {
@@ -55,9 +58,8 @@ export async function selfCheck(): Promise<number> {
   };
   const says = (r: string[], text: string): boolean => r.length > 0 && r.some((x) => x.includes(text));
 
-  console.log("the reasons not to publish (prePublishReasons)");
+  console.log("the reasons not to publish (ticketReasons, workReasonsFor)");
   await ok(() => reasons().length === 0, "a ticket as the runner left it, with nobody's work but the run's own claim: no reason");
-  await ok(() => says(reasons({ row: null }), "no longer on the board"), "a ticket off the board (unlabelled, closed, or out of the initiative) is a reason");
   await ok(() => says(reasons({ row: row({ stateType: "backlog", stateName: "Backlog" }) }), "not In Progress") && says(reasons({ row: row({ stateType: "started", stateName: "In Review" }) }), "In Review"), "a ticket moved out of In Progress is a reason");
   await ok(() => reasons({ leftIn: "unknown", row: row({ stateType: "backlog", stateName: "Backlog" }) }).length === 0 && reasons({ leftIn: "unknown" }).length === 0 && says(reasons({ leftIn: "unknown", row: row({ stateType: "started", stateName: "In Review" }) }), "not In Progress or Backlog"), "where the move to In Progress failed (its reply perhaps lost), Backlog and In Progress both pass, and any other state is a reason");
   await ok(() => says(reasons({ row: row({ stateType: "unstarted", stateName: "In Progress" }) }), "not In Progress"), "a state named In Progress of another type is a reason");
@@ -95,7 +97,7 @@ export async function selfCheck(): Promise<number> {
     // A person pushed onto the draft and closed it: its head is no longer the gated commit, but it is still this run's PR.
     const moved = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: ["d".repeat(40)], ended: [ended(BOT.toUpperCase(), "2026-11-29T02:00:00Z")] } });
     return says(reasons({ facts: moved }), "was merged or closed");
-  }, "the App's PR for this run is told by its author and time, not its head: one a person pushed onto, then closed, still stops a retry");
+  }, "a PR for this run is told by its opening time, not its head: one a person pushed onto, then closed, still stops a retry");
   await ok(() => {
     // Branch names are the ticket's and title's: an earlier run's PR from the same name, opened before this run, is not this run's.
     const earlier = facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: true, closedHeads: ["e".repeat(40)], ended: [ended(BOT, "2026-11-01T00:00:00Z")] } });
@@ -163,6 +165,11 @@ export async function selfCheck(): Promise<number> {
   await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Backlog", type: "backlog" } } }).check(); return !r.ok && r.reason.includes("no longer on the board") && !("closed" in r); }, "a ticket off the board but open (unlabelled) is not said closed");
   await ok(async () => { const r = await world({ nodes: [], text: { identifier: "SMD-10", title: "t", description: null, state: { name: "Done", type: "completed" } } }).check(); return !r.ok && !("closed" in r) && r.reason.includes("no longer on the board"); }, "another issue answered closed is not taken for this one's state");
   await ok(async () => { const r = await world({ nodes: [], textFails: true }).check(); return !r.ok && r.reason.includes("was deleted") && "closed" in r && r.closed === true; }, "a ticket off the board that Linear says isn't found was deleted: said closed, so its claim is released and nothing on Linear touched");
+  await ok(async () => {
+    const trashed = await world({ nodes: [], text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Backlog", type: "backlog" }, trashed: true } as never }).check();
+    const archived = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "In Progress", type: "started" }, archivedAt: "2026-11-29T00:00:00Z" } as never }).check();
+    return !trashed.ok && "closed" in trashed && trashed.reason.includes("was deleted") && !archived.ok && "closed" in archived && archived.reason.includes("was archived");
+  }, "a ticket in Linear's trash (deleted, answered with its old state for 30 days) or archived is said closed");
   await ok(() => entityNotFound("Linear GraphQL error: Entity not found: Issue") && entityNotFound('Linear returned HTTP 400 Bad Request: {"errors":[{"message":"Entity not found: Issue"}]}') && !entityNotFound("Linear returned HTTP 503 Service Unavailable: Entity not found") && !entityNotFound('Linear returned HTTP 500 Internal Server Error: {"errors":[{"message":"Entity not found: Issue"}]}') && !entityNotFound("fetch failed: Entity not found") && !entityNotFound('Linear returned HTTP 400 Bad Request: {"errors":[{"message":"Argument Validation Error"}]}'), "Linear's not-found is read in both forms it comes in, and nothing else is taken for it");
   await ok(async () => { try { await world({ textFails: true }).check(); return false; } catch { return true; } }, "a text read that fails for a ticket still on the board throws: the publish is left owed");
   await ok(async () => { try { await world({ nodes: [], textFails: "transport" }).check(); return false; } catch { return true; } }, "off the board, a text read that fails for any reason but \"not found\" throws too: a closed ticket is off the board, and only its state tells it from an unlabelled one");
@@ -207,8 +214,8 @@ export async function selfCheck(): Promise<number> {
     const wc = `wc_${"1".repeat(30)}\u200b${"2".repeat(34)}`;
     const shapes = [wc, `lin_api_${"A".repeat(40)}`, `sk-ant-api03-${"x".repeat(40)}`, "a".repeat(64), "https://user:s3cret@example.com/x", `ghs_${"c".repeat(20)}\u200b${"d".repeat(20)}`];
     const said = sayReasons(shapes.map((x) => `a live claim by codex (${x})`));
-    const beside = sayReasons([`OB_KEY_${"e".repeat(64)}_x`, `https://bot:p@ss@word@example.com/`, `commit ${"c0ffee12".repeat(5)}`]);
-    if (beside.includes("e".repeat(64)) || beside.includes("word@example") || !beside.includes("c0ffee12".repeat(5))) return false;
+    const beside = sayReasons([`fifty ${"9".repeat(50)}`, `OB_KEY_${"e".repeat(64)}_x`, `https://bot:p@ss@word@example.com/`, `commit ${"c0ffee12".repeat(5)}`]);
+    if (beside.includes("9".repeat(50)) || beside.includes("e".repeat(64)) || beside.includes("word@example") || !beside.includes("c0ffee12".repeat(5))) return false;
     return !said.includes("1".repeat(30)) && !said.includes("2".repeat(34)) && !said.includes("d".repeat(20)) && !said.includes("A".repeat(40)) && !said.includes("x".repeat(40)) && !said.includes("a".repeat(64)) && !said.includes("s3cret") && !said.includes("c".repeat(20)) && !said.includes("\u200b");
   }, "maskSecrets takes out hidden code points first, so a zero-width space can't keep a token whole, and masks Linear and Anthropic keys, URL credentials and long hex too");
   await ok(() => sayReasons(["same", "same", "other"]) === "same; other", "identical reasons are said once");
