@@ -284,11 +284,11 @@ recipes/session-capture-hook/install.sh --verify  # compare the installed copy w
 ```
 
 - **What it installs** is `--ref` (default `origin/main`), which must be on `origin/main` unless `--allow-unmerged`. Every mode fetches origin first unless `--no-fetch`. The version is the one that commit's `metadata.json` names.
-- **Where.** `--dir` must be a copy of the hook (a `session-capture.mjs` file and a `lib/` directory alone, Finder's `.DS_Store` aside) or not exist yet. A directory holding anything else or unreadable, one inside the checkout or around it (through a link or another case of its path too), a link, a path with `.` or `..` in it, or a value that looks like a flag is refused, so a mistyped `--dir` moves nothing. Run it with bash; `sh`, macOS's included, is refused.
+- **Where.** `--dir` must be a copy of the hook (a `session-capture.mjs` file and a `lib/` directory alone, Finder's `.DS_Store` aside) or not exist yet. A directory holding anything else or unreadable, one inside or around a tree of the checkout (its top, its git directory, the main worktree a worktree belongs to, a submodule's superproject; through a link or another case of its path too), a link, a path with `.`, `..`, a control character or an unexpanded `~` in it, one ending in `lib` or `session-capture.mjs`, or a value that looks like a flag is refused, so a mistyped `--dir` moves nothing. Run it with bash; `sh`, macOS's included, is refused.
 - **How it swaps.** It builds the new copy beside the old, and swaps it in by two renames only once its files equal the commit's and its `--version` says that version. The compare names any file that differs, is missing or is extra, such as one an `export-ignore` line in `.gitattributes` kept out of the archive. One run at a time: a second finds `<dir>.lock` and is refused. A swap that fails, or is stopped by a signal, puts the old copy back, or says where each copy is.
 - **What it keeps.** The old copy stays as `<dir>.bak-<date>-v<its version>`, and the script prints how to put it back. It never overwrites a backup already there.
 - **What it checks after** is the copy's `--check` (`--no-check` skips it). `--verify` compares an installed copy with a commit at any time.
-- **What it never touches** is a harness's settings. Point the hook you paste at `<dir>/session-capture.mjs` by printing it from that copy, as the script's last line shows. With the default `--dir`:
+- **What it never touches** is a harness's settings. Point the hook you paste at `<dir>/session-capture.mjs` by printing it from that copy, as the script's output says. With the default `--dir`:
 
 ```bash
 bun ~/.local/share/open-brain/session-capture/session-capture.mjs --print-hook claude-code    # or $XDG_DATA_HOME/… where that is set

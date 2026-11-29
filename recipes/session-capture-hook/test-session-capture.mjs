@@ -5597,7 +5597,7 @@ try {
   const byCasePath = caseless ? spawnSync("bash", [join(R.toUpperCase(), REL, "install.sh"), "--no-fetch", "--bun", process.execPath, "--dir", D, "--plan"], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "" }, input: "\n" }) : { status: 0, stdout: "already equals" };
   assert([afterMissing, afterLink, midDot].every((r) => r.status === 2 && /no \. or \.\. in it/.test(r.stderr)) && !existsSync(join(R, "hookcopy")) && !existsSync(join(R, "dotdot")) && !existsSync(join(IH, "notyet"))
     && flagForDir.status === 2 && /looks like a flag/.test(flagForDir.stderr) && !existsSync(join(IH, "--plan")) && byCasePath.status === 0 && /already equals/.test(byCasePath.stdout) && untouched(),
-    `a .. after a directory not made yet or after a link, a . in --dir, and a flag taken for --dir are refused; the script run by another case of its path still runs (${[afterMissing, afterLink, midDot, flagForDir, byCasePath].map(out).join(" | ")})`);
+    `a .. after a directory not made yet or after a link, a . in --dir, and a flag taken for --dir are refused${caseless ? "; the script run by another case of its path still runs" : ""} (${[afterMissing, afterLink, midDot, flagForDir, byCasePath].map(out).join(" | ")})`);
   // A runtime named by a bare word that is no file on PATH is refused by that name; a relative one is made absolute;
   // a lock that is a dangling link is another run's; --verify on a --dir not there, or a file.
   // `same` is one of the script's own functions, and an executable of that name sits in the working directory: a lookup
@@ -5650,6 +5650,63 @@ try {
   assert(dsLink.status === 1 && /extra: lib\/\.DS_Store/.test(dsLink.stdout) && dsLinkTop.status === 2 && /is no copy of the hook/.test(dsLinkTop.stderr)
     && dsInstall.status === 0 && dsGone.status === 1 && /missing: lib\/\.DS_Store/.test(dsGone.stdout) && dsRewritten.status === 1 && /differs: lib\/\.DS_Store/.test(dsRewritten.stdout) && !/missing/.test(dsRewritten.stdout) && untouched(),
     `a link named .DS_Store is an entry, in a copy and at a --dir's top; one the commit tracks installs and is named when missing or changed (${[dsLink, dsLinkTop, dsInstall, dsGone, dsRewritten].map(out).join(" | ")})`);
+  // Pass 5: a --dir whose last name a copy holds (the nesting check would read the old copy's own lib/), in any case; a
+  // component in the way; a control character; an unexpanded ~; a short flag; an empty --ref or --bun; a runtime that
+  // does not run; a directory named like a flag, given absolute, installs; the script at the checkout's top.
+  const libDir = tryDir(join(IH, "nest", "lib"));
+  const libUpper = tryDir(join(IH, "nest", "LIB"));
+  const scriptDir = tryDir(join(IH, "nest", "session-capture.mjs"));
+  writeFileSync(join(IH, "a-file"), "\n");
+  const fileInWay = tryDir(join(IH, "a-file", "hook"));
+  rmSync(join(IH, "a-file"));
+  symlinkSync(join(TMP, "nowhere"), join(IH, "dangling-part"));
+  const danglingInWay = tryDir(join(IH, "dangling-part", "hook"));
+  rmSync(join(IH, "dangling-part"));
+  const cr = tryDir(join(IH, "cr\rx"));
+  const tilde = run(["--bun", process.execPath, "--dir", "~/hook", "--no-check"]);
+  const shortFlag = run(["--bun", process.execPath, "--dir", "-x", "--no-check"]);
+  const emptyRef = run(["--bun", process.execPath, "--dir", D, "--ref", "", "--plan"]);
+  const emptyBun = run(["--bun", "", "--dir", D, "--plan"]);
+  writeFileSync(join(IH, "not-runnable"), "#!/bin/sh\n");
+  chmodSync(join(IH, "not-runnable"), 0o644);
+  const notRunnable = install("--bun", join(IH, "not-runnable"), "--ref", c3, "--allow-unmerged", "--plan");
+  rmSync(join(IH, "not-runnable"));
+  const flagNamed = run(["--bun", process.execPath, "--dir", join(IH, "--plan"), "--ref", c3, "--allow-unmerged", "--plan"]);
+  writeFileSync(join(R, "install-at-top.sh"), readFileSync(join(HERE, "install.sh")));
+  const atTop = spawnSync("bash", [join(R, "install-at-top.sh"), "--no-fetch", "--dir", D, "--plan"], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "" }, input: "\n" });
+  rmSync(join(R, "install-at-top.sh"));
+  assert([libDir, libUpper, scriptDir].every((r) => r.status === 2 && /may not end in/.test(r.stderr)) && !existsSync(join(IH, "nest"))
+    && [fileInWay, danglingInWay].every((r) => r.status === 2 && /is in the way: it is no directory/.test(r.stderr)) && cr.status === 2 && /control character/.test(cr.stderr)
+    && tilde.status === 2 && /starts with ~/.test(tilde.stderr) && shortFlag.status === 2 && /looks like a flag; .* give its absolute path; the installed copy is untouched/.test(shortFlag.stderr)
+    && [emptyRef, emptyBun].every((r) => r.status === 2 && /needs a value; the installed copy is untouched/.test(r.stderr)) && notRunnable.status === 2 && /no file that runs/.test(notRunnable.stderr)
+    && flagNamed.status === 0 && flagNamed.stdout.includes(`${IH}/--plan (a first install)`) && atTop.status === 2 && /must sit in the recipe's directory/.test(atTop.stderr) && untouched(),
+    `a --dir ending in a name a copy holds (lib, LIB, session-capture.mjs), a file or dangling link in its path, a control character, ~, a short flag, an empty --ref or --bun, a runtime that does not run, and the script at the checkout's top are refused; a directory named like a flag, given absolute, is planned (${[libDir, libUpper, scriptDir, fileInWay, danglingInWay, cr, tilde, shortFlag, emptyRef, emptyBun, notRunnable, flagNamed, atTop].map(out).join(" | ")})`);
+  // Run from a worktree that sits inside the main checkout, as this repo's own worktrees do: a --dir in the main
+  // checkout, or in git's own directory, is inside a tree of this checkout.
+  git("worktree", "add", "-q", "--detach", join(R, "wt"), c1);
+  const wtRun = (dir) => spawnSync("bash", [join(R, "wt", REL, "install.sh"), "--no-fetch", "--bun", process.execPath, "--dir", dir, "--ref", c1, "--plan"], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "" }, input: "\n" });
+  const inMain = wtRun(join(R, "recipes", "installed"));
+  const inGitDir = wtRun(join(R, ".git", "worktrees", "wt", "hook"));
+  const wtOutside = wtRun(join(IH, "from-worktree"));
+  git("worktree", "remove", "--force", join(R, "wt"));
+  assert(inMain.status === 2 && /inside the checkout's tree/.test(inMain.stderr) && inGitDir.status === 2 && /inside the checkout's tree/.test(inGitDir.stderr) && wtOutside.status === 0 && /a first install/.test(wtOutside.stdout),
+    `run from a worktree inside the main checkout, a --dir in the main checkout or in git's directory is refused, one outside planned (${[inMain, inGitDir, wtOutside].map(out).join(" | ")})`);
+  // --verify: a top-level name holding a line break is an entry it names; an untracked .DS_Store in lib/ is passed over.
+  writeFileSync(join(D, "two\nlines"), "made up\n");
+  const lineBreakName = install("--verify");
+  rmSync(join(D, "two\nlines"));
+  writeFileSync(join(D, "lib", ".DS_Store"), "finder\n");
+  const nestedFinder = install("--verify");
+  rmSync(join(D, "lib", ".DS_Store"));
+  assert(lineBreakName.status === 1 && /an entry whose name holds a line break/.test(lineBreakName.stdout) && nestedFinder.status === 0 && untouched(),
+    `--verify names a top-level entry whose name holds a line break, and passes over an untracked .DS_Store in lib/ (${out(lineBreakName)} | ${out(nestedFinder)})`);
+  // A hex-looking branch name is shown as given, beside its sha; a five-character sha is named short.
+  git("branch", "cafe", c3);
+  const hexBranch = install("--ref", "cafe", "--no-check");
+  git("branch", "-D", "cafe");
+  const fiveChar = install("--ref", c3.slice(0, 5), "--no-check");
+  assert(hexBranch.status === 2 && /^install\.sh: cafe \([0-9a-f]{7,}\) is not on origin\/main/.test(hexBranch.stderr) && fiveChar.status === 2 && /^install\.sh: [0-9a-f]{7,12} is not on origin\/main/.test(fiveChar.stderr) && untouched(),
+    `a branch named like hex is shown as given beside its sha, and a five-character sha is named short (${out(hexBranch)} | ${out(fiveChar)})`);
   // A relative --dir with trailing slashes is the same directory, named absolute.
   const relative = run(["--bun", process.execPath, "--dir", "hook//", "--no-check"], { cwd: IH });
   assert(relative.status === 0 && relative.stdout.includes(`${realpathSync(IH)}/hook already equals`) && untouched(), `a relative --dir with trailing slashes names the same directory, absolute (${out(relative)})`);
@@ -5725,7 +5782,14 @@ try {
   const atDirOk = atDir.status === 1 && /appeared at .* during the swap and took the new copy/.test(atDir.stderr) && !!nested && holds(join(D, nested ?? "none"), "2.2.0", ["hook.mjs", "util.mjs"]) && holds(bakLeft, "2.1.0", ["hook.mjs", "model.mjs"]);
   rmSync(D, { recursive: true, force: true });
   if (existsSync(bakLeft)) renameSync(bakLeft, D);
-  assert(atBakOk && atDirOk && untouched(), `a directory appearing at the backup's name mid-swap gets the old copy put back; one at <dir> that takes the new copy is named, the old copy kept (${out(atBak)} | ${out(atDir)})`);
+  const atBakBoth = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: stubMv("race-bak-both", `case $2 in *.bak-*) mkdir "$2" ;; esac\ncase $1 in *.bak-*/*) exit 1 ;; esac`) });
+  const bakNest = join(bakLeft, "hook");
+  const bakNext = readdirSync(IH).find((n) => n.startsWith("hook.next-"));
+  const atBakBothOk = atBakBoth.status === 1 && atBakBoth.stderr.includes(`the old copy is ${bakNest}`) && !existsSync(D) && holds(bakNest, "2.1.0", ["hook.mjs", "model.mjs"]) && !!bakNext && holds(join(IH, bakNext ?? "none"), "2.2.0", ["hook.mjs", "util.mjs"]);
+  if (existsSync(bakNest) && !existsSync(D)) renameSync(bakNest, D);
+  rmSync(bakLeft, { recursive: true, force: true });
+  rmSync(join(IH, bakNext ?? "none"), { recursive: true, force: true });
+  assert(atBakOk && atDirOk && atBakBothOk && untouched(), `a directory appearing at the backup's name mid-swap gets the old copy put back, or both copies named when that fails; one at <dir> that takes the new copy is named, the old copy kept (${out(atBak)} | ${out(atBakBoth)} | ${out(atDir)})`);
 
   // A --dir whose parent is not there yet; the defaults: XDG_DATA_HOME's directory when absolute, and bun or node from PATH.
   const deep = join(IH, "fresh", "parent", "hook");

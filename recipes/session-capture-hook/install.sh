@@ -47,13 +47,15 @@ MODE=install
 UNMERGED=0
 FETCH=1
 CHECK=1
-need() { if [ -z "$2" ]; then echo "install.sh: $1 needs a value" >&2; usage >&2; exit 2; fi; }
+refuse() { echo "install.sh: $*; the installed copy is untouched" >&2; exit 2; }
+fail() { echo "install.sh: $*" >&2; exit 1; }
+need() { if [ -z "$2" ]; then usage >&2; refuse "$1 needs a value"; fi; }
 while [ $# -gt 0 ]; do
   case $1 in
     --ref) need "$1" "${2:-}"; REF=$2; shift 2 ;;
     --dir) need "$1" "${2:-}"; DIR=$2; shift 2
       # A flag taken for the directory (`--dir --plan`) would turn a dry run into an install named after it.
-      case $DIR in -*) echo "install.sh: --dir '$DIR' looks like a flag; for a directory so named, give ./$DIR" >&2; exit 2 ;; esac ;;
+      case $DIR in -*) refuse "--dir '$DIR' looks like a flag; for a directory so named, give its absolute path" ;; esac ;;
     --bun) need "$1" "${2:-}"; BUN=$2; shift 2 ;;
     --plan) MODE=plan; shift ;;
     --verify) MODE=verify; shift ;;
@@ -61,14 +63,13 @@ while [ $# -gt 0 ]; do
     --no-fetch) FETCH=0; shift ;;
     --no-check) CHECK=0; shift ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "install.sh: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+    *) usage >&2; refuse "unknown argument '$1'" ;;
   esac
 done
 
-refuse() { echo "install.sh: $*; the installed copy is untouched" >&2; exit 2; }
-fail() { echo "install.sh: $*" >&2; exit 1; }
 q() { printf '%q' "$1"; }
 taken() { [ -e "$1" ] || [ -L "$1" ]; }    # a name in use, a dangling link included
+NL=$'\n'
 
 # --dir: absolute, no trailing slash, no . or .. in it, never a link, never inside the checkout or around it.
 if [ -z "$DIR" ]; then
@@ -77,20 +78,23 @@ if [ -z "$DIR" ]; then
   [ -n "$XDG" ] || [ -n "${HOME:-}" ] || refuse "HOME is unset: give --dir"
   DIR=${XDG:-$HOME/.local/share}/open-brain/session-capture
 fi
+# shellcheck disable=SC2088  # a literal ~ is what this refuses
+case $DIR in '~'|'~/'*) refuse "--dir starts with ~, which no shell expanded here: give the path itself" ;; esac
 case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
 while [ "$DIR" != / ] && [ "${DIR%/}" != "$DIR" ]; do DIR=${DIR%/}; done
 case ${DIR##*/} in '') refuse "--dir must name a directory of its own, not '$DIR'" ;; esac
 # No . or .. anywhere: a .. after a directory not made yet, or after a link, would be resolved only once mkdir made the
 # path, past every check below.
 case /$DIR/ in */./*|*/../*) refuse "--dir must name its directory plainly, with no . or .. in it: '$DIR'" ;; esac
-case $DIR in *$'\n'*) refuse "--dir has a line break in it" ;; esac
+# Its last name may not be one a copy holds (in any case, for a case-insensitive filesystem): the check that the old
+# copy did not land inside a directory made at the backup's name reads <backup>/<that name>.
+case $(printf '%s' "${DIR##*/}" | tr '[:upper:]' '[:lower:]') in lib|session-capture.mjs|.ds_store) refuse "--dir may not end in '${DIR##*/}', a name a copy of the hook holds" ;; esac
+case $DIR in *[[:cntrl:]]*) refuse "--dir has a control character in it (a line break, a carriage return)" ;; esac
 if [ -L "$DIR" ]; then refuse "$DIR is a link: give the directory it points to"; fi
 PARENT=${DIR%/*}
 [ -n "$PARENT" ] || PARENT=/
 
-# The script's directory with every link resolved, as git names the checkout's top: a checkout reached through a
-# link (macOS's /var is /private/var) would otherwise leave the recipe's path unstripped.
-HERE=$(cd -P "$(dirname "$0")" && pwd -P)
+HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null) || refuse "$HERE is not in a git checkout"
 # The recipe's path in the checkout as git spells it: stripping $REPO from $HERE fails when the two are spelled apart
 # (another case of the path, or macOS's /System/Volumes/Data).
@@ -98,25 +102,50 @@ REL=$(git -C "$HERE" rev-parse --show-prefix)
 REL=${REL%/}
 [ -n "$REL" ] || refuse "install.sh must sit in the recipe's directory, not at the checkout's top"
 STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
-# --dir inside the checkout, or around it: its nearest existing directory resolved through every link, then each
-# ancestor of that compared with the checkout by inode (-ef), which also sees the spellings a case-insensitive
-# filesystem treats as one — a path compare would miss a link into the checkout and another case of its path.
+# Every tree git keeps for this checkout: its top; its git directory and the common one a worktree shares; the main
+# worktree that common directory sits in; and a superproject's top, for a submodule. --dir may lie inside none of them,
+# nor around one.
+gitdir() { (cd "$REPO" && cd "$(git rev-parse "$1")" 2>/dev/null && pwd -P); }
+ROOTS="$REPO
+$(gitdir --git-dir)
+$(gitdir --git-common-dir)"
+COMMON=$(gitdir --git-common-dir)
+if [ "${COMMON##*/}" = .git ]; then ROOTS="$ROOTS
+${COMMON%/*}"; fi
+SUPER=$(git -C "$REPO" rev-parse --show-superproject-working-tree 2>/dev/null || true)
+if [ -n "$SUPER" ]; then ROOTS="$ROOTS
+$SUPER"; fi
 up() { case $1 in */*) local p=${1%/*}; echo "${p:-/}" ;; *) echo / ;; esac; }    # always ends at /
-a=$DIR
-while [ ! -d "$a" ] && [ "$a" != / ]; do a=$(up "$a"); done    # the nearest existing directory
-b=$(cd -P "$a" 2>/dev/null && pwd -P) || refuse "cannot look inside $a, or the directory above it"    # b: a failed assignment would empty $a
-a=$b
-while :; do
-  if [ "$a" -ef "$REPO" ]; then refuse "$DIR is inside the checkout $REPO"; fi
-  [ "$a" != / ] || break; a=$(up "$a")
-done
-if [ -e "$DIR" ]; then
-  a=$REPO
+# Inside or around, each judged by inode (-ef), which sees through links and the spellings a case-insensitive
+# filesystem treats as one: --dir's nearest existing directory, resolved through every link, against each ancestor; and
+# each root's ancestors against --dir. A component above --dir that is there but no directory (a file, a dangling link)
+# would stop mkdir: it is refused here, so --plan says so too.
+contained() {
+  local a b r
+  a=$DIR
+  while [ ! -d "$a" ] && [ "$a" != / ]; do
+    if [ "$a" != "$DIR" ] && taken "$a"; then refuse "$a is in the way: it is no directory"; fi
+    a=$(up "$a")
+  done
+  b=$(cd -P "$a" 2>/dev/null && pwd -P) || refuse "cannot look inside $a, or the directory above it"
+  a=$b
   while :; do
-    if [ "$a" -ef "$DIR" ]; then refuse "$DIR holds the checkout $REPO"; fi
+    while IFS= read -r r; do
+      if [ -n "$r" ] && [ "$a" -ef "$r" ]; then refuse "$DIR is inside the checkout's tree $r"; fi
+    done <<< "$ROOTS"
     [ "$a" != / ] || break; a=$(up "$a")
   done
-fi
+  if [ -e "$DIR" ]; then
+    while IFS= read -r r; do
+      a=$r
+      while [ -n "$a" ]; do
+        if [ "$a" -ef "$DIR" ]; then refuse "$DIR holds the checkout's tree $r"; fi
+        [ "$a" != / ] || break; a=$(up "$a")
+      done
+    done <<< "$ROOTS"
+  fi
+}
+contained
 
 # origin/main by its full name: a local branch or tag called origin/main would otherwise win.
 MAIN=refs/remotes/origin/main
@@ -158,6 +187,7 @@ same() {
   have=$(cd "$d" && find . -mindepth 1 | sed 's#^\./##' | LC_ALL=C sort)
   finder=$(cd "$d" && find . -name .DS_Store -type f | sed 's#^\./##' | LC_ALL=C sort)
   finder=$(LC_ALL=C comm -23 <(printf '%s\n' "$finder") <(printf '%s\n' "$WANT"))
+  if [ -n "$(cd "$d" && find . -name "*$NL*" | head -n 1)" ]; then ok=1; [ -z "$say" ] || echo "extra: an entry whose name holds a line break"; fi
   have=$(LC_ALL=C comm -23 <(printf '%s\n' "$have") <(printf '%s\n' "$finder") | sed '/^$/d')
   if [ "$have" != "$WANT" ]; then
     ok=1
@@ -244,6 +274,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   if taken "$LOCK"; then refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"; fi
   refuse "cannot make $LOCK in $PARENT (can it be written?)"
 fi
+contained    # again, now the lock is held: a component made a link since the first check is caught here
 # STAGE: build (the new copy being made), swap (between the renames), failed (a swap that failed and said so), swapped.
 # KEEPNEXT: a failure's message named the new copy, so it stays.
 STAGE=build
@@ -288,6 +319,7 @@ GOT=$(versionOf "$NEXT")
 [ "$GOT" = "$VERSION" ] || fail "the new copy says '${GOT:-no version}' where $SHORT's metadata.json says $VERSION: nothing replaced"
 
 # Each rename only into a name still free: mv into an existing directory would move inside it.
+contained    # and once more just before the swap; a change between here and the rename is past what a check can see
 STAGE=swap
 if [ -n "$BACKUP" ]; then
   if taken "$BACKUP"; then fail "$BACKUP appeared during the run: nothing replaced"; fi
