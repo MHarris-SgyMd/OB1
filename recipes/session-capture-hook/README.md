@@ -275,7 +275,7 @@ The recipe installs files, never settings. It prints the JSON; you paste it.
 
 The command names the script where it is: `session-capture.mjs`, which loads its modules from `lib/` beside it (from 1.11.1, SMD-4338). A hook pointed at a copy elsewhere, kept fixed while the checkout moves, needs `lib/` copied with the script at every upgrade, into a directory of their own. A copy without `lib/` fails as it loads: it captures, renews and copies nothing, and its log says nothing, the error going to the harness alone. A new script beside an old `lib/` fails to load, or runs old code, and `--version` names `lib/hook.mjs`'s version, not the other modules'. So does a copied script beside a `lib/` linked to the checkout, which moves at every pull: copy `lib/`, don't link it.
 
-**`install.sh` makes that copy** (1.12.0, SMD-4607), from a commit of this checkout, into `$XDG_DATA_HOME/open-brain/session-capture` (`~/.local/share/open-brain/session-capture` when that is unset) unless `--dir` names another:
+**`install.sh` makes that copy** (1.12.0, SMD-4607), from a commit of this checkout, into `$XDG_DATA_HOME/open-brain/session-capture` (`~/.local/share/open-brain/session-capture` when that is unset or not absolute) unless `--dir` names another:
 
 ```bash
 recipes/session-capture-hook/install.sh --plan    # what it would do; the installed copy untouched
@@ -284,14 +284,14 @@ recipes/session-capture-hook/install.sh --verify  # compare the installed copy w
 ```
 
 - **What it installs** is `--ref` (default `origin/main`), which must be on `origin/main` unless `--allow-unmerged`. Every mode fetches origin first unless `--no-fetch`. The version is the one that commit's `metadata.json` names.
-- **Where.** `--dir` must be a copy of the hook (a `session-capture.mjs` file and a `lib/` directory alone, Finder's `.DS_Store` aside) or not exist yet. A directory holding anything else or unreadable, the checkout or one around it (through a link or another case of its path too), or a link is refused, so a mistyped `--dir` moves nothing. Run it with bash; `sh`, macOS's included, is refused.
+- **Where.** `--dir` must be a copy of the hook (a `session-capture.mjs` file and a `lib/` directory alone, Finder's `.DS_Store` aside) or not exist yet. A directory holding anything else or unreadable, one inside the checkout or around it (through a link or another case of its path too), a link, a path with `.` or `..` in it, or a value that looks like a flag is refused, so a mistyped `--dir` moves nothing. Run it with bash; `sh`, macOS's included, is refused.
 - **How it swaps.** It builds the new copy beside the old, and swaps it in by two renames only once its files equal the commit's and its `--version` says that version. The compare names any file that differs, is missing or is extra, such as one an `export-ignore` line in `.gitattributes` kept out of the archive. One run at a time: a second finds `<dir>.lock` and is refused. A swap that fails, or is stopped by a signal, puts the old copy back, or says where each copy is.
 - **What it keeps.** The old copy stays as `<dir>.bak-<date>-v<its version>`, and the script prints how to put it back. It never overwrites a backup already there.
 - **What it checks after** is the copy's `--check` (`--no-check` skips it). `--verify` compares an installed copy with a commit at any time.
 - **What it never touches** is a harness's settings. Point the hook you paste at `<dir>/session-capture.mjs` by printing it from that copy, as the script's last line shows. With the default `--dir`:
 
 ```bash
-bun "${XDG_DATA_HOME:-$HOME/.local/share}/open-brain/session-capture/session-capture.mjs" --print-hook claude-code
+bun ~/.local/share/open-brain/session-capture/session-capture.mjs --print-hook claude-code    # or $XDG_DATA_HOME/… where that is set
 ```
 
 Without `install.sh`, the hook can run from the checkout itself; the command then names the checkout's copy, which moves at every pull:

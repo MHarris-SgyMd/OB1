@@ -5363,6 +5363,7 @@ try {
   const cQuoted = commit("2.8.0", { libs: ["hook.mjs", 'a"b.mjs'] });
   const cNoScript = commit("2.9.0", { script: false });
   const cNoLib = commit("2.10.0", { libs: [] });
+  const cTrackedDs = commit("2.11.0", { libs: ["hook.mjs", ".DS_Store"] });
   // git archive follows .gitattributes: an export-ignore line drops a module from the built copy.
   writeFileSync(join(R, ".gitattributes"), `${REL}/lib/util.mjs export-ignore\n`);
   const c6 = commit("2.5.0");
@@ -5391,7 +5392,8 @@ try {
   assert(first.status === 0 && holds(D, "2.0.0", ["hook.mjs", "util.mjs"]) && beside() === "hook" && /stand-in check of 2\.0\.0/.test(first.stdout) && first.stdout.includes(`${D}/session-capture.mjs --print-hook claude-code`),
     `a first install puts the commit's script and lib/ in place, keeps no backup, prints the --print-hook to run from it, and runs its --check with stdin at /dev/null (${out(first)})`);
   const again = install("--no-check");
-  assert(again.status === 0 && /nothing to install/.test(again.stdout) && beside() === "hook" && !/stand-in check/.test(again.stdout), `the same commit again changes nothing, and --no-check runs no check (${out(again)})`);
+  assert(again.status === 0 && again.stdout.includes(`${D} already equals the files of origin/main`) && /nothing to install/.test(again.stdout) && !/2\.0\.0/.test(again.stdout) && beside() === "hook" && !/stand-in check/.test(again.stdout),
+    `the same commit again changes nothing, said to equal its files with no version claimed, and --no-check runs no check (${out(again)})`);
   // --verify: equal (with no runtime: it runs none); then a changed file, an extra one, a link and an empty directory,
   // each named; a module replaced by a link to its very bytes; Finder's .DS_Store passed over.
   const ok = install("--verify", "--bun", join(TMP, "no-such-bun"));
@@ -5448,7 +5450,8 @@ try {
   // Each guard refuses, and leaves the installed copy as it was, with no half-built copy or lock beside it.
   const untouched = () => holds(D, "2.1.0", ["hook.mjs", "model.mjs"]) && beside() === "hook";
   const offMain = install("--ref", c3, "--no-check");
-  assert(offMain.status === 2 && /^install\.sh: [0-9a-f]{7,} is not on origin\/main/.test(offMain.stderr) && /installed copy is untouched/.test(offMain.stderr) && untouched(), `a commit not on origin/main is refused, a full sha named once, short (${out(offMain)})`);
+  const offMainUpper = install("--ref", c3.slice(0, 10).toUpperCase(), "--no-check");
+  assert(offMain.status === 2 && /^install\.sh: [0-9a-f]{7,12} is not on origin\/main/.test(offMain.stderr) && offMainUpper.status === 2 && /^install\.sh: [0-9a-f]{7,12} is not on origin\/main/.test(offMainUpper.stderr) && /installed copy is untouched/.test(offMain.stderr) && untouched(), `a commit not on origin/main is refused, a full sha and an abbreviated upper-case one each named once, short (${out(offMain)} | ${out(offMainUpper)})`);
   git("tag", "origin/main", c3);
   const tagged = install("--no-check");
   git("tag", "-d", "origin/main");
@@ -5524,7 +5527,7 @@ try {
   assert(inRepo.status === 2 && /inside the checkout/.test(inRepo.stderr) && !existsSync(join(R, "hook-copy")) && viaLink.status === 2 && /inside the checkout/.test(viaLink.stderr) && !existsSync(join(R, "newsub"))
     && byCase.status === 2 && /inside the checkout/.test(byCase.stderr) && holdsRepo.status === 2 && /holds the checkout/.test(holdsRepo.stderr)
     && linked.status === 2 && /is a link/.test(linked.stderr) && isFile.status === 2 && /is not a directory/.test(isFile.stderr)
-    && dot.status === 2 && /a directory of its own/.test(dot.stderr) && root.status === 2 && /a directory of its own/.test(root.stderr)
+    && dot.status === 2 && /no \. or \.\. in it/.test(dot.stderr) && root.status === 2 && /a directory of its own/.test(root.stderr)
     && newline.status === 2 && /line break/.test(newline.stderr) && noHome.status === 2 && /HOME is unset/.test(noHome.stderr) && untouched(),
     `a --dir inside the checkout (by its path, through a link with its parent not there yet${caseless ? ", by another case" : ""}), around it, a link, a file, ., /, with a line break, or none with HOME unset is refused (${[inRepo, viaLink, byCase, holdsRepo, linked, isFile, dot, root, newline, noHome].map((r) => r.status).join(",")} ${out(viaLink)})`);
   // Inside the checkout through a link to a directory in it (its parent not there yet, too), a path two levels under
@@ -5542,7 +5545,7 @@ try {
   const dotdot = run(["--bun", process.execPath, "--dir", "..", "--no-check"], { cwd: IH });
   for (const l of ["to-recipes", "to-git", "to-tmp-parent"]) rmSync(join(IH, l));
   assert([viaSub, viaSubDeep, twoDown, viaGit].every((r) => r.status === 2 && /inside the checkout/.test(r.stderr)) && !existsSync(join(R, "recipes", "hookcopy")) && !existsSync(join(R, "recipes", "x")) && !existsSync(join(R, "recipes", "new")) && !existsSync(join(R, ".git", "hookcopy"))
-    && aroundByLink.status === 2 && /holds the checkout/.test(aroundByLink.stderr) && emptyDir.status === 2 && /--dir needs a value/.test(emptyDir.stderr) && dotdot.status === 2 && /a directory of its own/.test(dotdot.stderr) && untouched(),
+    && aroundByLink.status === 2 && /holds the checkout/.test(aroundByLink.stderr) && emptyDir.status === 2 && /--dir needs a value/.test(emptyDir.stderr) && dotdot.status === 2 && /no \. or \.\. in it/.test(dotdot.stderr) && untouched(),
     `a --dir inside the checkout through a link into it (its parent not made yet too), two levels under it, or in its .git; one around it spelled through a link; an empty --dir; and .. are refused (${[viaSub, viaSubDeep, twoDown, viaGit, aroundByLink, emptyDir, dotdot].map(out).join(" | ")})`);
   // No copy of the hook by its links or permissions: a script or lib/ that is a link, a directory that cannot be read,
   // one whose parent cannot be searched; and an exported noglob does not blind the check.
@@ -5583,6 +5586,70 @@ try {
   // The runtime given by a bare name is looked up on PATH and named by its absolute path.
   const bareBun = run(["--bun", basename(process.execPath), "--dir", D, "--ref", c3, "--allow-unmerged", "--plan"], { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } });
   assert(bareBun.status === 0 && bareBun.stdout.includes(`checked: by ${process.execPath}`), `a runtime given by a bare name is found on PATH and named by its absolute path (${out(bareBun)})`);
+  // A .. after a directory not made yet, or after a link into the checkout, and a . anywhere: refused, as is a flag
+  // taken for --dir's value; the script run by another case of its path, where the filesystem ignores case, still runs.
+  symlinkSync(join(R, "recipes"), join(IH, "to-recipes"));
+  const afterMissing = tryDir(`${IH}/notyet/../../${basename(R)}/hookcopy`);  // spelled, not path.join, which would fold the ..
+  const afterLink = tryDir(`${IH}/to-recipes/../dotdot/hook`);
+  const midDot = tryDir(`${IH}/./hook-dot`);
+  rmSync(join(IH, "to-recipes"));
+  const flagForDir = run(["--bun", process.execPath, "--dir", "--plan", "--no-check"]);
+  const byCasePath = caseless ? spawnSync("bash", [join(R.toUpperCase(), REL, "install.sh"), "--no-fetch", "--bun", process.execPath, "--dir", D, "--plan"], { encoding: "utf8", cwd: IH, env: { ...process.env, HOME: IH, XDG_DATA_HOME: "" }, input: "\n" }) : { status: 0, stdout: "already equals" };
+  assert([afterMissing, afterLink, midDot].every((r) => r.status === 2 && /no \. or \.\. in it/.test(r.stderr)) && !existsSync(join(R, "hookcopy")) && !existsSync(join(R, "dotdot")) && !existsSync(join(IH, "notyet"))
+    && flagForDir.status === 2 && /looks like a flag/.test(flagForDir.stderr) && !existsSync(join(IH, "--plan")) && byCasePath.status === 0 && /already equals/.test(byCasePath.stdout) && untouched(),
+    `a .. after a directory not made yet or after a link, a . in --dir, and a flag taken for --dir are refused; the script run by another case of its path still runs (${[afterMissing, afterLink, midDot, flagForDir, byCasePath].map(out).join(" | ")})`);
+  // A runtime named by a bare word that is no file on PATH is refused by that name; a relative one is made absolute;
+  // a lock that is a dangling link is another run's; --verify on a --dir not there, or a file.
+  // `same` is one of the script's own functions, and an executable of that name sits in the working directory: a lookup
+  // that took functions or the working directory would run it.
+  writeFileSync(join(IH, "same"), "#!/bin/sh\necho session-capture 2.2.0\n");
+  chmodSync(join(IH, "same"), 0o755);
+  const fnBun = install("--bun", "same", "--ref", c3, "--allow-unmerged", "--plan");
+  rmSync(join(IH, "same"));
+  // An exported shell function named bun is passed over for the bun on PATH.
+  const fnDefault = run(["--dir", D, "--ref", c3, "--allow-unmerged", "--plan"], { env: { "BASH_FUNC_bun%%": "() { echo session-capture 0.0.0; }", PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } });
+  symlinkSync(process.execPath, join(IH, "rel-bun"));
+  const relBun = run(["--bun", "./rel-bun", "--dir", D, "--ref", c3, "--allow-unmerged", "--plan"]);
+  rmSync(join(IH, "rel-bun"));
+  symlinkSync(join(TMP, "nowhere"), `${D}.lock`);
+  const lockLink = install("--ref", c3, "--allow-unmerged", "--no-check");
+  rmSync(`${D}.lock`);
+  const verifyGone = run(["--dir", join(IH, "not-there"), "--verify"]);
+  writeFileSync(join(IH, "a-file"), "\n");
+  const verifyFile = run(["--dir", join(IH, "a-file"), "--verify"]);
+  rmSync(join(IH, "a-file"));
+  assert(fnBun.status === 2 && /'same' is no file that runs, nor found on PATH/.test(fnBun.stderr) && fnDefault.status === 0 && fnDefault.stdout.includes(`checked: by ${process.execPath}`) && relBun.status === 0 && relBun.stdout.includes(`checked: by ${realpathSync(IH)}/rel-bun`)
+    && lockLink.status === 2 && /lock exists/.test(lockLink.stderr) && verifyGone.status === 1 && /is not there/.test(verifyGone.stderr) && verifyFile.status === 1 && /is not a directory/.test(verifyFile.stderr) && untouched(),
+    `a bare runtime name not on PATH is refused by name, not taken from a function or the working directory, an exported function named bun passed over, a relative one made absolute; a dangling link at the lock is another run's; --verify on a --dir not there, or a file, fails (${[fnBun, relBun, lockLink, verifyGone, verifyFile].map(out).join(" | ")})`);
+  // An exported keyword or failglob changes nothing the script reads.
+  const kw = run(["--bun", process.execPath, "--dir", D, "--plan"], { env: { SHELLOPTS: "braceexpand:hashall:interactive-comments:keyword" } });
+  rmSync(other, { recursive: true, force: true });
+  mkdirSync(join(other, "docs"), { recursive: true });
+  writeFileSync(join(other, "notes.txt"), "mine\n");
+  const fg = run(["--bun", process.execPath, "--dir", other, "--no-check"], { env: { BASHOPTS: "failglob:dotglob:nullglob" } });
+  assert(kw.status === 0 && /already equals/.test(kw.stdout) && fg.status === 2 && /is no copy of the hook/.test(fg.stderr) && existsSync(join(other, "notes.txt")) && untouched(),
+    `an exported keyword option or glob options change nothing the script reads (${out(kw)} | ${out(fg)})`);
+  rmSync(other, { recursive: true, force: true });
+  // .DS_Store: a link so named is an entry, in a copy and at a --dir's top; one the commit tracks is compared like any
+  // file, named missing or differing.
+  symlinkSync(join(TMP, "nowhere"), join(D, "lib", ".DS_Store"));
+  const dsLink = install("--verify");
+  rmSync(join(D, "lib", ".DS_Store"));
+  mkdirSync(join(other, "lib"), { recursive: true });
+  writeFileSync(join(other, "session-capture.mjs"), "");
+  symlinkSync(join(TMP, "nowhere"), join(other, ".DS_Store"));
+  const dsLinkTop = tryDir(other);
+  rmSync(other, { recursive: true, force: true });
+  const dsHook = join(IH, "ds-hook");
+  const dsInstall = run(["--bun", process.execPath, "--dir", dsHook, "--ref", cTrackedDs, "--allow-unmerged", "--no-check"]);
+  rmSync(join(dsHook, "lib", ".DS_Store"), { force: true });
+  const dsGone = run(["--dir", dsHook, "--ref", cTrackedDs, "--allow-unmerged", "--verify"]);
+  if (existsSync(join(dsHook, "lib"))) writeFileSync(join(dsHook, "lib", ".DS_Store"), "rewritten by finder\n");
+  const dsRewritten = run(["--dir", dsHook, "--ref", cTrackedDs, "--allow-unmerged", "--verify"]);
+  rmSync(dsHook, { recursive: true, force: true });
+  assert(dsLink.status === 1 && /extra: lib\/\.DS_Store/.test(dsLink.stdout) && dsLinkTop.status === 2 && /is no copy of the hook/.test(dsLinkTop.stderr)
+    && dsInstall.status === 0 && dsGone.status === 1 && /missing: lib\/\.DS_Store/.test(dsGone.stdout) && dsRewritten.status === 1 && /differs: lib\/\.DS_Store/.test(dsRewritten.stdout) && !/missing/.test(dsRewritten.stdout) && untouched(),
+    `a link named .DS_Store is an entry, in a copy and at a --dir's top; one the commit tracks installs and is named when missing or changed (${[dsLink, dsLinkTop, dsInstall, dsGone, dsRewritten].map(out).join(" | ")})`);
   // A relative --dir with trailing slashes is the same directory, named absolute.
   const relative = run(["--bun", process.execPath, "--dir", "hook//", "--no-check"], { cwd: IH });
   assert(relative.status === 0 && relative.stdout.includes(`${realpathSync(IH)}/hook already equals`) && untouched(), `a relative --dir with trailing slashes names the same directory, absolute (${out(relative)})`);
@@ -5627,7 +5694,7 @@ try {
   // The cleanup's other branches: a signal just after the swap; a first install stopped mid-swap; a signal while the
   // copy is built; a failing command in the cleanup, which still removes the lock; a lock its parent will not hold.
   const after = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: stubMv("after", `case $1 in *.next-*) /bin/mv "$@"; kill -TERM $PPID; sleep 1; exit 0 ;; esac`) });
-  const afterOk = after.status === 143 && /stopped just after the swap: .* is the new copy, the old .*; its --check did not run/.test(after.stderr) && holds(D, "2.2.0", ["hook.mjs", "util.mjs"]) && holds(bakLeft, "2.1.0", ["hook.mjs", "model.mjs"]) && !existsSync(`${D}.lock`);
+  const afterOk = after.status === 143 && /stopped just after the swap: .* is the new copy, the old .*; its --check did not run/.test(after.stderr) && !/nothing replaced/.test(after.stderr) && holds(D, "2.2.0", ["hook.mjs", "util.mjs"]) && holds(bakLeft, "2.1.0", ["hook.mjs", "model.mjs"]) && !existsSync(`${D}.lock`);
   rmSync(D, { recursive: true, force: true });
   if (existsSync(bakLeft)) renameSync(bakLeft, D);
   const firstStopped = run(["--bun", process.execPath, "--dir", join(IH, "first-stopped"), "--ref", c3, "--allow-unmerged", "--no-check"], { env: stubMv("first-stopped", `case $1 in *.next-*) kill -TERM $PPID; sleep 1; exit 1 ;; esac`) });
@@ -5646,6 +5713,19 @@ try {
     && building.status === 143 && /stopped: nothing replaced/.test(building.stderr) && rmFails.status === 1 && rmLockGone
     && (root0 || (noLockRoom.status === 2 && /cannot make .*\.lock in .*can it be written/.test(noLockRoom.stderr))) && untouched(),
     `a signal just after the swap says the new copy is in place; a first install stopped mid-swap leaves nothing; a signal while building replaces nothing and says so; a failing command in the cleanup still removes the lock${root0 ? "" : "; a lock its parent will not hold is called that"} (${[after, firstStopped, building, rmFails, noLockRoom].filter(Boolean).map(out).join(" | ")}; left: ${firstLeft.join(",")})`);
+
+  // A directory made at the backup's name, or at <dir>, between the free-name check and the rename: the old copy put
+  // back, or each copy named.
+  const atBak = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: stubMv("race-bak", `case $2 in *.bak-*) mkdir "$2" ;; esac`) });
+  const atBakOk = atBak.status === 1 && /appeared at .* during the swap: the old copy is back in/.test(atBak.stderr) && holds(D, "2.1.0", ["hook.mjs", "model.mjs"]);
+  rmSync(bakLeft, { recursive: true, force: true });
+  for (const n of readdirSync(IH).filter((n) => n.startsWith("hook.next-"))) rmSync(join(IH, n), { recursive: true, force: true });
+  const atDir = run(["--bun", process.execPath, "--dir", D, "--ref", c3, "--allow-unmerged", "--no-check"], { env: stubMv("race-dir", `case $1 in *.next-*) mkdir "$2" ;; esac`) });
+  const nested = existsSync(D) ? readdirSync(D).find((n) => n.startsWith("hook.next-")) : undefined;
+  const atDirOk = atDir.status === 1 && /appeared at .* during the swap and took the new copy/.test(atDir.stderr) && !!nested && holds(join(D, nested ?? "none"), "2.2.0", ["hook.mjs", "util.mjs"]) && holds(bakLeft, "2.1.0", ["hook.mjs", "model.mjs"]);
+  rmSync(D, { recursive: true, force: true });
+  if (existsSync(bakLeft)) renameSync(bakLeft, D);
+  assert(atBakOk && atDirOk && untouched(), `a directory appearing at the backup's name mid-swap gets the old copy put back; one at <dir> that takes the new copy is named, the old copy kept (${out(atBak)} | ${out(atDir)})`);
 
   // A --dir whose parent is not there yet; the defaults: XDG_DATA_HOME's directory when absolute, and bun or node from PATH.
   const deep = join(IH, "fresh", "parent", "hook");
@@ -5679,8 +5759,9 @@ try {
   const fetched = fetchRun(["--bun", process.execPath, "--dir", D, "--plan"]);
   git("remote", "set-url", "origin", join(TMP, "no-such-origin.git"));
   const unreachable = fetchRun(["--bun", process.execPath, "--dir", D, "--plan"]);
-  assert(fetched.status === 0 && fetched.stdout.includes(c1.slice(0, 7)) && unreachable.status === 2 && /git fetch origin failed/.test(unreachable.stderr),
-    `every mode fetches origin first, unless --no-fetch: the fetched origin/main is installed from, an unreachable origin refused (${out(fetched)} | ${out(unreachable)})`);
+  const unreachableVerify = fetchRun(["--dir", D, "--verify"]);
+  assert(fetched.status === 0 && fetched.stdout.includes(c1.slice(0, 7)) && unreachable.status === 2 && /git fetch origin failed/.test(unreachable.stderr) && unreachableVerify.status === 2 && /git fetch origin failed/.test(unreachableVerify.stderr),
+    `--plan and --verify fetch origin first, unless --no-fetch: the fetched origin/main is planned from, an unreachable origin refused (${out(fetched)} | ${out(unreachable)} | ${out(unreachableVerify)})`);
   assert(!existsSync(join(IH, ".claude")) && !existsSync(join(IH, ".codex")), "the installer writes no harness's settings");
 } catch (e) {
   assert(false, `section [14] threw before its end: ${e?.message ?? e}`);

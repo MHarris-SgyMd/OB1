@@ -8,7 +8,7 @@ case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
 esac
 set -euo pipefail
 # Globbing as this script reads it, whatever the caller exported: hookShaped's globs must expand, and only to names.
-set +f
+set +f +k +a    # globbing on; no keyword assignments or exports taken from a caller's SHELLOPTS
 shopt -u nullglob failglob dotglob nocaseglob 2>/dev/null || true
 unset CDPATH
 
@@ -35,8 +35,8 @@ script prints how to put it back. <path> must be a copy of the hook (session-cap
 exist yet. The hook's command must name <path>/session-capture.mjs: print it from there with --print-hook.
 
 Exit: 0 done, or nothing to do, or --verify found the copy equal; 2 refused, the installed copy untouched; 1 failed,
-or --verify found the copy different; 129, 130, 131 or 143 stopped by a signal. A failure or a signal says where
-each copy is.
+or --verify found the copy different; 129, 130, 131 or 143 stopped by a signal. A failure, or a signal once the
+copy is being built, says where each copy is.
 EOF
 }
 
@@ -47,12 +47,14 @@ MODE=install
 UNMERGED=0
 FETCH=1
 CHECK=1
-need() { if [ "$1" -lt 2 ] || [ -z "$3" ]; then echo "install.sh: $2 needs a value" >&2; usage >&2; exit 2; fi; }
+need() { if [ -z "$2" ]; then echo "install.sh: $1 needs a value" >&2; usage >&2; exit 2; fi; }
 while [ $# -gt 0 ]; do
   case $1 in
-    --ref) need $# "$1" "${2:-}"; REF=$2; shift 2 ;;
-    --dir) need $# "$1" "${2:-}"; DIR=$2; shift 2 ;;
-    --bun) need $# "$1" "${2:-}"; BUN=$2; shift 2 ;;
+    --ref) need "$1" "${2:-}"; REF=$2; shift 2 ;;
+    --dir) need "$1" "${2:-}"; DIR=$2; shift 2
+      # A flag taken for the directory (`--dir --plan`) would turn a dry run into an install named after it.
+      case $DIR in -*) echo "install.sh: --dir '$DIR' looks like a flag; for a directory so named, give ./$DIR" >&2; exit 2 ;; esac ;;
+    --bun) need "$1" "${2:-}"; BUN=$2; shift 2 ;;
     --plan) MODE=plan; shift ;;
     --verify) MODE=verify; shift ;;
     --allow-unmerged) UNMERGED=1; shift ;;
@@ -68,7 +70,7 @@ fail() { echo "install.sh: $*" >&2; exit 1; }
 q() { printf '%q' "$1"; }
 taken() { [ -e "$1" ] || [ -L "$1" ]; }    # a name in use, a dangling link included
 
-# --dir: absolute, no trailing slash, never a link, never the checkout or a directory around it.
+# --dir: absolute, no trailing slash, no . or .. in it, never a link, never inside the checkout or around it.
 if [ -z "$DIR" ]; then
   XDG=${XDG_DATA_HOME:-}
   case $XDG in /*) ;; *) XDG= ;; esac
@@ -77,7 +79,10 @@ if [ -z "$DIR" ]; then
 fi
 case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
 while [ "$DIR" != / ] && [ "${DIR%/}" != "$DIR" ]; do DIR=${DIR%/}; done
-case ${DIR##*/} in ''|.|..) refuse "--dir must name a directory of its own, not '$DIR'" ;; esac
+case ${DIR##*/} in '') refuse "--dir must name a directory of its own, not '$DIR'" ;; esac
+# No . or .. anywhere: a .. after a directory not made yet, or after a link, would be resolved only once mkdir made the
+# path, past every check below.
+case /$DIR/ in */./*|*/../*) refuse "--dir must name its directory plainly, with no . or .. in it: '$DIR'" ;; esac
 case $DIR in *$'\n'*) refuse "--dir has a line break in it" ;; esac
 if [ -L "$DIR" ]; then refuse "$DIR is a link: give the directory it points to"; fi
 PARENT=${DIR%/*}
@@ -85,10 +90,13 @@ PARENT=${DIR%/*}
 
 # The script's directory with every link resolved, as git names the checkout's top: a checkout reached through a
 # link (macOS's /var is /private/var) would otherwise leave the recipe's path unstripped.
-HERE=$(cd "$(dirname "$0")" && pwd -P)
+HERE=$(cd -P "$(dirname "$0")" && pwd -P)
 REPO=$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null) || refuse "$HERE is not in a git checkout"
-REL=${HERE#"$REPO"/}
-[ "$REL" != "$HERE" ] || refuse "cannot place $HERE inside its checkout $REPO"
+# The recipe's path in the checkout as git spells it: stripping $REPO from $HERE fails when the two are spelled apart
+# (another case of the path, or macOS's /System/Volumes/Data).
+REL=$(git -C "$HERE" rev-parse --show-prefix)
+REL=${REL%/}
+[ -n "$REL" ] || refuse "install.sh must sit in the recipe's directory, not at the checkout's top"
 STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
 # --dir inside the checkout, or around it: its nearest existing directory resolved through every link, then each
 # ancestor of that compared with the checkout by inode (-ef), which also sees the spellings a case-insensitive
@@ -96,7 +104,7 @@ STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
 up() { case $1 in */*) local p=${1%/*}; echo "${p:-/}" ;; *) echo / ;; esac; }    # always ends at /
 a=$DIR
 while [ ! -d "$a" ] && [ "$a" != / ]; do a=$(up "$a"); done    # the nearest existing directory
-b=$(cd "$a" 2>/dev/null && pwd -P) || refuse "cannot look inside $a, or the directory above it"
+b=$(cd -P "$a" 2>/dev/null && pwd -P) || refuse "cannot look inside $a, or the directory above it"    # b: a failed assignment would empty $a
 a=$b
 while :; do
   if [ "$a" -ef "$REPO" ]; then refuse "$DIR is inside the checkout $REPO"; fi
@@ -120,7 +128,9 @@ case $REF in
   *) SHA=$(git -C "$REPO" rev-parse --verify --quiet "$REF^{commit}") || refuse "no commit '$REF' in $REPO" ;;
 esac
 SHORT=$(git -C "$REPO" rev-parse --short "$SHA")
-case $(printf '%s' "$REF" | tr 'A-F' 'a-f') in "$SHA") REF=$SHORT ;; esac
+# A sha given as --ref, full or abbreviated, in either case, is named once, short.
+LC=$(printf '%s' "$REF" | tr 'A-F' 'a-f')
+if [[ $LC =~ ^[0-9a-f]{4,40}$ ]] && [ "${SHA#"$LC"}" != "$SHA" ]; then REF=$SHORT; fi
 NAME="$REF ($SHORT)"
 [ "$REF" != "$SHORT" ] || NAME=$SHORT
 if [ "$UNMERGED" = 0 ]; then
@@ -134,19 +144,21 @@ FILES=$(git -c core.quotePath=false -C "$REPO" ls-tree -r --name-only "$SHA" -- 
 printf '%s\n' "$FILES" | grep -qx "$REL/session-capture.mjs" || refuse "$SHORT has no $REL/session-capture.mjs"
 printf '%s\n' "$FILES" | grep -q "^$REL/lib/" || refuse "$SHORT has no $REL/lib/"
 if printf '%s\n' "$FILES" | grep -q '^"'; then refuse "$SHORT's $REL/lib/ has a file name git quotes (a control character, a quote or a backslash in it)"; fi
-# Every entry a copy of the commit holds — its files and the directories they sit in — one per line, sorted; a
-# .DS_Store passed over here as in the copy (below), so a commit that tracks one still installs.
+# Every entry a copy of the commit holds — its files and the directories they sit in — one per line, sorted.
 WANT=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
   f=${f#"$REL"/}; echo "$f"
   while [ "${f%/*}" != "$f" ]; do f=${f%/*}; echo "$f"; done
-done | awk '!/(^|\/)\.DS_Store$/' | LC_ALL=C sort -u)
+done | LC_ALL=C sort -u)
 
 # Whether a directory holds exactly the commit's entries, its files byte for byte and no link; with `say`, each
-# difference is printed. Finder's .DS_Store files are no entries of a copy, and are passed over — a plain file of
-# that name only: a link or a directory so named is an entry like any other.
+# difference is printed. A .DS_Store Finder left — a plain file of that name the commit does not track — is passed
+# over; one the commit tracks is compared like any file, and a link or a directory so named is an entry like any other.
 same() {
-  local d=$1 say=${2:-} ok=0 f p have
-  have=$(cd "$d" && find . -mindepth 1 ! \( -name .DS_Store -type f \) | sed 's#^\./##' | LC_ALL=C sort)
+  local d=$1 say=${2:-} ok=0 f p have finder
+  have=$(cd "$d" && find . -mindepth 1 | sed 's#^\./##' | LC_ALL=C sort)
+  finder=$(cd "$d" && find . -name .DS_Store -type f | sed 's#^\./##' | LC_ALL=C sort)
+  finder=$(LC_ALL=C comm -23 <(printf '%s\n' "$finder") <(printf '%s\n' "$WANT"))
+  have=$(LC_ALL=C comm -23 <(printf '%s\n' "$have") <(printf '%s\n' "$finder") | sed '/^$/d')
   if [ "$have" != "$WANT" ]; then
     ok=1
     if [ -n "$say" ]; then
@@ -183,16 +195,19 @@ hookShaped() {
 }
 
 if [ "$MODE" = verify ]; then
-  [ -d "$DIR" ] || fail "$DIR is not there"
+  [ -e "$DIR" ] || fail "$DIR is not there"
+  [ -d "$DIR" ] || fail "$DIR is not a directory"
   if same "$DIR" say; then echo "$DIR equals the files of $NAME"; exit 0; fi
   fail "$DIR differs from the files of $NAME"
 fi
 
-if [ -z "$BUN" ]; then BUN=$(command -v bun || command -v node || true); fi
-# The runtime by an absolute path: a bare name is looked up as the shell would run it, a relative one made absolute.
-case $BUN in */*) ;; *) BUN=$(command -v -- "$BUN" || true) ;; esac
-case $BUN in ''|/*) ;; *) BUN=$PWD/$BUN ;; esac
-if [ -z "$BUN" ] || [ ! -f "$BUN" ] || [ ! -x "$BUN" ]; then refuse "no runtime to run the hook ('${BUN:-neither bun nor node on PATH}'); give one with --bun <path>"; fi
+# The runtime by an absolute path: a bare name looked up on PATH alone (type -P: no function, alias or builtin of the
+# caller's), a relative path made absolute.
+GIVEN=${BUN:-bun or node}
+if [ -z "$BUN" ]; then BUN=$(type -P bun || type -P node || true)
+else case $BUN in */*) ;; *) BUN=$(type -P -- "$BUN" || true) ;; esac; fi
+case $BUN in ''|/*) ;; *) BUN=$PWD/${BUN#./} ;; esac
+if [ -z "$BUN" ] || [ ! -f "$BUN" ] || [ ! -x "$BUN" ]; then refuse "no runtime to run the hook: '$GIVEN' is no file that runs, nor found on PATH; give one with --bun <path>"; fi
 versionOf() { "$BUN" "$1/session-capture.mjs" --version < /dev/null 2>/dev/null | sed -n 's/^session-capture \([0-9][0-9.]*\)$/\1/p' || true; }
 runCheck() { "$BUN" "$DIR/session-capture.mjs" --check < /dev/null || fail "$1, but its --check failed: the files stay; read its output above"; }
 
@@ -226,7 +241,7 @@ if [ "$MODE" = plan ]; then echo "▸ --plan: the installed copy is untouched"; 
 # One run at a time: the lock is a directory, made or refused in one step.
 mkdir -p "$PARENT" 2>/dev/null || refuse "cannot make $PARENT"
 if ! mkdir "$LOCK" 2>/dev/null; then
-  if [ -e "$LOCK" ]; then refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"; fi
+  if taken "$LOCK"; then refuse "$LOCK exists: another install is running, or one stopped early (remove it once none runs)"; fi
   refuse "cannot make $LOCK in $PARENT (can it be written?)"
 fi
 # STAGE: build (the new copy being made), swap (between the renames), failed (a swap that failed and said so), swapped.
@@ -277,6 +292,12 @@ STAGE=swap
 if [ -n "$BACKUP" ]; then
   if taken "$BACKUP"; then fail "$BACKUP appeared during the run: nothing replaced"; fi
   mv "$DIR" "$BACKUP" || fail "moving $DIR aside failed: nothing replaced"
+  # A directory made at the backup's name between the check and the rename takes the old copy inside it: put it back.
+  if [ -e "$BACKUP/${DIR##*/}" ]; then
+    mv "$BACKUP/${DIR##*/}" "$DIR" && fail "a directory appeared at $BACKUP during the swap: the old copy is back in $DIR, nothing replaced"
+    STAGE=failed KEEPNEXT=1
+    fail "a directory appeared at $BACKUP during the swap: the old copy is $BACKUP/${DIR##*/}, the new $NEXT"
+  fi
 fi
 if taken "$DIR" || ! mv "$NEXT" "$DIR"; then
   # The old copy goes back only into a name still free; otherwise both copies stay where the message says.
@@ -286,6 +307,11 @@ if taken "$DIR" || ! mv "$NEXT" "$DIR"; then
   fi
   STAGE=failed KEEPNEXT=1
   fail "the swap failed: the new copy is $NEXT${BACKUP:+, the old $BACKUP}, and $DIR is as the failure left it"
+fi
+if [ -e "$DIR/${NEXT##*/}" ]; then
+  # A directory made at <dir> between the check and the rename took the new copy inside it.
+  STAGE=failed KEEPNEXT=1
+  fail "a directory appeared at $DIR during the swap and took the new copy, now $DIR/${NEXT##*/}${BACKUP:+; the old copy is $BACKUP}"
 fi
 STAGE=swapped
 
