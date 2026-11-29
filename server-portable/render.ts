@@ -2981,6 +2981,17 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
   const cut = marksCut > 0 ? ` (${uncheckedWords(marksCut)})` : "";
   return title ? words : `${words}${cut}.`;
 }
+/** Why an agenda row stands above a better score (SMD-4594): what it gates, its own due time, or both; none for a row nothing moved. */
+function movedNotes(i: AgendaItem): string[] {
+  const moved = i.movedBy ?? [];
+  const byScore = i.scoreRank != null && i.rank < i.scoreRank ? ` (place ${i.scoreRank} by score)` : "";
+  const g = i.gates;
+  const gated = g && moved.includes("gates")
+    ? `ahead because it ${g.hops === 1 ? "blocks" : "gates"} ${quoted(g.key, 80)}, ${levelText(g.level)}${g.dueAt ? `, due ${dueText(g.dueAt)}` : ""}${g.hops > 1 ? `, ${g.hops} links on` : ""}${byScore}`
+    : null;
+  const due = moved.includes("due") ? `ahead by its own due time, read before what it unblocks${gated ? "" : byScore}` : null;
+  return [gated, due].filter((n): n is string => n !== null);
+}
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
 function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
   // `more`: what plan_context's budget left out of this line (SMD-4191), said as "and N more"; the agenda's own lines pass none.
@@ -2992,6 +3003,10 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     // A due time no urgency term states (past the week, or a level 0): said, so the due order's lead is seen (SMD-4192 review pass 1);
     // a level 0's past date said past, as 122 never calls it overdue (review pass 3).
     i.dueAt && !i.overdue && i.urgency === 0 ? `${Date.parse(i.dueAt) <= Date.parse(now) ? "was due" : "due"} ${dueText(i.dueAt)}` : null,
+    // SMD-4594: the list does not follow its scores (docs/priority.md, D6), so a row above a better score says what put
+    // it there (the database's `moved_by`, row against row: review passes 1 and 2): what it gates, its own due time, or
+    // both. A gated item's key is a link's target, another system's free text (053): quoted and cut.
+    ...movedNotes(i),
     i.claimed.length ? `claimed by ${i.claimed.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.claimed)}` : null,
     i.lapsedClaim.length ? `lapsed claim by ${i.lapsedClaim.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.lapsedClaim)}: check before starting` : null,
     // A blocker's identity is free text in another system (053): quoted and cut, as a title is.
