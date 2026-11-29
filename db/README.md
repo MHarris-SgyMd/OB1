@@ -6798,8 +6798,9 @@ re-embed out of sleep and says so once at its start (SMD-3486) — and a
 stopped one by the configuration its restart takes),
 `retagJob` is its own re-tag key (`retag:<model>@p<version>`, bounded as
 re-embed's is: the name in the alphabet, `<model>@p<version>` at most 120
-characters; read since SMD-2298 PR 4b-2 and written once the scheduler runs
-re-tag, PR 4b-3 — a row without one is from a scheduler that runs no re-tag),
+characters; kept by the parse since SMD-2298 PR 4b-2, written once the
+scheduler runs re-tag, PR 4b-3, and acted on by preflight from PR 4b-4 — a row
+without one is from a scheduler that runs no re-tag),
 and `aside` carries re-embed set aside on a model switch —
 `{ reembed: { kind: "model-switch", recorded, configured } }`, the model the
 brain records and the stack's — until the record is put right (read at each
@@ -7113,7 +7114,7 @@ bun retag.ts --url … --dry-run          # what a run would do; writes nothing
 bun retag.ts --url … --limit 25         # a trial
 bun retag.ts --url … --retry-failed     # failed rows back into the pool first
 bun retag.ts --url … --switch-key       # a model or prompt version other than ob1_config.retag_key's
-bun retag.ts --url … --follow [SECONDS] # then poll every SECONDS (15 bare), pooling again at each, until a signal
+bun retag.ts --url … --follow [SECONDS] # then poll every SECONDS (15 bare), pooling again at each, until a signal; refused, exit 2, under a metadata model name its heartbeat row cannot carry — run it once instead (SMD-2298 PR 4b-2)
 #   --workers N (1)   --batch N (1)   --ttl SECONDS (900)   --heartbeat SECONDS (60, or a third of the lease)   --timeout SECONDS (OB1_LLM_TIMEOUT's)   --job <retag:model@pN>
 #   exits 0 clean (a follower stopped by a signal too, once past its start wait) · 1 rows failed, leased or pending · 2 usage, configuration or the provider's refusal · 130 a signal (a second, at once)
 ```

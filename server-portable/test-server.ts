@@ -1389,6 +1389,7 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     `retag:${"x".repeat(200)}@p2`, `retag:${"x".repeat(201)}@p2`, "xretag:stub-meta@p2", " retag:stub-meta@p2"]
     .map((j) => markOf("heartbeat:sleep", { retagJob: j })?.retagJob ?? null);
   assert(JSON.stringify(retagJobs) === JSON.stringify(["retag:stub-meta@p2", "retag:qwen3:8b@p0", "retag:org/m@q4@p12", null, null, null, null, null, null, null, `retag:${"x".repeat(200)}@p2`, null, null, null])
+      && markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" }) !== undefined
       && markOf("heartbeat:retag:stub-meta@p2", { job: "retag:stub-meta@p2", retagJob: "retag:stub-meta@p2" })?.retagJob === undefined && markOf("heartbeat:sleep", { reembedJob: "retag:stub-meta@p2" })?.reembedJob === undefined,
     `the scheduler's re-tag key is carried when a metadata model's own key, never off another worker's row, and never as its re-embed key (${JSON.stringify(retagJobs)})`);
   // Who runs re-embed under a key (SMD-2679 PR 4b-2, review pass 4): the one answer preflight's rows read, cell by cell.
