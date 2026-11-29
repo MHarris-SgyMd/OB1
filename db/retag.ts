@@ -343,14 +343,15 @@ async function runPass(opts: RetagOptions): Promise<number> {
   const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, ...(opts.session ? { session: opts.session } : {}) });
   const detach = new AbortController();
   // The start's refusal ends a follower's own row with its kind, as the other followers' run() does (SMD-3214); never a
-  // caller's stamper's.
+  // caller's stamper's, and never a row under a key no reader takes — the refusal of a model name outside the
+  // alphabet, or a --job outside it — which would only leave a row nothing reads (SMD-2298 PR 4b-2, review pass 4).
   let refusedAt: StartRefusal | null = null;
   const heard: RetagOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
   try {
     const code = await retagWith(sql, heard, settled, detach.signal);
     if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
       const job = opts.job ?? retagKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv).metadataModel, METADATA_PROMPT_VERSION);
-      await endOnRefusal({ sql, worker: "retag", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("retag", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
+      if (heartbeatKeyCarried(stampKey("retag", job))) await endOnRefusal({ sql, worker: "retag", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("retag", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
     }
     return code;
   } finally {
@@ -421,13 +422,12 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   // too long for the key — is seen by neither preflight nor the sleep scheduler, which once it runs re-tag (PR 4b-3)
   // would run beside it: refused, as reembed.ts refuses one (SMD-3486), the rule retagKeyUnfit holds for the
   // scheduler's own key (SMD-2298 PR 4b-2, review pass 3). A one-shot run writes no row. The key is not printed: what
-  // makes it unfit may be a character a log should not carry either. Not through refuse(): its onStart would end a
-  // row under that key, which no reader takes either.
+  // makes it unfit may be a character a log should not carry either. Through refuse(), so onStart hears it as usage,
+  // as it hears every start refusal (review pass 4): run() ends no row under a key no reader takes.
   if (FOLLOW && opts.stamper === undefined && !READ_ONLY && !CHECK && !heartbeatKeyCarried(stampKey("retag", JOB))) {
-    err(
+    return refuse("usage",
       `\n  Refusing to follow: this follower's heartbeat row would be one preflight and the sleep scheduler do not read — the metadata model's name (OB1_METADATA_MODEL) holds a character outside ASCII letters, digits and . _ : @ / + -, or is too long for the key (at most 120 characters after heartbeat:retag:, the prompt version's @p<N> included).\n` +
         `  Neither would see it. Run it without --follow: a one-shot run writes no row, and re-tags what there is.`);
-    return 2;
   }
   say(`  job:    ${JOB}`);
   say(`  model:  ${cfg.metadataModel} via ${cfg.chat.base}, temperature ${cfg.metadataTemperature}, ${cfg.timeoutMs / 1000} s per call, prompt version ${METADATA_PROMPT_VERSION}`);
