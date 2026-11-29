@@ -26,16 +26,17 @@
  * tier ahead of an item of a later one; items of one tier are not ordered),
  * how many the read lists in that order. A gold item the read leaves out is
  * behind every item it lists, and two left out are not in order. A pair is
- * scored inside its case alone, so the cases share one
- * board: no link runs between two cases, and the reads order an item by its
- * own facts and what it blocks.
+ * scored inside its case alone, so the cases share one board: no link runs
+ * between two cases, and the reads order an item by its own facts and what
+ * it blocks.
  *
  * The record. RECORDED holds, per case, the order main's agenda gave when the
  * cases were written, before any read weighs what an item gates. `--seeded`
  * fails when a run differs, so the PR that changes the agenda's order records
  * the new one beside the ticket that moved it, and the gain is in its diff.
- * The cases themselves are pinned by GATES_REGISTERED: a case, a statement or
- * a gold changed is a new registration and a new record, never an edit.
+ * The cases themselves are pinned by GATES_REGISTERED: a ticket, a statement,
+ * a gold or what a case needs changed is a new registration and a new record,
+ * never an edit.
  *
  * This file is outside priority.ts's registration (SMD-3662's corpus, bar and
  * baseline are untouched): it reads that file's board helper and planting
