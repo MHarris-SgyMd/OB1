@@ -9,6 +9,10 @@
 import { plugin } from "bun";
 
 const OFF = "export const HOLD_LISTEN_STREAMS = false;";
+// …and, where the suite names one, the pass's interval (listen-pass.ts, SMD-4493): a minute as it comes, which no row
+// can wait. The suite's own word, read by this preload and by nothing in the server.
+const MINUTE = "export const LISTEN_PASS_INTERVAL_MS = 60_000;";
+const passMs = process.env.OB1_TEST_LISTEN_PASS_MS;
 
 plugin({
   name: "hold-listen-streams",
@@ -18,5 +22,13 @@ plugin({
       if (!source.includes(OFF)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${OFF}\` to turn on`);
       return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
     });
+    if (passMs !== undefined) {
+      if (!/^[1-9]\d*$/.test(passMs)) throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_PASS_MS is ${JSON.stringify(passMs)}, not a whole number of milliseconds`);
+      build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-pass\.ts$/ }, async (args) => {
+        const source = await Bun.file(args.path).text();
+        if (!source.includes(MINUTE)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${MINUTE}\` to shorten`);
+        return { contents: source.replace(MINUTE, `export const LISTEN_PASS_INTERVAL_MS = ${passMs};`), loader: "ts" };
+      });
+    }
   },
 });

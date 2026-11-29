@@ -584,6 +584,8 @@ export function createMcpApp(deps: McpDeps): Hono {
     max: streams.max,
     perCaller: streams.perCaller,
     callers: [...listening].map(([name, open]) => ({ name, open })).sort((a, b) => b.open - a.open || (a.name < b.name ? -1 : 1)),
+    // The pass that asks whether each caller still stands (SMD-4493): when one was last answered, and since when none has been.
+    pass: streams.passed(),
   });
   /**
    * Whether the stop has cut what is in flight, on a server that holds listen streams. Such a stop closes the
@@ -687,6 +689,11 @@ export function createMcpApp(deps: McpDeps): Hono {
   if (listen) {
     listen.stopped = () => { for (const say of [...unsaid]) say("stop"); };
     listen.unsaid = () => unsaid.size;
+    listen.unasked = () => {
+      let unasked = 0;
+      for (const s of heldStreams) if (s.digest === undefined) unasked++;
+      return unasked;
+    };
     listen.held = () => {
       const callers = new Map<string, { name: string; digest: string }>();
       for (const s of heldStreams) if (s.digest !== undefined) callers.set(`${s.digest} ${s.name}`, { name: s.name, digest: s.digest });

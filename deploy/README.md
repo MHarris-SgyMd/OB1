@@ -2192,14 +2192,34 @@ provider-latency panel shows the servers' calls alone (SMD-2910).
 A server that holds listen streams (the MCP server, once SMD-4347's last PR
 turns them on; none does yet) says how many are open, in two places (SMD-4458).
 A server that holds none sends no such series and has no such field. A stream
-is open from the answer that holds it until its connection ends or the server
-stops. Whether its client still reads it, and whether its key still stands, are
-not asked. A client that is frozen keeps its place. A client that has vanished
+is open from the answer that holds it until its connection ends, the server
+stops, or the server ends it because its caller no longer stands (below).
+Whether its client still reads it is not asked. A client that is frozen keeps
+its place. A client that has vanished
 keeps it until whatever faces it gives up on it: a quarter of an hour where
 that was a Linux kernel or a podman machine's network proxy, and not measured
-for a tunnel or a TLS proxy (below). A key revoked since keeps the places of
-the streams opened under it: its name stays among `listen`'s callers until its
-clients go or `mcp` restarts.
+for a tunnel or a TLS proxy (below).
+
+Whether each caller that holds a stream still stands is asked once a minute
+(SMD-4493): the MCP server asks the REST core, under its own forwarder key, by
+each caller's name and a digest of its key. A caller whose key the agent
+registry has revoked (`revoke_agent_key`), whose line has gone from
+`MCP_ACCESS_KEYS`, or whose key was rotated has the streams opened under that
+key ended within the minute: each is sent a closing frame, its place comes
+back, and its end is `revoked` (below). A token caller's streams are ended
+when the registry revokes it, and not when its token lapses. A caller renamed,
+or one whose scope changed, keeps its streams. A key's line dropped by mistake
+and put back ends that caller's streams all the same; and a client that is
+then refused its stream may not ask again (Claude Code asks three times and no
+more, measured): a caller refused by mistake has no stream until its session
+restarts.
+
+With no answer nothing is ended, a revoked caller's streams among the rest:
+the REST core away, its registry not read, the forwarder's key refused, or a
+REST core from before SMD-4493. The MCP server writes one line as that begins
+and one as it ends (`listen pass: …`, on its stderr), and none between;
+`listen` says since when (below). A stream held for a caller that such a REST
+core gave no digest for is never asked of, and that is one line too.
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
 up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured
@@ -2228,7 +2248,10 @@ description says the same.
 On its keyed `/health`, as `listen`, read as the route answers: `open`, the two
 bounds (`max` for the server and `perCaller` for one caller) and `callers`, one
 `{ name, open }` for each caller that holds a stream, the most first and equal
-counts in name order; `open` is their sum. It rides on the brain's record,
+counts in name order; `open` is their sum. And `pass`, of the asking above:
+`answered`, when a pass was last answered, and `unanswered_since`, set while
+none is; both are null before the first, and `pass` is of the last pass that
+asked, none being made while no stream is held. It rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
 reading: with the REST core away (that request's line is `error`, `FAILED`),
 with the key not cleared within the deadline, and for a key that may not read
@@ -2248,9 +2271,10 @@ told "Subscription limit reached" in a JSON-RPC error; a notification's was
 told nothing, its answer a 202. The server's bound is asked first, so a caller
 at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
 read the line against, as it is when asked, not as it was at the refusal. No
-setting changes the bounds. A place comes back when a client closes its stream
-or its connection ends, and not before: a caller at its bound has that many
-streams open, or left open. Restarting `mcp` ends every stream, and is no lever
+setting changes the bounds. A place comes back when a client closes its stream,
+its connection ends, or the server ends the stream of a caller that no longer
+stands, and not before: a caller at its bound has that many streams open, or
+left open. Restarting `mcp` ends every stream, and is no lever
 to pull twice. What a client does when its stream ends is its own: Claude Code
 asks again 6, 8 and 12 seconds on and then stops asking (measured, SMD-4347),
 its documentation says five reopens in an hour make it wait about six hours,
@@ -2286,7 +2310,7 @@ from the stream's opening to its end. `end` says how it ended.
 | `client` | Its client's side went: its client closed it, or its connection dropped. The server is told the same of both (measured on Bun 1.4.3 on macOS and in a Linux container, on loopback: a request aborted, its reader's cancel, the client's exit, its kill, and a socket half-closed, destroyed or reset each reach the server as "The connection was closed"), so they are one kind here. That was measured with the client at the server. Through the stack's published port from the machine it runs on (the engine's own port relay, a podman machine's, then the forwarder and the proxy), a client's close and a killed client's leaving each reached the server within 0.2 s; from a container on the forwarder's own network, 7 ms and within 0.2 s; through a quick tunnel, 40 ms and within 0.2 s (measured, each once, SMD-4493). That tunnel ran as a container on the forwarder's network; on the host, as `docs/01-getting-started.md` runs it, it dials the published port, and that path whole was not run. The proxy's access log, which writes a line for a request at `/mcp`, was not measured: what that line holds for a stream held open, and of how it ended |
 | `stop` | The server's stop closed it, or was about to: a stream still open as the stop's drain ends is the stop's, though its client may leave in the moment before it is closed. The line is written as the stop's drain ends, before its flush, so that a collector has it; the stream itself is closed after that flush where the drain finished. So `held_ms` is short of the real close by the flush: milliseconds as a rule, and up to 5 s where a collector is slow to answer |
 | `server` | The server ended it itself: a listen that asks for nothing this server sends is acknowledged and closed at once |
-| `revoked` | The server ended it because its caller no longer stands (SMD-4493): it is sent a closing frame, as at a stop, and ended. No stream is ended so yet: what asks whether a caller stands is not built |
+| `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking |
 
 None of the four says a failure by itself, and none is in the alert for
 failed requests ("Alerts" below): a `client` end is a client done and a
