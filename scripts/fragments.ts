@@ -8,7 +8,7 @@
  * them (assemble-release.ts), so the two cannot disagree and a cut refuses
  * what CI would (SMD-1917). Plain string work, no Bun API.
  */
-import { FRAGMENT, FRAGMENT_NAME, ticketsOf } from "./changes-index.ts";
+import { FRAGMENT, ticketsOf } from "./changes-index.ts";
 
 /** Front matter as parsed: a scalar per key, or a list for `[a, b]` / `- item` forms. */
 export type FragmentFrontMatter = Record<string, string | string[]>;
@@ -88,8 +88,8 @@ function headingAt(body: string, name: string): number {
 
 /**
  * A record's title: its first line, a heading mark cut (check 16 refuses one;
- * the writer strips it anyway). What the cut writes after `# N. `, what the
- * index lists, and what check 15 holds to one record (SMD-4630).
+ * the writer strips it anyway). What the cut writes after `# N. `, and what
+ * check 15 holds to one record (SMD-4630).
  */
 export function recordTitle(record: string): string {
   return record.trim().split("\n")[0].replace(/^#+\s*/, "").trim();
@@ -182,7 +182,7 @@ export function fragmentProblems(text: string, name?: string): string[] {
   // and rewrites no mention of one. Five pending fragments held eight such paths,
   // six to fragments 2.0.0 numbers and two to one 1.9.0 had (SMD-2047). Name the
   // ticket; a path pinned to a commit still resolves.
-  const paths = [...new Set([...body.matchAll(new RegExp(`([0-9a-f]{7,40}:)?changes/${FRAGMENT_NAME}`, "g"))].filter((m) => !m[1]).map((m) => m[0]))];
-  if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record") instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
+  const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/smd-\d+[a-z0-9-]*\.md/g)].filter((m) => !m[1]).map((m) => m[0]))]; // any name that opens as a fragment's: the rule need not parse the piece
+  if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record", or "SMD-NNNN's record of PR 2" for one pull request's) instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
   return problems;
 }

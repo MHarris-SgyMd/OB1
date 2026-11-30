@@ -14,7 +14,7 @@
  * the next numbered file, removes the fragment, and re-renders the index in
  * changes/README.md (FORK.md's until SMD-3765) with scripts/changes-index.ts.
  * Everything a cut can refuse by reading — a directory that is not contiguous
- * or holds a stray or two fragments for one ticket and piece, a fragment check 16 would
+ * or holds a stray, a fragment check 16 would
  * refuse (one function, fragments.ts) or one naming a migration outside the
  * range, an index file with no marker pair or a CHANGELOG.md with no
  * Unreleased section or a hand-written note under it, a half-applied earlier
@@ -56,7 +56,7 @@ import { fileURLToPath } from "node:url";
 import { BRAIN_VERSION, REPO_URL, UPSTREAM_PIN, migrationSha, readReleases, highestReleasedMigration, schemaVersionValue, type Release } from "../db/version.mjs";
 import { parseFragment, fragmentSection, fragmentRecord, fragmentProblems, recordTitle, type FragmentFrontMatter } from "./fragments.ts";
 import { renderVersionTs } from "./gen-version.ts";
-import { CHANGES_DIR as CHANGES_REL, FIRST_FILED, INDEX_FILE, changeFileName, classifyChanges, fragmentOrder, pad3, readChangeEntries, renderIndex, secondFragments, spliceIndex, type FragmentChange } from "./changes-index.ts";
+import { CHANGES_DIR as CHANGES_REL, FIRST_FILED, INDEX_FILE, changeFileName, classifyChanges, fragmentOrder, pad3, readChangeEntries, renderIndex, spliceIndex, type FragmentChange } from "./changes-index.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CHANGES_ABS = join(ROOT, "changes");
@@ -208,7 +208,6 @@ function buildPlan() {
     if (existing[i].n !== want) throw new Error(`${CHANGES_REL}/ is not contiguous at ${existing[i].name} (expected change ${want}) — run check-consistency and fix the directory before cutting a release`);
   }
   if (pending.length === 0) throw new Error(`nothing to release — no ${CHANGES_REL}/smd-NNNN.md fragment has landed since the last cut`);
-  for (const { second, first } of secondFragments(pending)) throw new Error(`${CHANGES_REL}/${second.name} is a second fragment for ${second.ticket}${second.piece ? `, piece ${second.piece},` : ""} beside ${CHANGES_REL}/${first.name} — one fragment for a ticket and piece`);
   const fragments = orderedFragments(pending).map(({ name, text, landed }) => {
     // Check 16's rules, the same function: a cut refuses what CI would.
     const problems = fragmentProblems(text, name);
@@ -217,20 +216,14 @@ function buildPlan() {
     return { name, landed, ...parsed, fork: fragmentRecord(parsed.body)! }; // fragmentProblems refused a fragment without a record section
   });
   // A previous --write that stopped after writing the numbered files (before the
-  // overwrites) leaves their record beside the fragments it came from; a second
-  // run would number it again. The signature is the TITLE: an existing file's
-  // heading, number off, equal to a pending fragment's title — which survives a
-  // typo fixed in the body afterwards, and which a legitimate second change for
-  // the same ticket (SMD-1805's steps) never shares: check 15 refuses a pending
-  // fragment titled as a numbered file, or as another fragment (SMD-4630).
-  for (const f of fragments) {
-    const planned = renderChangeFile(0, f.fork).title;
-    for (const e of existing) {
-      if ((e.heading?.title ?? "") === planned) {
-        throw new Error(`${CHANGES_REL}/${e.name} already carries ${f.name}'s record (same title) — a previous --write stopped half-way; delete the numbered files it wrote, restore changes/README.md, CHANGELOG.md and releases.json from version control, and run again`);
-      }
-    }
-  }
+  // overwrites) leaves them beside the fragments they came from; a second run
+  // would number those again. The signature is the NUMBER: releases.json records
+  // each cut's range of change files and is written after them, so a numbered
+  // file past the last release's range is one a cut wrote and did not record —
+  // whatever its title, and whatever was edited since.
+  const recorded = releases[releases.length - 1]?.changes?.[1];
+  const unrecorded = recorded === undefined ? [] : existing.filter((e) => e.n > recorded);
+  if (unrecorded.length) throw new Error(`${CHANGES_REL}/${unrecorded[0].name}${unrecorded.length > 1 ? ` and ${unrecorded.length - 1} after it are` : " is"} numbered past ${recorded}, the last change releases.json records — a previous --write stopped half-way; delete the numbered files it wrote, restore changes/README.md, CHANGELOG.md and releases.json from version control, and run again`);
   // Merge order comes from each fragment's add commit; a shallow clone has one
   // commit and would order by ticket number, silently. Refuse it.
   if (isShallow()) throw new Error("this checkout is shallow, so the fragments' merge order cannot be read — fetch the full history (actions/checkout: fetch-depth: 0) and run again");
@@ -410,7 +403,7 @@ function selfCheck() {
   let clThrew = false;
   try { insertChangelogSection("# Changelog\n\nno unreleased\n", "x", "1.0.0", "u"); } catch { clThrew = true; }
   ok(clThrew, "insertChangelogSection throws when there is no Unreleased section");
-  // SMD-4630: the cut's order, run without git. The comparator's own cases, and a second fragment's, are check 15's, which CI runs; no CI job runs this self-check.
+  // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
   ok(orderedFragments(named(...Object.keys(arrived)).reverse(), (name) => arrived[name]).map((f) => f.name).join() === "smd-5.md,smd-6.md,smd-6-pr-1.md,smd-7.md,smd-9-pr-2.md,smd-9-pr-3.md,smd-9-pr-10.md,smd-9.md,smd-8.md", "the cut's order: by arrival first, a ticket's own file after its pieces when it arrived after them; one merge's by ticket, a ticket's own file, then its pieces as numbers; a fragment git does not track last");

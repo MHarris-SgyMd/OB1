@@ -479,7 +479,7 @@ function selfCheck(): number {
     [{ releases: [] }, "records no release", "an empty manifest"],
     [{ brainVersion: "0.0.0+upstream.9543c29" }, "BRAIN_VERSION is 0.0.0", "BRAIN_VERSION not bumped"],
     [{ migrationNumbers: Array.from({ length: 49 }, (_, i) => i + 1) }, "highest migration is 049", "a migration past the range"],
-    [{ changes: { numbered: numbered([103, 104, 105]), fragments: [{ name: "smd-9.md", ticket: "SMD-9", piece: null, text: "", lines: 1 }] } }, "still holds smd-9.md", "a fragment left in changes/"],
+    [{ changes: { numbered: numbered([103, 104, 105]), fragments: [{ name: "smd-9.md", ticket: "SMD-9", text: "", lines: 1 }] } }, "still holds smd-9.md", "a fragment left in changes/"],
     [{ changes: { numbered: numbered([103, 104]), fragments: [] } }, "no 105-*.md", "a numbered change file missing"],
     [{ releases: [{ ...release, changes: undefined }] }, "records no change-file range", "an entry without `changes`"],
     [{ releases: [{ ...release, range: null }] }, "closes no migration range", "an entry with no range"],
@@ -501,7 +501,7 @@ function selfCheck(): number {
     && new RegExp(plain.facts.preflight_row).test("  ✓  schema version            2.0.0 · highest migration 048") && !new RegExp(plain.facts.preflight_row).test("  ✓  schema version            2.0.0-rc.1 · highest migration 048"),
     `a plain 2.0.0 after 1.9.0+upstream.9543c29: its tag, image tag and preflight row, the previous tag v1.9.0, the pin still recorded as data (${plain.problems.join("; ")})`);
   ok(releaseFacts({ ...base, mode: "rehearsal", tag: undefined, tagExists: () => false }).facts.previous_tag === "" && releaseFacts({ ...base, mode: "rehearsal", tag: undefined }).facts.previous_tag === "v1.0.0", "a rehearsal names the last release's tag only when it exists — a cut's own rehearsal runs before its tag does (caught: run-it, the first cut's rehearsal)");
-  const rehearsal = releaseFacts({ ...base, mode: "rehearsal", tag: undefined, releases: [], brainVersion: "0.0.0+upstream.9543c29", migrationNumbers: Array.from({ length: 47 }, (_, i) => i + 1), changes: { numbered: numbered([103]), fragments: [{ name: "smd-9.md", ticket: "SMD-9", piece: null, text: "", lines: 1 }] }, headOnMain: false });
+  const rehearsal = releaseFacts({ ...base, mode: "rehearsal", tag: undefined, releases: [], brainVersion: "0.0.0+upstream.9543c29", migrationNumbers: Array.from({ length: 47 }, (_, i) => i + 1), changes: { numbered: numbered([103]), fragments: [{ name: "smd-9.md", ticket: "SMD-9", text: "", lines: 1 }] }, headOnMain: false });
   ok(rehearsal.problems.length === 0 && rehearsal.facts.version === "0.0.0+upstream.9543c29" && rehearsal.facts.tag === REHEARSAL_TAG && rehearsal.facts.image_tag === REHEARSAL_TAG && rehearsal.facts.range_lo === "001" && rehearsal.facts.range_hi === "047" && rehearsal.facts.change_files === "" && rehearsal.facts.previous_tag === "", "a rehearsal on an unreleased tree: BRAIN_VERSION, the rehearsal tag, the whole migration range, no release checks");
   ok(releaseFacts({ ...base, mode: "rehearsal", composeFiles: { "compose.yaml": "services: {}\n" } }).problems.length === 1, "a rehearsal still wants the Ollama pin");
   ok(releaseFacts({ ...base, composeFiles: { "compose.yaml": composeGood, "compose.other.yaml": composeGood, "compose.host-ports.yaml": "services:\n  postgres:\n    ports: []\n" } }).problems.length === 0, "a second file with the same pin, and one naming no Ollama, are fine");

@@ -64,8 +64,9 @@ tooling.
 **Name another change by its ticket, not its fragment's path** (SMD-2047). The
 cut numbers every fragment and rewrites no mention of one, so a
 `changes/smd-NNNN.md` path in a fragment points at nothing after it. Write
-"SMD-NNNN's record" instead; a path pinned to a commit
-(`<sha>:changes/smd-NNNN.md`) still resolves.
+"SMD-NNNN's record" instead, or "SMD-NNNN's record of PR 2" for one pull
+request's; a path pinned to a commit (`<sha>:changes/smd-NNNN.md`) still
+resolves.
 
 `CONTRIBUTING.md` says when a fragment is required. `check-consistency`
 validates every fragment (the six types, a bump the migrations allow, both bodies
@@ -79,16 +80,20 @@ heading is `## Record`; a fragment written before SMD-3765 carries it as
 
 **Each pull request may ship a fragment of its own** (SMD-4630):
 `smd-NNNN-<piece>.md`. The piece is the pull request's name in the ticket's
-plan, in lower-case words joined by dashes, a letter first:
-`smd-2435-pr-3c-2.md` for SMD-2435's PR 3c-2. It is a fragment like any other:
+plan, in lower-case words joined by dashes, a letter first and no number with
+a leading zero: `smd-2435-pr-3c-2.md` for SMD-2435's PR 3c-2. It is a fragment
+like any other:
 
 - its own front matter: the type, the bump and the migrations of that pull
-  request alone;
+  request;
 - a changelog line that says what that pull request ships;
-- its own title, which no other record has: the index lists each;
+- its own title, which no other record has;
+- an opening line that names the piece ("PR 3c-2 of SMD-2435."), which the
+  numbered file's name will not;
 - the 150-line cap to itself;
-- a change number of its own at the cut. Pieces that arrive in one merge are
-  numbered by name, a run of digits read as its number: `pr-2` before `pr-10`.
+- a change number of its own at the cut. Fragments that arrive in one merge
+  are numbered by name, a run of digits read as its number: a ticket's
+  `smd-NNNN.md`, then `pr-2` before `pr-10`.
 
 A ticket that lands whole uses the plain `smd-NNNN.md`, and so may a ticket's
 first pull request. A later pull request may add to that file while its
@@ -98,17 +103,17 @@ section fits under the 150 lines.
 leaves the ticket's merged text as it is, the title and the changelog line
 too. It does not join lists into paragraphs, drop review rows or reword the
 earlier cuts to get under the cap: a list stays a list, and the cap counts
-lines so that a record stays a size a reader can hold. Five records were
-within two lines of the cap before this rule, the largest 133,725 bytes in 150
-lines. A later piece cites an earlier one by its piece ("PR 3c-1's record"),
-and another ticket's record cites it by ticket and piece.
+lines so that a record stays a size a reader can hold. It cites an earlier cut
+as "PR 3c-1's record"; another ticket's record cites it as "SMD-2435's record
+of PR 3c-1".
 
-A merged fragment keeps its name. Its place in the order is the merge that
-brought the name, so a file renamed, or split out of a merged record later, is
-numbered at that later merge.
+**A merged fragment is not renamed or split.** Its place in the order is the
+merge that brought its name, so a file renamed or split out later is numbered
+at that later merge, after the records that merged before it; and a split
+rewrites merged text. SMD-2435's record was split once, when this rule was
+made.
 
-Check 15 holds the name, one fragment for a ticket and piece, the title and
-the cap. That a list stays a list is held by review.
+Check 15 holds the name, the title and the cap; the rest is held by review.
 
 ## The shape of the record
 
@@ -174,7 +179,7 @@ the split.
 ## Held by
 
 `scripts/check-consistency.ts` check 15: file names (numbered, a fragment or a
-piece's fragment), no two fragments for one ticket and piece or with one title,
+piece's fragment), no fragment with another record's title,
 contiguous numbers, the `# N.` heading matching the name, the line cap and its
 ratchet, MAINTAINING.md and FORK.md each under the byte ceiling and carrying
 neither a numbered section at any heading level nor the index's markers, the
