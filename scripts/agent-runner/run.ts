@@ -19,6 +19,7 @@
  * could not finish with a result too, and that result's text is the API's or Claude Code's, never a report.
  */
 
+import { randomBytes } from "node:crypto";
 import { lstatSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
@@ -200,25 +201,26 @@ const LINE_END = new RegExp(`\r\n|[\n\r\v\f${String.fromCharCode(0x85, 0x2028, 0
 /** Characters that don't show (zero-width spaces, direction marks and the like): taken out before a line is read. */
 const FORMAT_CHARS = /\p{Cf}/gu;
 /**
- * A code fence's line, after any indentation and any list or quote markers, so a fence nested in a list item or a
- * quote is one: three or more backticks or tildes, then its info text. Lines inside a fence are quoted text.
+ * A code fence's line, after any indentation and any list or quote markers: three or more backticks or tildes, then
+ * its info text. Lines inside a fence are quoted text, kept off the PR body's list; answers don't depend on it.
  */
 const FENCE = /^\s*(?:(?:[-*+>]|\d{1,9}[.)])\s*)*(`{3,}|~{3,})(.*)$/;
-/** Answer lines are short; a longer line is never read as one. */
+/** Answer lines are short; a longer line is never read as one, and an answer's code must start within its first 200 characters. */
 const ANSWER_MAX = 2_000;
+const LEAD_MAX = 200;
 /**
- * A line answering a finding, from its first column: at most a `- `, `* ` or `1. ` list marker, then its label (`F`
- * and its number, brief.ts, so the review's own numbering inside a finding can't be taken for it), with bold, italics
- * or backticks allowed around it, a colon, and the answer. An indented line, a quote (`>`) and a diff's context line
- * are never answers, fenced or not: quoted text can't answer. Only a colon follows the label: the brief lists the
- * findings as `F<n>. ...`, so a finding echoed back is no answer. Single-character classes only, so nothing
- * backtracks past linear time.
+ * What may come before an answer's code on its line: spaces, quote and list markers (a numbered one too), a heading or
+ * table mark, and bold, italics or backticks. Letters and digits may not, so the code is never read out of another word.
  */
-const ANSWER = /^(?:[-*] |\d{1,4}[.)] )?([*_`]*)F(\d{1,4})[*_`]*:(.*)$/i;
-/** A line listing a new problem, from its first column, the same markdown allowed around `new`. */
+const ANSWER_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
+/** What follows the code: the finding's label (`F` and its number), with markdown allowed around it, a colon and the answer. */
+const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
+/** A line listing a new problem, the markdown allowed around `new`. */
 const NEW_LINE = /^(?:[-*] |\d{1,4}[.)] )?([*_`]*)new[*_`]*:(.*)$/i;
 /** The one answer that counts a finding as addressed: `addressed`, and a full stop or an exclamation mark at most. */
 const BARE_ADDRESSED = /^addressed[\s.!]*$/i;
+/** The answer that says a line of the first report was no finding at all. */
+const NOT_A_FINDING = /^not a finding[\s.!]*$/i;
 /** A whole line, or a `new:` line's text, saying there is nothing new: it lists nothing. */
 const NOTHING_NEW = /^(no (new|other|further) (findings|issues|problems|concerns)( (were )?(found|introduced))?|nothing (new|else)|none( found| new)?|\(none\)|n\/a|[-–—])\.?$/i;
 /** A line that is only markup (a rule, a table border, a stray marker) or a heading: structure, not a finding. */
@@ -245,28 +247,54 @@ function unwrapped(opened: string, rest: string): string {
   return t.trim();
 }
 
+/** The trailing run of `*`, `_` and backticks of a short string: the markup an answer's line opened with. */
+function openedWith(lead: string): string {
+  let a = lead.length;
+  while (a > 0 && "*_`".includes(lead[a - 1]!)) a--;
+  return lead.slice(a);
+}
+
 /**
  * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body.
- * - Characters that don't show are taken out first.
- * - Lines inside a code fence, nested in a list or a quote too, are quoted text (the resume's diff, a file): never an
- *   answer, and not listed. A backtick fence's opener holds no other backtick (so inline code isn't one); a fence
- *   closes on a bare fence of its own character, at least as long. An unclosed fence hides the rest.
- * - A line from its first column starting with a finding's label and a colon (`F<n>: ...`) answers it, when something
- *   follows. It counts as addressed only when the answer is a bare `addressed`, and no other answer to that finding
- *   says otherwise; any other answer ("open — why", "partially addressed", "not a finding", "addressed, but ...")
- *   leaves it open, and `answers` keeps the words.
+ * - An answer is a line whose code, the run's own for this read (`code`, made after the resumed worker ended, so
+ *   nothing it wrote can hold it), comes first on the line, after markup alone, then a finding's label and a colon:
+ *   `<code> F<n>: ...`. Quoted text can't answer, however it is quoted, and answers are read on every line, inside a
+ *   code fence too, so no quoted fence can hide them. Characters that don't show are taken out first.
+ * - A finding counts as addressed only when an answer is a bare `addressed` and no other answer to it says otherwise;
+ *   any other answer ("open — why", "partially addressed", "addressed, but ...") leaves it open, and `answers` keeps
+ *   the words. One answered only `not a finding` is `notFinding`: the review says it was no finding at all.
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
- * - `new:` lines are new findings, and so is any other line, as written, but for an empty `new:`, a line saying there
- *   is nothing new, and a line that is only markup or a heading.
+ * - The rest is listed for the PR body: `new:` lines, and any other line as written, but for lines inside a code fence
+ *   (quoted text), an empty `new:`, a line saying there is nothing new, and a line that is only markup or a heading.
  */
-export function parseSecondReview(report: string, count: number): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; notFinding: boolean[]; answers: string[]; added: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
+  const notAFinding = new Set<number>();
+  const otherwise = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
   let fence: string | null = null;
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
+    const at = code !== "" && line.length <= ANSWER_MAX ? line.indexOf(code) : -1;
+    if (at >= 0 && at <= LEAD_MAX && ANSWER_LEAD.test(line.slice(0, at))) {
+      const t = ANSWER_TAIL.exec(line.slice(at + code.length));
+      const n = t ? Number(t[1]) : 0;
+      if (t && n >= 1 && n <= count) {
+        const answer = unwrapped(openedWith(line.slice(0, at)), t[2]!);
+        const bare = trimMarkup(answer);
+        if (bare === "") continue;
+        if (BARE_ADDRESSED.test(bare)) yes.add(n);
+        else {
+          no.add(n);
+          (NOT_A_FINDING.test(bare) ? notAFinding : otherwise).add(n);
+          answers[n - 1]!.push(answer);
+        }
+        continue;
+      }
+    }
+    // The rest is only listed: a code fence's lines are quoted text, kept off the PR body's list.
     const f = line.length <= ANSWER_MAX ? FENCE.exec(line) : null;
     if (fence !== null) {
       if (f && f[1]![0] === fence[0] && f[1]!.length >= fence.length && f[2]!.trim() === "") fence = null;
@@ -278,18 +306,6 @@ export function parseSecondReview(report: string, count: number): { addressed: b
     }
     const text = line.trim();
     if (text === "" || STRUCTURE.test(text) || NOTHING_NEW.test(trimMarkup(text))) continue;
-    const a = line.length <= ANSWER_MAX ? ANSWER.exec(line) : null;
-    const n = a ? Number(a[2]) : 0;
-    if (a && n >= 1 && n <= count) {
-      const answer = unwrapped(a[1]!, a[3]!);
-      if (trimMarkup(answer) === "") continue;
-      if (BARE_ADDRESSED.test(trimMarkup(answer))) yes.add(n);
-      else {
-        no.add(n);
-        answers[n - 1]!.push(answer);
-      }
-      continue;
-    }
     const m = line.length <= ANSWER_MAX ? NEW_LINE.exec(line) : null;
     if (m === null) added.push(text);
     else {
@@ -301,9 +317,15 @@ export function parseSecondReview(report: string, count: number): { addressed: b
   return {
     addressed: numbers.map((n) => yes.has(n) && !no.has(n)),
     answered: numbers.map((n) => yes.has(n) || no.has(n)),
+    notFinding: numbers.map((n) => notAFinding.has(n) && !yes.has(n) && !otherwise.has(n)),
     answers: answers.map((r) => r.join("; ")),
     added,
   };
+}
+
+/** A fresh answer code for one second read: `R` and ten hex digits, made by the runner after the resumed worker ended. */
+export function answerCode(): string {
+  return `R${randomBytes(5).toString("hex")}`;
 }
 
 /**
@@ -496,7 +518,8 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
 }
 
 /**
- * One whole local run (cut 2b): prepare, work, review (verify/import, diff, review session, the one resume) and gate, on
+ * One whole local run (cut 2b): prepare, work, review (verify/import, diff, review session, the one resume and the
+ * review's second read of it) and gate, on
  * the record. A session, git or bundle failure is recorded as an outcome and the clone and review checkout cleaned up,
  * never thrown; only a catastrophic I/O error (the record itself unwritable) propagates, leaving a run that step 0's
  * reconcile recovers (cut 3). Returns how it ended.
@@ -596,6 +619,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   let workerReport = w.report;
   let addressed: boolean[] = findings.map(() => false);
   let answers: string[] = findings.map(() => "");
+  let notFinding: boolean[] = findings.map(() => false);
   let added: string[] = [];
   const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
   const sessionId = w.init && typeof w.init.sessionId === "string" ? w.init.sessionId : null;
@@ -606,8 +630,8 @@ export async function run(input: RunInput): Promise<RunResult> {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
     const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the way
-    // out) is then said to have written none (takeResume), instead of the stale bundle passing and the findings
-    // counting as fixed.
+    // out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
+    // made no new commit.
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
@@ -623,11 +647,13 @@ export async function run(input: RunInput): Promise<RunResult> {
       let second: ReturnType<typeof parseSecondReview> | null = null;
       if (refused === null) {
         updateRecord(dir, (r) => { r.notes.push(`the resume made ${take.head}; resuming the review to read its changes ($${room.budgetUsd.toFixed(2)} left)`); });
-        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.text }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
+        // The answer code is made now, after the resumed worker ended: nothing it wrote can hold it.
+        const code = answerCode();
+        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.text, code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
         const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
         if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;
         else {
-          second = parseSecondReview(rev2.report, findings.length);
+          second = parseSecondReview(rev2.report, findings.length, code);
           const answered = second.answered.filter(Boolean).length;
           if (answered < findings.length) refused = `the review's second read answered ${answered} of ${findings.length} finding(s), so it is taken as not having read the resume's changes`;
           else if (!second.addressed.some(Boolean)) refused = `the review's second read found none of the ${findings.length} finding(s) addressed (each answered open, or not a finding), so the resume is not taken`;
@@ -642,7 +668,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (refused === null && second !== null) {
         head = take.head;
         workerReport = r2.report || w.report;
-        ({ addressed, answers, added } = second);
+        ({ addressed, answers, notFinding, added } = second);
         const diff2 = takeDiff(git, bareRepo, base, head);
         if (diff2.ok) writeDiff(dir, diff2.text);
         const taken = head;
@@ -667,10 +693,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   } else if (reviewed) {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
   }
-  // The review's own findings, each addressed only as its second read said, an open one with that read's answer; then
+  // The review's own findings, but those its second read answered only `not a finding`, each addressed only as that
+  // read said, an open one with the read's answer; then
   // the second read's new ones, open.
   const reviewFindings = [
-    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
+    ...findings.flatMap((summary, i) => (notFinding[i] ? [] : [{ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true }])),
     ...added.map((summary) => ({ summary, fixed: false })),
   ];
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a

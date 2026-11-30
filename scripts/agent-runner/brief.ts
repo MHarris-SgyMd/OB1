@@ -232,18 +232,19 @@ export type SecondReviewBriefInput = {
   findings: string[];
   /** The diff of the resume's commit over the commit the review read: the resume's own changes alone. Model-made: fenced as data. */
   diff: string;
+  /** This read's answer code (run.ts answerCode), made after the resumed worker ended: each answer line starts with it, so nothing the worker wrote can answer. */
+  code: string;
 };
 
 /**
  * The review session's second message, when the runner resumes it to read what the resumed worker changed (SMD-4573;
  * docs/agent-runner.md, "A run, step by step" step 6). The session already holds the ticket, the first diff and its
- * own report; this gives it the resume's changes alone, fenced as data, and asks for one line per finding by its
- * label (`F<n>: addressed`, or `F<n>: open — why`) and one `new:` line per new problem. run.ts `parseSecondReview`
- * reads that: a finding counts as addressed only on its exact line, the resume is taken only when every finding has an
- * answer, and any other line is listed on the PR.
+ * own report; this gives it the resume's changes alone, fenced as data, and asks for one line per finding, starting
+ * with this read's answer code and the finding's label (`<code> F<n>: addressed`, or `<code> F<n>: open — why`), and
+ * one `new:` line per new problem. run.ts `parseSecondReview` reads only lines that start with the code as answers.
  */
 export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
-  const { findings, diff } = input;
+  const { findings, diff, code } = input;
   return [
     "The worker was resumed with your findings, and committed the changes below on top of the diff you reviewed. Read them against your findings and the ticket, and report. You still only report: you do not edit, commit or push.",
     "",
@@ -263,10 +264,11 @@ export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
     "- Anything these changes break, or add outside the findings and the ticket's scope.",
     "",
     "# Your report",
-    "- As your final message, one line for every finding, starting with its label and a colon: `F<n>: addressed`, or `F<n>: open — why`. A finding counts as addressed only on a line that says `F<n>: addressed` and nothing more: put no reason after it. If a line above is not a finding at all, answer it `F<n>: not a finding`.",
-    "- Answer every finding, each on a line of its own from the start of the line: not indented, not quoted, not in a code block.",
+    `- Your answer code for this read is ${code}. Start every answer line with it, then the finding's label and a colon. A line without it is not read as an answer, so never put the code on a line that quotes the changes.`,
+    `- As your final message, one line for every finding: \`${code} F<n>: addressed\`, or \`${code} F<n>: open — why\`. A finding counts as addressed only on a line that says \`${code} F<n>: addressed\` and nothing more: put no reason after it. If a line above is not a finding at all, answer it \`${code} F<n>: not a finding\`.`,
+    "- Answer every finding, each on a line of its own.",
     "- Then one line per new problem these changes bring: `new: what is wrong, and where`. Write no `new:` line if there is none.",
-    "- Nothing else: any other line is listed on the PR as a finding for a person.",
+    "- Nothing else: any other line outside a code block is listed on the PR as a finding for a person.",
     "",
     "# The way out",
     "- If you cannot read the changes, say so in one line, and why.",
