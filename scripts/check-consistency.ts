@@ -11765,7 +11765,6 @@ const KEPT = {
   RECORD: "a dated decision record, kept as written (decided 2026-11-06, SMD-3793)",
   IDENT: "an identifier: the variable or property that holds a fragment's record",
   SELF: "this checker's other checks: their history, probes and messages",
-  WORDLIST: "BIP-39's English word list, which the secret scan reads a mnemonic by, `fork` among its 2,048 words (SMD-4592)",
 } as const;
 /** Files whose lines keep a word on purpose: per word, a reason and its line count, or several (check 54). */
 const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedException | CountedException[]>>>([
@@ -11790,7 +11789,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["db/ingest-linear.ts", { fork: { why: KEPT.BOARD, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["db/ingest-records.ts", { fork: [{ why: KEPT.SOURCE, lines: 12 }, { why: KEPT.HISTORY, lines: 3 }, { why: KEPT.IDENT, lines: 1 }] }],
   ["db/ingest-structure.ts", { fork: { why: KEPT.SOURCE, lines: 1 } }],
-  ["db/sensitivity.ts", { fork: { why: KEPT.WORDLIST, lines: 1 } }],
   ["db/sync-linear.ts", { fork: { why: KEPT.BOARD, lines: 1 }, name: { why: KEPT.BOARD, lines: 14 } }],
   ["db/test-cli.ts", { name: { why: KEPT.DATA, lines: 2 } }],
   ["db/test-live.ts", { fork: [{ why: KEPT.SOURCE, lines: 2 }, { why: KEPT.HISTORY, lines: 1 }], name: { why: KEPT.DATA, lines: 9 } }],
@@ -11878,7 +11876,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
   ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/schema-aware-routing/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
-  ["recipes/session-capture-hook/lib/secrets.mjs", { fork: { why: KEPT.WORDLIST, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["recipes/session-capture-hook/test-session-capture.mjs", { fork: { why: KEPT.DATA, lines: 14 }, name: { why: KEPT.DATA, lines: 2 } }],
   ["recipes/source-filtering/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],

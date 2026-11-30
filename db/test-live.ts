@@ -25738,16 +25738,15 @@ if (want("26")) {
         SELECT 'zq3 thought ' || i || ' on the release train' || CASE WHEN i <= 12 THEN ' zq3-public' WHEN i <= 16 THEN ' zq3-few' ELSE '' END,
                '{"topics": ["release"], "type": "note"}'::jsonb, now() - (i || ' minutes')::interval
           FROM generate_series(1, 30) i`);
-      // The long ones' filler is no BIP-39 word: a hundred of `word` read as a mnemonic since SMD-4592.
       await sql.unsafe(`INSERT INTO thoughts (content, metadata, created_at) VALUES
         ('zq3 held: my ssn is 123-45-6789 for the form', '{}', now() - interval '40 minutes'),
-        ('zq3 held: a long one ' || repeat('noun ', 100) || 'password: hunter22!', '{}', now() - interval '41 minutes'),
+        ('zq3 held: a long one ' || repeat('word ', 100) || 'password: hunter22!', '{}', now() - interval '41 minutes'),
         ('zq3 held: restricted by its key, long enough', '{"sensitivity_tier": " Restricted"}', now() - interval '42 minutes'),
         ('zq3 held: personal by its key, long enough', '{"sensitivity_tier": "personal"}', now() - interval '43 minutes'),
         ('zq3 held: a health thought, long enough', '{"topics": ["health"]}', now() - interval '44 minutes'),
         ('zq3 held: a marked one zq3-private, long enough', '{}', now() - interval '45 minutes'),
         ('zq3 held: marked by a tag alone, long enough', '{"tags": ["zq3-private"]}', now() - interval '47 minutes'),
-        ('zq3 held: marked past what is sent ' || repeat('noun ', 100) || 'zq3-private', '{}', now() - interval '48 minutes'),
+        ('zq3 held: marked past what is sent ' || repeat('word ', 100) || 'zq3-private', '{}', now() - interval '48 minutes'),
         ('zq3 unread: four hundred days old, long enough', '{}', now() - interval '400 days'),
         ('zq3 unread', '{}', now() - interval '46 minutes'),
         ('zq3 unread: no date at all, long enough', '{}', NULL)`);
@@ -38809,7 +38808,7 @@ if (want("51")) {
         "credential assignment": "MY_API_KEY=abc/def/ghijklmnopqrstuvwxyz0123456789", "credential flag": "tool --client-secret Ab3dE5fG7hI9jK1lM3nO5p",
         "password flag": "psql --password hunter2 -h db", "password assignment": "POSTGRES_PASSWORD=hunter2", "work-claim token": "wc_" + hex,
         "64-hex token (a raw key, or a digest out of its context)": "use this key: " + hex,
-        // SMD-4592's two table rules; the mnemonic is read by code, compared below.
+        // SMD-4592's two rules.
         "96- or 128-hex token (a raw key, or a digest out of its context)": "use this key: " + hex + hex,
         "nostr secret key": "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58),
       };
@@ -38823,32 +38822,17 @@ if (want("51")) {
         ["ids 1234-5678-9012-3456-7", "standard"], ["pw: SMD-3318", "standard"], ["the password reset was SMD-3318", "standard"],
         ["SSN 123 45 6789", "restricted"], ["pin is 4821", "restricted"], ["my pin: 0007", "restricted"], [`see https://example.test/a, then the key ${hex}`, "restricted"],
         [`pass${String.fromCodePoint(0xe0041)}word: zq8abc`, "restricted"], [`pass${String.fromCharCode(0x61c)}word: zq8abc`, "restricted"],
-        // SMD-4592: a SHA-512 or SHA-384 digest in its spellings, a 100-hex run, a Nostr public key and eleven list words
-        // stay standard; a 128-hex key in a sentence is restricted.
+        // SMD-4592: a SHA-512 or SHA-384 digest in its spellings, a 100-hex run and a Nostr public key stay standard; a
+        // 128-hex key in a sentence is restricted.
         [`sha512: ${hex}${hex}`, "standard"], [`SHA384=${hex.slice(0, 32)}${hex}`, "standard"], [`${hex}${hex}  release.tar.gz`, "standard"],
         [`${hex}${hex.slice(0, 36)}`, "standard"], ["npub1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58), "standard"],
-        [["winner", "thank", "year", "wave", "sausage", "worth", "useful", "legal", "winner", "thank", "yellow"].join(" "), "standard"],
         [`rotate ${hex}${hex} today`, "restricted"],
         // Review pass 1: a 128-hex id in a URL's path is an address, as the hook reads it (the brain's URL_BLIND).
         [`https://github.com/o/r/blob/${hex}${hex}`, "standard"],
       ];
       const pass5Misread = pass5.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
-      // SMD-4592 review pass 1: the mnemonic is the hook's code, copied (mnemonicSpans), and the word list with it. The
-      // two readers give one answer on each text of a battery (each layout found, each near-miss not), and a found one is
-      // restricted under its own label. Built from arrays, so this file holds no run of list words.
-      const secretsPath = join(HERE, "..", "recipes", "session-capture-hook", "lib", "secrets.mjs");
-      const hookSecrets = (await import(secretsPath)) as { BIP39: string; mnemonicSpans: (t: string) => { at: number; end: number }[] };
-      const { BIP39, mnemonicSpans } = await import("./sensitivity.ts");
-      const mn = ["legal", "winner", "thank", "year", "wave", "sausage", "worth", "useful", "legal", "winner", "thank", "yellow"];
-      const battery = [mn.join(" "), JSON.stringify(mn), mn.map((w) => `- ${w}`).join("\n"), mn.map((w, i) => `${i + 1}) ${w}`).join(" "), "| " + mn.join(" | ") + " |",
-        mn.join(" ".repeat(17)), mn.slice(1).join(" "), [...mn.slice(0, 11), "zoo"].join(" "), "you can also just run this test again then check what output you get",
-        Array(12).fill("true").join(" "), BIP39.split("|").join(" ")];
-      const readersDiffer = battery.filter((t) => JSON.stringify(mnemonicSpans(t)) !== JSON.stringify(hookSecrets.mnemonicSpans(t)));
-      const foundOnes = battery.filter((t) => mnemonicSpans(t).length > 0);
-      const mnemonicHeld = foundOnes.length === 5 && foundOnes.every((t) => JSON.stringify(sensitivityOf(t)) === JSON.stringify({ tier: "restricted", labels: ["bip-39 mnemonic"] }))
-        && battery.filter((t) => !foundOnes.includes(t)).every((t) => sensitivityOf(t).tier === "standard") && BIP39 === hookSecrets.BIP39 && readersDiffer.length === 0;
-      assert(shapeOf(SECRET_SHAPES) === shapeOf(SECRET_PATTERNS) && SECRET_SHAPES.length === Object.keys(shapeSamples).length && unsampled.length === 0 && pass5Misread.length === 0 && mnemonicHeld,
-        `the copied table is the hook's, rule for rule (${SECRET_SHAPES.length} rules), each restricting its own sample (${unsampled.join("; ") || "all do"}); review pass 5's near-misses standard, a hex id in a URL or base64 payload blanked as the hook blanks it and nothing else, the Arabic letter mark and a tag character dropped; the mnemonic reader and its word list the hook's, five of the battery's eleven found and restricted, the rest standard (${pass5Misread.join("; ") || "none misread"}; ${foundOnes.length} found, ${readersDiffer.length} read apart)`);
+      assert(shapeOf(SECRET_SHAPES) === shapeOf(SECRET_PATTERNS) && SECRET_SHAPES.length === Object.keys(shapeSamples).length && unsampled.length === 0 && pass5Misread.length === 0,
+        `the copied table is the hook's, rule for rule (${SECRET_SHAPES.length} rules), each restricting its own sample (${unsampled.join("; ") || "all do"}); review pass 5's near-misses standard, a hex id in a URL or base64 payload blanked as the hook blanks it and nothing else, the Arabic letter mark and a tag character dropped (${pass5Misread.join("; ") || "none misread"})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;
