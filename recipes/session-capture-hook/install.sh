@@ -31,8 +31,9 @@ Installs session-capture.mjs and lib/ from <commit> of this checkout into <path>
 
 The new copy is built beside the old, and swapped in only once its files equal <commit>'s and its --version says
 the version <commit>'s metadata.json names. The old copy is kept as <path>.bak-<date>-v<its version>, and the
-script prints how to put it back. <path> must be a copy of the hook (session-capture.mjs and lib/ alone) or not
-exist yet. The hook's command must name <path>/session-capture.mjs: print it from there with --print-hook.
+script prints how to put it back. <path> must be a copy of the hook (session-capture.mjs and lib/ alone; one from
+before 1.11.1 has no lib/), empty, or not exist yet. The hook's command must name <path>/session-capture.mjs: print
+it from there with --print-hook.
 
 Exit: 0 done, or nothing to do, or --verify found the copy equal; 2 refused, the installed copy untouched; 1 failed,
 or --verify found the copy different; 129, 130, 131 or 143 stopped by a signal. A failure, or a signal once the
@@ -99,10 +100,10 @@ REL=$(git -C "$HERE" rev-parse --show-prefix)
 REL=${REL%/}
 [ -n "$REL" ] || refuse "install.sh must sit in the recipe's directory, not at the checkout's top"
 STRIP=$(( $(printf '%s' "$REL" | tr -cd '/' | wc -c) + 1 ))
-# Every tree git keeps for this checkout: its top; its git directory and the common one a worktree shares; the main
-# worktree that common directory sits in; and a superproject's top, for a submodule. --dir may lie inside none of them,
-# nor around one.
-# A directory git names, resolved; a git that cannot name it refuses, never leaves a tree out of the list.
+# Every tree git keeps for this checkout: its top; its git directory and the common one a worktree shares; every
+# worktree of the repository, and the one that common directory sits in; a core.worktree; and a superproject's top, for
+# a submodule. --dir may lie inside none of them, nor around one.
+# A directory git names, resolved; when git cannot name it the run is refused, so no tree is left out of the list.
 gitdir() {
   local d
   d=$(git -C "$REPO" rev-parse "$1" 2>/dev/null) || d=
@@ -220,9 +221,9 @@ same() {
   done <<< "$FILES"
   return $ok
 }
-# Whether a directory may be replaced as a copy of the hook: readable, and holding nothing but a session-capture.mjs
-# that is a file and a lib/ that is a directory (a plain .DS_Store aside), or nothing at all. The three globs take
-# every name, dotfiles included: `*`, `.[!.]*` and `..?*`.
+# Whether a directory may be replaced as a copy of the hook: readable, and holding a session-capture.mjs that is a
+# file, perhaps a lib/ that is a directory, and nothing else (a plain .DS_Store aside), or nothing at all. The three
+# globs take every name, dotfiles included: `*`, `.[!.]*` and `..?*`.
 hookShaped() {
   local d=$1 e n=0
   [ -r "$d" ] && [ -x "$d" ] || return 1
@@ -345,9 +346,9 @@ if [ -n "$BACKUP" ]; then
   # a --dir named lib, LIB or ſession-capture.mjs (which APFS folds to session-capture.mjs) is never misread.
   N=$BACKUP/${DIR##*/}
   if [ -e "$N" ] && ! { [ "$N" -ef "$BACKUP/session-capture.mjs" ] || [ "$N" -ef "$BACKUP/lib" ] || [ "$N" -ef "$BACKUP/.DS_Store" ]; }; then
-    mv "$BACKUP/${DIR##*/}" "$DIR" && fail "a directory appeared at $BACKUP during the swap: the old copy is back in $DIR, nothing replaced"
+    mv "$N" "$DIR" && fail "a directory appeared at $BACKUP during the swap: the old copy is back in $DIR, nothing replaced"
     STAGE=failed KEEPNEXT=1
-    fail "a directory appeared at $BACKUP during the swap: the old copy is $BACKUP/${DIR##*/}, the new $NEXT"
+    fail "a directory appeared at $BACKUP during the swap: the old copy is $N, the new $NEXT"
   fi
 fi
 if taken "$DIR" || ! mv "$NEXT" "$DIR"; then
