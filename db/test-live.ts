@@ -25738,15 +25738,16 @@ if (want("26")) {
         SELECT 'zq3 thought ' || i || ' on the release train' || CASE WHEN i <= 12 THEN ' zq3-public' WHEN i <= 16 THEN ' zq3-few' ELSE '' END,
                '{"topics": ["release"], "type": "note"}'::jsonb, now() - (i || ' minutes')::interval
           FROM generate_series(1, 30) i`);
+      // The long ones' filler is no BIP-39 word: a hundred of `word` read as a mnemonic since SMD-4592.
       await sql.unsafe(`INSERT INTO thoughts (content, metadata, created_at) VALUES
         ('zq3 held: my ssn is 123-45-6789 for the form', '{}', now() - interval '40 minutes'),
-        ('zq3 held: a long one ' || repeat('word ', 100) || 'password: hunter22!', '{}', now() - interval '41 minutes'),
+        ('zq3 held: a long one ' || repeat('noun ', 100) || 'password: hunter22!', '{}', now() - interval '41 minutes'),
         ('zq3 held: restricted by its key, long enough', '{"sensitivity_tier": " Restricted"}', now() - interval '42 minutes'),
         ('zq3 held: personal by its key, long enough', '{"sensitivity_tier": "personal"}', now() - interval '43 minutes'),
         ('zq3 held: a health thought, long enough', '{"topics": ["health"]}', now() - interval '44 minutes'),
         ('zq3 held: a marked one zq3-private, long enough', '{}', now() - interval '45 minutes'),
         ('zq3 held: marked by a tag alone, long enough', '{"tags": ["zq3-private"]}', now() - interval '47 minutes'),
-        ('zq3 held: marked past what is sent ' || repeat('word ', 100) || 'zq3-private', '{}', now() - interval '48 minutes'),
+        ('zq3 held: marked past what is sent ' || repeat('noun ', 100) || 'zq3-private', '{}', now() - interval '48 minutes'),
         ('zq3 unread: four hundred days old, long enough', '{}', now() - interval '400 days'),
         ('zq3 unread', '{}', now() - interval '46 minutes'),
         ('zq3 unread: no date at all, long enough', '{}', NULL)`);
@@ -38808,6 +38809,10 @@ if (want("51")) {
         "credential assignment": "MY_API_KEY=abc/def/ghijklmnopqrstuvwxyz0123456789", "credential flag": "tool --client-secret Ab3dE5fG7hI9jK1lM3nO5p",
         "password flag": "psql --password hunter2 -h db", "password assignment": "POSTGRES_PASSWORD=hunter2", "work-claim token": "wc_" + hex,
         "64-hex token (a raw key, or a digest out of its context)": "use this key: " + hex,
+        // SMD-4592's three, the mnemonic built from an array so this file holds no run of list words.
+        "96- or 128-hex token (a raw key, or a digest out of its context)": "use this key: " + hex + hex,
+        "nostr secret key": "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58),
+        "bip-39 mnemonic": ["legal", "winner", "thank", "year", "wave", "sausage", "worth", "useful", "legal", "winner", "thank", "yellow"].join(" "),
       };
       const unsampled = SECRET_SHAPES.filter(([name, re]) => !(name in shapeSamples) || !re.test(shapeSamples[name]) || sensitivityOf(shapeSamples[name]).tier !== "restricted").map(([name]) => name);
       const pass5: [string, string][] = [
@@ -38819,6 +38824,12 @@ if (want("51")) {
         ["ids 1234-5678-9012-3456-7", "standard"], ["pw: SMD-3318", "standard"], ["the password reset was SMD-3318", "standard"],
         ["SSN 123 45 6789", "restricted"], ["pin is 4821", "restricted"], ["my pin: 0007", "restricted"], [`see https://example.test/a, then the key ${hex}`, "restricted"],
         [`pass${String.fromCodePoint(0xe0041)}word: zq8abc`, "restricted"], [`pass${String.fromCharCode(0x61c)}word: zq8abc`, "restricted"],
+        // SMD-4592: a SHA-512 or SHA-384 digest in its spellings, a 100-hex run, a Nostr public key and eleven list words
+        // stay standard; a 128-hex key in a sentence is restricted.
+        [`sha512: ${hex}${hex}`, "standard"], [`SHA384=${hex.slice(0, 32)}${hex}`, "standard"], [`${hex}${hex}  release.tar.gz`, "standard"],
+        [`${hex}${hex.slice(0, 36)}`, "standard"], ["npub1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58), "standard"],
+        [["winner", "thank", "year", "wave", "sausage", "worth", "useful", "legal", "winner", "thank", "yellow"].join(" "), "standard"],
+        [`rotate ${hex}${hex} today`, "restricted"],
       ];
       const pass5Misread = pass5.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       assert(shapeOf(SECRET_SHAPES) === shapeOf(SECRET_PATTERNS) && SECRET_SHAPES.length === Object.keys(shapeSamples).length && unsampled.length === 0 && pass5Misread.length === 0,
