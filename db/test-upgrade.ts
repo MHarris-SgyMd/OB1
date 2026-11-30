@@ -8247,7 +8247,9 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
   await sql`ALTER TABLE ob1_superseded_by RENAME TO ob1_superseded_by_away`;
   const withoutRead = await apply158();
   await sql`ALTER TABLE ob1_superseded_by_away RENAME TO ob1_superseded_by`;
-  const NEEDS = `migration ${NUM} needs 016, 029, 042, 046, 050, 061, 063, 068, 114, 134, 139, 149, 151 and 157; this schema lacks `;
+  // Review pass 3: the last number is the read's file's, from the tree. It was text here, so a renumber that moved
+  // this file's own number and left that one passed.
+  const NEEDS = `migration ${NUM} needs 016, 029, 042, 046, 050, 061, 063, 068, 114, 134, 139, 149, 151 and ${MIGRATIONS.find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))!.slice(0, 3)}; this schema lacks `;
   assert(without === `${NEEDS}settled_parts_on(uuid[], int)` && withoutRead === `${NEEDS}ob1_superseded_by` && !(await marked())
          && JSON.stringify(await read(ALL)) === JSON.stringify(before) && before.every((t) => !("settled" in t.validity)),
     `without 157's settled_parts_on the file is refused by name, and without a table the read reads, by that one; the read stays the brain's own, with no mark and every answer as it was (${without}; ${withoutRead})`);
@@ -8285,6 +8287,29 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
   const UNREAD = "unchallenged|null|part superseded|null|part unchallenged|null|part", READ = "unchallenged|2| superseded|1| unchallenged|0|";
   assert(noPartsCustom === UNREAD && noPartsGeneric === UNREAD && readerCustom === READ && readerGeneric === READ,
     `a role that may not read settled_parts gets null for the mark and part in unread, its states as the owner reads them, under a custom plan and a generic one and with no permission error; a role that may reads the mark (${noPartsCustom} ; ${noPartsGeneric} ; ${readerCustom} ; ${readerGeneric})`);
+
+  // Review pass 3, on a real Postgres: the read is behind an IF of its own, held by counting its calls. Since review
+  // pass 2's block answers a refused read, the role's row above passes with the read moved out of the IF. 157's read
+  // is replaced by a copy that counts its calls and answers as the shipped one does: a role that reads the parts
+  // makes one call for three thoughts, and a role that may not makes none.
+  const COUNTED = "ob1_upgrade_158_counted", COUNTED_READS = "ob1_upgrade_158_counted_reads";
+  await sql.unsafe(`CREATE SEQUENCE calls_158; ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_shipped;
+    CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int DEFAULT 3) RETURNS TABLE (holder_id uuid, id uuid, statement text, shown_by text, word text, word_group text, other_is text, other_id uuid, other_created_at timestamptz, other_trust text, other_head text, judged_at timestamptz, accepted_at timestamptz, holder_edited boolean, shown_by_in_text boolean, place int, total int)
+      LANGUAGE plpgsql STABLE AS $f$ BEGIN PERFORM nextval('calls_158'); RETURN QUERY SELECT * FROM settled_parts_on_shipped(p_ids, p_per); END $f$;
+    CREATE ROLE ${COUNTED} NOLOGIN; CREATE ROLE ${COUNTED_READS} NOLOGIN; GRANT SELECT ON ${TABLES} TO ${COUNTED}; GRANT SELECT ON ${TABLES}, settled_parts TO ${COUNTED_READS};
+    GRANT USAGE ON SEQUENCE calls_158 TO ${COUNTED}, ${COUNTED_READS}`);
+  let countedSaid = "threw";
+  try {
+    const calls = async () => Number((await sql`SELECT (CASE WHEN is_called THEN last_value ELSE 0 END)::text AS n FROM calls_158`)[0].n);
+    const readsSaid = await as(COUNTED_READS, "force_generic_plan"), afterReads = await calls();
+    const noPartsSaid = await as(COUNTED, "force_generic_plan");
+    countedSaid = `${readsSaid} in ${afterReads} call(s); ${noPartsSaid} in ${(await calls()) - afterReads}`;
+  } catch (e) { countedSaid = `threw: ${(e as Error).message.slice(0, 120)}`; } finally {
+    await sql.unsafe(`DROP FUNCTION settled_parts_on(uuid[], int); ALTER FUNCTION settled_parts_on_shipped(uuid[], int) RENAME TO settled_parts_on;
+      DROP OWNED BY ${COUNTED}; DROP ROLE ${COUNTED}; DROP OWNED BY ${COUNTED_READS}; DROP ROLE ${COUNTED_READS}; DROP SEQUENCE calls_158`);
+  }
+  assert(countedSaid === `${READ} in 1 call(s); ${UNREAD} in 0`,
+    `the mark's read is behind an IF of its own, on Postgres: a role that reads the parts makes one call of 157's read for three thoughts, and a role that may not makes none (${countedSaid})`);
 
   // A re-apply is a no-op: the parts and every answer as they were.
   const again = await apply158();

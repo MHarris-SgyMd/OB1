@@ -5946,7 +5946,9 @@ state once the parts' store lands.
   IF of its own: a role without the parts is never planned against the
   table. It is the read `fetch` and the pages make, so the mark and the parts
   shown there cannot disagree. A part stands while its thought's text says
-  the statement as whole words: a statement edited out, or that an edit ran
+  the statement: a text unmoved since the part was judged is not judged
+  again, and one that has moved is asked for whole words. So a statement
+  edited out, or that an edit ran
   on into a letter or digit, is in no mark (one continued past a punctuation
   mark still is: SMD-4638), and a pending, stale or rejected part never is.
 - **It counts parts**, each one pair's judgement: a statement that two
@@ -5965,10 +5967,12 @@ state once the parts' store lands.
   0.56 ms against 0.37 ms. On thoughts that hold none, which is every thought
   on the dogfood brains today, the cap took 12.9 ms against 15.6 ms:
   gathering the answer once saves more than the read costs.
-  - **At the bound,** a hundred thoughts that each hold twenty-five accepted
+  - **At the cap of a hundred,** each thought holding twenty-five accepted
     parts, the call took 42 ms against 17 ms without the mark, and its answer
     is 117 kB against 37 kB. Listing twenty a thought it took 59 ms and
-    answered 549 kB.
+    answered 549 kB. That is one shape and no bound: nothing caps the parts a
+    thought holds or a text's length (review pass 3: this said "at the
+    bound").
   - **Three listed do not bound the read's own work:** 157 places every
     accepted part of a thought before it keeps the first few (SMD-4643).
 - **The `validity` operation gives it** as `settled` and `settledMore`

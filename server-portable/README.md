@@ -1840,11 +1840,12 @@ REST and MCP alike:
     holds no SELECT on `settled_parts` (`unread` names `part`), or migration 157's read of
     them couldn't be run (`part` read): the function, or the one under it, is away or
     closed to the role.
-  - **No `settled` key** says the answer carries no mark. Either the brain's
-    `thought_validity` is from before 158, or the REST core is older than the MCP server.
-    Where 158 isn't applied a plain `migrate.ts` run applies it. Where an earlier file's
-    read was applied by hand over it, `migrate.ts --reapply` runs every file again: a
-    plain run skips a recorded file.
+  - **No `settled` key, beside a `settledMore` of 0,** says the brain's read carries no
+    mark: its `thought_validity` is from before 158. Where 158 isn't applied a plain
+    `migrate.ts` run applies it. Where an earlier file's read was applied by hand over
+    it, `migrate.ts --reapply` runs every file again: a plain run skips a recorded file.
+    A REST core from before the mark sends neither key. MCP's text tells the two apart,
+    and names no migrator command for an older core (review pass 3).
   - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
     each of the first three parts with its marks in the pages' words, counts the rest,
     keys a part edited since it was judged once a reply, as the pages do, and says once
@@ -1855,7 +1856,8 @@ REST and MCP alike:
 - A server role that cannot read `thoughts` faults it. A role that cannot read another of
   its tables reads the axes resting on that table as `unknown`, naming it in `unread`.
   Preflight's `validity` row says which, and fails when the ledger records 149 but the
-  function is missing.
+  function is missing. It warns where the read under the partly settled mark can't run:
+  157's function or a helper under it missing, or closed to the server's role.
 
 ## Where a tool's logic lives (SMD-2283)
 

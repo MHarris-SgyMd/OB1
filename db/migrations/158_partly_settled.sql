@@ -38,7 +38,12 @@
 --     function or the helper under it away, or EXECUTE closed to the caller.
 --     The rest of the answer stands either way (review pass 2: on such a
 --     brain, changed by hand, every validity call raised, where 154's body
---     answered and fetch and the pages answer `settled: null`).
+--     answered and fetch and the pages answer `settled: null`). Any other
+--     failure of that read fails the call, by choice (review pass 3): those
+--     two are states a deployment can be in, and preflight's validity row
+--     names them. Another error is a fault of the schema or a statement out
+--     of time, and an answer that said "not read" of it would name a
+--     remedy that mends nothing.
 --   * It is a mark BESIDE the state and moves none. No state, no found level
 --     and no record of the three axes reads an ACCEPTED part: a superseded
 --     thought with one is superseded, and an unchallenged one is unchallenged.
@@ -47,17 +52,20 @@
 --     requested once the part is stale.) A part never sets `supersedes` and
 --     never demotes a thought (docs/subject-anchored-claims.md, row 8).
 --   * One read for the call, of every id asked for, and the one read fetch and
---     the pages make: a part stands on its thought while the text still says
---     the statement as whole words (157), so a statement edited out, or that
---     an edit ran on into a letter or digit, is in no mark (one continued
---     past a punctuation mark still is: SMD-4638), and a pending, stale or
---     rejected part never is. The mark counts parts, each one pair's
---     judgement: a statement that several thoughts each show settled counts
---     once for each.
+--     the pages make: a part stands on its thought while the text says the
+--     statement (157: a text unmoved since the part was judged is not judged
+--     again, and one that has moved is asked for whole words; PR 3c-1's
+--     review pass 3). So a statement edited out, or that an edit ran on into
+--     a letter or digit, is in no mark (one continued past a punctuation
+--     mark still is: SMD-4638), and a pending, stale or rejected part never
+--     is. The mark counts parts, each one pair's judgement: a statement that
+--     several thoughts each show settled counts once for each.
 --   * The answer is gathered in an array and made JSON once, where 154's body
 --     appended to a JSON array at every thought, a copy of the whole answer
---     each time (review pass 1 of PR 3c-3). The mark adds up to 5.6 kB a
---     thought, and appended so the cap took 54 ms where it takes 39 (COST).
+--     each time (review pass 1 of PR 3c-3, measured with the twenty-part
+--     mark this file first had, up to 5.6 kB a thought: appended so, the cap
+--     took 54 ms where gathered it took 39. COST has the three-part mark's
+--     figures).
 --   Nothing else of the body moves. The freshness arm for a part's lineage
 --   row is 154's, unchanged.
 --
@@ -72,9 +80,10 @@
 --   written. A caller that reads the answer's keys by name is unaffected: one
 --   key is added under `validity`. MINOR under MAINTAINING.md's versioning.
 --   This file is thought_validity's last definer from here on: 149 or
---   154 applied by hand over it puts back the read with no mark, and
---   preflight's by-hand remedies that pass through 154, the one for 149 and
---   the one for 067, name this file last.
+--   154 applied by hand over it puts back the read with no mark. Preflight's
+--   by-hand remedy for 149 names this file alone where 157's read stands
+--   (review pass 2: it named 149, 154 and this file in turn), and the one
+--   for 067, which passes through 154, names this file last.
 --   test-schema [143], test-upgrade [20cu].
 --
 -- COST
@@ -89,12 +98,16 @@
 --   hold none, which is every thought on the dogfood brains today, the cap
 --   took 12.9 ms against 15.6 ms: the answer gathered once saves more than
 --   the read costs.
---   At the bound, a hundred thoughts that each hold twenty-five accepted
+--   At the cap of a hundred thoughts, each holding twenty-five accepted
 --   parts, the call took 42 ms against 17 ms without the mark, and its
 --   answer is 117 kB against 37 kB. Listing twenty parts a thought, as this
---   file first did, it took 59 ms and answered 549 kB. Three listed do not
---   bound the read's own work: 157 places every accepted part of a thought
---   before it keeps the first few (SMD-4643).
+--   file first did, it took 59 ms and answered 549 kB. That is one shape
+--   and no bound (review pass 3: this said "at the bound"): nothing caps
+--   the parts a thought holds or a text's length, and three listed do not
+--   bound the read's own work, since 157 places every accepted part of a
+--   thought before it keeps the first few. The third code review ran a
+--   hundred thoughts of 6,000 characters with a hundred accepted parts
+--   each, on PGlite: 2.6 times 154's body (SMD-4643).
 --   The block around the read is one subtransaction a call, which these
 --   figures include: one thought read the same with it as without.
 --
@@ -227,10 +240,11 @@ DECLARE
   -- partly settled (158): how many parts of a thought the read lists, the
   -- accepted parts standing on each thought asked for, by the thought's id
   -- (null until read, and where no thought asked for holds one), and whether
-  -- 157's read of them answered.
+  -- 157's read of them answered: not for a role that may not read the parts,
+  -- for whom it is not made, and not where it could not be run.
   c_parts     constant int := 3;
   v_settled   jsonb;
-  v_mark_read boolean := true;
+  v_mark_read boolean := r_part;
 BEGIN
   IF p_ids IS NULL THEN
     RETURN jsonb_build_object('ok', false, 'error', 'NO_IDS', 'cap', c_cap);
@@ -634,7 +648,7 @@ BEGIN
                     -- Beside the state, never in place of it: the parts standing on this thought, none as an empty
                     -- list (the one place none is given its shape), and null where the role may not read them or
                     -- 157's read could not be run.
-                    'settled', CASE WHEN r_part AND v_mark_read THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
+                    'settled', CASE WHEN v_mark_read THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
       'review', jsonb_build_object('state', v_rstate, 'records', v_rrecs),
       'freshness', jsonb_build_object('state', v_fstate, 'kinds', v_kinds, 'records', v_frecs),
       'unread', to_jsonb(v_unread)));
