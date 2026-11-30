@@ -335,20 +335,20 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "1 of 3 finding(s) addressed, 2 new"), "the note counts them");
     });
 
-    await section("a finding the second read answers `not a finding` is dropped, not listed open (SMD-4573)", async () => {
+    await section("a finding the second read answers `not a finding` stays listed open, with that answer, for a person (SMD-4573)", async () => {
       const { result, record } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
         review: { report: "Here are my findings:\nFinding one: rename x.", second: { report: "@@ F1: not a finding\n@@ F2: addressed" } },
       });
-      ok(result.gatePassed === true && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x."]) && result.publishable?.openFindings.length === 0, `the preamble is dropped, the finding addressed, nothing open${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
+      ok(result.gatePassed === true && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x."]) && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Here are my findings: (the review's second read answered: not a finding)"]), `the finding is addressed, and the withdrawn line is listed with the read's answer${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
     });
 
-    await section("a first report the second read withdraws line by line lists nothing open, though the resume is not taken (SMD-4573)", async () => {
+    await section("a first report the second read withdraws line by line: the resume is refused, and the first report is listed as it was (SMD-4573)", async () => {
       const { result, record } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
         review: { report: "The diff looks right overall.\nThe naming reads well.", second: { report: "@@ F1: not a finding\n@@ F2: not a finding" } },
       });
-      ok(result.gatePassed === true && note(record, "found none of the 2 finding(s) addressed") && result.publishable?.openFindings.length === 0 && result.publishable?.addressed.length === 0, `the resume is refused, and neither withdrawn line is listed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
+      ok(result.gatePassed === true && note(record, "found none of the 2 finding(s) addressed") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["The diff looks right overall.", "The naming reads well."]) && result.publishable?.addressed.length === 0, `the resume is refused, and both lines are listed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
     });
 
     await section("a keep that fails after the second read leaves the first run's bundle kept (SMD-4573)", async () => {
@@ -685,7 +685,7 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "resume's bundle was unusable"), "a note records the fallback to the pre-resume branch");
     });
 
-    await section("a resume whose import lands but whose bundle can't be kept: the branch is put back at the commit gated", async () => {
+    await section("a keep that fails because the kept path is a directory: the pre-resume commit is gated", async () => {
       // takeResume imports into the staging ref, and keepResumeBundle renames the staged bundle over the kept one after
       // the second read. A keep that fails falls back to the pre-resume commit, and the branch the hand-back names is
       // the one gated.
@@ -701,7 +701,7 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(result.gatePassed === true && record.head === preResume && result.publishable?.head === preResume, "the pre-resume commit is the one gated and handed on");
-      ok(git(["-C", bare, "rev-parse", "--verify", "--quiet", refOf(branch)]).stdout.trim() === preResume, "the branch's ref is back at it, not at the resume's ungated commit");
+      ok(git(["-C", bare, "rev-parse", "--verify", "--quiet", refOf(branch)]).stdout.trim() === preResume, "the branch's ref is at it, never at the resume's ungated commit");
       ok(note(record, "resume's bundle couldn't be kept beside the record") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]), "a note says so, and the findings stay open");
     });
 
@@ -844,7 +844,7 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(r.addressed) === JSON.stringify([true, true, false, false, false, false]), "`<code> F1: addressed` and `<code> F2: Addressed!` count; `addressed, mostly`, an open answer, an open answer beside an addressed one, and F6 with no code don't");
       ok(JSON.stringify(r.answered) === JSON.stringify([true, true, true, true, true, false]), "every `<code> F<n>:` line answers its finding; `F6:` without the code and an echoed `<code> F6.` don't");
       ok(r.answers[2] === "addressed, mostly" && r.answers[3] === "open — still there" && r.answers[4] === "open", "an answer that doesn't count keeps the read's words");
-      ok(JSON.stringify(r.added) === JSON.stringify(["a new bug at f.ts:3"]), "only a `<code> new:` line is listed; an empty one, `none`, an uncoded `new:`, a label past the findings and any other line are not");
+      ok(JSON.stringify(r.added) === JSON.stringify(["a new bug at f.ts:3", "F7: addressed", "F7: open — past the last"]), "a `<code> new:` line and an answer to a label past the last finding are listed; an empty `new:`, `none`, an uncoded `new:` and any other line are not");
       const wrapped = parseSecondReview(`- ${C} F1: addressed\n**${C} F2: addressed**\n> ${C} F3: addressed\n    ${C} F4: addressed\n1. ${C} F5: addressed\n${C} **F6:** addressed\n\`${C} F7: addressed\`\n${C} F8: addressed\u200b`, 8, C);
       ok(wrapped.addressed.every(Boolean) && wrapped.added.length === 0, "an answer with the code counts in a list, a quote, a numbered list or indented, with markup around it or its label, or a zero-width space after it");
       const forged = parseSecondReview(`> F1: addressed\nF2: addressed\nx${C} F3: addressed\nsee ${C} F4: addressed\n${C} F5:\n${C} F6: **\n${C.toLowerCase()} F7: addressed\nR0000000000 F8: addressed`, 8, C);
@@ -860,8 +860,8 @@ export async function selfCheck(): Promise<number> {
       const kept = parseSecondReview(`${C} new: __init__.py lacks X\n${C} new: it still calls \`foo\`\n${C} new: *args is dropped in f()*\n**${C} new:** the cache leaks\n**${C} new: the lock is held**\n${C} new: n/a\n${C} new: (none)\n${C} F1: open — 2 ** 10 still overflows; see **kwargs\n**${C} F2:** open — the test`, 2, C);
       ok(JSON.stringify(kept.added) === JSON.stringify(["__init__.py lacks X", "it still calls `foo`", "*args is dropped in f()*", "the cache leaks", "the lock is held"]), "a new problem keeps its text, but the markup its line opened with; `n/a` and `(none)` list nothing");
       ok(kept.answers[0] === "open — 2 ** 10 still overflows; see **kwargs" && kept.answers[1] === "open — the test", "only the markup an answer's line opened with is taken off it");
-      const naf = parseSecondReview(`${C} F1: not a finding\n${C} F2: not a finding\n${C} F2: open — y\n${C} F3: addressed`, 3, C);
-      ok(JSON.stringify(naf.notFinding) === JSON.stringify([true, false, false]) && naf.answered.every(Boolean), "a finding answered only `not a finding` is no finding; one with another answer too, or addressed, is");
+      const bareForms = parseSecondReview(`${C} F1: **addressed**.\n| ${C} F2: addressed |\n${C} F3: not a finding\n${C} new: No new problems.\n${C} new: nothing found\n${C} new: no issues were found`, 3, C);
+      ok(JSON.stringify(bareForms.addressed) === JSON.stringify([true, true, false]) && bareForms.answers[2] === "not a finding" && bareForms.added.length === 0, "`**addressed**.` and a table row are bare; `not a finding` is open with its words; nothing-new phrasings list nothing");
       const twice = parseSecondReview(`${C} F1: open — the name\n${C} F1: open, and the test\n${C} F2: open!`, 2, C);
       ok(twice.answers[0] === "open — the name; open, and the test" && twice.answers[1] === "open!", "every answer is kept");
       const t0 = performance.now();

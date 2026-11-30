@@ -116,9 +116,9 @@ export type Publishable = {
   /** The worker's last report: the resumed run's when its commit was taken, or when it committed nothing (its words say why it left the findings); else the first run's. Either falls back to the first run's when the resume reported nothing. */
   workerReport: string;
   /**
-   * The findings listed open in the PR body: the review's own that the second review didn't read as addressed (all of
-   * them when no resume was taken), each with the second review's reason when it gave one, then the second review's new
-   * ones.
+   * The findings listed open in the PR body: the review's own that the second read didn't read as addressed (all of
+   * them, as the first report gave them, when no resume was taken), each with the second read's answer when the resume
+   * was taken, then the second read's new problems.
    */
   openFindings: string[];
   /**
@@ -210,21 +210,27 @@ const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
 const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
 /** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
 const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
-/** The one answer that counts a finding as addressed: `addressed`, and a full stop or an exclamation mark at most. */
-const BARE_ADDRESSED = /^addressed[\s.!]*$/i;
-/** The answer that says a line of the first report was no finding at all. */
-const NOT_A_FINDING = /^not a finding[\s.!]*$/i;
+/** The one answer that counts a finding as addressed, once its markup and trailing punctuation are off (bareOf). */
+const BARE_ADDRESSED = /^addressed$/i;
 /** A new problem's text saying there is none: it lists nothing. */
-const NOTHING_NEW = /^(none( found| new)?|\(none\)|n\/a|nothing( new)?|[-–—])\.?$/i;
+const NOTHING_NEW = /^(none( found| new)?|\(none\)|n\/a|nothing( new| found| else)?|no (new |other |further )?(problems|issues|findings|concerns)( (were )?(found|introduced))?|[-–—])\.?$/i;
 
-/** Take spaces, tabs, `*`, `_` and backticks off both ends, by a scan rather than a pattern. */
+/** Take spaces, tabs, `*`, `_`, backticks and table bars off both ends, by a scan rather than a pattern. */
 function trimMarkup(s: string): string {
-  const strip = (c: string) => c === " " || c === "\t" || c === "*" || c === "_" || c === "`";
+  const strip = (c: string) => c === " " || c === "\t" || c === "*" || c === "_" || c === "`" || c === "|";
   let a = 0;
   let b = s.length;
   while (a < b && strip(s[a]!)) a++;
   while (b > a && strip(s[b - 1]!)) b--;
   return s.slice(a, b);
+}
+
+/** An answer with its markup and any trailing full stops or exclamation marks off, by a scan: `**addressed**.` gives `addressed`. */
+function bareOf(s: string): string {
+  let t = trimMarkup(s);
+  let b = t.length;
+  while (b > 0 && (t[b - 1] === "." || t[b - 1] === "!")) b--;
+  return trimMarkup(t.slice(0, b));
 }
 
 /**
@@ -251,19 +257,18 @@ function openedWith(lead: string): string {
  * it), after markup alone; every other line is ignored, however it is quoted or fenced, so no quoted text can answer,
  * be listed, or hide a line that is read. Characters that don't show are taken out first.
  * - `<code> F<n>: ...` answers finding n. It counts as addressed only when an answer is a bare `addressed` and no
- *   other answer to it says otherwise; any other answer ("open — why", "partially addressed", "addressed, but ...")
- *   leaves it open, and `answers` keeps the words. One answered only `not a finding` is `notFinding`.
+ *   other answer to it says otherwise; any other answer ("open — why", "not a finding", "addressed, but ...") leaves
+ *   it open, and `answers` keeps the words, so a person reading the PR sees what the read said of it.
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
- * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none.
+ * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
+ *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
  */
-export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; notFinding: boolean[]; answers: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
-  const notAFinding = new Set<number>();
-  const otherwise = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
-  if (code === "") return { addressed: [], answered: [], notFinding: [], answers: [], added: [] };
+  if (code === "") return { addressed: [], answered: [], answers: [], added: [] };
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
     const at = line.indexOf(code);
@@ -272,14 +277,14 @@ export function parseSecondReview(report: string, count: number, code: string): 
     const after = line.slice(at + code.length);
     const t = ANSWER_TAIL.exec(after);
     const n = t ? Number(t[1]) : 0;
-    if (t && n >= 1 && n <= count) {
+    if (t && n >= 1) {
       const answer = unwrapped(opened, t[2]!);
-      const bare = trimMarkup(answer);
+      const bare = bareOf(answer);
       if (bare === "") continue;
-      if (BARE_ADDRESSED.test(bare)) yes.add(n);
+      if (n > count) added.push(`F${n}: ${answer}`);
+      else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
         no.add(n);
-        (NOT_A_FINDING.test(bare) ? notAFinding : otherwise).add(n);
         answers[n - 1]!.push(answer);
       }
       continue;
@@ -294,7 +299,6 @@ export function parseSecondReview(report: string, count: number, code: string): 
   return {
     addressed: numbers.map((n) => yes.has(n) && !no.has(n)),
     answered: numbers.map((n) => yes.has(n) || no.has(n)),
-    notFinding: numbers.map((n) => notAFinding.has(n) && !yes.has(n) && !otherwise.has(n)),
     answers: answers.map((r) => r.join("; ")),
     added,
   };
@@ -596,7 +600,6 @@ export async function run(input: RunInput): Promise<RunResult> {
   let workerReport = w.report;
   let addressed: boolean[] = findings.map(() => false);
   let answers: string[] = findings.map(() => "");
-  let notFinding: boolean[] = findings.map(() => false);
   let added: string[] = [];
   const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
   const sessionId = w.init && typeof w.init.sessionId === "string" ? w.init.sessionId : null;
@@ -645,7 +648,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (refused === null && second !== null) {
         head = take.head;
         workerReport = r2.report || w.report;
-        ({ addressed, answers, notFinding, added } = second);
+        ({ addressed, answers, added } = second);
         const diff2 = takeDiff(git, bareRepo, base, head);
         if (diff2.ok) writeDiff(dir, diff2.text);
         const taken = head;
@@ -653,9 +656,6 @@ export async function run(input: RunInput): Promise<RunResult> {
         updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}; ${read}${diff2.ok ? "" : `; its diff couldn't be taken (${diff2.problem}), so the kept diff is the first run's`}`); });
       } else {
         const why = refused;
-        // A read that answered every finding still speaks for the first report's lines: one it answered only `not a
-        // finding` is dropped, whatever became of the resume. Its other answers were about changes not taken.
-        if (second !== null && second.answered.every(Boolean)) notFinding = second.notFinding;
         updateRecord(dir, (r) => { r.notes.push(`${why}; keeping the pre-resume commit, findings listed open`); });
       }
     } else {
@@ -673,11 +673,10 @@ export async function run(input: RunInput): Promise<RunResult> {
   } else if (reviewed) {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
   }
-  // The review's own findings, but those its second read answered only `not a finding`, each addressed only as that
-  // read said, an open one with the read's answer; then
-  // the second read's new ones, open.
+  // The review's own findings, each addressed only as its second read said, an open one with that read's answer
+  // (`not a finding` included, so a person sees it); then the second read's new ones, open.
   const reviewFindings = [
-    ...findings.flatMap((summary, i) => (notFinding[i] ? [] : [{ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true }])),
+    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
     ...added.map((summary) => ({ summary, fixed: false })),
   ];
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
