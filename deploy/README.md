@@ -1832,12 +1832,16 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   bridge's forwarding in one step inside it, whatever connection the host's
   podman is set to. A network list it cannot place is refused (exit 2)
   before anything is written. The machine is podman's default one, or the
-  one `--machine NAME` names (naming one needs podman 5.5 or later: before
-  it a named machine is entered as its ordinary user).
+  one `--machine NAME` names. The script is written for podman 5.5 and
+  later: before it the login is the default connection's user, or with
+  `--machine` the machine's ordinary user, and a rootful machine can be
+  taken for a rootless one.
 - **Between its read and its write** another session can make a network.
   It is judged by what was read; the read after the write then names a
-  bridge an internal network took meanwhile, and where forwarding was set
-  to 1 on one, a second write sets it back to 0: exit 1.
+  bridge that an internal network has taken meanwhile and that is up, and
+  where forwarding was set to 1 on it, a second write sets it back to 0:
+  exit 1. A name taken by a network whose bridge is not made yet has lost
+  nothing, and nothing is said.
 - **When:** `clean` before an `up` that makes a network (a first `up`, an
   upgrade that adds one, any `up` after a `down`), and `check` after it.
   Where the check fails after an `up`, `clean` and check again. Setting the
@@ -1851,7 +1855,8 @@ not installed, podman is run as root (which has no machine), the machine is
 neither running nor starting, or its login is not root and it holds no
 netavark file (netavark writes none for a rootless engine). Podman or the
 machine failing is exit 2 at any point of a run, never a pass: a call that
-fails or gets no answer in two minutes, either write's included; a machine
+fails, or is killed for giving no answer in two minutes, either write's
+included; a machine
 that stops after the write; a machine podman calls starting that is not up
 yet; the default machine stopped while another runs (name the one to
 read). Docker Engine on Linux has not shown the fault.
