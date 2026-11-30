@@ -5851,7 +5851,9 @@ if (configFailed) {
                 if ((h.stale || h.ended) && h.worker === "retag" && sleepBeat?.retagJob !== undefined) {
                   const own = sleepBeat.retagJob;
                   const other = h.job !== undefined && h.job !== own ? ` The scheduler runs ${own} alone, not ${h.job}: the retag pass row says how ${h.job}'s pass goes on, if it has not ended.` : "";
-                  return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs re-tag here instead${sleepRuns ? "" : " once it is started again (the sleep row)"}, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.${other}`;
+                  // Held (key), it refuses beside a follower all the same, but re-tags nothing until its key is settled (review pass 5).
+                  const keyHeld = (sleepBeat.holds ?? []).some((x) => x.pass === "retag" && x.why === "key");
+                  return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs re-tag here instead${sleepRuns ? (keyHeld ? " once its key hold is settled (the sleep row)" : "") : " once it is started again (the sleep row)"}, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.${other}`;
                 }
                 if ((h.stale || h.ended) && sleepRuns && (h.worker === "extract" || h.worker === "consolidate")) return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and the sleep scheduler runs here instead, which will not run beside a follower: the coordinator runs no follower beside it, so retire the row — DELETE FROM ob1_config WHERE key = '${key}' — rather than start it again.`;
                 // A re-tag follower's row, by one rule (SMD-2298 PR 4a-2 review pass 5, a definitions pass over 97 cells, after
@@ -6058,9 +6060,13 @@ if (configFailed) {
               ...(h.retagJob !== undefined ? handFollowersOf(w.heartbeats, "retag") : []),
             ];
             const retagHands = handFollowers.filter((b) => b.worker === "retag").length;
-            const handWho = retagHands === 0 ? "A re-embed follower run by hand runs" : retagHands === handFollowers.length ? "A re-tag follower run by hand runs" : "Re-embed and re-tag followers run by hand run";
-            const handScripts = retagHands === 0 ? "that reembed.ts --follow" : retagHands === handFollowers.length ? "that retag.ts --follow" : "those reembed.ts and retag.ts --follow runs";
-            const handFix = `${handWho} here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside ${handFollowers.length > 1 ? "them" : "it"}: stop ${handScripts} (Ctrl-C, or its container) — its row ends as it stops`;
+            // One in the singular, as before; more in the plural (review pass 5).
+            const handMany = handFollowers.length > 1;
+            const handKind = retagHands === 0 ? "re-embed" : retagHands === handFollowers.length ? "re-tag" : "re-embed and re-tag";
+            const handScript = retagHands === 0 ? "reembed.ts" : retagHands === handFollowers.length ? "retag.ts" : "reembed.ts and retag.ts";
+            const handFix = handMany
+              ? `${handKind.charAt(0).toUpperCase()}${handKind.slice(1)} followers run by hand run here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside them: stop those ${handScript} --follow runs (Ctrl-C, or their containers) — each row ends as its run stops`
+              : `A ${handKind} follower run by hand runs here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside it: stop that ${handScript} --follow (Ctrl-C, or its container) — its row ends as it stops`;
             // The subject sweep's hold but a statement's, which stmtHeld says: the alarm's trip (judge), another pool
             // named (key), or set down for a period by its kind (SMD-3306 PR 6b-2) — each with a fix of its own below,
             // which says why it failed a period.
@@ -6152,7 +6158,7 @@ if (configFailed) {
             // Running, it refuses beside a hand re-embed follower at its next
             // poll and ends, every pass with it (review pass 1: all three rows
             // passed until then; pass 2: a poll, awake or asleep, not a sleep).
-            if (!down && handFollowers.length) fixes.push(`${handFix}: at its next poll, idle or working, the scheduler refuses beside it and ends, every pass with it.`);
+            if (!down && handFollowers.length) fixes.push(`${handFix}: at its next poll, idle or working, the scheduler refuses beside ${handMany ? "them" : "it"} and ends, every pass with it.`);
             // The subject sweep held by the garbage-judge alarm, by the scheduler's word (SMD-3306 PR 6b-1): a trip
             // holds its runs of the judge model the trip named until a hand run checks it (db/subject-sweep.ts's
             // judgeHeld). The hold is the window's, not the process's: an ended row's last word stands for it until

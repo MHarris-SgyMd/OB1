@@ -1483,7 +1483,13 @@ function outsideLine(outside: string[], dryRun: boolean): string {
   const handFix = `a ${scripts} --follow run by hand: stop it (Ctrl-C, or its container) — its row ends as it stops — and start sleep again`;
   // Hand runs alone: the followers' remedy names containers that are not running (review pass 2).
   if (hand.length === outside.length) {
-    const who = retags === 0 ? "a re-embed follower" : retags === hand.length ? "a re-tag follower" : "a re-embed or re-tag follower";
+    // More than one in the plural (review pass 5).
+    if (hand.length > 1) {
+      const whoAll = retags === 0 ? "re-embed followers" : retags === hand.length ? "re-tag followers" : "re-embed and re-tag followers";
+      const fixAll = `${scripts} --follow runs by hand: stop them (Ctrl-C, or their containers) — each row ends as its run stops — and start sleep again`;
+      return `  ${dryRun ? `${whoAll} running outside sleep, which do not yield to a live call` : `refused: ${whoAll} are running outside sleep, and they do not yield to a live call`}: ${hand.join(", ")} — ${fixAll}`;
+    }
+    const who = retags === 0 ? "a re-embed follower" : "a re-tag follower";
     return `  ${dryRun ? `${who} running outside sleep, which does not yield to a live call` : `refused: ${who} is running outside sleep, and it does not yield to a live call`}: ${hand.join(", ")} — ${handFix}`;
   }
   const handWords = hand.length ? `. ${hand.join(", ")} is ${handFix}` : "";
@@ -2319,7 +2325,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     // Kept only where this tree could run it: another model at this tree's prompt version. An older version's key, or
     // one no run makes (hand-set), no setting here runs under, so the switch is the way forward.
     const keep = rec !== null && rec.promptVersion === METADATA_PROMPT_VERSION
-      ? `; to keep ${shown}, set OB1_METADATA_MODEL back to ${shellWord(rec.model)} in deploy/.env and recreate the coordinator (up -d coordinator)`
+      ? `; to keep ${shown}, set OB1_METADATA_MODEL back to ${shellWord(rec.model)} in deploy/.env and recreate api and the coordinator (up -d api coordinator) — the api tags each capture under it too, or every capture lands behind the recorded key (review pass 5)`
       : rec !== null ? ` — ${shown}'s tag prompt, version ${rec.promptVersion}, is older than this tree's, which no setting here runs under` : ` — ${shown} is no key db/retag.ts makes (retag:<model>@p<version>), which no run is under`;
     return `${lead} To re-tag the corpus under ${JOBS.retag}, run ${switchRun} --limit 1 from a checkout at this stack's release, the scheduler's runs taking the rest — its --dry-run first counts what is behind it, one call to ${cleanForDisplay(cfg.metadataModel)} a thought${keep}.${tail}`;
   };
@@ -3898,7 +3904,13 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
      */
     const retagEnded = async (rt: Running): Promise<boolean> => {
       const why = await rt.done.then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
-      if (why === null && rt.hushed && (rt.code === 0 || rt.code === 130)) return true;
+      // Stopped as its key moved, it may start again in the period should the key be put back before the next poll reads
+      // it (review pass 5: lifted while it finished the thought in hand, re-tag was never restarted, and the claims its
+      // follower had pooled held the period open for good); held still, retagRuns keeps it out.
+      if (why === null && rt.hushed && (rt.code === 0 || rt.code === 130)) {
+        retagStarted = false;
+        return true;
+      }
       if (why !== null) err(`  retag: ${why.split("\n")[0]}`);
       const held = await reading(retagHoldNow);
       if (held === null) return false;

@@ -5994,11 +5994,15 @@ else {
       await beat("heartbeat:retag:old-meta@p1", v({ job: "retag:old-meta@p1", every_s: 60, outcome: "stopped", ended: true }), 30);
       await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: true, reads: "yes", slept: { from: await at(60), to: null } }), 10);
       const retagRetired = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "workers");
+      // Held (key), the scheduler re-tags nothing until its key is settled, which the retire says (review pass 5).
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: true, reads: "yes", slept: { from: await at(60), to: null }, holds: [{ pass: "retag", why: "key", until: null }] }), 10);
+      const retagHeldRetire = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "workers");
       await beat("heartbeat:sleep", v({ every_s: 60, running: true, reads: "yes", slept: { from: await at(60), to: null } }), 10);
       const retagStarted = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "workers");
       assert(retagRetired.includes("retag:stub-meta@p1 stopped, and the sleep scheduler runs re-tag here instead, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:retag:stub-meta@p1' — rather than start it again.")
           && retagRetired.includes("retag:old-meta@p1 stopped, and the sleep scheduler runs re-tag here instead, which will not run beside a re-tag follower: it was a retag.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:retag:old-meta@p1' — rather than start it again. The scheduler runs retag:stub-meta@p1 alone, not retag:old-meta@p1: the retag pass row says how retag:old-meta@p1's pass goes on, if it has not ended.")
-          && !/bun retag\.ts --url \$DATABASE_URL --follow/.test(retagRetired)
+          && !/bun retag\.ts --url \$DATABASE_URL --follow/.test(retagRetired) && !/once its key hold is settled/.test(retagRetired)
+          && retagHeldRetire.includes("the sleep scheduler runs re-tag here instead once its key hold is settled (the sleep row), which will not run beside a re-tag follower")
           && !/runs re-tag here instead/.test(retagStarted) && /start it again — cd db && bun retag\.ts --url \$DATABASE_URL --follow/.test(retagStarted),
         `a stopped re-tag follower beside a scheduler that runs re-tag is retired, another key's told the scheduler runs its own alone; beside one that runs none, started again (${retagRetired} | ${retagStarted})`);
       // …and running, it keeps such a scheduler down, as a hand re-embed follower does: the sleep row names it and its stop,
@@ -6012,11 +6016,17 @@ else {
       const retagBesideFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
       await beat("heartbeat:sleep", v({ every_s: 60, outcome: "failed", ended: true, reads: "yes" }), 20);
       const retagNoneFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
+      // Two of them, in the plural (review pass 5).
+      await beat("heartbeat:retag:old-meta@p1", v({ job: "retag:old-meta@p1", every_s: 60, running: true, outcome: null }), 10);
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", outcome: "failed", ended: true, reads: "yes" }), 20);
+      const retagTwoFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
+      await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:retag:old-meta@p1'`;
       assert(/A re-tag follower run by hand runs here \(retag:stub-meta@p1\), and the scheduler will not run beside it: stop that retag\.ts --follow \(Ctrl-C, or its container\) — its row ends as it stops — then start the scheduler again/.test(retagDownFix)
           && !/ended on a failure — its log says why: start it again/.test(retagDownFix)
           && /A re-tag follower run by hand runs here \(retag:stub-meta@p1\), .*: at its next poll, idle or working, the scheduler refuses beside it and ends/.test(retagBesideFix)
-          && !/re-tag follower run by hand/.test(retagNoneFix),
-        `a hand re-tag follower keeping a scheduler that runs re-tag down is named with its stop; running beside one, the next poll's end; beside one that runs none, nothing (${retagDownFix} | ${retagBesideFix} | ${retagNoneFix})`);
+          && !/re-tag follower run by hand/.test(retagNoneFix)
+          && /Re-tag followers run by hand run here \((retag:stub-meta@p1, retag:old-meta@p1|retag:old-meta@p1, retag:stub-meta@p1)\), and the scheduler will not run beside them: stop those retag\.ts --follow runs \(Ctrl-C, or their containers\) — each row ends as its run stops/.test(retagTwoFix),
+        `a hand re-tag follower keeping a scheduler that runs re-tag down is named with its stop; running beside one, the next poll's end; beside one that runs none, nothing (${retagDownFix} | ${retagBesideFix} | ${retagNoneFix} | ${retagTwoFix})`);
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
 
       // The thoughts its stops hold back (SMD-2694): one gaining windows across
