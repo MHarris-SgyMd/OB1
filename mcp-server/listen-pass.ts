@@ -13,7 +13,7 @@
 // the last stream ended stood for as long as none was held, the REST core long since well; and the stream that came
 // next read as unanswered for all that time (review pass 3).
 //
-// What it says: one line as an outage begins and one as it ends, where its own once a minute would write one a
+// What it says: one line as an outage begins and one as it ends, where a line at each pass would be one a
 // minute; one line while streams are held for callers no digest was given for, which it cannot ask of; and one
 // for a pass that throws, which the timer writes.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
@@ -24,8 +24,8 @@ export const LISTEN_PASS_INTERVAL_MS = 60_000;
 
 /**
  * How long one request of a pass may take: its own deadline, where the REST client's, as this server makes it, is
- * ten minutes. A pass is one request as a rule; one of several is still asking when the next is due only if six
- * run to their deadlines, and then the next pass is that one (`run`, below).
+ * ten minutes. A pass is one request as a rule; a pass of several is still asking when the next is due only if
+ * six of them run to their deadlines, and then the next pass is that one (`run`, below).
  */
 export const LISTEN_PASS_DEADLINE_MS = 10_000;
 
@@ -72,10 +72,10 @@ export interface ListenPass {
   stop: () => void;
   /**
    * The seconds since the pass that first had a request with no answer, while a caller holds a stream; 0 once a
-   * pass is answered whole, and while none does: what the entry's metric reads. It is the outage's age and not one
-   * stream's, so a stream opened late in an outage reads the whole of it. (Review pass 4 counted afresh after a
-   * pass that found no stream held. An hour's outage through which streams came and went then never read above a
-   * few minutes, and the alert rule was silent through it: review pass 5.)
+   * pass is answered whole, and while no caller holds one: what the entry's metric reads. It is the outage's age
+   * and not one stream's, so a stream opened late in an outage reads the whole of it. (Counted afresh after a pass
+   * that found no stream held, an hour's outage through which streams came and went never read above a few
+   * minutes, and the alert rule was silent through it.)
    */
   unansweredS: () => number;
 }
@@ -129,8 +129,8 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
 /**
  * The pass over one app's streams. `rest` is the REST client; `stopped` says whether the stop's drain has ended,
  * after which no pass is made, and one whose answer comes after ends nothing and says nothing (the streams are
- * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. It sets the streams'
- * `passed`, which keyed /health reads.
+ * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. The pass sets the
+ * streams' `passed`, which keyed /health reads.
  */
 export function createListenPass(deps: { streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number }): ListenPass {
   const { streams, rest, stopped, warn } = deps;
@@ -157,9 +157,9 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     unaskedSaid = unasked > 0;
     const callers = streams.held();
     // No caller to ask of. With no outage open nothing is asked. With one open, one pair that names no caller is,
-    // so that the outage ends when the REST core answers and not whenever a stream is next held. (Review pass 1
-    // ended it here, unsaid, and its beginning was said again each time a stream came back; review pass 2 let it
-    // stand unasked, and it stood for a day with the REST core well.)
+    // so that the outage ends when the REST core answers and not whenever a stream is next held. Ended here
+    // unsaid, its beginning was said again each time a stream came back; left unasked, it stood for a day with
+    // the REST core well.
     const noCaller = callers.length === 0;
     if (noCaller && unansweredSince === null) return nothing;
     const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);

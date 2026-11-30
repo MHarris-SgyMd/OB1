@@ -2195,10 +2195,9 @@ A server that holds none sends no such series and has no such field. A stream
 is open from the answer that holds it until its connection ends, the server
 stops, or the server ends it because its caller no longer stands (below).
 Whether its client still reads it is not asked. A client that is frozen keeps
-its place. A client that has vanished
-keeps it until whatever faces it gives up on it: a quarter of an hour where
-that was a Linux kernel or a podman machine's network proxy, and not measured
-for a tunnel or a TLS proxy (below).
+its place. A client that has vanished keeps it until whatever faces it gives
+up on it: a quarter of an hour where that was a Linux kernel or a podman
+machine's network proxy, and not measured for a tunnel or a TLS proxy (below).
 
 Whether each caller that holds a stream still stands is asked once a minute
 (SMD-4493), on a server that holds streams: the MCP server asks the REST core,
@@ -2206,19 +2205,20 @@ under its own forwarder key, by each caller's name and a digest of its key. A
 caller whose key the agent registry has revoked (`revoke_agent_key`), whose
 line has gone from `MCP_ACCESS_KEYS`, or whose key was rotated has the streams
 opened under that key ended at the next pass: a minute at most, and that
-pass's requests, which have ten seconds each. It is one request, unless the
+pass's requests, which have ten seconds each. A pass is one request, unless the
 callers' names are long enough to need more; the streams are ended once
-every request of the pass has its answer or its ten seconds. Each is sent a
-closing frame, its place comes back, and its end is `revoked` (below). A token caller's streams are
-ended when the registry revokes it, and not when its token lapses. A caller
-renamed, or one whose scope changed, keeps its streams. A caller whose streams
-were ended and that asks again is refused, but for two cases in which it is
-admitted once more and ended at the pass after: a lookup of its key already in
-flight, and a registry that cannot be reached at that request. A key's line
-dropped by mistake and put back ends that caller's streams all the same; and a
-client that is then refused its stream may not ask again (Claude Code asks
-three times and no more, measured): a caller refused by mistake has no stream
-until its session restarts.
+every request of the pass has its answer or its ten seconds. Each stream is
+sent a closing frame, its place comes back, and its end is `revoked` (below).
+A token caller's streams are ended when the registry revokes it, and not when
+its token lapses. A caller renamed, or one whose scope changed, keeps its
+streams. A caller whose streams were ended and that asks again is refused,
+but for two cases in which it is admitted once more and ended at the pass
+after: a lookup of its key already in flight, and a registry that cannot be
+reached at that request. A key's line dropped by mistake and put back ends
+that caller's streams all the same; and a client that is then refused its
+stream might not ask again (Claude Code asks three times and no more,
+measured): a caller refused by mistake has no stream until its session
+restarts.
 
 With no answer nothing is ended, a revoked caller's streams among the rest.
 The MCP server writes one line as that begins, on its stderr (`docker logs` of
@@ -2229,8 +2229,7 @@ listen pass: the REST core did not say which callers stand (<cause>): no listen 
 ```
 
 and one as it ends, `listen pass: answered again, N s after it first had no
-answer`.
-The cause is one of:
+answer`. The cause is one of:
 
 | `<cause>` | What it is, and what to do |
 | -- | -- |
@@ -2244,7 +2243,7 @@ The cause is one of:
 Each of these lines is also a log record where log records are sent:
 `ob1.listen_pass`, at `WARN`, and at `INFO` for the line that says a pass was
 answered again; under no span. Its body is the line as `message` and what it
-says as fields: `door`, `event` (`listen_pass`), `state`, and with the state
+says as fields: `door`, `event` (`listen_pass`), `state`, and, by the state,
 `cause`, `requests` and `unanswered`, or `after_s`, or `streams`, or `error`.
 Loki carries no label for a record's name, so the body's
 `"event":"listen_pass"` is what finds one. On the container's own stderr a
@@ -2252,22 +2251,22 @@ line is lost when the container is recreated.
 
 An outage lasts until a pass is answered. Its cause is the first one met, and
 is not said again if it changes, so the cause named may no longer be the
-cause. While one is open the server goes on asking once a minute though no
-stream is held, of no caller, so that the outage ends when the REST core
+cause. While one is open the server goes on asking once a minute even when no
+stream is held (then of no caller), so that the outage ends when the REST core
 answers again and not whenever a stream is next held. That asking has no end
 of its own: where the cause does not clear, it goes on for as long as `mcp`
 runs, until the cause is mended or `mcp` is restarted, which then holds no
 stream and no outage. Of `api`'s own answers to it, a 503 whose code is
 `STORE_UNAVAILABLE` (the read of the callers failed) is a failed request,
-`error` by its outcome, and counts toward its failed requests ("Alerts",
-below); a 503 `BUSY` (the forwarder's own key could not be looked up), a 401
-and a 404 are refusals, and do not. The server's line gives both 503s the
-one cause. With the database stopped, each of the route's 25 answers was
-`STORE_UNAVAILABLE`, and the REST core's own rule fired some 8 minutes in
+`error` by its outcome, and counts toward the REST core's failed requests
+("Alerts", below); a 503 `BUSY` (the forwarder's own key could not be looked
+up), a 401 and a 404 are refusals, and do not. The server's line gives both
+503s the one cause. With the database stopped, each of the route's 25 answers
+was `STORE_UNAVAILABLE`, and the REST core's own rule fired some 8 minutes in
 (measured on a scratch stack); which of the two a lock on the registry's
-tables answers was not read. `listen`'s `pass` says
-since when (below), where keyed `/health` shows `listen` at all: with the REST
-core away, or the forwarder's key refused, it answers `ok` with no record.
+tables answers was not read. `listen`'s `pass` says since when (below), where
+keyed `/health` shows `listen` at all: with the REST core away, or the
+forwarder's key refused, it answers `ok` with no record.
 
 Where the server sends metrics, one says how long in every case:
 `ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label
@@ -2292,8 +2291,8 @@ stand, in N of its M requests (<cause>): their listen streams are kept
 meanwhile, …`. A fourth line, `listen pass: failed, <an error's name>; made
 again in 60 s`, is a fault of this server's own, written at each pass that
 throws. A stream held for a caller that the REST core's `whoami` gave no
-digest for, as one from before SMD-4493 gives none, is never asked of: one
-line says so while any is held (`listen pass: N listen streams held for a
+digest for, as a REST core from before SMD-4493 gives none, is never asked of:
+one line says so while any is held (`listen pass: N listen streams held for a
 caller …`).
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
@@ -2327,9 +2326,8 @@ counts in name order; `open` is their sum. And `pass`, of the asking above:
 `answered`, when the REST core last answered a request of a pass, and
 `unanswered_since`, when the pass was made that first had a request with no
 answer, set until a pass is answered; both are null before the first pass.
-It stands through a time with no stream held, the REST core being asked
-after of no caller then. It
-rides on the brain's record,
+It stands through a time with no stream held, the REST core still
+being asked then, of no caller. It rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
 reading: with the REST core away (that request's line is `error`, `FAILED`),
 with the key not cleared within the deadline, and for a key that may not read
@@ -2349,10 +2347,10 @@ told "Subscription limit reached" in a JSON-RPC error; a notification's was
 told nothing, its answer a 202. The server's bound is asked first, so a caller
 at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
 read the line against, as it is when asked, not as it was at the refusal. No
-setting changes the bounds. A place comes back when a client closes its stream,
-its connection ends, or the server ends the stream of a caller that no longer
-stands, and not before: a caller at its bound has that many streams open, or
-left open. Restarting `mcp` ends every stream, and is no lever
+setting changes the bounds. A place comes back when a client closes its
+stream, its connection ends, or the server ends the stream of a caller that
+no longer stands, and not before: a caller at its bound has that many streams
+open, or left open. Restarting `mcp` ends every stream, and is no lever
 to pull twice. What a client does when its stream ends is its own: Claude Code
 asks again 6, 8 and 12 seconds on and then stops asking (measured, SMD-4347),
 its documentation says five reopens in an hour make it wait about six hours,
@@ -2665,12 +2663,12 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a classic histogram (`_bucket`, `_count`, `_sum`), each label the attribute
   underscored (`ob1_tool`, `gen_ai_request_model`, `error_type`); `job` is the
   service's name, `instance` its `service.instance.id`, new at each start, and
-  a pipeline tier's `deployment_environment_name` its tier. Three more are single
-  series with no label of their own: `process_uptime_seconds`, which every
-  server sends from its start; `ob1_mcp_listen_streams`, which a server
-  sends only where it holds listen streams (none does yet; SMD-4458); and
-  `ob1_mcp_listen_pass_unanswered_seconds`, which such a server sends too
-  (SMD-4493), its name measured on a scratch stack. Such a
+  a pipeline tier's `deployment_environment_name` its tier. Three more are
+  single series with no label of their own: `process_uptime_seconds`, which
+  every server sends from its start; `ob1_mcp_listen_streams`, which a
+  server sends only where it holds listen streams (none does yet;
+  SMD-4458); and `ob1_mcp_listen_pass_unanswered_seconds`, which such a
+  server sends too (SMD-4493), its name measured on a scratch stack. Such a
   server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,
@@ -2874,10 +2872,9 @@ folder, each evaluated every 30 s:
   140 s after it was opened, twice, and each time it was normal again within
   about 30 s of the stream's end; streams held 105 and 108 s left it
   pending, and one held 128 s fired it. At a minute's export each can come a
-  minute later. No server
-  holds a stream yet, and with none sending the gauge the rule reads normal.
-  A rollback to the release before this rule leaves it in Grafana, as any
-  rule taken out of the file is left (below).
+  minute later. No server holds a stream yet, and with none sending the gauge
+  the rule reads normal. A rollback to the release before this rule leaves it
+  in Grafana, as any rule taken out of the file is left (below).
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires

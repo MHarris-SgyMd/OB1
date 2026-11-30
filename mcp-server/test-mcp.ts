@@ -2574,13 +2574,12 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         `a request's bound is in bytes: three names of 200 KiB of two-byte characters, which would fit one request by their characters, are asked of in three; and each request has the deadline to itself, the two after one that ran to it being answered; and one name past the bound is a request of its own, said by the route's 413 (${JSON.stringify(widePass)}, ${JSON.stringify(wide.asked.map((a) => a.callers.length))}; ${JSON.stringify(eachPass)}; ${(each.lines[0] ?? "").slice(13, 110)})`);
       // An outage, once met, is asked after until a pass is answered, through a time with no stream held: the pass
       // then asks of one pair that names no caller, so the outage ends when the REST core answers again, and not
-      // whenever a stream is next held (review pass 3: left unasked in such a time, as the second pass had it, an
-      // outage stood for a day with the REST core well, and the next stream read as unanswered for all of it;
-      // ended there unsaid, as the first pass had it, its beginning was said again each time a stream came back).
-      // It is counted from when its first pass was made, and the gauge reads that count while a caller holds a
-      // stream and 0 while none does: the outage's age, for a stream opened late in it too (review pass 4 counted
-      // afresh after a pass that found no stream held, and an hour's outage through which streams came and went
-      // then never read above a few minutes: review pass 5). A clock set back gives 0 s, in the line and the gauge.
+      // whenever a stream is next held (left unasked in such a time, an outage stood for a day with the REST core
+      // well, and the next stream read as unanswered for all of it; ended there unsaid, its beginning was said
+      // again each time a stream came back). It is counted from when its first pass was made, and the gauge reads
+      // that count while a caller holds a stream and 0 while none does: the outage's age, for a stream opened late
+      // in it too (counted afresh after a pass that found no stream held, an hour's outage through which streams
+      // came and went never read above a few minutes). A clock set back gives 0 s, in the line and the gauge.
       let clock = 1_000_000;
       const gapEnded: unknown[] = [];
       const gapStreams = { ...createListenStreams(true), held: () => listed, end: (callers: readonly unknown[]) => { gapEnded.push(...callers); return callers.length; }, unasked: () => 0 };
@@ -2646,7 +2645,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       gap.the.answer = up;
       await gap.pass.run();
       const firstOutageAt = new Date(1_050_000).toISOString();
-      // …from when the pass was made, where its request took ten seconds to go unanswered.
+      // Counted from when the pass was made, where its request took ten seconds to go unanswered.
       let slowClock = 2_000_000;
       const slowStreams = { ...createListenStreams(true), held: () => many.slice(0, 1), end: () => 0, unasked: () => 0 };
       const slowToFail = passOver(slowStreams, () => false, { now: () => slowClock });
@@ -2711,7 +2710,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // The timer: a pass at each interval once started, none before, none after its stop, and started once however often asked.
       listed = many.slice(0, 1);
       const ticking = passOver({ ...createListenStreams(true), held: () => listed, end: () => 0, unasked: () => 0 }, () => false, { intervalMs: 20 });
-      ticking.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })) } });
+      ticking.the.answer = up;
       await Bun.sleep(60);
       const beforeStart = ticking.asked.length;
       ticking.pass.start();
