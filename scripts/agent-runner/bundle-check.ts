@@ -40,7 +40,7 @@ export async function selfCheck(): Promise<number> {
     // As the runner's gitRunner does: `maxBytes` stops git past that much output (Bun's maxBuffer); stdin is the fixture's own.
     const git = (args: string[], opts?: { maxBytes?: number; stdin?: string }) => {
       const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: opts?.stdin === undefined ? undefined : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
-      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length };
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
     };
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Bot\n\temail = bot@x\n[init]\n\tdefaultBranch = main\n`);
     const bare = join(fixture, "runner.git");

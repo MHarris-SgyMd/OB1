@@ -74,7 +74,7 @@ export async function selfCheck(): Promise<number> {
     // As the runner's gitRunner does: `maxBytes` stops git past that much output (Bun's maxBuffer), and `overflow` says so.
     const git = (args: string[], opts?: { maxBytes?: number; stdin?: string }) => {
       const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: opts?.stdin === undefined ? undefined : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
-      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length };
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
     };
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
 
@@ -368,8 +368,8 @@ export async function selfCheck(): Promise<number> {
       for (const phase of ["first", "resume"] as const) {
         let bundles = 0;
         const sessionBundle = { path: "" };
-        const wrapGit = (real: RunDeps["git"]): RunDeps["git"] => (args) => {
-          const out = real(args);
+        const wrapGit = (real: RunDeps["git"]): RunDeps["git"] => (args, opts) => {
+          const out = real(args, opts);
           if (args.includes("bundle") && args.includes("verify")) {
             bundles++;
             const swapNow = phase === "first" ? bundles === 1 : bundles === 2;
@@ -652,10 +652,17 @@ export async function selfCheck(): Promise<number> {
       ok(!under.ok && under.problem.includes("over the size cap of 10 bytes"), "a diff past the cap is refused");
       const failing: RunDeps["git"] = (args, opts) => (args.includes("cat-file") ? { code: 128, stdout: "", stderr: "fatal: the test" } : git(args, opts));
       ok(/size couldn't be read: fatal: the test/.test(sizeProblem(failing, bare, base, small)?.problem ?? ""), "a commit whose size can't be read is a problem, not a pass");
-      const unlisted: RunDeps["git"] = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "", stderr: "", overflow: true, stdoutBytes: LISTING_CAP + 1 } : git(args, opts));
-      ok(/lists more than/.test(sizeProblem(unlisted, bare, base, small)?.problem ?? ""), "a tree listing past its cap is a problem, not a pass");
+      const unlisted: RunDeps["git"] = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "", stderr: "", overflow: true, stdoutBytes: LISTING_CAP + 1, boundBytes: opts?.maxBytes } : git(args, opts));
+      const tooMany = sizeProblem(unlisted, bare, base, small);
+      ok(tooMany?.bound === "tree" && /lists more than/.test(tooMany.problem), "a tree listing past its cap is a bound the branch is over (`tree`), not the runner's failed read");
+      // A git that drops the bound (a wrapper passing on the args alone) answers under none: refused, never read whole.
+      const dropping: RunDeps["git"] = (args) => git(args);
+      const dropped = sizeProblem(dropping, bare, base, small);
+      ok(dropped?.bound === "unread" && /took no bound/.test(dropped.problem), "a git that drops the bound is refused, not read whole");
+      const droppedDiff = boundedDiff(dropping, bare, base, small, 1_000_000);
+      ok(!droppedDiff.ok && droppedDiff.bound === "unread" && /took no bound/.test(droppedDiff.problem), "and so is the diff it would read");
       // Bun stops git when either output passes the bound: a stderr past it is said as git's messages, not as the answer's size.
-      const noisy: RunDeps["git"] = (args, opts) => (args.includes("show") ? { code: 0, stdout: "", stderr: "warning: …", overflow: true, stdoutBytes: 0 } : git(args, opts));
+      const noisy: RunDeps["git"] = (args, opts) => (args.includes("show") ? { code: 0, stdout: "", stderr: "warning: …", overflow: true, stdoutBytes: 0, boundBytes: opts?.maxBytes } : git(args, opts));
       const loud = sizeProblem(noisy, bare, base, small);
       ok(loud?.bound === "unread" && /git's messages ran past/.test(loud.problem), "git's messages past the bound are said as such, not as patches over the cap");
       // A cap below a byte is no bound to Bun: refused, and git never asked.
@@ -673,7 +680,9 @@ export async function selfCheck(): Promise<number> {
       const ff = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
       const after = commit({ "after.txt": "after\n" });
       git(["-C", work, "push", "-q", "origin", `${after}:refs/heads/b2`]);
-      ok(Buffer.byteLength(git(["-C", bare, "show", "--text", "--format=", ff]).stdout) > PATCH_CAP && sizeProblem(git, bare, base, after) === null, "17 files of 900 KB of 0xFF bytes: 15 MB as git writes them, 46 MB decoded, within the bounds, and the next commit's patch still read under the cap");
+      const ffRead = git(["-C", bare, "show", "--text", "--format=", ff]);
+      const decoded = sizeProblem(git, bare, base, after);
+      ok((ffRead.stdoutBytes ?? 0) < PATCH_CAP && Buffer.byteLength(ffRead.stdout) > PATCH_CAP && decoded?.bound === "patches" && /as the gate holds them/.test(decoded.problem), "17 files of 900 KB of 0xFF bytes: 15 MB as git writes them, read under the cap, but 46 MB as the gate's secret scan holds them, so over it");
       // The cap used up exactly: the next patch is refused unread, never asked of git with a bound of nothing.
       const bounds: number[] = [];
       let shows = 0;
@@ -681,7 +690,7 @@ export async function selfCheck(): Promise<number> {
         if (args.includes("show")) {
           shows++;
           bounds.push(opts?.maxBytes ?? -1);
-          if (shows === 1) return { code: 0, stdout: "", stderr: "", stdoutBytes: PATCH_CAP };
+          if (shows === 1) return { code: 0, stdout: "x".repeat(PATCH_CAP), stderr: "", overflow: false, stdoutBytes: PATCH_CAP, boundBytes: opts?.maxBytes };
         }
         return git(args, opts);
       };
@@ -713,7 +722,7 @@ export async function selfCheck(): Promise<number> {
       // Each tree is listed once: the parent's is the last commit's, kept for it, and no older one is held.
       let listings = 0;
       const listing: RunDeps["git"] = (args, opts) => { if (args.includes("ls-tree")) listings++; return git(args, opts); };
-      ok(sizeProblem(listing, bare, base, after) === null && listings === 3, `a branch of two commits lists three trees, its base's and each commit's once (${listings})`);
+      ok(sizeProblem(listing, bare, base, wider) === null && listings === 3, `a branch of two commits lists three trees, its base's and each commit's once (${listings})`);
     });
 
     await section("the blobs the gate reads whole are bounded too: small patches over many big files (SMD-4635)", async () => {

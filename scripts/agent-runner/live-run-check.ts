@@ -104,7 +104,7 @@ export async function selfCheck(): Promise<number> {
     const over = gitRunner(tmpdir())(["version"], { maxBytes: 5 });
     const under = gitRunner(tmpdir())(["version"], { maxBytes: 1000 });
     const free = gitRunner(tmpdir())(["version"]);
-    return over.overflow === true && under.overflow === false && under.code === 0 && free.overflow === false && free.stdout.startsWith("git version") && under.stdoutBytes === Buffer.byteLength(under.stdout);
+    return over.overflow === true && under.overflow === false && under.code === 0 && free.overflow === false && free.stdout.startsWith("git version") && under.stdoutBytes === Buffer.byteLength(under.stdout) && under.boundBytes === 1000 && free.boundBytes === undefined;
   }, "gitRunner says an answer passed its maxBytes (overflow), even one git finished; under the bound, or with none, it doesn't; it counts stdout's bytes as read");
   await ok(() => {
     const none = gitRunner(tmpdir())(["version"], { maxBytes: 0 });

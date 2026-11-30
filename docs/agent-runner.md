@@ -175,7 +175,7 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
      * exactly one ref, `refs/heads/agent/smd-<n>-<slug>`.
    * Import that ref with `fetch.fsckObjects`.
    * Check the imported branch against the runner's bounds before any diff of it is taken (SMD-4635). A bundle is compressed, so its size says little about what it expands to.
-     * At most 100 commits over the base, none a merge.
+     * At most 100 commits over the base, each with exactly one parent: no merge, no root.
      * Each commit object at most 64 KiB.
      * No blob any commit adds or changes over 1 MB, the gate's own rule, in an intermediate commit too. A mode change alone counts as a change, as the gate reads it.
      * The commits' own patches at most 16 MiB in all: the gate's secret scan reads each.

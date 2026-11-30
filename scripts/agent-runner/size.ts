@@ -25,7 +25,10 @@ export const FILE_CAP = 1_000_000;
 export const COMMITS_CAP = 100;
 /** The largest commit object (its header lines and message) a branch may hold. */
 export const COMMIT_OBJECT_CAP = 64 * 1024;
-/** The most bytes of patch all the branch's commits may print, summed: the gate's secret scan reads each commit's. */
+/**
+ * The most bytes of patch all the branch's commits may print, summed as the gate holds them: its secret scan reads each
+ * commit's decoded, where an invalid UTF-8 byte counts three. Each read's own bound is in the bytes git writes.
+ */
 export const PATCH_CAP = 16 * 1024 * 1024;
 /**
  * The most bytes a listing (the commits, a commit's tree) may print. A tree is held, parsed, while its child is read: at
@@ -47,6 +50,7 @@ export const BOUND_WORDS = {
   parents: "a commit with no parent or more than one",
   object: `a commit object over ${COMMIT_OBJECT_CAP} bytes`,
   file: `a file over ${FILE_CAP} bytes in a commit`,
+  tree: `a commit's file listing over ${LISTING_CAP} bytes`,
   patches: `its commits' patches over ${PATCH_CAP} bytes in all`,
   blobs: `the files its commits add or change over ${BLOBS_CAP} bytes in all`,
   diff: "its diff over the size cap",
@@ -62,24 +66,30 @@ const shown = (s: string, max = 300): string => shownText(s, max);
 const bytesOf = (r: ReturnType<GitRun>): number => r.stdoutBytes ?? Buffer.byteLength(r.stdout);
 /**
  * A bounded read's way past its bound, or null: its stdout, or git's stderr, since Bun stops git when either passes
- * `maxBuffer`. Checked before the exit code: git may have exited 0 with its whole answer by the time Bun reads it.
+ * `maxBuffer`. Checked before the exit code: git may have exited 0 with its whole answer by the time Bun reads it. An
+ * answer read under another bound than the one asked (`boundBytes`), or none, came from a git that dropped it (a
+ * wrapper that passes on the args alone): it is refused, so a bound lost on the way fails loudly rather than reading whole.
  */
-const past = (r: ReturnType<GitRun>, max: number): "stdout" | "stderr" | null => (r.overflow ? (bytesOf(r) > max ? "stdout" : "stderr") : null);
+const past = (r: ReturnType<GitRun>, max: number): "stdout" | "stderr" | "unbounded" | null =>
+  r.boundBytes !== max ? "unbounded" : r.overflow ? (bytesOf(r) > max ? "stdout" : "stderr") : null;
+/** Why a bounded read failed, past its bound by git's messages or by a git that took none. */
+const unreadWhy = (over: "stderr" | "unbounded", max: number): string => (over === "stderr" ? `git's messages ran past ${max} bytes` : "the git it was given took no bound");
 
 /** A commit's tree as `ls-tree -r -l -z` lists it: each path's mode, object id and size (`-` for no blob). */
-function treeOf(git: GitRun, bareRepo: string, rev: string): Map<string, { mode: string; id: string; size: number }> | string {
+function treeOf(git: GitRun, bareRepo: string, rev: string): Map<string, { mode: string; id: string; size: number }> | SizeRefusal {
   const r = git(["-C", bareRepo, "ls-tree", "-r", "-l", "-z", "--full-tree", rev], { maxBytes: LISTING_CAP });
   const over = past(r, LISTING_CAP);
-  if (over === "stdout") return `the tree of ${rev.slice(0, 12)} lists more than ${LISTING_CAP} bytes`;
-  if (over === "stderr") return `the tree of ${rev.slice(0, 12)} couldn't be listed: git's messages ran past ${LISTING_CAP} bytes`;
-  if (r.code !== 0) return `the tree of ${rev.slice(0, 12)} couldn't be listed: ${shown(r.stderr)}`;
+  // Too many files is the branch's, a bound it is over; a read that failed is the runner's.
+  if (over === "stdout") return { bound: "tree", problem: `the tree of ${rev.slice(0, 12)} lists more than ${LISTING_CAP} bytes` };
+  if (over) return { bound: "unread", problem: `the tree of ${rev.slice(0, 12)} couldn't be listed: ${unreadWhy(over, LISTING_CAP)}` };
+  if (r.code !== 0) return { bound: "unread", problem: `the tree of ${rev.slice(0, 12)} couldn't be listed: ${shown(r.stderr)}` };
   const tree = new Map<string, { mode: string; id: string; size: number }>();
   for (const entry of r.stdout.split("\0")) {
     if (entry === "") continue;
     // `<mode> SP <type> SP <id> SP+ <size> TAB <path>`: the path is the rest after the first tab, whatever it holds.
     const tab = entry.indexOf("\t");
     const m = /^(\d+) (\w+) ([0-9a-f]+) +(\S+)$/.exec(tab < 0 ? "" : entry.slice(0, tab));
-    if (m === null) return `the tree of ${rev.slice(0, 12)} has an entry the runner couldn't read`;
+    if (m === null) return { bound: "unread", problem: `the tree of ${rev.slice(0, 12)} has an entry the runner couldn't read` };
     tree.set(entry.slice(tab + 1), { mode: m[1], id: m[3], size: m[4] === "-" ? 0 : Number(m[4]) });
   }
   return tree;
@@ -95,7 +105,7 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
   const no = (bound: Bound, problem: string): SizeRefusal => ({ bound, problem });
   const list = git(["-C", bareRepo, "rev-list", "--reverse", "--parents", `--max-count=${COMMITS_CAP + 1}`, `${base}..${head}`], { maxBytes: LISTING_CAP });
   const listOver = past(list, LISTING_CAP);
-  if (listOver || list.code !== 0) return no("unread", `its commits couldn't be listed: ${listOver ? `git's ${listOver === "stdout" ? "listing" : "messages"} ran past ${LISTING_CAP} bytes` : shown(list.stderr)}`);
+  if (listOver || list.code !== 0) return no("unread", `its commits couldn't be listed: ${listOver === "stdout" ? `git's listing ran past ${LISTING_CAP} bytes` : listOver ? unreadWhy(listOver, LISTING_CAP) : shown(list.stderr)}`);
   const commits = list.stdout.split("\n").filter((l) => l !== "").map((l) => l.split(" "));
   if (commits.length > COMMITS_CAP) return no("commits", `it holds more than ${COMMITS_CAP} commits over the base`);
   // A commit is read against its own parent's tree, which for the first is the commit the branch started from, not
@@ -115,9 +125,9 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
     if (size.code !== 0 || size.stdout.trim() === "" || !Number.isFinite(bytes)) return no("unread", `commit ${short}'s size couldn't be read: ${shown(size.stderr)}`);
     if (bytes > COMMIT_OBJECT_CAP) return no("object", `commit ${short}'s object is ${bytes} bytes, over ${COMMIT_OBJECT_CAP}`);
     const parentTree = treeAt(parents[0]);
-    if (typeof parentTree === "string") return no("unread", parentTree);
+    if (!(parentTree instanceof Map)) return parentTree;
     const tree = treeAt(commit);
-    if (typeof tree === "string") return no("unread", tree);
+    if (!(tree instanceof Map)) return tree;
     const big: string[] = [];
     for (const [path, entry] of tree) {
       // A blob this commit adds or changes, as the gate's diff-tree lists it: not the same object with the same mode at
@@ -141,9 +151,11 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
     const show = git(["-C", bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", commit], { maxBytes: room });
     const showOver = past(show, room);
     if (showOver === "stdout") return no("patches", `its commits' patches come to more than ${PATCH_CAP} bytes (by commit ${short})`);
-    if (showOver === "stderr") return no("unread", `commit ${short}'s patch couldn't be read: git's messages ran past ${room} bytes`);
+    if (showOver) return no("unread", `commit ${short}'s patch couldn't be read: ${unreadWhy(showOver, room)}`);
     if (show.code !== 0) return no("unread", `commit ${short}'s patch couldn't be read: ${shown(show.stderr)}`);
-    patch += bytesOf(show);
+    // Summed as the gate holds it, decoded: never less than what git wrote, so the next read's bound stays inside the cap.
+    patch += Buffer.byteLength(show.stdout);
+    if (patch > PATCH_CAP) return no("patches", `its commits' patches come to more than ${PATCH_CAP} bytes as the gate holds them (by commit ${short})`);
   }
   return null;
 }
@@ -159,7 +171,7 @@ export function boundedDiff(git: GitRun, bareRepo: string, base: string, head: s
   const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, head], { maxBytes: capBytes });
   const over = past(d, capBytes);
   if (over === "stdout") return { ok: false, bound: "diff", problem: `the diff is over the size cap of ${capBytes} bytes` };
-  if (over === "stderr") return { ok: false, bound: "unread", problem: `the diff couldn't be read: git's messages ran past ${capBytes} bytes` };
+  if (over) return { ok: false, bound: "unread", problem: `the diff couldn't be read: ${unreadWhy(over, capBytes)}` };
   if (d.code !== 0) return { ok: false, bound: "unread", problem: shown(d.stderr) };
   // The gate's own measure (gate.ts checkDiff): an invalid UTF-8 byte, read as U+FFFD, counts three there.
   const measured = Buffer.byteLength(d.stdout);
