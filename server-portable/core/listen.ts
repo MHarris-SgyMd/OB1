@@ -24,10 +24,10 @@ export async function endListenStreams(ctx: Ctx, principal: Principal, { name, r
   const result = await (await ctx.store()).orderListenEnd({ name, reason, actor: actorOf(ctx, principal) });
   if (!result.ok) {
     if (result.error === "NOT_OPERATOR") return notOperator(principal, result.kind);
-    if (result.error === "TOO_SOON") return refuse({ code: "LISTEN_ORDER_TOO_SOON", retryable: false, againAt: result.againAt, leastSeconds: result.leastSeconds, orderedAt: result.last.orderedAt });
-    // NO_NAME, BAD_NAME and NO_REASON are unreachable: the schema requires a name of 1 to 1,024 characters and a
-    // reason that is not blank, exactly what 158 checks; a database refusing one the schema requires means the two
-    // have diverged — a fault, not the caller's.
+    if (result.error === "TOO_SOON") return refuse({ code: "LISTEN_ORDER_TOO_SOON", retryable: false, orderId: result.last.id, orderedAt: result.last.orderedAt, leastSeconds: result.leastSeconds, againAt: result.againAt });
+    // NO_NAME, BAD_NAME and NO_REASON are unreachable: the schema requires a name of 1 to 512 characters and a
+    // reason not blank once cleaned as 158 cleans it; a database refusing one the schema requires means the two have
+    // diverged — a fault, not the caller's.
     throw new Error(`order_listen_streams_end: the database refused an argument the schema requires (${result.message})`);
   }
   // No action-log row, as the claim writes: an order is no search.

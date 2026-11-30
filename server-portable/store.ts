@@ -1726,8 +1726,12 @@ export function normaliseReleaseHolder(r: unknown): ReleaseHolderResult {
 /** An operator's order that ends one caller's listen streams, as migration 158's order_listen_streams_end made it: the caller's whole name as given, and when, by the database's clock. */
 export type ListenOrder = { id: string; name: string; reason: string; orderedBy: string; orderedAt: string };
 
-/** A name's latest order, as `POST /v1/callers/standing` gives it to the MCP server: its id, which the server applies once, and when it was made. */
-export type LatestListenOrder = { name: string; id: string; orderedAt: string };
+/**
+ * A name's latest order, as `POST /v1/callers/standing` gives it to the MCP server: its id, which the server applies
+ * once; when it was made; and how long ago that was as the read was made, by the database's clock alone, so the
+ * asker need compare no clock of its own with the database's.
+ */
+export type LatestListenOrder = { name: string; id: string; orderedAt: string; ageSeconds: number };
 
 /**
  * order_listen_streams_end's answer (158, SMD-4493 PR 3a). Made: the order, the least time between two orders on one
@@ -3327,7 +3331,8 @@ export interface ThoughtStore {
   /**
    * The latest order on each of these names that has one (migration 158's listen_stream_orders, SMD-4493 PR 3a): a
    * read, by name exactly, and nothing written. A name with no order is not among the rows. Its lock wait is capped
-   * as revokedKeys' is, and a failure throws, a database before 158 among them: the caller decides what that means.
+   * as revokedKeys' is and the statement itself at a second, since the route that asks it answers for revocations
+   * too; a failure throws, a database before 158 among them, and the caller decides what that means.
    */
   latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]>;
 

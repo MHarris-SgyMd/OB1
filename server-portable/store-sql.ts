@@ -210,6 +210,9 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
 
+/** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
+export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
+
 export class SqlStore implements ThoughtStore {
   readonly kind = "sql" as const;
   private sql: SQL;
@@ -1601,15 +1604,19 @@ export class SqlStore implements ThoughtStore {
 
   async latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]> {
     if (names.length === 0) return [];
-    // A plain read of 158's table, by name exactly, with its lock wait capped as revokedKeys' is and for its reason:
-    // it runs at every pass of every MCP server, beside that read, and must not wait on a migration. The latest order
-    // of a name is its newest by the database's clock, ties by id.
+    // A plain read of 158's table, by name exactly. It runs at every pass of every MCP server, in the answer that
+    // carries the revocations, so it must not hold that answer: its lock wait is capped as revokedKeys' is, and the
+    // statement at LISTEN_ORDERS_READ_TIMEOUT_MS (a stricter setting kept), each ending the read with an error, which
+    // is no order. The latest order of a name is its newest by the database's clock, ties by id; its age is by that
+    // clock too, never below nought.
     return await this.sql.begin(async (tx) => {
-      await tx`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true)
-                 FROM (SELECT setting::int AS lt FROM pg_settings WHERE name = 'lock_timeout') s`;
-      const rows = await tx`SELECT DISTINCT ON (name) name, id, ordered_at FROM listen_stream_orders
+      await tx`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true),
+                      set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int THEN ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int ELSE s.st END)::text, true)
+                 FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt, (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS st) s`;
+      const rows = await tx`SELECT DISTINCT ON (name) name, id, ordered_at, GREATEST(0, extract(epoch FROM clock_timestamp() - ordered_at))::float8 AS age_seconds
+                              FROM listen_stream_orders
                              WHERE name = ANY(${this.sql.array([...names], "TEXT")}::text[]) ORDER BY name, ordered_at DESC, id`;
-      return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at) }));
+      return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at), ageSeconds: Number(r.age_seconds) }));
     }) as LatestListenOrder[];
   }
 

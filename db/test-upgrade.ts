@@ -820,7 +820,7 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   // adds ob1_blocked_roots and carries 156's agenda with blocked_above,
   // refusing by name without 123 or 156 ([20ct]); 158 adds
   // listen_stream_orders and order_listen_streams_end, refusing by name
-  // without 010, 046 or 115 ([20cu]) —
+  // without 010, 046 or 115 ([20cu] takes 115's ob1_work_claim_actor away) —
   // all recorded by the planted ledger with their prerequisites present, so
   // none becomes the plain-run failure point above).
   const last = MIGRATIONS.find((f) => f.startsWith("030_"))!;
@@ -8072,7 +8072,7 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20cu] Migration 158: onto a populated brain at the file before it — refused by name without 115's ob1_work_claim_actor, neither the table nor order_listen_streams_end made; then applied: an operator orders a name's listen streams ended, a row; an agent key refused NOT_OPERATOR and a second order on the name TOO_SOON, nothing more written; a role that held ob1_agent_keys before reads and writes the orders; a re-apply a no-op that keeps the row (SMD-4493)");
+console.log("\n[20cu] Migration 158: onto a populated brain at the file before it — refused by name without 115's ob1_work_claim_actor, neither the table nor order_listen_streams_end made; then applied: an operator orders a name's listen streams ended, a row; an agent key refused NOT_OPERATOR and a second order on the name TOO_SOON, nothing more written; a role that read and inserted ob1_agent_keys before reads and inserts the orders, one that only read them only reads, and no grant is PUBLIC's; two orders made at once on one name are one order and one refusal; above READ COMMITTED it raises; a re-apply a no-op that keeps the rows (SMD-4493)");
 {
   const the158 = MIGRATIONS.find((f) => /^\d{3}_listen_stream_orders\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   await dropSchema(URL_);
@@ -8087,6 +8087,8 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
   // A role granted the server group's mark before 158, to see the grant carried.
   await sql.unsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_server158') THEN CREATE ROLE ob1_upgrade_server158 NOLOGIN; END IF; END $$`);
   await sql.unsafe(`GRANT SELECT, INSERT ON ob1_agent_keys TO ob1_upgrade_server158`);
+  await sql.unsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_reader158') THEN CREATE ROLE ob1_upgrade_reader158 NOLOGIN; END IF; END $$`);
+  await sql.unsafe(`GRANT SELECT ON ob1_agent_keys TO ob1_upgrade_reader158`);
   const count = async () => Number((await sql`SELECT count(*)::int AS n FROM listen_stream_orders`)[0].n);
 
   // Without 115's ob1_work_claim_actor (the body calls it): refused by name, neither the table nor the function made.
@@ -8106,20 +8108,38 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
   const byAgent = await order("up-laptop", "nope", H);
   const tooSoon = await order("up-laptop", "again", OP);
   const carried = (await sql`SELECT has_table_privilege('ob1_upgrade_server158', 'listen_stream_orders', 'SELECT') AS r, has_table_privilege('ob1_upgrade_server158', 'listen_stream_orders', 'INSERT') AS w,
-                                    has_table_privilege('ob1_upgrade_server158', 'listen_stream_orders', 'UPDATE') AS u`)[0] as { r: boolean; w: boolean; u: boolean };
+                                    has_table_privilege('ob1_upgrade_server158', 'listen_stream_orders', 'UPDATE') AS u,
+                                    has_table_privilege('ob1_upgrade_reader158', 'listen_stream_orders', 'SELECT') AS rr, has_table_privilege('ob1_upgrade_reader158', 'listen_stream_orders', 'INSERT') AS rw,
+                                    EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = 'listen_stream_orders'::regclass AND a.grantee = 0) AS pub`)[0] as { r: boolean; w: boolean; u: boolean; rr: boolean; rw: boolean; pub: boolean };
   assert(first.ok === true && first.order?.name === "up-laptop" && byAgent.ok === false && byAgent.error === "NOT_OPERATOR" && byAgent.kind === "agent" && tooSoon.error === "TOO_SOON" && (await count()) === 1
-         && carried.r && carried.w && !carried.u,
-    `applied: an operator's order is a row; an agent key refused NOT_OPERATOR and a second on the name TOO_SOON, one row; a role that held ob1_agent_keys reads and inserts the orders and no more (${first.ok}, ${byAgent.error}:${byAgent.kind}, ${tooSoon.error}, ${await count()} row(s); ${JSON.stringify(carried)})`);
+         && carried.r && carried.w && !carried.u && carried.rr && !carried.rw && !carried.pub,
+    `applied: an operator's order is a row; an agent key refused NOT_OPERATOR and a second on the name TOO_SOON, one row; a role that read and inserted ob1_agent_keys reads and inserts the orders and no more, one that only read them only reads, and PUBLIC is granted nothing (${first.ok}, ${byAgent.error}:${byAgent.kind}, ${tooSoon.error}, ${await count()} row(s); ${JSON.stringify(carried)})`);
+
+  // Two orders made at once on one name, each on a connection of its own, five names over: one order and one refusal
+  // each time (158's advisory lock, taken before the latest order is read). And above READ COMMITTED the function
+  // raises, since its read after the lock must see the order that held it.
+  const second = new SQL({ url: URL_, max: 1 });
+  const pairs: string[] = [];
+  for (const n of [1, 2, 3, 4, 5]) {
+    const [x, y] = await Promise.all([sql, second].map((conn) => conn`SELECT order_listen_streams_end(${`up-both-${n}`}, ${"at once"}, (${OP}::text)::jsonb) AS r`.then((rows: { r: Out }[]) => rows[0].r)));
+    pairs.push([x, y].map((a) => (a.ok ? "made" : String(a.error))).sort().join("+"));
+  }
+  const bothRows = Number((await sql`SELECT count(*)::int AS n FROM listen_stream_orders WHERE name LIKE 'up-both-%'`)[0].n);
+  await second.close();
+  const isolated = await sql.begin("isolation level repeatable read", async (tx) => tx`SELECT order_listen_streams_end(${"up-isolated"}, ${"r"}, (${OP}::text)::jsonb) AS r`).then(() => "taken", (e: Error) => e.message.split("\n")[0]);
+  assert(pairs.every((p) => p === "TOO_SOON+made") && bothRows === 5 && /order_listen_streams_end must run under READ COMMITTED/.test(isolated),
+    `two orders made at once on one name are one order and one TOO_SOON, five names over, a row each; above READ COMMITTED the function raises (${pairs.join(", ")}; ${bothRows} rows; ${isolated.slice(0, 70)})`);
 
   // A re-apply is a no-op: the row kept, the least time still held, another name's order taken.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the158 });
   const after = await order("up-laptop", "after re-apply", OP);
   const other = await order("up-phone", "after re-apply", OP);
-  assert(after.error === "TOO_SOON" && other.ok === true && (await count()) === 2,
-    `a re-apply is a no-op: the row kept and its least time still held, another name's order taken (${after.error}, ${other.ok}, ${await count()} rows)`);
+  assert(after.error === "TOO_SOON" && other.ok === true && (await count()) === 7,
+    `a re-apply is a no-op: the rows kept and the first's least time still held, another name's order taken (${after.error}, ${other.ok}, ${await count()} rows)`);
 
-  await sql.unsafe(`REVOKE ALL ON listen_stream_orders, ob1_agent_keys FROM ob1_upgrade_server158`);
+  await sql.unsafe(`REVOKE ALL ON listen_stream_orders, ob1_agent_keys FROM ob1_upgrade_server158, ob1_upgrade_reader158`);
   await sql.unsafe(`DROP ROLE ob1_upgrade_server158`);
+  await sql.unsafe(`DROP ROLE ob1_upgrade_reader158`);
   await sql.close();
 }
 

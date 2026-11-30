@@ -25,7 +25,7 @@ import { pluginChat, type ModelAnswer, type ModelCaller, type ModelRequest } fro
 import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
-import type { PluginSql } from "../store.ts";
+import type { LatestListenOrder, PluginSql } from "../store.ts";
 
 export type { CoreDeps, CoreEnv, Ctx } from "./context.ts";
 export type { Outcome, Refusal, RefusalCode, Failure } from "./refusal.ts";
@@ -127,6 +127,13 @@ export function createCore(deps: CoreDeps) {
       if (!store.trustCeiling) throw new Error(`a key's trust needs the SQL store; this brain runs the ${store.kind} store`);
       return store.trustCeiling(who.agentId ?? null, who.name, declared);
     },
+    /**
+     * The latest order an operator made to end each of these names' listen streams, for the names that have one
+     * (SMD-4493 PR 3a): the store's latestListenOrders, for the route that answers whether callers stand. No
+     * operation: no caller's key reaches it, and the route is the forwarder's alone. A throw is orders that could
+     * not be read, and what that means is the route's to say.
+     */
+    latestListenOrders: async (names: readonly string[]): Promise<LatestListenOrder[]> => (await ctx.store()).latestListenOrders(names),
     /** The longest one capture's model calls may run under this brain's settings, in seconds: what a webhook's id lease is sized from (SMD-2768). */
     captureSeconds: (): number => writes.captureCallSeconds(ctx.embedConfig(), resolveJevConfig(ctx.env())),
     /** The vector mender's loop (SMD-2889): both servers start one at boot, under OB1_VECTOR_MEND_INTERVAL. */

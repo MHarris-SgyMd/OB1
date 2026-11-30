@@ -676,7 +676,7 @@ export interface paths {
         put?: never;
         /**
          * End Listen Streams
-         * @description Operator only: a key the operator classified `operator` (set_agent_kind). Order one caller's listen streams ended: the lever short of restarting the MCP server, for streams whose clients are gone (SMD-4493). `name` is the caller's whole name, exactly as keyed `/health` shows it under `listen` (its `callers[].name`), not as a log line shows it; it is taken as given and not looked up, so an order for a name that holds no stream is taken and ends nothing. `reason` says why and is kept with the order. The reply says the order was made, never what it ended: the MCP server ends that name's streams at its next pass, within about a minute, each with a closing frame, and gives their places back. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. THE COST: the caller's live streams go with the dead ones, and each live client opens its stream again; a client that reopens five times in an hour may then wait about six hours for a new list of tools (Claude Code's documentation), its calls going on meanwhile. So a second order on one name is refused for 15 minutes after the last (LISTEN_ORDER_TOO_SOON, with when the next may be made). It does nothing lasting against a caller that is still there, which may open a stream again at once: to keep a caller out, revoke its key. Any key not classified operator, or reaching the brain with no agent id, is refused.
+         * @description Operator only: a key the operator classified `operator` (set_agent_kind). Order one caller's listen streams ended: the lever short of restarting the MCP server, for streams whose clients are gone (SMD-4493). `name` is the caller's whole name, exactly as keyed `/health` shows it under `listen` (its `callers[].name`), not as a log line shows it, 512 characters at most; it is taken as given and not looked up, so an order for a name that holds no stream is taken and ends nothing. `reason` says why and is kept with the order. The reply says the order was made, never what it ended: the MCP server ends that name's streams at its next pass, within about a minute, each with a closing frame, and gives their places back. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. THE COST: the caller's live streams go with the dead ones, and each live client opens its stream again; a client that reopens five times in an hour may then wait about six hours for a new list of tools (Claude Code's documentation), its calls going on meanwhile. So a second order on one name is refused for 20 minutes after the last (LISTEN_ORDER_TOO_SOON, with when the next may be made). It does nothing lasting against a caller that is still there, which may open a stream again at once: to keep a caller out, revoke its key. Any key not classified operator, or reaching the brain with no agent id, is refused.
          */
         post: operations["end_listen_streams"];
         delete?: never;
@@ -984,7 +984,7 @@ export interface paths {
         put?: never;
         /**
          * Whether callers still stand
-         * @description For each caller, by its name and the `digest` whoami gave for it: `revoked` where the agent registry has revoked the digest; `unknown` where a key caller's digest is no longer in the key list (its line gone, or the key rotated), which is never said of a token caller (`oauth:…`); and `stands` otherwise, a renamed caller, one whose scope changed and one the registry has no row for among them. A read of the callers asked of: none is registered, renamed or stamped (the forwarder is looked up as on any request it carries). Every pair is answered or none is: any answer but the 200 answers for no caller. A pair also carries `order` where an operator has ordered that name's listen streams ended (`end_listen_streams`): the name's latest order, which the MCP server applies once by its `id`; where the orders cannot be read each pair is answered with its standing and no order. Asked with a forward-scope key in x-brain-forwarder and no caller's credential: the MCP server's question of the callers whose listen streams it holds (SMD-4493).
+         * @description For each caller, by its name and the `digest` whoami gave for it: `revoked` where the agent registry has revoked the digest; `unknown` where a key caller's digest is no longer in the key list (its line gone, or the key rotated), which is never said of a token caller (`oauth:…`); and `stands` otherwise, a renamed caller, one whose scope changed and one the registry has no row for among them. A read of the callers asked of: none is registered, renamed or stamped (the forwarder is looked up as on any request it carries). Every pair is answered or none is: any answer but the 200 answers for no caller. A pair also carries `order` where an operator has ordered that name's listen streams ended (`end_listen_streams`): the name's latest order, which the MCP server applies once by its `id`; `ordersRead` says whether the orders were read for this answer, and where they were not each pair is answered with its standing and no order. Asked with a forward-scope key in x-brain-forwarder and no caller's credential: the MCP server's question of the callers whose listen streams it holds (SMD-4493).
          */
         post: operations["callers_standing"];
         delete?: never;
@@ -5444,9 +5444,9 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`). Taken as given: white space and letter case count */
+                    /** @description The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`), 512 characters at most. Taken as given: white space and letter case count */
                     name: string;
-                    /** @description Why the streams are ended; kept with the order */
+                    /** @description Why the streams are ended; kept with the order, its white space collapsed */
                     reason: string;
                 };
             };
@@ -7374,17 +7374,20 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @description Whether an operator's orders to end listen streams were read for this answer; absent where no caller was asked of. */
+                        ordersRead?: boolean;
                         callers: {
                             name: string;
                             digest: string;
                             /** @enum {string} */
                             standing: "stands" | "revoked" | "unknown";
-                            /** @description The latest order an operator made to end this name's listen streams (end_listen_streams), where one was made: its id, and when by the database's clock. */
+                            /** @description The latest order an operator made to end this name's listen streams (end_listen_streams), where one was made: its id, when it was made, and how many seconds ago that was as this answer was made, both by the database's clock. */
                             order?: {
                                 /** Format: uuid */
                                 id: string;
                                 /** Format: date-time */
                                 at: string;
+                                ageSeconds: number;
                             };
                         }[];
                     };

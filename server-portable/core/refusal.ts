@@ -100,9 +100,10 @@ export type Refusal =
   // An operator's order that ends one caller's listen streams (158, SMD-4493 PR 3a).
   | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // end_listen_streams needs the operator's agent id to classify the key, and the registry does not give it just now
   | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
-  // The name's latest order is younger than the least time between two (158's ob1_listen_order_least_seconds): when it
-  // was made, the least time, and when the next may be. Not retryable as it stands: the caller waits until `againAt`.
-  | { code: "LISTEN_ORDER_TOO_SOON"; retryable: false; orderedAt: string; leastSeconds: number; againAt: string }
+  // The name's latest order is younger than the least time between two (158's ob1_listen_order_least_seconds): that
+  // order's id and when it was made, the least time, and when the next may be. Not retryable as it stands: the caller
+  // waits until `againAt`.
+  | { code: "LISTEN_ORDER_TOO_SOON"; retryable: false; orderId: string; orderedAt: string; leastSeconds: number; againAt: string }
   // Open items (117, SMD-3665 PR 2): the item writers' own refusals. ITEM_NOT_FOUND, ITEM_NOT_YOURS and READ_ONLY_KEY
   // above answer them too, an open item named `{kind: "item", key: <its id>}` — ITEM_NOT_YOURS's item null for a
   // proposal a capture-only key may not decide, which names no item it may be told of.
@@ -271,7 +272,7 @@ const FACTS: Facts = {
   REFUSED_SUBJECT_REPO_INPUT: (r) => ({ problem: r.problem }),
   RELEASE_HOLDER_UNATTRIBUTED: (r) => ({ cause: r.cause }),
   LISTEN_ORDER_UNATTRIBUTED: (r) => ({ cause: r.cause }),
-  LISTEN_ORDER_TOO_SOON: (r) => ({ orderedAt: r.orderedAt, leastSeconds: r.leastSeconds, againAt: r.againAt }),
+  LISTEN_ORDER_TOO_SOON: (r) => ({ orderId: r.orderId, orderedAt: r.orderedAt, leastSeconds: r.leastSeconds, againAt: r.againAt }),
   // The open items' (SMD-3665 PR 2): ids and the words 117 answers in, never another key's text.
   REFUSED_ITEM_INPUT: (r) => ({ problem: r.problem }),
   ITEM_UNOWNABLE: none,

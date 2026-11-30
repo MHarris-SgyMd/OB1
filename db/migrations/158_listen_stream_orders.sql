@@ -22,15 +22,17 @@
 --   database's clock. History from the moment it is written: an UPDATE, a DELETE
 --   and a TRUNCATE are refused by trigger, for the owner too, and an INSERT must
 --   name a key the registry classifies operator by its agent id (140's guard, for
---   this table).
+--   this table) and a time not ahead of the clock: a row dated ahead would be
+--   its name's latest, and refuse every order on the name, until then.
 --     order_listen_streams_end(p_name, p_reason, p_actor): an operator key, named
 --   by its agent id (046's registry kind; a name alone lends none, SMD-2608's
 --   rule, as 115's forced release and 145 read it), writes one order. The reply
 --   is {ok: true, order: {id, name, reason, ordered_by, ordered_at},
 --   least_seconds, again_at}. A key that is no operator, or reaches the brain
---   with no agent id, is refused {ok: false, error: NOT_OPERATOR, …}; a blank
---   name is NO_NAME, one past 1,024 characters BAD_NAME, a blank reason
---   NO_REASON; and an order on a name whose latest order is younger than
+--   with no agent id, is refused {ok: false, error: NOT_OPERATOR, …}, before
+--   anything else is looked at, so it learns nothing of a name's orders; an
+--   empty name is NO_NAME, one past 512 characters BAD_NAME, a reason blank
+--   once cleaned NO_REASON; and an order on a name whose latest order is younger than
 --   ob1_listen_order_least_seconds() is TOO_SOON, with that order and when the
 --   next may be made. Nothing is written by a refusal.
 --
@@ -39,14 +41,24 @@
 --     The REST core does not know who holds streams (the MCP server does), so an
 --     order for a name that holds none is taken, and ends nothing. A token
 --     caller's name is up to 200 characters and a key's is bounded by the key
---     list's syntax alone, so the bound here is 1,024.
---   - The least time between two orders on one name is 15 minutes: four an hour
---     at most. Each order has every live client of that caller open its stream
---     again, and Claude Code's documentation has a client that reopens five
---     times in an hour wait about six hours, so the bound keeps one name's
---     orders under that. It is a function, so a later migration can move it.
+--     list's syntax alone. The bound here is 512 characters: at four bytes a
+--     character that is 2,048 bytes, which the index on the name can always
+--     hold (a btree row is 2,704 at most; at 1,024 characters a name of varied
+--     three-byte characters raised 54000 past 889, review pass 1). A caller
+--     with a longer name cannot be ordered ended: its key is revoked, or `mcp`
+--     restarted.
+--   - The least time between two orders on one name is 20 minutes. Each order
+--     has every live client of that caller open its stream again, and Claude
+--     Code's documentation has a client that reopens five times in an hour wait
+--     about six hours. Five orders then span 80 minutes at the least, so no
+--     hour holds more than four, with the MCP server's minute between an order
+--     and its end to spare (at 15 minutes, orders at 0, 15, 30, 45 and 60 were
+--     five in an hour end to end: review pass 1). It is a function, so a later
+--     migration can move it. The function alone holds it: a role that writes
+--     the table directly is held to the operator's agent id and to the clock,
+--     below, and to no least time.
 --   - Every order is kept. They are an operator's acts, each with its reason,
---     and at most four an hour for a name; nothing prunes them.
+--     and a name's are 20 minutes apart at the least; nothing prunes them.
 --   - Two orders made at once on one name are serialized by an advisory lock on
 --     the name, taken before the latest is read; READ COMMITTED, as the claim
 --     family is, so the read after the lock sees the order that held it.
@@ -64,7 +76,7 @@
 --   apply time but the DDL and the grant's carry; no row moves; no existing
 --   table or function is changed. MINOR under the version rules: a new table, a
 --   new function, a new operation. test-schema [143], test-upgrade [20cu],
---   test-rest-sql, the store and server suites.
+--   test-rest-sql [30], test-rest [5b2] and test-server [36f-2].
 --
 -- Prerequisites
 --   115 (ob1_work_claim_actor, ob1_work_claim_text and ob1_work_claim_isolation,
@@ -108,23 +120,23 @@ CREATE OR REPLACE FUNCTION ob1_listen_order_least_seconds()
 RETURNS integer
 LANGUAGE sql
 IMMUTABLE
-AS $$ SELECT 900 $$;
+AS $$ SELECT 1200 $$;
 COMMENT ON FUNCTION ob1_listen_order_least_seconds() IS
-  'The least time, in seconds, between two orders that end one caller''s listen streams: 900, so four an hour at most on one name, under the five reopens in an hour after which a client''s documentation has it wait about six hours. order_listen_streams_end refuses a sooner one (TOO_SOON). Migration 158 / SMD-4493.';
+  'The least time, in seconds, between two orders that end one caller''s listen streams: 1200, so five orders on one name span 80 minutes at the least and no hour holds more than four, under the five reopens in an hour after which a client''s documentation has it wait about six hours. order_listen_streams_end refuses a sooner one (TOO_SOON); a role writing the table directly is not held to it. Migration 158 / SMD-4493.';
 
 -- ---------------------------------------------------------------------------
 -- 2. listen_stream_orders — the orders, each a row, history once written
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS listen_stream_orders (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  name                text NOT NULL CHECK (name <> '' AND length(name) <= 1024),
+  name                text NOT NULL CHECK (name <> '' AND length(name) <= 512),
   reason              text NOT NULL CHECK (btrim(reason) <> '' AND length(reason) <= 500),
   ordered_by          text NOT NULL CHECK (btrim(ordered_by) <> '' AND length(ordered_by) <= 200),
   ordered_by_agent_id uuid NOT NULL,
   ordered_at          timestamptz NOT NULL
 );
 COMMENT ON TABLE listen_stream_orders IS
-  'An operator''s orders that end one caller''s listen streams (docs/mcp-listen-streams.md, decision 4): one row per order, the caller''s whole name as the operator gave it (not looked up: an order for a name that holds no stream is taken, and ends nothing), the reason, the operator key that ordered it by name and agent id, and when, by this database''s clock. The MCP server reads each name''s latest order through the REST core''s POST /v1/callers/standing and ends that name''s streams opened before it, once for each order by its id. History once written: a row is never updated or deleted and the table never truncated, each refused by trigger, for the owner too. Written by order_listen_streams_end. Migration 158 / SMD-4493.';
+  'An operator''s orders that end one caller''s listen streams (docs/mcp-listen-streams.md, decision 4): one row per order, the caller''s whole name as the operator gave it (not looked up: an order for a name that holds no stream is taken, and ends nothing), the reason, the operator key that ordered it by name and agent id, and when, by this database''s clock. The REST core''s POST /v1/callers/standing gives each name''s latest order to the MCP server that asks, which is to end that name''s streams opened before it, once for each order by its id (SMD-4493''s next change: at this migration nothing ends a stream on an order). History once written: a row is never updated or deleted and the table never truncated, each refused by trigger, for the owner too. Written by order_listen_streams_end. Migration 158 / SMD-4493.';
 
 CREATE INDEX IF NOT EXISTS listen_stream_orders_by_name ON listen_stream_orders (name, ordered_at DESC, id);
 
@@ -141,6 +153,13 @@ BEGIN
       RAISE EXCEPTION USING MESSAGE = format('listen_stream_orders: ordered_by_agent_id %s is no key the registry classifies operator', NEW.ordered_by_agent_id),
         ERRCODE = 'insufficient_privilege';
     END IF;
+    -- Not ahead of the clock, a minute's grace for a writer whose clock is not this one's: a row dated ahead is its
+    -- name's latest order until then, and order_listen_streams_end refuses every order on the name inside its least
+    -- time of it; the row cannot be taken out again (review pass 1: 'infinity' was taken, and every later order raised).
+    IF NEW.ordered_at > clock_timestamp() + interval '1 minute' THEN
+      RAISE EXCEPTION USING MESSAGE = format('listen_stream_orders: ordered_at %s is ahead of the clock; an order is dated when it is made', NEW.ordered_at),
+        ERRCODE = 'invalid_parameter_value';
+    END IF;
     RETURN NEW;
   END IF;
   RAISE EXCEPTION USING
@@ -149,7 +168,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_listen_stream_orders_guard() IS
-  'Refuses a listen_stream_orders row whose ordered_by_agent_id the registry does not classify operator (42501), and every change to a row written, its removal, and the table being truncated (23001): an order is history once written. Migration 158 / SMD-4493.';
+  'Refuses a listen_stream_orders row whose ordered_by_agent_id the registry does not classify operator (42501) or whose ordered_at is more than a minute ahead of the clock (22023), and every change to a row written, its removal, and the table being truncated (23001): an order is history once written. Migration 158 / SMD-4493.';
 
 CREATE OR REPLACE TRIGGER listen_stream_orders_history
   BEFORE INSERT OR UPDATE OR DELETE ON listen_stream_orders
@@ -218,9 +237,9 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'NO_NAME',
       'message', 'name the caller whose listen streams to end: its whole name, as keyed /health shows it under listen');
   END IF;
-  IF length(p_name) > 1024 THEN
+  IF length(p_name) > 512 THEN
     RETURN jsonb_build_object('ok', false, 'error', 'BAD_NAME',
-      'message', format('a caller''s name is at most 1024 characters; this one has %s', length(p_name)));
+      'message', format('a caller''s name is at most 512 characters; this one has %s', length(p_name)));
   END IF;
   IF v_reason IS NULL THEN
     RETURN jsonb_build_object('ok', false, 'error', 'NO_REASON',
@@ -237,7 +256,7 @@ BEGIN
       'last', jsonb_build_object('id', v_last.id, 'ordered_by', v_last.ordered_by, 'ordered_at', v_last.ordered_at),
       'again_at', v_last.ordered_at + make_interval(secs => v_least),
       'message', format('an order on this name was made %s seconds ago, and the least time between two is %s: each order has every live client of the caller open its stream again',
-                        floor(extract(epoch FROM v_now - v_last.ordered_at))::int, v_least));
+                        GREATEST(0, floor(extract(epoch FROM v_now - v_last.ordered_at)))::bigint, v_least));
   END IF;
   INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at)
   VALUES (p_name, v_reason, v_who.name, v_who.agent_id, v_now)
@@ -249,4 +268,4 @@ BEGIN
 END
 $$;
 COMMENT ON FUNCTION order_listen_streams_end(text, text, jsonb) IS
-  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. A blank name answers NO_NAME, one past 1,024 characters BAD_NAME, a blank reason NO_REASON, and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: the MCP server ends that name''s streams at its next pass. Migration 158 / SMD-4493.';
+  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON, and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 158 / SMD-4493.';

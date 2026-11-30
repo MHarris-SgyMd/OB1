@@ -52,7 +52,7 @@ export interface RestDeps {
    * store's `latestListenOrders`, migration 158; SMD-4493 PR 3a); a throw is orders that could not be read. Absent,
    * the route that asks it answers with no order.
    */
-  orders?(names: readonly string[]): Promise<{ name: string; id: string; orderedAt: string }[]>;
+  orders?(names: readonly string[]): Promise<{ name: string; id: string; orderedAt: string; ageSeconds: number }[]>;
   /** Wraps a detached run (a job), so the stop waits for it. */
   track: CallOptions["track"];
   /** Where the one line per request goes (telemetry.ts's requestLine); telemetry.ts's request log unless a suite listens. */
@@ -584,13 +584,17 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // one that begins `oauth:` is answered as a token caller's.
   //   Each pair also carries `order` where an operator has ordered that name's
   // listen streams ended (decision 4, migration 158): the name's latest order,
-  // its `id` and when it was made (`at`, the database's clock). The MCP server
-  // ends that name's streams once for each id. The orders are read after the
-  // revocations and are never this answer's failure: where they cannot be read
-  // (a database before 158, a role without the grant, a held table) every pair
-  // is answered with its standing and no order, and one line here says so, so
-  // an order then waits for a pass that can read it and no revocation waits on
-  // an order.
+  // its `id`, when it was made (`at`) and how long ago that was as this answer
+  // was made (`ageSeconds`), both by the database's clock, so the asker need
+  // compare no clock of its own with it. The MCP server is to end that name's
+  // streams once for each id. The orders are read after the revocations and
+  // are never this answer's failure: where they cannot be read (a database
+  // before 158, a role without the grant, a held table, a read past its
+  // second) every pair is answered with its standing and no order, the answer
+  // says so (`ordersRead: false`, where an order read says true), and one line
+  // here says so as that begins and one as it ends. So an order made meanwhile
+  // waits for a pass that can read it, and a revocation is never failed by an
+  // order, and waits a second for one at the most.
   app.post("/v1/callers/standing", async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;
@@ -633,18 +637,28 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
     }
     const listed = callerDigests(keys);
-    const orders = new Map<string, { id: string; at: string }>();
+    const orders = new Map<string, { id: string; at: string; ageSeconds: number }>();
+    // Whether the orders were read for this answer: absent where the REST core was given no read of them, or none was asked.
+    let ordersRead: boolean | undefined;
     if (deps.orders && callers.length > 0) {
       try {
-        for (const o of await deps.orders([...new Set(callers.map((p) => p.name))])) orders.set(o.name, { id: o.id, at: o.orderedAt });
+        for (const o of await deps.orders([...new Set(callers.map((p) => p.name))])) {
+          // A row that is no order, from a store that is not the SQL store's, is a read that failed.
+          if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
+          orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });
+        }
         if (ordersUnread) faultLog("callers/standing: an operator's orders to end listen streams are read again");
         ordersUnread = false;
+        ordersRead = true;
       } catch (err) {
+        orders.clear();
+        ordersRead = false;
         if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 158 applied? the server group's grant on listen_stream_orders held?)`);
         ordersUnread = true;
       }
     }
     return c.json({
+      ...(ordersRead === undefined ? {} : { ordersRead }),
       callers: callers.map(({ name, digest }) => {
         const order = orders.get(name);
         return { name, digest, standing: revoked.has(digest) ? "revoked" : name.startsWith("oauth:") || listed.has(digest) ? "stands" : "unknown", ...(order ? { order } : {}) };

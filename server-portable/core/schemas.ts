@@ -890,12 +890,15 @@ export const SPECS = {
     },
   },
   // SMD-4493 PR 3a (migration 158): an operator's order that ends one caller's listen streams. The gate past the scope
-  // is the database's, as the cap's; the name's and the reason's bounds are 158's, so NO_NAME, BAD_NAME and NO_REASON
-  // are unreachable from here. The name is taken as given: no trim, no fold.
+  // is the database's, as the cap's. The name's and the reason's rules are 158's, read here as it reads them: a name
+  // of 1 to 512 characters, a reason not blank once 115's ob1_work_claim_text has cleaned it, and in neither a NUL,
+  // which Postgres's text cannot hold, nor in the name a lone surrogate, which it would store as another character.
+  // So NO_NAME, BAD_NAME and NO_REASON are unreachable from here (review pass 1: a reason of one zero-width space, a
+  // NUL, and a name the table's index could not hold were each a fault). The name is taken as given: no trim, no fold.
   end_listen_streams: {
     title: "End Listen Streams",
     description:
-      "Operator only: a key the operator classified `operator` (set_agent_kind). Order one caller's listen streams ended: the lever short of restarting the MCP server, for streams whose clients are gone (SMD-4493). `name` is the caller's whole name, exactly as keyed `/health` shows it under `listen` (its `callers[].name`), not as a log line shows it; it is taken as given and not looked up, so an order for a name that holds no stream is taken and ends nothing. `reason` says why and is kept with the order. The reply says the order was made, never what it ended: the MCP server ends that name's streams at its next pass, within about a minute, each with a closing frame, and gives their places back. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. THE COST: the caller's live streams go with the dead ones, and each live client opens its stream again; a client that reopens five times in an hour may then wait about six hours for a new list of tools (Claude Code's documentation), its calls going on meanwhile. So a second order on one name is refused for 15 minutes after the last (LISTEN_ORDER_TOO_SOON, with when the next may be made). It does nothing lasting against a caller that is still there, which may open a stream again at once: to keep a caller out, revoke its key. Any key not classified operator, or reaching the brain with no agent id, is refused.",
+      "Operator only: a key the operator classified `operator` (set_agent_kind). Order one caller's listen streams ended: the lever short of restarting the MCP server, for streams whose clients are gone (SMD-4493). `name` is the caller's whole name, exactly as keyed `/health` shows it under `listen` (its `callers[].name`), not as a log line shows it, 512 characters at most; it is taken as given and not looked up, so an order for a name that holds no stream is taken and ends nothing. `reason` says why and is kept with the order. The reply says the order was made, never what it ended: the MCP server ends that name's streams at its next pass, within about a minute, each with a closing frame, and gives their places back. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. THE COST: the caller's live streams go with the dead ones, and each live client opens its stream again; a client that reopens five times in an hour may then wait about six hours for a new list of tools (Claude Code's documentation), its calls going on meanwhile. So a second order on one name is refused for 20 minutes after the last (LISTEN_ORDER_TOO_SOON, with when the next may be made). It does nothing lasting against a caller that is still there, which may open a stream again at once: to keep a caller out, revoke its key. Any key not classified operator, or reaching the brain with no agent id, is refused.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -905,8 +908,8 @@ export const SPECS = {
       idempotentHint: false,
     },
     inputSchema: {
-      name: z.string().min(1).max(1024).describe("The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`). Taken as given: white space and letter case count"),
-      reason: z.string().min(1).max(500).refine((v) => v.trim() !== "", "may not be blank").describe("Why the streams are ended; kept with the order"),
+      name: z.string().min(1).max(512).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`), 512 characters at most. Taken as given: white space and letter case count"),
+      reason: z.string().min(1).max(500).refine(NO_NUL, "may not hold a NUL character").refine((v) => !blankWhenCleaned(v), "may not be blank").describe("Why the streams are ended; kept with the order, its white space collapsed"),
     },
   },
   // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for the brain's pr: and version: subject keys. The

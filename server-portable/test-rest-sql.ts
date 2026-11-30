@@ -4173,12 +4173,23 @@ console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migra
   }
 }
 
-console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migration 158): an operator orders one caller's listen streams ended — POST /v1/listen-streams/orders and MCP end_listen_streams — the order a row with the name as given and the reason, the REST answer whole and the tool's value its ids and names; a second on the name 409 LISTEN_ORDER_TOO_SOON with when the next may be made; an agent key 403 REFUSED_NOT_OPERATOR, a read key refused its scope, a blank reason 400; and the pass's route gives each pair of an ordered name its latest order, a name with none none");
+console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migration 158): an operator orders one caller's listen streams ended — POST /v1/listen-streams/orders and MCP end_listen_streams — the order a row with the name as given and the reason, the REST answer whole and the tool's value its ids and names; a second on the name 409 LISTEN_ORDER_TOO_SOON with the order in the way and when the next may be made; an agent key 403 REFUSED_NOT_OPERATOR, a read key refused its scope, what the database would refuse a 400; the pass's route gives each pair of an ordered name its latest order and its age and says the orders were read, a name with none none; and with the orders' table held it answers inside the read's cap, each standing and no order");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
-  const NAME = "[30] oauth:someone+a client/α";
+  // A token caller's shape, with what a real name may hold, and a space at its end, which is part of it.
+  const NAME = "[30] oauth:someone+a client/α ";
   const OTHER = "[30] laptop";
   const rowsOf = async () => (await sql`SELECT name, reason, ordered_by FROM listen_stream_orders WHERE name LIKE '[30]%' ORDER BY ordered_at, id`).map((r: Record<string, unknown>) => `${String(r.name)}|${String(r.reason)}|${String(r.ordered_by)}`);
+  const past = async (id: string, seconds: number) => {
+    await sql`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`;
+    await sql`UPDATE listen_stream_orders SET ordered_at = ordered_at - make_interval(secs => ${seconds}) WHERE id = ${id}::uuid`;
+    await sql`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`;
+  };
+  const standing = async (callers: { name: string; digest: string }[]) => {
+    const r = await fetch(`${API}/v1/callers/standing`, { method: "POST", headers: { "x-brain-forwarder": KEYS.forwarder, "content-type": "application/json" }, body: JSON.stringify({ callers }) });
+    const body = await r.json() as { ordersRead?: boolean; callers?: { name: string; standing: string; order?: { id: string; at: string; ageSeconds: number } }[] };
+    return { status: r.status, ordersRead: body.ordersRead, callers: body.callers ?? [] };
+  };
   try {
     // Over REST: the order whole, its name as given, and when the next may be made.
     const made = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "  its client   is gone " });
@@ -4188,32 +4199,53 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     const againRest = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "again" });
     const other = await mcp("end_listen_streams", { name: OTHER, reason: "over MCP" });
     const otherOrder = (other.sc.order ?? {}) as { id?: string; caller?: string | null; orderedBy?: string | null };
-    assert(made.status === 200 && /^[0-9a-f-]{36}$/.test(String(order.id)) && order.name === NAME && order.reason === "its client is gone" && order.orderedBy === "writer" && made.body.leastSeconds === 900
-        && Date.parse(String(made.body.againAt)) - Date.parse(String(order.orderedAt)) === 900_000
-        && again.isError === true && again.sc.code === "LISTEN_ORDER_TOO_SOON" && again.sc.againAt === made.body.againAt && /The next may be made after /.test(again.text)
-        && againRest.status === 409 && againRest.body.code === "LISTEN_ORDER_TOO_SOON" && againRest.body.againAt === made.body.againAt && againRest.body.orderedAt === order.orderedAt && againRest.body.leastSeconds === 900
+    assert(made.status === 200 && /^[0-9a-f-]{36}$/.test(String(order.id)) && order.name === NAME && order.reason === "its client is gone" && order.orderedBy === "writer" && made.body.leastSeconds === 1200
+        && Date.parse(String(made.body.againAt)) - Date.parse(String(order.orderedAt)) === 1_200_000
+        && again.isError === true && again.sc.code === "LISTEN_ORDER_TOO_SOON" && again.sc.againAt === made.body.againAt && again.sc.orderId === order.id && /The next may be made after /.test(again.text)
+        && againRest.status === 409 && againRest.body.code === "LISTEN_ORDER_TOO_SOON" && againRest.body.againAt === made.body.againAt && againRest.body.orderedAt === order.orderedAt && againRest.body.orderId === order.id && againRest.body.leastSeconds === 1200
         && !other.isError && /^[0-9a-f-]{36}$/.test(String(otherOrder.id)) && otherOrder.caller === null && otherOrder.orderedBy === "writer" && other.text.includes(`held under ${JSON.stringify(OTHER)} are ended`) && !other.text.includes("over MCP")
         && same(await rowsOf(), [`${NAME}|its client is gone|writer`, `${OTHER}|over MCP|writer`]),
-      `an operator's order over REST is a row, its name as given and its reason kept, answered whole with when the next may be made; a second on the name is 409 LISTEN_ORDER_TOO_SOON over both doors; another name's over MCP is taken, its value the order's id and its maker, a name with a space said in the text alone (${made.status} ${JSON.stringify(order.name)} | ${String(again.sc.code)} ${againRest.status} | ${other.isError ? "refused" : "made"}; ${JSON.stringify(await rowsOf())})`);
+      `an operator's order over REST is a row, its name as given, a space at its end kept, and its reason kept, answered whole with when the next may be made; a second on the name is 409 LISTEN_ORDER_TOO_SOON over both doors, naming the order in the way; another name's over MCP is taken, its value the order's id and its maker, a name with a space said in the text alone (${made.status} ${JSON.stringify(order.name)} | ${String(again.sc.code)} ${againRest.status} | ${other.isError ? "refused" : "made"}; ${JSON.stringify(await rowsOf())})`);
 
-    // Who may not: an agent key, by the database's gate; a read key, by its scope; and what the schema refuses before the database is asked.
+    // Who may not: an agent key, by the database's gate; a read key, by its scope; and what the database would refuse or raise on is refused before it is asked.
     const byAgent = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.rival);
+    const byAgentOfOrdered = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "nope" }, KEYS.rival);
     const byAgentMcp = await mcp("end_listen_streams", { name: "[30] phone", reason: "nope" }, KEYS.rival);
     const byReader = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.reader);
-    const blank = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "   " });
-    const noName = await rest("POST", "/v1/listen-streams/orders", { name: "", reason: "x" });
-    const longName = await rest("POST", "/v1/listen-streams/orders", { name: "n".repeat(1025), reason: "x" });
-    assert(byAgent.status === 403 && byAgent.body.code === "REFUSED_NOT_OPERATOR" && byAgentMcp.isError === true && byAgentMcp.sc.code === "REFUSED_NOT_OPERATOR"
-        && byReader.status === 403 && byReader.body.code !== "REFUSED_NOT_OPERATOR" && blank.status === 400 && noName.status === 400 && longName.status === 400 && (await rowsOf()).length === 2,
-      `an agent key is refused 403 REFUSED_NOT_OPERATOR over both doors, a read key by its scope, and a blank reason, an empty name and one past 1,024 characters 400, nothing written (${byAgent.status} ${String(byAgent.body.code)} | ${String(byAgentMcp.sc.code)} | ${byReader.status} ${String(byReader.body.code)} | ${blank.status} ${noName.status} ${longName.status}; ${(await rowsOf()).length} rows)`);
+    const c = (...codes: number[]) => String.fromCharCode(...codes);
+    const refused = await Promise.all([{ name: "[30] phone", reason: "   " }, { name: "", reason: "x" }, { name: "n".repeat(513), reason: "x" }, { name: "[30] phone", reason: c(0x200b) }, { name: "[30] phone", reason: c(1) },
+      { name: `[30] ph${c(0)}ne`, reason: "x" }, { name: "[30] phone", reason: `x${c(0)}` }, { name: `[30] ph${c(0xd800)}ne`, reason: "x" }].map((body) => rest("POST", "/v1/listen-streams/orders", body)));
+    assert(byAgent.status === 403 && byAgent.body.code === "REFUSED_NOT_OPERATOR" && byAgentOfOrdered.status === 403 && byAgentOfOrdered.body.code === "REFUSED_NOT_OPERATOR" && !("againAt" in byAgentOfOrdered.body) && !("orderId" in byAgentOfOrdered.body)
+        && byAgentMcp.isError === true && byAgentMcp.sc.code === "REFUSED_NOT_OPERATOR"
+        && byReader.status === 403 && byReader.body.code !== "REFUSED_NOT_OPERATOR" && refused.every((r) => r.status === 400) && (await rowsOf()).length === 2,
+      `an agent key is refused 403 REFUSED_NOT_OPERATOR over both doors, of a name that has an order too and told nothing of it; a read key by its scope; and a blank reason, one blank once cleaned, an empty name, one past 512 characters, a NUL in either and a lone surrogate are each a 400, nothing written (${byAgent.status} ${String(byAgent.body.code)} | ${byAgentOfOrdered.status} | ${String(byAgentMcp.sc.code)} | ${byReader.status} ${String(byReader.body.code)} | ${refused.map((r) => r.status).join(" ")}; ${(await rowsOf()).length} rows)`);
 
-    // The pass's route: each pair of an ordered name carries that name's latest order, by its id and its time; a name with none carries none.
-    const asked = [{ name: NAME, digest: hashKey(KEYS.reader) }, { name: NAME, digest: "c".repeat(64) }, { name: OTHER, digest: hashKey(KEYS.writer) }, { name: "[30] no order", digest: hashKey(KEYS.reader) }];
-    const r = await fetch(`${API}/v1/callers/standing`, { method: "POST", headers: { "x-brain-forwarder": KEYS.forwarder, "content-type": "application/json" }, body: JSON.stringify({ callers: asked }) });
-    const answered = ((await r.json() as { callers?: { name: string; standing: string; order?: { id: string; at: string } }[] }).callers ?? []);
-    assert(r.status === 200 && answered.length === 4 && answered[0].order?.id === order.id && answered[0].order?.at === order.orderedAt && same(answered[1].order, answered[0].order)
-        && answered[2].order?.id === otherOrder.id && answered[3].order === undefined && answered.every((c) => typeof c.standing === "string"),
-      `the pass's route gives each pair of an ordered name that name's latest order, by its id and its time, beside its standing, and a name with none no order (${r.status}; ${JSON.stringify(answered.map((c) => [c.standing, c.order?.id?.slice(0, 8) ?? null]))})`);
+    // The latest of a name's orders: the first made 1,200 s back, a second is taken, and it is the one the pass's route and the store's read give, with its age by the database's clock.
+    await past(String(order.id), 1200);
+    const second = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "a second, after the least time" });
+    const secondId = String((second.body.order as { id?: string } | undefined)?.id);
+    const asked = [{ name: NAME, digest: hashKey(KEYS.reader) }, { name: NAME, digest: "c".repeat(64) }, { name: OTHER, digest: hashKey(KEYS.writer) }, { name: "[30] no order", digest: hashKey(KEYS.reader) }, { name: NAME.trimEnd(), digest: hashKey(KEYS.reader) }];
+    const answered = await standing(asked);
+    const read = await (await db()).latestListenOrders([NAME, OTHER, "[30] no order", NAME]);
+    assert(second.status === 200 && secondId !== order.id && answered.status === 200 && answered.ordersRead === true && answered.callers.length === 5
+        && answered.callers[0].order?.id === secondId && same(answered.callers[1].order, answered.callers[0].order) && answered.callers[0].order.ageSeconds >= 0 && answered.callers[0].order.ageSeconds < 60
+        && Math.abs(Date.parse(answered.callers[0].order.at) - Date.parse(String((second.body.order as { orderedAt?: string }).orderedAt))) < 2
+        && answered.callers[2].order?.id === otherOrder.id && answered.callers[3].order === undefined && answered.callers[4].order === undefined && answered.callers.every((c) => typeof c.standing === "string")
+        && read.length === 2 && read.find((o) => o.name === NAME)?.id === secondId && read.every((o) => o.ageSeconds >= 0 && o.ageSeconds < 60),
+      `the pass's route gives each pair of an ordered name that name's latest order, the second of two, by its id, its time and its age, beside its standing, and says the orders were read; a name with none, and the ordered name less the space at its end, carry no order; the store's read gives each name's once (${answered.status}; ${JSON.stringify(answered.callers.map((c) => [c.standing, c.order?.id?.slice(0, 8) ?? null, c.order ? Math.round(c.order.ageSeconds) : null]))}; ${read.length} read)`);
+
+    // The orders' table held: the read ends at its cap and the route answers all the same, each standing and no order, saying the orders were not read; and as before once it is free.
+    let held: Awaited<ReturnType<typeof standing>> | undefined, waited = 0;
+    await sql.begin(async (tx) => {
+      await tx`LOCK TABLE listen_stream_orders IN ACCESS EXCLUSIVE MODE`;
+      const t0 = performance.now();
+      held = await Promise.race([standing(asked), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 8000))]);
+      waited = performance.now() - t0;
+    });
+    const freed = await standing(asked);
+    assert(held?.status === 200 && held.ordersRead === false && held.callers.length === 5 && held.callers.every((c) => typeof c.standing === "string" && c.order === undefined) && waited < 3000
+        && freed.ordersRead === true && freed.callers[0].order?.id === secondId,
+      `with the orders' table held the route answers inside the read's cap, each caller's standing and no order, saying the orders were not read, and gives them again once the table is free (${held?.status} in ${Math.round(waited)} ms, ordersRead ${String(held?.ordersRead)}; then ${String(freed.ordersRead)})`);
   } finally {
     // This section's orders, removed past the guard that keeps an order for ever.
     await sql`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`;
