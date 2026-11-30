@@ -201,30 +201,21 @@ const LINE_END = new RegExp(`\r\n|[\n\r\v\f${String.fromCharCode(0x85, 0x2028, 0
 /** Characters that don't show (zero-width spaces, direction marks and the like): taken out before a line is read. */
 const FORMAT_CHARS = /\p{Cf}/gu;
 /**
- * A code fence's line, after any indentation and any list or quote markers: three or more backticks or tildes, then
- * its info text. Lines inside a fence are quoted text, kept off the PR body's list; answers don't depend on it.
+ * What may come before the code on a line the run reads: spaces, quote and list markers (a numbered one too), a
+ * heading or table mark, and bold, italics or backticks. Letters and digits may not, so the code is never read out of
+ * another word. Single-character classes, so nothing backtracks past linear time.
  */
-const FENCE = /^\s*(?:(?:[-*+>]|\d{1,9}[.)])\s*)*(`{3,}|~{3,})(.*)$/;
-/** Answer lines are short; a longer line is never read as one, and an answer's code must start within its first 200 characters. */
-const ANSWER_MAX = 2_000;
-const LEAD_MAX = 200;
-/**
- * What may come before an answer's code on its line: spaces, quote and list markers (a numbered one too), a heading or
- * table mark, and bold, italics or backticks. Letters and digits may not, so the code is never read out of another word.
- */
-const ANSWER_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
-/** What follows the code: the finding's label (`F` and its number), with markdown allowed around it, a colon and the answer. */
+const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
+/** What follows the code on an answer: the finding's label (`F` and its number), markdown allowed around it, a colon and the answer. */
 const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
-/** A line listing a new problem, the markdown allowed around `new`. */
-const NEW_LINE = /^(?:[-*] |\d{1,4}[.)] )?([*_`]*)new[*_`]*:(.*)$/i;
+/** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
+const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
 /** The one answer that counts a finding as addressed: `addressed`, and a full stop or an exclamation mark at most. */
 const BARE_ADDRESSED = /^addressed[\s.!]*$/i;
 /** The answer that says a line of the first report was no finding at all. */
 const NOT_A_FINDING = /^not a finding[\s.!]*$/i;
-/** A whole line, or a `new:` line's text, saying there is nothing new: it lists nothing. */
-const NOTHING_NEW = /^(no (new|other|further) (findings|issues|problems|concerns)( (were )?(found|introduced))?|nothing (new|else)|none( found| new)?|\(none\)|n\/a|[-–—])\.?$/i;
-/** A line that is only markup (a rule, a table border, a stray marker) or a heading: structure, not a finding. */
-const STRUCTURE = /^(?:[-*_=#`~>|\s]+|#{1,6}\s.*)$/;
+/** A new problem's text saying there is none: it lists nothing. */
+const NOTHING_NEW = /^(none( found| new)?|\(none\)|n\/a|nothing( new)?|[-–—])\.?$/i;
 
 /** Take spaces, tabs, `*`, `_` and backticks off both ends, by a scan rather than a pattern. */
 function trimMarkup(s: string): string {
@@ -237,8 +228,8 @@ function trimMarkup(s: string): string {
 }
 
 /**
- * The text after a label's colon, without the markup its line opened with: `**F1:** text` and `**F1: text**` both
- * give `text`. Markup the line didn't open with (`2 ** 10`, `*args`) stays.
+ * The text after a colon, without the markup its line opened with: `**<code> F1:** text` and `**<code> F1: text**`
+ * both give `text`. Markup the line didn't open with (`2 ** 10`, `*args`) stays.
  */
 function unwrapped(opened: string, rest: string): string {
   let t = rest.trim();
@@ -247,7 +238,7 @@ function unwrapped(opened: string, rest: string): string {
   return t.trim();
 }
 
-/** The trailing run of `*`, `_` and backticks of a short string: the markup an answer's line opened with. */
+/** The trailing run of `*`, `_` and backticks of a line's lead: the markup the line opened with. */
 function openedWith(lead: string): string {
   let a = lead.length;
   while (a > 0 && "*_`".includes(lead[a - 1]!)) a--;
@@ -255,17 +246,15 @@ function openedWith(lead: string): string {
 }
 
 /**
- * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body.
- * - An answer is a line whose code, the run's own for this read (`code`, made after the resumed worker ended, so
- *   nothing it wrote can hold it), comes first on the line, after markup alone, then a finding's label and a colon:
- *   `<code> F<n>: ...`. Quoted text can't answer, however it is quoted, and answers are read on every line, inside a
- *   code fence too, so no quoted fence can hide them. Characters that don't show are taken out first.
- * - A finding counts as addressed only when an answer is a bare `addressed` and no other answer to it says otherwise;
- *   any other answer ("open — why", "partially addressed", "addressed, but ...") leaves it open, and `answers` keeps
- *   the words. One answered only `not a finding` is `notFinding`: the review says it was no finding at all.
+ * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body. The run reads only
+ * lines that start with this read's code (`code`, made after the resumed worker ended, so nothing it wrote can hold
+ * it), after markup alone; every other line is ignored, however it is quoted or fenced, so no quoted text can answer,
+ * be listed, or hide a line that is read. Characters that don't show are taken out first.
+ * - `<code> F<n>: ...` answers finding n. It counts as addressed only when an answer is a bare `addressed` and no
+ *   other answer to it says otherwise; any other answer ("open — why", "partially addressed", "addressed, but ...")
+ *   leaves it open, and `answers` keeps the words. One answered only `not a finding` is `notFinding`.
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
- * - The rest is listed for the PR body: `new:` lines, and any other line as written, but for lines inside a code fence
- *   (quoted text), an empty `new:`, a line saying there is nothing new, and a line that is only markup or a heading.
+ * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none.
  */
 export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; notFinding: boolean[]; answers: string[]; added: string[] } {
   const yes = new Set<number>();
@@ -274,42 +263,30 @@ export function parseSecondReview(report: string, count: number, code: string): 
   const otherwise = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
-  let fence: string | null = null;
+  if (code === "") return { addressed: [], answered: [], notFinding: [], answers: [], added: [] };
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
-    const at = code !== "" && line.length <= ANSWER_MAX ? line.indexOf(code) : -1;
-    if (at >= 0 && at <= LEAD_MAX && ANSWER_LEAD.test(line.slice(0, at))) {
-      const t = ANSWER_TAIL.exec(line.slice(at + code.length));
-      const n = t ? Number(t[1]) : 0;
-      if (t && n >= 1 && n <= count) {
-        const answer = unwrapped(openedWith(line.slice(0, at)), t[2]!);
-        const bare = trimMarkup(answer);
-        if (bare === "") continue;
-        if (BARE_ADDRESSED.test(bare)) yes.add(n);
-        else {
-          no.add(n);
-          (NOT_A_FINDING.test(bare) ? notAFinding : otherwise).add(n);
-          answers[n - 1]!.push(answer);
-        }
-        continue;
+    const at = line.indexOf(code);
+    if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
+    const opened = openedWith(line.slice(0, at));
+    const after = line.slice(at + code.length);
+    const t = ANSWER_TAIL.exec(after);
+    const n = t ? Number(t[1]) : 0;
+    if (t && n >= 1 && n <= count) {
+      const answer = unwrapped(opened, t[2]!);
+      const bare = trimMarkup(answer);
+      if (bare === "") continue;
+      if (BARE_ADDRESSED.test(bare)) yes.add(n);
+      else {
+        no.add(n);
+        (NOT_A_FINDING.test(bare) ? notAFinding : otherwise).add(n);
+        answers[n - 1]!.push(answer);
       }
-    }
-    // The rest is only listed: a code fence's lines are quoted text, kept off the PR body's list.
-    const f = line.length <= ANSWER_MAX ? FENCE.exec(line) : null;
-    if (fence !== null) {
-      if (f && f[1]![0] === fence[0] && f[1]!.length >= fence.length && f[2]!.trim() === "") fence = null;
       continue;
     }
-    if (f && !(f[1]![0] === "`" && f[2]!.includes("`"))) {
-      fence = f[1]!;
-      continue;
-    }
-    const text = line.trim();
-    if (text === "" || STRUCTURE.test(text) || NOTHING_NEW.test(trimMarkup(text))) continue;
-    const m = line.length <= ANSWER_MAX ? NEW_LINE.exec(line) : null;
-    if (m === null) added.push(text);
-    else {
-      const said = unwrapped(m[1]!, m[2]!);
+    const m = NEW_TAIL.exec(after);
+    if (m !== null) {
+      const said = unwrapped(opened, m[1]!);
       if (trimMarkup(said) !== "" && !NOTHING_NEW.test(trimMarkup(said))) added.push(said);
     }
   }
@@ -676,6 +653,9 @@ export async function run(input: RunInput): Promise<RunResult> {
         updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}; ${read}${diff2.ok ? "" : `; its diff couldn't be taken (${diff2.problem}), so the kept diff is the first run's`}`); });
       } else {
         const why = refused;
+        // A read that answered every finding still speaks for the first report's lines: one it answered only `not a
+        // finding` is dropped, whatever became of the resume. Its other answers were about changes not taken.
+        if (second !== null && second.answered.every(Boolean)) notFinding = second.notFinding;
         updateRecord(dir, (r) => { r.notes.push(`${why}; keeping the pre-resume commit, findings listed open`); });
       }
     } else {

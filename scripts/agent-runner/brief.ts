@@ -241,7 +241,7 @@ export type SecondReviewBriefInput = {
  * docs/agent-runner.md, "A run, step by step" step 6). The session already holds the ticket, the first diff and its
  * own report; this gives it the resume's changes alone, fenced as data, and asks for one line per finding, starting
  * with this read's answer code and the finding's label (`<code> F<n>: addressed`, or `<code> F<n>: open — why`), and
- * one `new:` line per new problem. run.ts `parseSecondReview` reads only lines that start with the code as answers.
+ * one `<code> new:` line per new problem. run.ts `parseSecondReview` reads only lines that start with the code.
  */
 export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
   const { findings, diff, code } = input;
@@ -264,11 +264,10 @@ export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
     "- Anything these changes break, or add outside the findings and the ticket's scope.",
     "",
     "# Your report",
-    `- Your answer code for this read is ${code}. Start every answer line with it, then the finding's label and a colon. A line without it is not read as an answer, so never put the code on a line that quotes the changes.`,
-    `- As your final message, one line for every finding: \`${code} F<n>: addressed\`, or \`${code} F<n>: open — why\`. A finding counts as addressed only on a line that says \`${code} F<n>: addressed\` and nothing more: put no reason after it. If a line above is not a finding at all, answer it \`${code} F<n>: not a finding\`.`,
+    `- Your answer code for this read is ${code}. Start every line of your report that the runner should read with it: only those lines are read, and every other line is ignored. Never put the code on a line that quotes the changes.`,
+    `- As your final message, one line for every finding: \`${code} F<n>: addressed\`, or \`${code} F<n>: open — why\`. A finding counts as addressed only on a line that says \`${code} F<n>: addressed\` and nothing more: put no reason after it. If a labelled finding is not a finding at all, answer it \`${code} F<n>: not a finding\`.`,
     "- Answer every finding, each on a line of its own.",
-    "- Then one line per new problem these changes bring: `new: what is wrong, and where`. Write no `new:` line if there is none.",
-    "- Nothing else: any other line outside a code block is listed on the PR as a finding for a person.",
+    `- Then one line per new problem these changes bring: \`${code} new: what is wrong, and where\`. Each is listed on the PR for a person. Write no such line if there is none.`,
     "",
     "# The way out",
     "- If you cannot read the changes, say so in one line, and why.",
