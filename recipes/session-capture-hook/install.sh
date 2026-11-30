@@ -186,9 +186,11 @@ fi
 VERSION=$(git -C "$REPO" show "$SHA:$REL/metadata.json" 2>/dev/null | sed -n 's/^  "version": "\([^"]*\)",*$/\1/p') || VERSION=
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "$SHORT's $REL/metadata.json names no one version"
 FILES=$(git -c core.quotePath=false -C "$REPO" ls-tree -r --name-only "$SHA" -- "$REL/session-capture.mjs" "$REL/lib")
-printf '%s\n' "$FILES" | grep -qx "$REL/session-capture.mjs" || refuse "$SHORT has no $REL/session-capture.mjs"
-printf '%s\n' "$FILES" | grep -q "^$REL/lib/" || refuse "$SHORT has no $REL/lib/"
-if printf '%s\n' "$FILES" | grep -q '^"'; then refuse "$SHORT's $REL/lib/ has a file name git quotes (a control character, a quote or a backslash in it)"; fi
+# Matched by case, never piped into grep -q: under pipefail a grep that matches early and exits can leave printf a
+# SIGPIPE, read as no match (Linux, under load: a commit that has lib/ was refused).
+case "$NL$FILES$NL" in *"$NL$REL/session-capture.mjs$NL"*) ;; *) refuse "$SHORT has no $REL/session-capture.mjs" ;; esac
+case "$NL$FILES" in *"$NL$REL/lib/"*) ;; *) refuse "$SHORT has no $REL/lib/" ;; esac
+case "$NL$FILES" in *"$NL\""*) refuse "$SHORT's $REL/lib/ has a file name git quotes (a control character, a quote or a backslash in it)" ;; esac
 # Every entry a copy of the commit holds — its files and the directories they sit in — one per line, sorted.
 WANT=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
   f=${f#"$REL"/}; echo "$f"
