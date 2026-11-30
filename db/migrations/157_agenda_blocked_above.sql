@@ -15,7 +15,9 @@
 --   * ob1_blocked_roots(keys): for each ticket asked, the open blockers
 --     behind it that no open item blocks, each with the fewest links between
 --     them. Read back along ob1_item_blockers, with no depth and no cap: the
---     ticket to start is the one at the end of the chain, however long.
+--     ticket to start is the one at the end of the chain, however long. And,
+--     as rows marked `dead`, the ticket's own blockers that no order of work
+--     finishes: one on a blocks ring, or behind one.
 --   * The ten-argument agenda answers `blocked_above`, null with
 --     p_include_blocked (the blocked items are rows then): {floor, total,
 --     items}. `floor` is the counted level of the first listed row (its

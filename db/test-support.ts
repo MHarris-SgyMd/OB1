@@ -562,7 +562,7 @@ const FUNCTIONS = [
   "ob1_item_blockers(text, text)",
   // 156 (SMD-4594): what each ticket gates, read by the agenda.
   "ob1_gated_keys(text[], integer, boolean)",
-  // 157 (SMD-4594): the open blockers behind a blocked ticket that nothing blocks, read by the agenda.
+  // 157 (SMD-4594): the open blockers behind a blocked ticket that nothing blocks, and its own that nothing finishes, read by the agenda.
   "ob1_blocked_roots(text[])",
   "agenda(jsonb, jsonb, integer, boolean, boolean, boolean, jsonb, timestamp with time zone)",
   // 124 (SMD-4162): the agenda again, under a ninth argument (123's eight-argument one above, dropped by 124, kept for a

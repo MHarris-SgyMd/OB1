@@ -2810,7 +2810,8 @@ Each carries its row's fields, `counted` (the level compared, which `level`
 shows only when stated), its `blockers`, and `startable`: the first 5 by
 place of its roots that are rows of this agenda, past the limit too (`key`,
 `rank`, `hops`), with `startable_total` and `roots`. A root is an open blocker
-behind the item that no open item blocks: `ob1_blocked_roots(keys)` reads them
+behind the item that no open item blocks: `ob1_blocked_roots(keys)` reads them,
+and the blockers no order of work finishes,
 back along `ob1_item_blockers` a link at a time, with no depth and no cap, since
 the ticket to start is the one at the end of the chain however long (the longest
 on the dogfood boards was 29 links). A root that is no row (claimed, started,
