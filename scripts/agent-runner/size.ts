@@ -97,7 +97,8 @@ function treeOf(git: GitRun, bareRepo: string, rev: string, ofBranch: boolean): 
     if (entry === "") continue;
     // `<mode> SP <type> SP <id> SP+ <size> TAB <path>`: the path is the rest after the first tab, whatever it holds.
     const tab = entry.indexOf("\t");
-    const m = /^(\d+) (\w+) ([0-9a-f]+) +(\S+)$/.exec(tab < 0 ? "" : entry.slice(0, tab));
+    // The size is digits or `-` (no blob): anything else is no number to sum, and would turn the totals' checks off.
+    const m = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)$/.exec(tab < 0 ? "" : entry.slice(0, tab));
     if (m === null) return { bound: "unread", problem: `the tree of ${rev.slice(0, 12)} has an entry the runner couldn't read` };
     tree.set(entry.slice(tab + 1), { mode: m[1], id: m[3], size: m[4] === "-" ? 0 : Number(m[4]) });
   }
@@ -166,6 +167,8 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
     const show = git(["-C", bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", commit], { maxBytes: room });
     const showOver = past(show, room);
     if (showOver === "stdout") return no("patches", `its commits' patches come to more than ${PATCH_CAP} bytes (by commit ${short})`);
+    // Bun bounds stderr by the same `room`: near the cap, a warning git prints first stops it there, so it is the cap's.
+    if (showOver === "stderr") return no("patches", `its commits' patches reach ${PATCH_CAP} bytes by commit ${short}: git's messages ran past the ${room} bytes left`);
     if (showOver) return no("unread", `commit ${short}'s patch couldn't be read: ${unreadWhy(showOver, room)}`);
     if (show.code !== 0) return no("unread", `commit ${short}'s patch couldn't be read: ${shown(show.stderr)}`);
     // Summed as the gate holds it, decoded: never less than what git wrote, so the next read's bound stays inside the cap.
@@ -182,7 +185,8 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
  */
 export function boundedDiff(git: GitRun, bareRepo: string, base: string, head: string, capBytes: number): { ok: true; text: string } | ({ ok: false } & SizeRefusal) {
   // A bound of nothing is no bound to Bun: no cap below a byte is taken.
-  if (!(capBytes >= 1)) return { ok: false, bound: "diff", problem: `the size cap (${capBytes}) is not a positive number of bytes` };
+  // The runner's setting, not the worker's branch: a read the runner couldn't make, not a bound the branch is over.
+  if (!(capBytes >= 1)) return { ok: false, bound: "unread", problem: `the size cap (${capBytes}) is not a positive number of bytes` };
   const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, head], { maxBytes: capBytes });
   const over = past(d, capBytes);
   if (over === "stdout") return { ok: false, bound: "diff", problem: `the diff is over the size cap of ${capBytes} bytes` };

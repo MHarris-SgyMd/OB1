@@ -686,12 +686,19 @@ export async function selfCheck(): Promise<number> {
       // Bun stops git when either output passes the bound: a stderr past it is said as git's messages, not as the answer's size.
       const noisy: RunDeps["git"] = (args, opts) => (args.includes("show") ? { code: 0, stdout: "", stderr: "warning: …", overflow: true, stdoutBytes: 0, boundBytes: opts?.maxBytes } : git(args, opts));
       const loud = sizeProblem(noisy, bare, base, small);
-      ok(loud?.bound === "unread" && /git's messages ran past/.test(loud.problem), "git's messages past the bound are said as such, not as patches over the cap");
+      ok(loud?.bound === "patches" && /git's messages ran past the \d+ bytes left/.test(loud.problem), "git's messages past a patch's bound are the patch cap's, the bound that stopped it, said as git's messages");
+      // A listing whose size column is no number: refused as unread, never summed as NaN (which would turn the totals off).
+      const oddSize: RunDeps["git"] = (args, opts) => {
+        const r = git(args, opts);
+        return args.includes("ls-tree") && args.includes(small) ? { ...r, stdout: r.stdout.replace(/(blob [0-9a-f]+ +)\d+\t/, "$1x2\t") } : r;
+      };
+      const odd = sizeProblem(oddSize, bare, base, small);
+      ok(odd?.bound === "unread" && /has an entry the runner couldn't read/.test(odd.problem), "a size that is no number is a failed read, not a NaN that switches the totals off");
       // A cap below a byte is no bound to Bun: refused, and git never asked.
       let asked = 0;
       const counting: RunDeps["git"] = (args, opts) => { asked++; return git(args, opts); };
       const zero = boundedDiff(counting, bare, base, small, 0);
-      ok(!zero.ok && zero.bound === "diff" && asked === 0, "a size cap of 0 is refused, git never asked (Bun reads a maxBuffer of 0 as no bound)");
+      ok(!zero.ok && zero.bound === "unread" && asked === 0, "a size cap of 0 is refused as the runner's setting, not the branch's diff, git never asked (Bun reads a maxBuffer of 0 as no bound)");
       // Patches counted as git wrote them: invalid UTF-8 decodes to U+FFFD, three bytes each, which would use up the cap.
       git(["-C", work, "switch", "-q", "--detach", base]);
       const ffs: Record<string, string> = {};
