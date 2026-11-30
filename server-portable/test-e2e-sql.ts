@@ -1340,7 +1340,9 @@ try {
 }
 
 console.log("\n[9d] the search and list pages mark a result that holds an accepted settled part (SMD-4446 PR 3c-2): one line a result, each statement with what settled it and the thought that shows it by its place on the page or its id; the rank, order and scores, the same with the part as without; no word of the other thought on a page, a filtered one included; the ChatGPT-shape search carries none; a brain without the read says the parts were not read, and each page goes on");
-{
+// Review pass 3: the section is a try, as [9c] is, so a reply that does not parse or a row that reads past what a
+// value holds is a failed row here and not the suite's end with no tally. Its body is the block it was.
+try {
   const sql = new SQL({ url: URL_, max: 1 });
   const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 7 ? 1 : 0)).join(",")}]`;
   const seed = async (content: string, daysAgo: number, event?: Record<string, unknown>) => {
@@ -1507,6 +1509,8 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
 
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid, ${kept}::uuid, ${left}::uuid, ${many}::uuid, ${manyBy}::uuid)`;
   await sql.close();
+} catch (e) {
+  assert(false, `[9d] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
 }
 
 // ── The opt-in query log (034, SMD-1295), through the real handlers ──────────

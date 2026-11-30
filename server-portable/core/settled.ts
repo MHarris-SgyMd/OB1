@@ -22,7 +22,7 @@
 // order. The thought and its parts are two reads: an edit of the thought between them shows in that one reply, as a
 // relation's `stale` can (PR 3c-1's review pass 1 measured it; not taken, one request wide).
 
-import type { ThoughtStore } from "../store.ts";
+import { labelReadAgain, labelUnreadOnce, type ThoughtStore } from "../store.ts";
 import { partGroupOf, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE, type PartOn, type PartsOn } from "../parts-on.ts";
 import { otherThought, type RelatedThought } from "./relations.ts";
@@ -74,21 +74,22 @@ const whole = (p: PartOn, superseded: Record<string, string>): SettledShown => {
     acceptedAt: m.acceptedAt, editedSince: m.editedSince, shownByInText: m.shownByInText,
   };
 };
-/**
- * How a label reads: with the other thought's words and the shape that carries them, or without and the shape that
- * cannot. One argument, so a flag and a shape of the other kind do not compile together (review pass 2: they were
- * two positional arguments that nothing tied).
- */
 type Shape<P> = (p: PartOn, superseded: Record<string, string>) => P;
 /**
- * The reasons a read failed that the log has said, until a read succeeds: one line a reason, as the stated-status
- * label says its own (store.ts's labelReadFailed). Every page read makes this read, so a brain before 157 or a role
- * without the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
+ * How a label reads: how many parts of a thought, with the other thought's words or without, and the shape that
+ * carries them or cannot. One value, so a count, a flag and a shape of another reading do not compile together.
+ * Review pass 2 tied the flag to the shape, where they were two positional arguments. Review pass 3 ties the count,
+ * which still was one, and the part's type follows from the reading, where an assertion stood in for it.
  */
-const unreadSaid = new Set<string>();
-type Reading = { words: true; shape: Shape<SettledShown> } | { words: false; shape: Shape<SettledMark> };
-const WHOLE = { words: true, shape: whole } as const satisfies Reading;
-const MARKED = { words: false, shape: mark } as const satisfies Reading;
+type Reading<P> = P extends SettledShown ? { per: number; words: true; shape: Shape<P> } : { per: number; words: false; shape: Shape<P> };
+const WHOLE: Reading<SettledShown> = { per: PARTS_ON_FETCH, words: true, shape: whole };
+const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: mark };
+/**
+ * This label's name where the log's said-once rule keeps its reasons (store.ts's labelUnreadOnce): a failed read is
+ * said once a reason until a read succeeds. Every page read makes this read, so a brain before 157 or a role without
+ * the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
+ */
+const SETTLED_LABEL = "settled";
 
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
@@ -100,24 +101,23 @@ const MARKED = { words: false, shape: mark } as const satisfies Reading;
  * `supersededBy` reads null and nothing is said (PR 3c-1's review pass 2: this said every failed read gives null;
  * SMD-4639). A store whose read throws is taken as not read, as the parts' is, and so is a part the shape refuses.
  */
-async function standing<R extends Reading>(store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[], per: number,
-  as: R): Promise<Record<string, SettledHit<ReturnType<R["shape"]>>> | null> {
+async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[], as: Reading<P>): Promise<Record<string, SettledHit<P>> | null> {
   const ids = hits.map((h) => h.id);
-  const out: Record<string, SettledHit<ReturnType<R["shape"]>>> = {};
+  const out: Record<string, SettledHit<P>> = {};
   if (ids.length === 0) return out;
   try {
-    const read: Record<string, PartsOn> = await store.settledPartsAmong(ids, per, as.words);
+    const read: Record<string, PartsOn> = await store.settledPartsAmong(ids, as.per, as.words);
     const others = [...new Set(Object.values(read).flatMap((r) => r.parts.map((p) => p.other.id)))];
     const superseded: Record<string, string> = others.length ? await store.supersededAmong(others) : {};
-    for (const [id, r] of Object.entries(read)) out[id] = { settled: r.parts.map((p) => as.shape(p, superseded) as ReturnType<R["shape"]>), settledMore: Math.max(0, r.total - r.parts.length) };
-    unreadSaid.clear();
+    for (const [id, r] of Object.entries(read)) out[id] = { settled: r.parts.map((p) => as.shape(p, superseded)), settledMore: Math.max(0, r.total - r.parts.length) };
+    labelReadAgain(SETTLED_LABEL);
   } catch (e) {
     const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    const code = String(err.errno ?? err.code ?? "no code");
-    if (!unreadSaid.has(code)) {
-      unreadSaid.add(code);
-      console.error(`settled: the settled parts read failed (${code}): ${String(err.message ?? e).slice(0, 200)}; results carry settled: null`);
-    }
+    const code = String(err.errno ?? err.code ?? "no code"), message = String(err.message ?? e);
+    // A reason is the code and the head of the message (review pass 3: the code alone, so a second cause under one
+    // SQLSTATE, another missing function or a second table refused, and every failure with no code after the first,
+    // was never said while no read succeeded: the log's one line named a cause already mended).
+    if (labelUnreadOnce(SETTLED_LABEL, `${code}: ${message.slice(0, 80)}`)) console.error(`settled: the settled parts read failed (${code}): ${message.slice(0, 200)}; results carry settled: null`);
     return null;
   }
   return out;
@@ -125,10 +125,10 @@ async function standing<R extends Reading>(store: Pick<ThoughtStore, "settledPar
 
 /** fetch's label: the first PARTS_ON_FETCH parts of the one thought, each whole. It labels and never ranks. */
 export const settledOnFetch = (store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, thought: { id: string }) =>
-  standing(store, [thought], PARTS_ON_FETCH, WHOLE);
+  standing(store, [thought], WHOLE);
 /** A page's label: the first PARTS_ON_PAGE parts of each result, with no word of the other thought. It labels and never ranks. */
 export const settledOnPage = (store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[]) =>
-  standing(store, hits, PARTS_ON_PAGE, MARKED);
+  standing(store, hits, MARKED);
 
 /** A result's settled fields where every page read carries them: null when the read failed, else the parts and the rest's count. */
 export const settledLabel = (all: Record<string, SettledHit<SettledMark>> | null, id: string): { settled: SettledMark[] | null; settledMore: number } =>

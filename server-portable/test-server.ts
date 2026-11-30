@@ -9302,7 +9302,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     let pt = 1000, gotLeft = -1;
     const hitRow = { id: "11111111-1111-4111-8111-111111111111", content: "about nothing", metadata: { trust: "agent" }, created_at: "2027-01-01T00:00:00.000Z", similarity: 0.5, matchedNeedles: [], score: 0.9, fused: 0.9, demoted: [], supersededBy: null };
     const outHit = { ...hitRow, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0,
-      priority: [{ ...marked!.p1.priority[0], unreviewed: null }], priorityMore: 0, priorityNotRead: 0 };
+      priority: [{ ...marked!.p1.priority[0], unreviewed: null }], priorityMore: 0, priorityNotRead: 0, settled: [], settledMore: 0 };
     const search = async (_c: unknown, _p: unknown, q: { marks?: { leftMs?: () => number } }) => {
       pt += 2000;
       gotLeft = q.marks?.leftMs?.() ?? -1;
@@ -9606,7 +9606,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         store: async () => ({ agenda: async (o: Record<string, unknown>) => { askedTimeout = Number(o.timeoutMs); return agenda(); }, staleUnreviewedOn: async () => [] }),
         logPlanContext: async (_p: unknown, row: Record<string, unknown>) => { logged.push(row); },
       };
-      const search = async (_c: unknown, _p: unknown, q: { limit: number }) => { askedLimit = q.limit; t += 2500; return { rows: found, hits: found.map((r) => ({ ...r, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0, priority: [], priorityMore: 0, priorityNotRead: 0 })) }; };
+      const search = async (_c: unknown, _p: unknown, q: { limit: number }) => { askedLimit = q.limit; t += 2500; return { rows: found, hits: found.map((r) => ({ ...r, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0, priority: [], priorityMore: 0, priorityNotRead: 0, settled: [], settledMore: 0 })) }; };
       return planContext(ctx as never, { name: "k", scope: "read" } as never, { request: "r", limit: 3 } as never, { deadlineMs: 10_000, now: () => t, search: search as never });
     };
     const board2 = { ...answer, items: [{ kind: "ticket", key: "SMD-22", effective: 4, title: "T22", blockers: [], claimed: [], lapsedClaim: [] }, { kind: "ticket", key: "SMD-21", effective: 2, title: "T21", blockers: [], claimed: [], lapsedClaim: [] }], keyed: { others: [], waiting: [], missing: [] } };
@@ -9631,7 +9631,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const runWith = async (embeddingModel: string, sims: (number | null)[], vectorFailed?: object, embeddingDim = 1024) => {
       const found = sims.map((sim, i) => ({ ...hit(i ? B : A, 0.5, "about SMD-21"), similarity: sim }));
       const ctx = { env: () => ({}), embedConfig: () => ({ embeddingModel, embeddingDim }), store: async () => ({ agenda: async () => ({ ...board2, items: [], total: 0 }) }), logPlanContext: async () => {} };
-      const search = async () => ({ rows: found, hits: found.map((r) => ({ ...r, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0, priority: [], priorityMore: 0, priorityNotRead: 0 })), ...(vectorFailed ? { vectorFailed } : {}) });
+      const search = async () => ({ rows: found, hits: found.map((r) => ({ ...r, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0, priority: [], priorityMore: 0, priorityNotRead: 0, settled: [], settledMore: 0 })), ...(vectorFailed ? { vectorFailed } : {}) });
       const r = await planContext(ctx as never, { name: "k", scope: "read" } as never, { request: "r", limit: 3 } as never, { deadlineMs: 10_000, search: search as never });
       return r.ok ? r.value : null;
     };
@@ -9681,8 +9681,9 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   }
   // The reply's budget (SMD-4191): the canary's 63,108-character answer, rebuilt at its shape — 8 hits of 3,000
   // characters with 5 relations and 5 priorities each (the first with 4 claims too), 18 open tickets and 33 settled ones
-  // with 200-character titles — comes back under 16,000 characters (MCP's value, which holds the text), every cut
-  // counted in one trimmed gap, a cut hit saying how to read the whole, settled tickets past the first 5 by key alone,
+  // with 200-character titles — comes back under 16,000 characters (MCP's value, which holds the text), what was
+  // left out and each text or title cut short counted in one trimmed gap (a metadata item or a settled statement cut
+  // short ends in an ellipsis and is counted nowhere), a cut hit saying how to read the whole, settled tickets past the first 5 by key alone,
   // and no label object in the value.
   {
     const { budgetPlan, headOf, HIT_TEXT_BUDGET, HIT_LABELS, BOARD_SHOWN, BOARD_TITLE, OTHERS_TITLED } = await import("./core/plan.ts");
@@ -9696,6 +9697,9 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       similarity: 0.7, matchedNeedles: [], score: 0.01, fused: 0.01, demoted: [], supersededBy: null, moved: [], movedNotRead: 0,
       claimed: [], claimedMore: 0, claimedNotRead: 0,
       relations: Array.from({ length: 5 }, (_, j) => rel(j)), relationsMore: 1, priority: Array.from({ length: 5 }, (_, j) => prio(j)), priorityMore: 0, priorityNotRead: 0,
+      // Review pass 3: the settled label's two fields, as its read gives every hit (the budget kept an arm for a hit
+      // with neither, which only these fixtures made).
+      settled: [], settledMore: 0,
     }));
     const ticket = (i: number) => ({ rank: i + 1, kind: "ticket", key: `SMD-${3000 + i}`, source: "linear", title: long(200, `SMD-${3000 + i} —`), project: null, status: "Backlog", statusType: "backlog", owner: null,
       effective: 2, level: 2, inheritedFrom: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0, terms: [{ term: "level", value: 2, detail: { level: 2 } }], winner: null, claimed: [], lapsedClaim: [], blockers: [] });
@@ -9729,11 +9733,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && t.includes(`… cut at ${share} of 3000 characters: fetch ${id(0)} for the whole text.`) && /\n- and 28 more: SMD-4005 \("Done"\), SMD-4006/.test(t)
         && /- Cut to keep this reply readable: 8 hits' text to its head .*3 open tickets past the board's first 15, listed by key alone/.test(t) && /- and 3 more open, in agenda order: SMD-3015, SMD-3016, SMD-3017\./.test(t) && !/"relation":"related"/.test(sc) && !/"holder"/.test(sc) && /"contentChars":3000,"moved":0,"claimed":0,"relations":6,"priority":5/.test(sc)
         && /"settled":\["SMD-4000","SMD-4001"/.test(sc),
-      `a canary-sized answer held to its budget: ${size(before)} → ${size(r)} characters, ${withClaimsSize} with claims and metadata; each cut counted (${JSON.stringify(g)})`);
+      `a canary-sized answer held to its budget: ${size(before)} → ${size(r)} characters, ${withClaimsSize} with claims and metadata; the cuts its gap counts (${JSON.stringify(g)})`);
     // Review pass 1 of SMD-4446 PR 3c-2: a hit's settled parts are under the budget too. Three a hit, each statement
     // of 2,000 characters, as a page's label gives them: one is kept, its statement cut, the rest counted in the
     // hit's `settledMore` and in the trimmed gap; the reply stays bounded; a hit whose parts were not read keeps
-    // null, one with none keeps none, and one that carried no field gains none.
+    // null, and one with none keeps none.
     const { HIT_STATEMENT } = await import("./core/plan.ts");
     const partOn = (n: number) => ({ id: id(600 + n), group: "done_or_settled", word: "implements", statement: long(2000, `statement-${n}`), otherIs: "newer",
       // Review pass 2: with every mark a part prints, its thought edited since judged, the thought that shows it
@@ -9746,14 +9750,14 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const withPartsReply = say.renderPlanContext({ ok: true, value: withParts } as never);
     const wg = withParts.gaps.find((x) => x.gap === "trimmed") as { labels: number } | undefined;
     const unreadParts = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], settled: null, settledMore: 0 }, { ...hits[1], settled: [], settledMore: 0 }] } } as never).knowledge.hits as unknown as { settled: unknown[] | null; settledMore: number }[];
-    assert(HIT_LABELS.settled === 1 && HIT_STATEMENT === 80 && wp0.settled?.length === 1 && wp0.settled[0].id === id(600) && wp0.settled[0].statement.length === HIT_STATEMENT && wp0.settled[0].statement.endsWith("…")
+    assert(HIT_LABELS.settled === 1 && HIT_STATEMENT === 80 && wp0.settled?.length === 1 && wp0.settled[0].id === id(600) && wp0.settled[0].statement.length === HIT_STATEMENT + 1 && wp0.settled[0].statement.endsWith("…")
         && wp0.settledMore === 4 + 2 && wg?.labels === 8 * (3 + 2 + 2) && size(withPartsReply) < 19_500
         && text(withPartsReply).split("⚠ Settled in part: «statement-0 ").length === 9 && /and 6 more — fetch this thought for the words that show each/.test(text(withPartsReply)) && !text(withPartsReply).includes("statement-1 ")
         // Each line carries its three marks, and the reply keys the first of them once.
         && text(withPartsReply).split("(edited since judged; that thought superseded by ID ").length === 9 && text(withPartsReply).split("; its text no longer holds the words that showed it)").length === 9
         && text(withPartsReply).split("A settled part marked edited since judged stands on a text that has changed since the part was judged").length === 2
-        && unreadParts[0].settled === null && unreadParts[0].settledMore === 0 && JSON.stringify(unreadParts[1].settled) === "[]" && !("settled" in (v.knowledge.hits[0] as object)),
-      `a hit's settled parts are held to the budget: one a hit, its statement to ${HIT_STATEMENT} characters, the rest counted on the hit and in the trimmed gap; ${size(withPartsReply)} characters with three long parts on each of 8 hits, every part with its three marks and the reply keying the first once, ${size(r)} with none; parts not read stay null, none stay none, and a hit that carried no field gains none`);
+        && unreadParts[0].settled === null && unreadParts[0].settledMore === 0 && JSON.stringify(unreadParts[1].settled) === "[]" && JSON.stringify((v.knowledge.hits[0] as { settled?: unknown }).settled) === "[]",
+      `a hit's settled parts are held to the budget: one a hit, its statement to ${HIT_STATEMENT} characters, the rest counted on the hit and in the trimmed gap; ${size(withPartsReply)} characters with three long parts on each of 8 hits, every part with its three marks and the reply keying the first once, ${size(r)} with none; parts not read stay null, and none stay none`);
     // Review pass 2: a statement is read as its line reads it before it is cut. One wrapped over indented lines, long
     // in raw characters and short as a line, is kept whole, where the cut of its raw characters left «we bill …»;
     // one still long once folded is cut at HIT_STATEMENT characters of its line.
@@ -9761,8 +9765,22 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const foldedHits = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], settled: [{ ...partOn(0), statement: wrapped }], settledMore: 0 },
       { ...hits[1], settled: [{ ...partOn(1), statement: longLine.replace(/ /g, "  ") }], settledMore: 0 }] } } as never).knowledge.hits as unknown as { settled: { statement: string }[] }[];
     assert(wrapped.length > HIT_STATEMENT && foldedHits[0].settled[0].statement === "we bill monthly, in arrears"
-        && foldedHits[1].settled[0].statement === `${longLine.slice(0, HIT_STATEMENT - 1)}…` && foldedHits[1].settled[0].statement.length === HIT_STATEMENT,
+        && foldedHits[1].settled[0].statement === `${longLine.slice(0, HIT_STATEMENT)}…`,
       `a kept part's statement is folded before it is cut: one whose line fits is whole, and a longer one is cut at ${HIT_STATEMENT} characters of its line (${JSON.stringify(foldedHits[0].settled[0].statement)}, ${foldedHits[1].settled[0].statement.length})`);
+    // Review pass 3: "as its line reads it" is the line's own two steps, not `\s+` and UTF-16 units. A statement
+    // wrapped by next-line marks, which a line reads as spaces and `\s` does not match, is whole where its line has
+    // room for it (the cut left «we bill …» of it); one of 44 emoji over a line break, 89 units and 45 characters,
+    // well under the bound, is kept as it is, its break with it (it was cut to 39 and an ellipsis); and a long one
+    // keeps HIT_STATEMENT characters before its ellipsis, as a line's quote does.
+    const NEL = String.fromCharCode(0x85);
+    const nelWrapped = `we bill${NEL.repeat(90)}monthly, in arrears`, emoji45 = `${"😀".repeat(22)}\n${"😀".repeat(22)}`;
+    const lineRead = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], settled: [{ ...partOn(0), statement: nelWrapped }], settledMore: 0 },
+      { ...hits[1], settled: [{ ...partOn(1), statement: emoji45 }], settledMore: 0 }, { ...hits[2], settled: [{ ...partOn(2), statement: "😀".repeat(100) }], settledMore: 0 }] } } as never).knowledge.hits as unknown as { settled: { statement: string }[] }[];
+    assert(nelWrapped.length > HIT_STATEMENT && lineRead[0].settled[0].statement === "we bill monthly, in arrears" && emoji45.length > HIT_STATEMENT && lineRead[1].settled[0].statement === emoji45
+        && [...foldedHits[1].settled[0].statement].length === HIT_STATEMENT + 1
+        // …by characters, not units: of a hundred emoji, eighty and the ellipsis, none of them halved.
+        && lineRead[2].settled[0].statement === `${"😀".repeat(HIT_STATEMENT)}…`,
+      `a kept part's statement is read as its line reads it: one wrapped by next-line marks is whole, one of 45 characters, 44 emoji over a line break, is kept as it is, and a long one keeps ${HIT_STATEMENT} characters before its ellipsis (${JSON.stringify(lineRead[0].settled[0].statement)}, ${[...lineRead[1].settled[0].statement].length}, ${[...foldedHits[1].settled[0].statement].length})`);
     // Under the caps nothing is cut and no trimmed gap is said.
     const small = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], content: "short", claimed: [], relations: [], priority: [] }] }, board: { ...raw.board, tickets: [{ ...ticket(0), title: "SMD-3000 — short" }], others: [] } } as never);
     assert(!small.gaps.some((x) => x.gap === "trimmed") && small.knowledge.hits[0].content === "short" && small.knowledge.hits[0].contentChars === 5,
@@ -10462,13 +10480,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   assert(/^\[ingested\] \[claimed: SMD-3379 by [^\]]+\] \[priority not read\] \[settled in part: 5\] A title$/.test(allMarks.title) && noneRead.title === "[claims not read] [priority not read] [settled parts not read] A title",
     `the settled mark is the last of the title's marks, after the claimed and the priority marks, each read or not (${allMarks.title} | ${noneRead.title})`);
 
+  // Review pass 3: these rows are a try, so a label that throws or a row that reads past what a value holds is a
+  // failed row and not the suite's end with no tally (PR 3c-1's pass did the same for its own). The body is the
+  // block it was.
+  try {
   // The pages (PR 3c-2): the label without a word of the other thought; the line each of the three pages prints; the
   // note where the parts were not read; and a value that carries no statement.
   const { PARTS_ON_PAGE } = await import("./parts-on.ts");
   const { settledLabel } = await import("./core/settled.ts");
   const { renderSearchThoughts, renderSearchThoughtsKeyword, renderListThoughts } = await import("./render.ts");
   const askedBefore = asked.length;
-  const paged = await settledOnPage(partsStore({ [O]: { total: 5, parts: [on, second] } }, { [N]: W }), [{ id: O }, { id: N }]);
+  const paged = await guarded(settledOnPage(partsStore({ [O]: { total: 5, parts: [on, second] } }, { [N]: W }), [{ id: O }, { id: N }]));
   const pagePart = paged?.[O]?.settled[0];
   // Review pass 1: a page asks three a result and no words, by the label's own rule, and a part is its nine fields
   // and its thought's four: the stub's rows hold the words and the head, and the mapper takes neither.
@@ -10589,15 +10611,83 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const laterPart = (later.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0];
   assert(laterPart !== undefined && laterPart.group === null && laterPart.word === null && laterPart.id === P && later.content[0].text.includes("⚠ Settled in part: «We ship the exporter by Friday» is settled, shown by "),
     "a part whose group and word this server does not know, each a single word: the page's value gives neither, and its line says the statement is settled");
-  // Review pass 2: the text half takes `settled` as the value half does, an array of parts or nothing. Any other value
-  // threw there, and the whole reply became the tool's fault: a count, which plan_context's lean value gives under
-  // the same name, prints no line; and a part whose thought names no superseding thought says nothing of one.
+  // Review pass 2: the text half takes `settled` as the value half does. Any value that was no array threw there, and
+  // the whole reply became the tool's fault: a count, which plan_context's lean value gives under the same name,
+  // prints no line and is said not read (review pass 3: it printed no note, where the value said null); and a part
+  // whose thought names no superseding thought says nothing of one.
   const oddShape = (() => { try { return searched([{ ...hitO, settled: 2 as never, settledMore: 0 }, hitN]).content[0].text; } catch (e) { return `threw: ${(e as Error).message}`; } })();
   const { supersededBy: _noSuperseder, ...byNoKey } = hitO.settled![0].by;
   const noKeyLine = linesOf(searched([{ ...hitO, settled: [{ ...hitO.settled![0], by: byNoKey as never }], settledMore: 0 }])).find((l) => l.includes("Settled in part")) ?? "";
-  assert(!oddShape.startsWith("threw") && !oddShape.includes("Settled in part") && oddShape.includes("Plan for the exporter.")
+  assert(!oddShape.startsWith("threw") && !oddShape.includes("⚠ Settled in part:") && oddShape.split(NOTE).length === 2 && oddShape.includes("Plan for the exporter.")
       && noKeyLine === `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by ID ${N} ${TAIL}`,
-    `a result whose \`settled\` is no array prints no line and the page still answers; a part whose thought names no superseding thought says nothing of one (${oddShape.slice(0, 40)} | ${noKeyLine.slice(0, 90)})`);
+    `a result whose \`settled\` is no array prints no line, is said not read, and the page still answers; a part whose thought names no superseding thought says nothing of one (${oddShape.slice(0, 40)} | ${noKeyLine.slice(0, 90)})`);
+  // Review pass 3: one reading of a result's `settled` for the line, the note and the value. An array holding anything
+  // but parts passed pass 2's guard and threw in each: a null, a word, a part with no thought that shows it, a part
+  // whose statement is no text. Each is not read on each page: no line for that result, the note once, null in the
+  // value, and the page still answers with its other results.
+  const pagesOf = (hit: Record<string, unknown>) => [searched([hit, hitN]), keyworded([hit, hitN]), listed([hit, hitN])];
+  const firstOf = (r: { structuredContent?: unknown }) => { const v = r.structuredContent as { hits?: Record<string, any>[]; thoughts?: Record<string, any>[] }; return (v.hits ?? v.thoughts ?? [])[0]; };
+  const offShapes: [string, unknown][] = [["a null among the parts", [null]], ["a word among them", ["x"]], ["a part with no thought that shows it", [{ ...hitO.settled![0], by: undefined }]],
+    ["a part whose statement is no text", [{ ...hitO.settled![0], statement: 7 }]], ["a count", 2], ["an object", {}]];
+  const offSaid = offShapes.map(([name, settled]) => {
+    try {
+      return pagesOf({ ...hitO, settled, settledMore: 0 }).every((r) => r.content[0].text.split(NOTE).length === 2 && !r.content[0].text.includes("⚠ Settled in part:") && r.content[0].text.includes("Plan for the exporter.")
+        && firstOf(r).settled === null && firstOf(r).settledMore === 0) ? "" : name;
+    } catch (e) { return `${name} threw: ${(e as Error).message.slice(0, 60)}`; }
+  }).filter(Boolean);
+  assert(offSaid.length === 0, `a \`settled\` that is no list of parts is not read, on each of the three pages: no line, the note once, null in the value, and the page answers (${offSaid.join("; ") || "six shapes, each said not read"})`);
+  // Review pass 3, what no row held of the pages' value and of two pages' lines (six mutants passed every suite). The
+  // value's `otherIs` and `shownByInText` were each read at one value. A result whose core sends no `settled` at all,
+  // an older one, has null there, a count of none more, and neither a line nor the note.
+  const turned = { ...hitO, settled: [{ ...hitO.settled![0], otherIs: "older", shownByInText: false, editedSince: true }], settledMore: 0 };
+  const { settled: _noParts, settledMore: _noMore, ...noField } = hitO;
+  reads(() => pagesOf(turned).every((r) => firstOf(r).settled[0].otherIs === "older" && firstOf(r).settled[0].shownByInText === false && firstOf(r).settled[0].editedSince === true)
+      && [searched([noField]), keyworded([noField]), listed([noField])].every((r) => firstOf(r).settled === null && firstOf(r).settledMore === 0 && !r.content[0].text.includes("Settled")),
+    `each page's value gives which of the pair the other thought is and whether its text still holds the words, as the part has them; a result with no \`settled\` field has null and none more, and neither a line nor the note (${JSON.stringify(firstOf(searched([turned])).settled?.[0])?.slice(0, 120)})`);
+  // The keyword and list pages say a part's thought superseded "by this one" where the result itself supersedes it:
+  // only the search block's line was read for it, so either page could name the result's own place as another's.
+  // And the keyword page's line stands after the notice and before who holds a ticket the result names: its place
+  // was held as after the notice alone.
+  const selfLines = [keyworded([gone, hitN]), listed([gone, hitN])].map((r) => linesOf(r).find((l) => l.includes("⚠ Settled in part:")) ?? "");
+  const keywordedFull = linesOf(keyworded([fullItem]));
+  const onKeyword = places(keywordedFull, "Type:", "By: importer", "⚠ Ingested: captured from an external source", "⚠ Settled in part:", "⚠ Claimed:", "Plan for the exporter.");
+  assert(selfLines.every((l) => l.includes("(edited since judged; that thought superseded by this one; its text no longer holds the words that showed it)")) && inOrder(onKeyword),
+    `on the keyword and list pages a part whose thought the result itself supersedes says "by this one"; and the keyword page's line stands after who wrote the text and the notice, before who holds a ticket and above the text (${selfLines.map((l) => l.includes("by this one")).join("/")}; ${onKeyword.join("<")})`);
+  // Review pass 3: a failed read is said once a reason, and a reason is the code and the head of the message. Keyed on
+  // the code alone, a second cause under one SQLSTATE and every failure with no code after the first were never said
+  // while no read succeeded. The rule is the store's (labelUnreadOnce), kept by label, where this label had a copy of
+  // its own: another label's reasons are its own, and a label holds LABEL_REASONS of them at most.
+  const { labelUnreadOnce, labelReadAgain, LABEL_REASONS } = await import("./store.ts");
+  const reasons: string[] = [];
+  console.error = (l: unknown) => { reasons.push(String(l)); };
+  const failing = (message: string, errno?: string) => settledOnPage(partsStore(Object.assign(new Error(message), errno ? { errno } : {})), [{ id: O }]);
+  let reasonCounts = "threw";
+  try {
+    await settledOnPage(partsStore({}), [{ id: O }]);
+    await failing("function settled_parts_on(uuid[], integer) does not exist", "42883");
+    await failing("function ob1_quote_place(text, text) does not exist", "42883");
+    await failing("function ob1_quote_place(text, text) does not exist", "42883");
+    await failing("permission denied for table settled_parts", "42501");
+    await failing("permission denied for table thoughts", "42501");
+    await failing("the pool is closed"); await failing("the socket hung up"); await failing("the socket hung up");
+    // One message under two codes is two reasons: the code is half of a reason.
+    await failing("the read was refused", "42501"); await failing("the read was refused", "57014");
+    const distinct = reasons.length;
+    const others = `${labelUnreadOnce("a label of this row's", "42501: permission denied for table thoughts")}/${labelUnreadOnce("a label of this row's", "42501: permission denied for table thoughts")}`;
+    labelReadAgain("a label of this row's");
+    const again = labelUnreadOnce("a label of this row's", "42501: permission denied for table thoughts");
+    labelReadAgain("a label of this row's");
+    for (let i = 0; i < 30; i++) await failing(`a cause that differs at call ${i}`);
+    const bounded = reasons.length;
+    await settledOnPage(partsStore({}), [{ id: O }]);
+    await failing("the socket hung up");
+    reasonCounts = `${distinct}/${others}/${again}/${bounded}/${reasons.length}`;
+  } catch { /* said by the row below */ } finally { console.error = realError; }
+  assert(LABEL_REASONS === 20 && reasonCounts === `8/true/false/true/${LABEL_REASONS}/${LABEL_REASONS + 1}`,
+    `a failed read is said once a reason, the code and the head of the message: eight of ten failures are said, a second cause under one code, a second with no code and one message under two codes among them; another label's same reason is its own; thirty causes that each differ are said to the label's bound of ${LABEL_REASONS}; and after a read that succeeds a reason is said again (${reasonCounts})`);
+  } catch (e) {
+    assert(false, `[38]'s rows for the pages ran to their end (they threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+  }
 }
 
 report();

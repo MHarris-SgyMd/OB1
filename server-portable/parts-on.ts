@@ -67,8 +67,8 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
  * 157's read, its two arguments always given and its columns by name, never `*` (SMD-3302: a later file that adds a
  * column leaves this statement's result type as it was). A thought with none is absent. The rows come grouped by
  * thought and in order, as the function returns them. The function's row also gives when a part was judged and its
- * place in the text. No surface shows either, so neither is read here (PR 3c-1's review pass 2: the first was
- * selected and carried into the value, where nothing but the suites read it).
+ * place in the text. No surface shows either, so neither is read here (PR 3c-1's review pass 2: both were
+ * selected, and the first carried into the value, where nothing but the suites read it).
  *
  * `words`: with the other thought's words and its head (fetch), or without them (a search or list page, whose reply
  * may carry no word of that thought). Without, the statement gives NULL for both, so the text never leaves the

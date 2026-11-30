@@ -273,16 +273,30 @@ const relationsField = (relations: readonly RelationShown[] | null | undefined) 
 const relationsFields = (h: { relations?: readonly RelationShown[] | null; relationsMore?: number }) =>
   ({ relations: relationsField(h.relations), relationsMore: h.relationsMore ?? 0 });
 /**
+ * A result's `settled` as the reply reads it, for its line, its notes and its value alike: the parts, where every one
+ * is a part (an object with its statement and the thought that shows it); undefined where the core sent no field, an
+ * older one; else null, not read. Review pass 2 took "an array or nothing", which an array holding anything else
+ * passed: `[null]`, a part with no `by` or a statement that is no text threw in the line, in its marks and in the
+ * value, and the whole page failed for every result on it. And a value that was neither array nor null printed no
+ * note while the value said null (review pass 3; a core of this version sends none of these).
+ */
+const isSettledMark = (p: unknown): p is SettledMark => {
+  const m = p as { statement?: unknown; by?: unknown } | null;
+  return typeof m === "object" && m !== null && typeof m.statement === "string" && typeof m.by === "object" && m.by !== null;
+};
+const settledRead = (settled: unknown): readonly SettledMark[] | null | undefined =>
+  settled === undefined ? undefined : Array.isArray(settled) && settled.every(isSettledMark) ? settled : null;
+/**
  * A result's settled parts as a typed field (SMD-4446 PR 3c-2): each part's id, group and word, which of its pair the
  * thought that shows it is, that thought's id, trust, time and superseding thought, when the part was accepted and
  * its two flags. No statement and no word of either thought: the statement rides the reply's text. A group or a
  * word this server does not know is not given. Null when the parts were not read, and from a REST core older than
  * this MCP server.
  */
-const settledField = (settled: readonly SettledMark[] | null | undefined) =>
-  Array.isArray(settled) ? settled.map((p) => ({ id: p.id, group: partGroupOf(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
-    by: { id: p.by.id, trust: p.by.trust, created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince === true, shownByInText: p.shownByInText === true })) : null;
-const settledFields = (h: { settled?: readonly SettledMark[] | null; settledMore?: number }) =>
+const settledField = (settled: unknown) =>
+  settledRead(settled)?.map((p) => ({ id: p.id, group: partGroupOf(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
+    by: { id: p.by.id, trust: p.by.trust, created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince === true, shownByInText: p.shownByInText === true })) ?? null;
+const settledFields = (h: { settled?: unknown; settledMore?: number }) =>
   ({ settled: settledField(h.settled), settledMore: h.settledMore ?? 0 });
 
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
@@ -1248,7 +1262,7 @@ const SETTLED_UNREAD = "Settled parts could not be read: a result without a `⚠
 /** How many characters of a statement a page's settled line quotes; fetch gives it whole. */
 const SETTLED_QUOTE = 160;
 /** What settled a statement, by its group, as a page's line says it; a group this server does not know is said settled. */
-const SETTLED_SAID: Record<PartGroup, string> = { no_longer_holds: "no longer holds", done_or_settled: "is done or settled" };
+const SETTLED_SAID: Record<PartGroup, string> = { no_longer_holds: PART_GROUP_WORDS.no_longer_holds, done_or_settled: `is ${PART_GROUP_WORDS.done_or_settled}` };
 /** What a part marked edited since judged means, once a reply that shows one, as the relations' key is said. */
 const SETTLED_EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
 /**
@@ -1256,8 +1270,8 @@ const SETTLED_EDITED_KEY = "A settled part marked edited since judged stands on 
  * part marked edited since judged means, each once a reply. One definition for the four pages (review pass 2: each
  * typed both conditions, and plan_context's copy of the second was held by no row).
  */
-const settledNotes = (data: readonly { settled?: readonly SettledMark[] | null }[]): string[] =>
-  [data.some((t) => t.settled === null) ? SETTLED_UNREAD : "", data.some((t) => Array.isArray(t.settled) && t.settled.some((p) => p.editedSince === true)) ? SETTLED_EDITED_KEY : ""].filter(Boolean);
+const settledNotes = (data: readonly { settled?: unknown }[]): string[] =>
+  [data.some((t) => settledRead(t.settled) === null) ? SETTLED_UNREAD : "", data.some((t) => settledRead(t.settled)?.some((p) => p.editedSince === true)) ? SETTLED_EDITED_KEY : ""].filter(Boolean);
 /**
  * A part's marks on a page's line, as a relation's are said (review pass 1: the line said neither of the first two,
  * which the core reads): the result's text edited since the part was judged; the thought that shows it superseded,
@@ -1279,11 +1293,12 @@ const settledMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, 
  * where the words that show each are read: a fetch of this thought, to fetch's first PARTS_ON_FETCH. Empty with
  * none, or when they were not read (the page's note says that).
  */
-function settledWords(settled: readonly SettledMark[] | null | undefined, more: number, self: string, onPage: ReadonlyMap<string, string>): string {
-  // An array of parts or nothing, as the value's half takes it (review pass 2: any other value threw here, and the
-  // whole reply became the tool's fault).
-  if (!Array.isArray(settled) || settled.length === 0) return "";
-  const said = settled.map((p) => {
+function settledWords(settled: unknown, more: number, self: string, onPage: ReadonlyMap<string, string>): string {
+  // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
+  // threw here, and the whole reply became the tool's fault; review pass 3: so did an array of anything but parts).
+  const parts = settledRead(settled);
+  if (!parts?.length) return "";
+  const said = parts.map((p) => {
     const group = partGroupOf(p.group), marks = settledMarks(p, self, onPage);
     return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${group ? SETTLED_SAID[group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
   });

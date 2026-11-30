@@ -1085,13 +1085,29 @@ export function ticketList(tickets: string[]): string[] {
  * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
  * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
  */
-const labelUnread = new Set<string>();
 export function labelReadFailed(code: string, cause: string): void {
-  if (code === "42883" || labelUnread.has(code)) return;
-  labelUnread.add(code);
+  if (code === "42883" || !labelUnreadOnce("stated-status", code)) return;
   console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
 }
-export const labelReadOk = (): void => labelUnread.clear();
+export const labelReadOk = (): void => labelReadAgain("stated-status");
+/**
+ * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
+ * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
+ * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
+ * another way). What a reason is, is the label's: a code, or a code and the head of a message. A label holds at most
+ * LABEL_REASONS of them, so a read whose message differs at every call writes that many lines and no more until one
+ * succeeds.
+ */
+export const LABEL_REASONS = 20;
+const labelsUnread = new Map<string, Set<string>>();
+export function labelUnreadOnce(label: string, reason: string): boolean {
+  const said = labelsUnread.get(label) ?? new Set<string>();
+  labelsUnread.set(label, said);
+  if (said.has(reason) || said.size >= LABEL_REASONS) return false;
+  said.add(reason);
+  return true;
+}
+export const labelReadAgain = (label: string): void => { labelsUnread.get(label)?.clear(); };
 
 export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   const out: TicketStatusInputs = { lifecycle: new Set(), heads: new Map(), history: new Map() };
