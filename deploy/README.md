@@ -1801,11 +1801,13 @@ that is given the same bridge name (`podmanN`) inherits it. Every `down` of
 this stack leaks a file for each of its internal networks. `/run` is a
 tmpfs, so left alone one goes at a restart of the machine, or when an
 outward network that took its name is torn down. netavark's main branch has
-removed an internal network's file at teardown since 2026-10-13; no release
-holds that as of v2.1.0. The issue has the fault on rootful Linux hosts
-too; the script below reads a podman machine and nothing else.
+removed an internal network's file at teardown since 2026-10-16 (its pull
+request 1522); no release holds that as of v2.1.0. The issue has the fault
+on rootful Linux hosts too; the script below reads a podman machine and
+nothing else.
 
-`scripts/podman-forwarding.ts` reads it and mends it:
+`scripts/podman-forwarding.ts` reads it and mends it, from the repository's
+root:
 
 ```bash
 bun scripts/podman-forwarding.ts check --project open-brain   # reads only
@@ -1828,8 +1830,10 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   machine, which every stack on it shares, then reads again and exits 1 if
   anything is left: what it meant to do, an outward network that still
   does not forward, or a file another stack's `down` has leaked since its
-  read. Exit 1 means run it again. A dry run is exit 0 whatever it names.
-  Run it as yourself, not under `sudo`: root has no podman machine.
+  read. Exit 1 means run it again, unless it names a bridge an internal
+  network names too (one of the two networks has to go) or a file that will
+  not go. A dry run is exit 0 whatever it names. Run it as yourself, not
+  under `sudo`: root has no podman machine.
 - **What it reads** is the machine's own: the networks, the files and each
   bridge's forwarding in one step inside it, whatever connection the host's
   podman is set to. A network list it cannot place is refused (exit 2),
@@ -1854,9 +1858,7 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   So it is the `check` that holds; it reads only bridges that are up, so
   run it once the stack's containers are. Setting the bridge back by
   hand brought a running stack's reach to the host back at once on
-  2026-10-22, with nothing taken down; the script has not yet done that on
-  a real machine, where it has so far met only files of names no network
-  held.
+  2026-10-22, with nothing taken down.
 
 Both exit 0, saying why, where there is nothing for them to read: podman is
 not installed, podman is run as root (which has no machine), the machine is
