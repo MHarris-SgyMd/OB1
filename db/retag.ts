@@ -136,7 +136,10 @@
  * (SMD-2636): the model probed before any write, a provider that does not
  * answer at start waited for, a pass a database outage does not end, an
  * outage mid-pass waited out on the heartbeat (heartbeat:retag:<job>), the
- * pool again at every pass. Not here (SMD-2298 PR 4b): the sleep pass.
+ * pool again at every pass. The sleep scheduler runs it as a pass beside
+ * consolidation (db/sleep.ts, SMD-2298 PR 4b-3), on these options; a
+ * follower's writes are marked background (actor_context.background), as
+ * re-embed's are, so the scheduler does not pause on a re-tag of its own.
  * recipes/thought-enrichment's enrich-thoughts.mjs, which wrote its own tag
  * set through the SQL shim, is retired for this (decided 2026-11-15: "not a
  * second re-tag path"; SMD-3318 PR 3b): its summary, importance and
@@ -419,7 +422,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     return refuse("usage", `retag.ts: --job ${JOB} names a recipe this run does not write: its tags carry ${writes}'s (OB1_METADATA_MODEL and this tree's prompt version ${METADATA_PROMPT_VERSION}), so every row it wrote would stay behind ${JOB}. Run under the model and prompt version it names instead — OB1_METADATA_MODEL for the model, the tree whose tag prompt is that version — and leave --job out.`);
   }
   // A follower of its own whose heartbeat row no reader takes — a metadata model name outside the alphabet, or one
-  // too long for the key — runs unseen by preflight and by the sleep scheduler, which once it runs re-tag (PR 4b-3)
+  // too long for the key — runs unseen by preflight and by the sleep scheduler, which runs re-tag (PR 4b-3) and
   // would run beside it: refused as usage, as reembed.ts refuses one (SMD-3486) and retagKeyUnfit keeps such a key
   // off the scheduler's row (SMD-2298 PR 4b-2, review passes 3 and 4); run() ends no row under it. A one-shot run
   // writes no row. The key is unprinted: what makes it unfit may be a character a log should not carry either.
@@ -502,7 +505,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
       if (again) return refuse("lookup", `\n  ${regateMessage("re-tagged", again)}`);
     }
   }
-  const actor = actorPayload({ name: actorName ?? "retag", via: "db/retag.ts", session: JOB, ...(agentId ? { agentId } : {}) });
+  // A follower's writes are background work, as re-embed's are (SMD-2298 PR 4b-3): a re-tag that moves a thought's tags
+  // is audited, and the sleep scheduler, which runs it, reads past a background write — counted live, each re-tag would
+  // pause the period it runs in.
+  const actor = actorPayload({ name: actorName ?? "retag", via: "db/retag.ts", session: JOB, ...(agentId ? { agentId } : {}), ...(FOLLOW ? { background: "retag" } : {}) });
 
   // ── The backlog ─────────────────────────────────────────────────────────────
 
