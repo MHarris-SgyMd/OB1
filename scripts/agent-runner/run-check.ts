@@ -21,7 +21,7 @@ import { buildResumeBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, readRecord, reviewCheckout } from "./record.ts";
 import { parseFindings, resolveHead, resumeDecision, run, sessionEnding, type RunDeps, type RunLimits, type RunSession } from "./run.ts";
-import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
+import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -579,6 +579,21 @@ export async function selfCheck(): Promise<number> {
       ok(r.result.gatePassed === true && existsSync(diffFile(r.dir)), `a branch beside a 3 MB file in the base, which it doesn't touch, passes the bounds and the gate${r.result.gatePassed ? "" : `: ${r.record.notes.join(" | ")} ${r.record.gate?.failed.join(", ") ?? ""}`}`);
     });
 
+    await section("the files the gate reads one by one are bounded in number too (SMD-4635)", async () => {
+      // 2,001 small files, each its own blob: every byte cap passes, and the gate would start two git processes for each.
+      const { bare, base } = freshRepo();
+      const work = join(fixture, `count-${seq++}`);
+      git(["clone", "-q", bare, work]);
+      mkdirSync(join(work, "many"));
+      for (let i = 0; i <= FILES_CAP; i++) writeFileSync(join(work, "many", `f${i}.txt`), `${i}\n`);
+      git(["-C", work, "add", "-A"]);
+      git(["-C", work, "commit", "-q", "-m", "many"]);
+      const tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", work, "push", "-q", "origin", `${tip}:refs/heads/many`]);
+      const many = sizeProblem(git, bare, base, tip);
+      ok(many?.bound === "files" && /more than 2000 files/.test(many.problem), `a commit adding ${FILES_CAP + 1} small files is refused, every byte cap within`);
+    });
+
     await section("a read that fails is said as one, not as a bound the branch is over (SMD-4635)", async () => {
       const failing = (inner: RunDeps["git"]): RunDeps["git"] => (args, opts) => (args.includes("cat-file") && args.includes("-s") ? { code: 128, stdout: "", stderr: "fatal: the test" } : inner(args, opts));
       const r = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED } }, review: { report: "unused" }, wrapGit: failing });
@@ -652,9 +667,16 @@ export async function selfCheck(): Promise<number> {
       ok(!under.ok && under.problem.includes("over the size cap of 10 bytes"), "a diff past the cap is refused");
       const failing: RunDeps["git"] = (args, opts) => (args.includes("cat-file") ? { code: 128, stdout: "", stderr: "fatal: the test" } : git(args, opts));
       ok(/size couldn't be read: fatal: the test/.test(sizeProblem(failing, bare, base, small)?.problem ?? ""), "a commit whose size can't be read is a problem, not a pass");
-      const unlisted: RunDeps["git"] = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "", stderr: "", overflow: true, stdoutBytes: LISTING_CAP + 1, boundBytes: opts?.maxBytes } : git(args, opts));
-      const tooMany = sizeProblem(unlisted, bare, base, small);
-      ok(tooMany?.bound === "tree" && /lists more than/.test(tooMany.problem), "a tree listing past its cap is a bound the branch is over (`tree`), not the runner's failed read");
+      const listedPast = (rev: string): RunDeps["git"] => (args, opts) => (args.includes("ls-tree") && args.includes(rev) ? { code: 0, stdout: "", stderr: "", overflow: true, stdoutBytes: LISTING_CAP + 1, boundBytes: opts?.maxBytes } : git(args, opts));
+      const tooMany = sizeProblem(listedPast(small), bare, base, small);
+      ok(tooMany?.bound === "tree" && /lists more than/.test(tooMany.problem), "a branch commit's tree listing past its cap is a bound the branch is over (`tree`), not the runner's failed read");
+      // The commit the branch started from (main's) is no worker's: its listing past the cap is the runner's to see to.
+      const baseTooMany = sizeProblem(listedPast(base), bare, base, small);
+      ok(baseTooMany?.bound === "unread" && /the commit the branch started from, lists more than/.test(baseTooMany.problem), "the base's own tree listing past its cap is the runner's failed read, not a bound the worker's branch is over");
+      // Only a commit's parents can run the commit listing past its cap (at most 101 commits are listed): an octopus.
+      const octopus: RunDeps["git"] = (args, opts) => (args.includes("rev-list") ? { code: 0, stdout: "", stderr: "", overflow: true, stdoutBytes: LISTING_CAP + 1, boundBytes: opts?.maxBytes } : git(args, opts));
+      const manyParents = sizeProblem(octopus, bare, base, small);
+      ok(manyParents?.bound === "parents" && /that many parents/.test(manyParents.problem), "a commit listing past its cap (a commit with very many parents) is the `parents` bound");
       // A git that drops the bound (a wrapper passing on the args alone) answers under none: refused, never read whole.
       const dropping: RunDeps["git"] = (args) => git(args);
       const dropped = sizeProblem(dropping, bare, base, small);

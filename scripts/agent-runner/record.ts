@@ -75,7 +75,11 @@ export type RunRecord = {
    * it as null.
    */
   bound?: Bound | null;
-  /** A short free-text note per step, for the record's reader; never model text (that goes only to the PR body). */
+  /**
+   * A short free-text note per step, for the record's reader; never model text (that goes only to the PR body). A path a
+   * commit holds may appear, shown printable (size.ts names the files over a bound): it is the commit's data, and the
+   * hand-back comment never carries a note.
+   */
   notes: string[];
 };
 
