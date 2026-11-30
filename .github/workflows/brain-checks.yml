@@ -241,6 +241,10 @@ jobs:
         run: bun scripts/ci-step-times.ts --self-check
       - name: The suite-sections script's reading of a suite's output
         run: bun scripts/suite-sections.ts --self-check
+      # SMD-2929: a podman machine's leaked no-forwarding files (netavark#1497) — the read that names an outward
+      # network whose bridge forwards nothing, and the cleanup, against a stub podman whose machine is a directory.
+      - name: The podman-forwarding script's check and cleanup
+        run: bun scripts/podman-forwarding.ts --self-check
       # SMD-4087 cut 1: the agent runner's selection rule and its readers on
       # fixtures — the label, board and nobody's-work checks, every claim case,
       # and a whole dry run on stubs that sends nothing but reads.

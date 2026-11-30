@@ -7790,10 +7790,13 @@ forwarding off: netavark leaves an internal network's `forwarding = 0`
 sysctl drop-in behind when the network is removed
 ([netavark#1497](https://github.com/containers/netavark/issues/1497)), and a
 later network reusing the bridge name inherits it. The kit's own `--down`
-leaves three or four behind. `--down`, run the cleanup script posted on
-SMD-2929 (it is not in this repo) inside the podman VM (it removes the
-drop-ins no network owns, and any `forwarding = 0` one on an outward
-network's bridge, turning forwarding back on), then `--up` again.
+leaves three or four behind. `--down`, run
+`bun scripts/podman-forwarding.ts clean` (it writes inside the podman
+machine: it removes the drop-ins no network owns, and any `forwarding = 0`
+one on an outward network's bridge, turning forwarding back on), then `--up`
+again. `bun scripts/podman-forwarding.ts check --project <the kit's project>`
+reads whether that project's outward networks forward
+(`deploy/README.md`, "A fresh network that forwards nothing").
 
 **The result — n8n and Activepieces pass the POC; Windmill passes C1, C1s, C3
 and C4 but not C2**, because the criteria posted before the run ask for the capture to

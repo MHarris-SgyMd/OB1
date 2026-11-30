@@ -1782,6 +1782,50 @@ podman compose -f deploy/compose.yaml ps -a
 curl -fsS "http://127.0.0.1:${SERVER_PORT:-8000}/health"
 ```
 
+## A fresh network that forwards nothing (podman machine)
+
+On a podman machine, a compose network made fresh can come up unable to
+reach the host and with its published ports answering nothing, while `up -d`
+exits 0 and every container is healthy inside. The server then fails its
+preflight ("nothing answers at …") and the proxy's port gives no answer.
+Networks that have stood for weeks are not affected, which is why it shows
+after an upgrade that adds a network, and on scratch stacks.
+
+**The cause** is netavark's
+([netavark#1497](https://github.com/containers/netavark/issues/1497), open;
+measured on netavark 2.0.0, SMD-2929). For an internal network it writes
+`/run/sysctl.d/10-netavark-<bridge>.conf` with `forwarding = 0`, and leaves
+the file behind when the network is removed. A later outward network that is
+given the same bridge name (`podmanN`) inherits it. Every `down` of this
+stack leaks a file for each of its internal networks. `/run` is a tmpfs, so
+they go at a restart of the machine and not before.
+
+`scripts/podman-forwarding.ts` reads it and mends it:
+
+```bash
+bun scripts/podman-forwarding.ts check --project open-brain   # reads only
+bun scripts/podman-forwarding.ts clean --dry-run              # what clean would do
+bun scripts/podman-forwarding.ts clean                        # writes inside the machine
+```
+
+- **`check`** lists each outward network (of that compose project, or every
+  one), its bridge and whether it forwards. It exits 1 naming a network whose
+  bridge does not, and one not yet up whose bridge name carries a leaked
+  file. An internal network is not listed: 0 is right for it.
+- **`clean`** removes the files of bridge names no network holds. On an
+  outward network's bridge it removes a `forwarding = 0` file and sets
+  forwarding back to 1; when that was done by hand on 2026-10-22 a running
+  stack reached the host again at once. It never touches a live internal
+  network's file or its forwarding. It writes as root inside the machine,
+  which every stack on it shares.
+- **When:** `clean` before an `up` that makes a network (a first `up`, an
+  upgrade that adds one, any `up` after a `down`), and `check` after it.
+  Where the check fails after an `up`, `clean` and check again: nothing
+  needs to be taken down.
+
+Where podman is not installed, or no podman machine is running, both say so
+and exit 0. Docker Engine on Linux has not shown the fault.
+
 ## Using smoke.sh against a real deployment
 
 It only needs a URL and a key, so the same check covers every target:
