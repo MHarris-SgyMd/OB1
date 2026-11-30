@@ -2,34 +2,37 @@
 // as search_thoughts, search_thoughts_keyword and list_thoughts mark them on a page.
 //
 // A settled part (151) is a statement of one thought that the other thought of a pair shows no longer holds, or is
-// done. A reviewer's accept makes it stand: the thought is not superseded and not demoted, and a read of it says
+// done. A reviewer's accept makes it stand: the accept supersedes and demotes nothing, and a read of the thought says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
 // PR 3). One rule for every read, migration 157's: an accepted part stands on its thought while the thought's text
-// still says the statement as whole words, both read as the part's identity reads a statement, so a statement edited
+// says the statement, both read as the part's identity reads a statement. A text unmoved since the part was judged is
+// not judged again (review pass 3), and one that has moved is asked for whole words, so a statement edited
 // out, or that an edit ran on into a letter or digit, is on no read, and a pending, stale or rejected part never is.
 // One an edit continued past a punctuation mark ("$5" to "$5.50") still stands, with `editedSince` true (SMD-4638).
 // Standing is read from the words each time: a statement that is in the text again is shown again. The parts of
 // a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
 //
 // fetch gives each part whole: the statement (the thought's own words), the words that show it and the thought they
-// are from, its title marked by its trust where it is outside text, as a relation's other thought is; the reply puts
-// the ingested notice before such a thought's words (render.ts). A search or list page gives the statement, which is
-// the result's own text, and names the thought that shows it by its place on the page or its id: never its words or
-// its title, as the relations label names another thought (SMD-2726, review pass 1: a label must not carry outside
-// text into a read filtered to keep it out). The ChatGPT-shape search carries none; fetch has them. It labels and
-// never ranks: nothing here is read by a search's order. The thought and its parts are two reads: an edit of the
-// thought between them shows in that one reply, as a relation's `stale` can (PR 3c-1's review pass 1 measured it;
-// not taken, one request wide).
+// are from, with its trust. MCP's reply marks that thought's title where it is outside text, as a relation's other
+// thought's is, and puts the ingested notice before its words (render.ts); REST's value carries neither mark. A
+// search or list page gives the statement, which is the result's own text, and names the thought that shows it by
+// its place on the page or its id: never its words or its title, as the relations label names another thought
+// (SMD-2726, review pass 1: a label must not carry outside text into a read filtered to keep it out). The
+// ChatGPT-shape search carries none; fetch has them. It labels and never ranks: nothing here is read by a search's
+// order. The thought and its parts are two reads: an edit of the thought between them shows in that one reply, as a
+// relation's `stale` can (PR 3c-1's review pass 1 measured it; not taken, one request wide).
 
-import { thoughtTitle } from "../thoughts.ts";
 import type { ThoughtStore } from "../store.ts";
 import { partGroupOf, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE, type PartOn, type PartsOn } from "../parts-on.ts";
-import type { Trust } from "./filter.ts";
-import { trustWord } from "./relations.ts";
+import { otherThought, type RelatedThought } from "./relations.ts";
 
-/** The thought that shows a part, as fetch gives it: its id, title, time, trust (`ingested` for outside text) and the thought superseding it. */
-export type SettledBy = { id: string; title: string; trust: Trust | null; created_at: string | null; supersededBy: string | null };
+/**
+ * The thought that shows a part, as fetch gives it: a relation's other thought, always with its title. Its id,
+ * title, trust (`ingested` for outside text), time and the thought superseding it, built where a relation's is
+ * (PR 3c-1's review pass 3).
+ */
+export type SettledBy = RelatedThought & { title: string };
 /**
  * A part as fetch shows it: its id; the group anything that acts on it reads, null for one this server does not
  * know (a brain migrated ahead); the writer's word, kept as data; the statement, the thought's own words; the words
@@ -54,7 +57,7 @@ export type SettledHit<P> = { settled: P[]; settledMore: number };
 /** A part as a page marks it. */
 const mark = (p: PartOn, superseded: Record<string, string>): SettledMark => ({
   id: p.id, group: partGroupOf(p.group), word: p.word, statement: p.statement, otherIs: p.otherIs,
-  by: { id: p.other.id, trust: trustWord(p.other.trust), created_at: p.other.created_at, supersededBy: superseded[p.other.id] ?? null },
+  by: otherThought(p.other, superseded[p.other.id]),
   acceptedAt: p.acceptedAt, editedSince: p.holderEdited, shownByInText: p.shownByInText,
 });
 /**
@@ -67,7 +70,7 @@ const whole = (p: PartOn, superseded: Record<string, string>): SettledShown => {
   const m = mark(p, superseded);
   return {
     id: m.id, group: m.group, word: m.word, statement: m.statement, shownBy: p.shownBy, otherIs: m.otherIs,
-    by: { id: m.by.id, title: thoughtTitle(p.other.head, p.other.created_at), trust: m.by.trust, created_at: m.by.created_at, supersededBy: m.by.supersededBy },
+    by: otherThought(p.other, superseded[p.other.id], p.other.head),
     acceptedAt: m.acceptedAt, editedSince: m.editedSince, shownByInText: m.shownByInText,
   };
 };

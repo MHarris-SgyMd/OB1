@@ -21563,7 +21563,8 @@ if (want("16")) {
               "     decided by: [16d] parts reviewer, operator",
               "     note: [16d] agreed",
               "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read",
-              `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided (its note, in the proposals' listing, says why) — proposal ${pagedWhole}`,
+              `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided — proposal ${pagedWhole}`,
+              `        the settle's note: ${passSettledNote("no conflict found again", PKEY)}`,
               "",
             ];
             const blockIs = (lines: string[], at: number) => at >= 0 && ACCEPTED_BLOCK.every((want, i) => (typeof want === "string" ? lines[at + 1 + i] === want : want.test(lines[at + 1 + i] ?? "")));
@@ -21587,9 +21588,9 @@ if (want("16")) {
                 && JSON.stringify(v.reviewer) === JSON.stringify({ name: "[16d] parts reviewer", agentRecorded: true, kind: "operator", kindNow: "operator" })
                 && v.older.trust === "ingested" && v.older.supersededBy === null && v.newer.trust === null && v.newer.supersededBy === pagedThird && v.older.edited && v.newer.edited
                 && v.statement.inText === false && v.statement.before === null && v.statement.moreBefore === false
-                && JSON.stringify(v.whole) === JSON.stringify({ id: pagedWhole, status: "rejected", verdict: "newer_supersedes_older", supersedingId: null, byPass: true })
+                && JSON.stringify(v.whole) === JSON.stringify({ id: pagedWhole, status: "rejected", verdict: "newer_supersedes_older", supersedingId: null, byPass: true, note: passSettledNote("no conflict found again", PKEY) })
                 && everyValue.parts.length === 55 && everyValue.remaining === 0 && statusesOf(everyValue.parts) === "1/1/53/0" && statusesOf(pendingValue.parts) === "0/0/53/0",
-              `listParts gives a decided part as a value, its reviewer by name and kind with no agent id, the ingested side's trust, the thought that supersedes the other and the whole the pass settled; a NULL status lists all 55 of the pass and no status the 53 pending (${statusesOf(everyValue.parts)}; ${JSON.stringify(v?.reviewer)})`);
+              `listParts gives a decided part as a value, its reviewer by name and kind with no agent id, the ingested side's trust, the thought that supersedes the other and the whole the pass settled, with the settle's note; a NULL status lists all 55 of the pass and no status the 53 pending (${statusesOf(everyValue.parts)}; ${JSON.stringify(v?.reviewer)})`);
             // An unrelated failure inside the listing is shown as itself; a brain without the listing names its file.
             // The unrelated failure is the listing itself, its body replaced under its own arguments and columns.
             const the156 = String((await sql`SELECT name FROM schema_migrations WHERE name ~ '^[0-9]{3}_parts_listing[.]sql$'`)[0].name);
