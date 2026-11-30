@@ -69,9 +69,20 @@ export interface ListenStreams {
    * stop's. It throws nothing, where a stream ends of itself in the same moment too.
    */
   end: (callers: readonly { name: string; digest: string }[]) => number;
+  /**
+   * How many streams are held for callers that `held` does not list, no digest having been given for them: the
+   * app's. The pass cannot ask of them, and says so in a line.
+   */
+  unasked: () => number;
+  /**
+   * What keyed /health says of the pass (listen-pass.ts): when the REST core last answered a request of one, and
+   * since when one has had a request with no answer. The pass's, set as it is made; null where no pass is, as in
+   * an app that holds no stream.
+   */
+  passed: () => { answered: string | null; unanswered_since: string | null } | null;
 }
 
 /** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
-  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0 };
+  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, unasked: () => 0, passed: () => null };
 }
