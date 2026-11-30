@@ -1200,11 +1200,16 @@ const PROPOSALS_SQL = (sql: SqlTag) => sql`
 
 /**
  * The settled parts' queue (SMD-4446 PR 3a-3): the pending and the stale rows of 151's table, as the proposals' read
- * counts its own. The decided ones are history and are not counted. That bounds nothing yet (review pass 2: this
- * said the table grows while these do not): no surface decides a part before PR 3b, so every part a decide-mode pass
- * records is undecided and the read counts the whole table, on every keyed /health, brain_info and preflight start.
- * 156's listing index leads with the status and serves it from 156 on; a brain at 151 to 155 has no such index. The
- * proposals' read above has the same shape. SMD-4634 bounds both.
+ * counts its own. The decided ones are history and are not counted. The WHERE changes no count, each being FILTERed
+ * by its status: it is there so that the listing's index (settled_parts_listing_idx, which leads with the status)
+ * can keep the read to the undecided rows once decided ones stand beside them. That bounds nothing yet: while no
+ * surface decides a part, every part a decide-mode pass records is undecided, and the read counts them all on every
+ * keyed /health, brain_info and preflight start. Measured on PostgreSQL 16 over 30,000 parts (review pass 3: the
+ * index was said to serve the read, with nothing measured). With 2,000 of them undecided the read goes through the
+ * index: 1,527 buffers before a vacuum, the undecided rows standing on every page of the heap, and 28 after one,
+ * the index alone. With all 30,000 undecided it reads the whole heap, 2,834 buffers, with the index or without,
+ * and the index's 328 once the table is vacuumed. It walks every undecided part either way. The proposals' read
+ * above has the same shape. SMD-4634 bounds both.
  */
 const SETTLED_PARTS_SQL = (sql: SqlTag) => sql`
   SELECT count(*) FILTER (WHERE s.status = 'pending')::int AS pending,
@@ -1411,35 +1416,40 @@ function countOf(field: string, n: unknown): number {
   return v;
 }
 
-/** The queue as the record carries it: counts, and a whole number of seconds for the oldest pending row. */
-export function proposalsValue(row: { pending?: unknown; stale?: unknown; oldest_s?: unknown } | undefined): ProposalQueue {
-  if (!row) throw new Error("the proposals read answered no row");
-  const pending = countOf("proposals", row.pending);
+/**
+ * A review queue as the record carries it: its two counts, and a whole number of seconds for the oldest pending row.
+ * One body for the proposals' queue and the settled parts' (SMD-4446 PR 3a-3, review pass 3: the second was the first
+ * statement for statement, and the reason below had been corrected in the copy alone).
+ *
+ * The age is held at 0 where it is negative, which needs no clock fault. The read's now() is when its own transaction
+ * began, and judged_at when the row's write began: a row whose write began after the read's transaction and committed
+ * before this statement ran is seen, with a negative age.
+ */
+function queueValue(field: string, row: { pending?: unknown; stale?: unknown; oldest_s?: unknown } | undefined): { pending: number; stale: number; oldestPendingS: number | null } {
+  if (!row) throw new Error(`the ${field} read answered no row`);
+  const pending = countOf(field, row.pending);
   const age = row.oldest_s == null ? null : Number(row.oldest_s);
-  if (age !== null && !Number.isFinite(age)) throw new Error("the proposals read answered an age that is not a number");
-  // judged_at defaults to now(); a clock moved back can leave it ahead of the read's.
-  // The board pairs are their own read's (boardPairsValue), filled in after.
-  return { pending, stale: countOf("proposals", row.stale), oldestPendingS: pending === 0 || age === null ? null : Math.max(0, Math.round(age)), boardPairs: null };
+  if (age !== null && !Number.isFinite(age)) throw new Error(`the ${field} read answered an age that is not a number`);
+  return { pending, stale: countOf(field, row.stale), oldestPendingS: pending === 0 || age === null ? null : Math.max(0, Math.round(age)) };
 }
 
-/** The settled parts' queue as the record carries it (SMD-4446 PR 3a-3): counts, and a whole number of seconds for the oldest pending part. */
-export function settledPartsValue(row: { pending?: unknown; stale?: unknown; oldest_s?: unknown } | undefined): SettledPartsQueue {
-  if (!row) throw new Error("the settled parts read answered no row");
-  const pending = countOf("settled parts", row.pending);
-  const age = row.oldest_s == null ? null : Number(row.oldest_s);
-  if (age !== null && !Number.isFinite(age)) throw new Error("the settled parts read answered an age that is not a number");
-  // Held at 0 where the age is negative, which needs no clock fault (review pass 2: this said a clock moved back).
-  // The read's now() is when its own transaction began, and judged_at when the part's write began: a part whose
-  // write began after the read's transaction and committed before this statement ran is seen, with a negative age.
-  return { pending, stale: countOf("settled parts", row.stale), oldestPendingS: pending === 0 || age === null ? null : Math.max(0, Math.round(age)) };
+/** The proposals' queue as the record carries it. The board pairs are their own read's (boardPairsValue), filled in after. */
+export function proposalsValue(row: Parameters<typeof queueValue>[1]): ProposalQueue {
+  return { ...queueValue("proposals", row), boardPairs: null };
+}
+
+/** The settled parts' queue as the record carries it (SMD-4446 PR 3a-3). */
+export function settledPartsValue(row: Parameters<typeof queueValue>[1]): SettledPartsQueue {
+  return queueValue("settled parts", row);
 }
 
 /** `byKind.other`: pending findings of kinds this server does not know (a brain migrated ahead), so the counts sum to `pending`. */
 export type PriorityFindingsFact = { pending: number; oldestPendingS: number | null; byKind: Record<FindingKind, number> & { other: number }; decided30d: number };
 /**
  * The priority review's findings as the record carries them (SMD-3671 PR 2): counts, the pending by kind, and a whole
- * number of seconds for the oldest pending one (found_at defaults to the scan's now, which a clock moved back can leave
- * ahead of the read's: held at 0).
+ * number of seconds for the oldest pending one, held at 0 where it is negative, as queueValue holds a queue's: a
+ * finding whose scan began after this read's transaction and committed before its statement ran is seen so (review
+ * pass 3 of SMD-4446 PR 3a-3: this gave a clock moved back as the reason).
  */
 export function priorityFindingsValue(row: { pending?: unknown; oldest_s?: unknown; by_kind?: unknown; decided_30d?: unknown } | undefined): PriorityFindingsFact {
   if (!row) throw new Error("the priority findings read answered no row");
@@ -1461,7 +1471,7 @@ export function priorityFindingsValue(row: { pending?: unknown; oldest_s?: unkno
 /**
  * A preflight row for a fact its read did not get (`unread`): a warning with the remedy for its reason — the grant the
  * read needs when refused, the search path when its table is out of the role's sight, a wait when a lock or the cap
- * stopped it or the whole read's deadline came first, else the tables it reads. One shape for the rows read off these facts (threadsRow, priorityFindingsRow).
+ * stopped it or the whole read's deadline came first, else the tables it reads. One shape for the rows read off these facts (threadsRow, priorityFindingsRow, settledPartsRow).
  */
 export function unreadRow(u: Unread, fixes: { refused: string; timeout: string; reads: string }): { status: "warn"; detail: string; fix: string } {
   return {
@@ -1503,11 +1513,20 @@ const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the
  * the oldest's age and the stale, and where each part is shown; a skip before 151; a warning when the read was refused
  * or did not answer. A queue, not a fault, so a pending or a stale part never warns. A function of the fact alone, as
  * priorityFindingsRow is.
+ *
+ * A read that timed out is answered by what stopped it, in Postgres's own words: a lock, which a migration or a long
+ * transaction holds and which passes, or the statement cap, which the count outran. Review pass 3: one paragraph
+ * answered both, and its one step for the cap was to apply the listing's migration "where the ledger stops short",
+ * which is nowhere on a stack brain, whose migrator runs before preflight. The count can be read with no cap of
+ * this read's, and the row says how. It names no migration by number.
  */
+const PARTS_LOCKED = "A migration or a long transaction holds a lock on settled_parts: run preflight again once it has finished.";
+const PARTS_CAPPED = "The count outran the statement cap: it reads every undecided part. Count them with no cap of this read's: cd db && bun consolidate.ts --url <the owner's connection string> --status. If the role's or the database's own statement_timeout is shorter than the count, that is the cap.";
 export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
-    return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout: "A migration or a long transaction may hold settled_parts: run preflight again once it has finished. With nothing holding it, the count outran the statement cap: it reads every undecided part, through migration 156's index where the brain has it (cd db && bun migrate.ts --url <the owner's connection string> applies it where the ledger stops short).", reads: "settled_parts" });
+    const timeout = /lock timeout/.test(u.message) ? PARTS_LOCKED : /statement timeout/.test(u.message) ? PARTS_CAPPED : `${PARTS_LOCKED} With nothing holding it: ${PARTS_CAPPED.charAt(0).toLowerCase()}${PARTS_CAPPED.slice(1)}`;
+    return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout, reads: "settled_parts" });
   }
   if (f.pending === 0 && f.stale === 0) return { status: "ok", detail: "none pending" };
   const LIST = "cd db && bun consolidate.ts --url $DATABASE_URL --parts";
@@ -3008,10 +3027,12 @@ export function brainInfoRows(info: BrainInfo): [label: string, value: string][]
     );
   }
   lines.push(row("Proposals", proposalsLine(db)));
-  // A record from a REST core built before this row carries no such fact (a GUI or an MCP server from this tree over
-  // an older core): the row is left out, as Provider's is. Read as a fact, the absent key threw for the whole table
-  // (review pass 1). The subject repository's row below is left out the same way (review pass 2): the last released
-  // core, v2.2.0, sends neither fact, so with this row alone guarded the table still threw there, four lines on.
+  // A record from a REST core of v2.2.0, the release before this row, carries no such fact (a GUI or an MCP server
+  // from this tree over that core): the row is left out, as Provider's is. Read as a fact, the absent key threw for
+  // the whole table (review pass 1). The subject repository's row below is left out the same way (review pass 2):
+  // v2.2.0 sends neither fact, so with this row alone guarded the table still threw there, four lines on. The two
+  // guards reach that release and no further back (review pass 3: this said "an older core"): the rows of the facts
+  // v2.1.0 and v2.2.0 added read theirs unguarded, as v2.2.0's own table does, and a record from before them throws.
   if (db.settledParts !== undefined) lines.push(row("Settled parts", settledPartsLine(db)));
   lines.push(row("Threads", threadsLine(db)));
   lines.push(row("Priority weights", priorityWeightsLine(db)));

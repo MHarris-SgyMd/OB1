@@ -645,6 +645,8 @@ const APPLY_067_PARTS = "Apply db/migrations/067_pass_settles_stale.sql, then db
  * guard would refuse a hand apply ahead of 151.
  */
 const APPLY_149 = "Apply db/migrations/149_thought_validity.sql.";
+/** The parts' table, where no ledger says whether its file is recorded: the migrator applies it and the files after it that the ledger does not record. */
+const APPLY_151 = "Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record.";
 const APPLY_149_PARTS = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql — 154 last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.";
 /**
  * 046's rule — the kind from the key, never the payload — stands when the audit
@@ -5361,9 +5363,22 @@ if (configFailed) {
         // thing. A queue, not a fault: it never warns for a pending or a stale
         // part, only when the table could not be read. Which parts wait for the
         // pass, and for what, is the lineage row's.
+        //
+        // Review pass 3: the table not there while the ledger records 151 (dropped or renamed by hand, lost in a
+        // restore) read "migration 151 not applied", a skip with no remedy beside a ledger that says it is. The
+        // validity row and the subject repository's ask the ledger for that state, and so does this one: a
+        // failure that names the re-run, or a warning where this role cannot read the ledger.
         {
-          const r = settledPartsRow(facts.settledParts, facts.unread.settledParts);
-          add("settled parts", r.status, r.detail, r.fix);
+          const noTable = facts.settledParts === null && facts.unread.settledParts === undefined;
+          const FAULTS = "the validity tool and the parts' listing fault";
+          if (noTable && ledger.has("151")) {
+            add("settled parts", "fail", `migration 151's settled_parts missing though the ledger records 151; ${FAULTS}`, ledgerRemedy("151", APPLY_151));
+          } else if (noTable && ledgerPresent && !ledgerRead) {
+            add("settled parts", "warn", `settled_parts missing, and ${whyUnread}, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, ledgerRemedy("151", APPLY_151));
+          } else {
+            const r = settledPartsRow(facts.settledParts, facts.unread.settledParts);
+            add("settled parts", r.status, r.detail, r.fix);
+          }
         }
 
         /**

@@ -2857,8 +2857,11 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
     try {
       const f = await (await import("./brain-info.ts")).readDatabaseFacts(asServer);
       assert(f.proposals?.pending === want.pending && f.proposals?.boardPairs === want.board && !("proposals" in f.unread) && f.relations?.related === wantRel.related && !("relations" in f.unread)
-          && f.findings?.accepted === 1 && !("findings" in f.unread),
-        `a role granted capture and server alone reads the queue, the relations and what became of the findings posted (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.unread)})`);
+          && f.findings?.accepted === 1 && !("findings" in f.unread)
+          // SMD-4446 PR 3a-3, review pass 3: and the settled parts' queue, the server group's SELECT on settled_parts
+          // (151). The fact was read as the owner alone, and refused only under a role granted by hand.
+          && f.settledParts !== null && Number.isInteger(f.settledParts.pending) && Number.isInteger(f.settledParts.stale) && !("settledParts" in f.unread),
+        `a role granted capture and server alone reads the queue, the relations, what became of the findings posted and the settled parts' queue (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.settledParts)}, ${JSON.stringify(f.unread)})`);
     } finally {
       await asServer.close();
       await sql.unsafe(`DROP OWNED BY e2e_server_only`);
