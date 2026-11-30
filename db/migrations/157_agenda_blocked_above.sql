@@ -112,8 +112,9 @@ DECLARE
   v_o   text[];
   v_n   text[];
   d     int := 0;
-  v_free text[];
-  v_more text[];
+  v_rev  jsonb;
+  v_done jsonb;
+  v_new  text[];
 BEGIN
   SELECT array_agg(x.k), array_agg(x.k) INTO f_o, f_n FROM (SELECT DISTINCT k FROM unnest(p_keys) k WHERE k IS NOT NULL) x;
   s_o := f_o; s_n := f_n;
@@ -142,19 +143,30 @@ BEGIN
   -- What can be finished at all: an item nothing blocks, then, pass by pass, an item whose every blocker can be. What
   -- is left blocks itself around a ring, or waits on something that does. A root on another chain says nothing of
   -- it, so each ticket's own blockers that are left are answered too (review pass 2).
-  SELECT COALESCE(array_agg(e.k), '{}') INTO v_free FROM jsonb_each(v_bl) AS e(k, v) WHERE jsonb_array_length(e.v) = 0;
-  LOOP
-    SELECT array_agg(e.k) INTO v_more
-      FROM jsonb_each(v_bl) AS e(k, v)
-     WHERE NOT e.k = ANY(v_free) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(e.v) AS b(n) WHERE NOT b.n = ANY(v_free));
-    EXIT WHEN v_more IS NULL;
-    v_free := v_free || v_more;
+  -- Each pass reads only the items blocked by one the pass before finished, through the links turned round, and
+  -- asks by key: a pass over every item, each asked of an array, took 5.4 s on a chain of 1,000 (review pass 3).
+  SELECT COALESCE(jsonb_object_agg(x.b, x.nodes), '{}') INTO v_rev
+    FROM (SELECT b.n AS b, jsonb_agg(e.k) AS nodes FROM jsonb_each(v_bl) AS e(k, v) CROSS JOIN LATERAL jsonb_array_elements_text(e.v) AS b(n) GROUP BY b.n) x;
+  SELECT array_agg(e.k), COALESCE(jsonb_object_agg(e.k, true), '{}') INTO v_new, v_done FROM jsonb_each(v_bl) AS e(k, v) WHERE jsonb_array_length(e.v) = 0;
+  WHILE v_new IS NOT NULL LOOP
+    -- Each item once before its blockers are asked (OFFSET 0 keeps the test above the DISTINCT): a hub behind 1,000
+    -- items finished in one pass was asked 1,000 times of its 1,000 blockers.
+    SELECT array_agg(y.n) INTO v_new
+      FROM (SELECT DISTINCT c.n
+              FROM unnest(v_new) AS w(k)
+              CROSS JOIN LATERAL jsonb_array_elements_text(v_rev->w.k) AS c(n)
+            OFFSET 0) y
+     WHERE NOT v_done ? y.n
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(v_bl->y.n) AS b(n) WHERE NOT v_done ? b.n);
+    IF v_new IS NOT NULL THEN
+      v_done := v_done || (SELECT jsonb_object_agg(k, true) FROM unnest(v_new) k);
+    END IF;
   END LOOP;
   RETURN QUERY
     SELECT o.k, b.n, 1, true
       FROM (SELECT DISTINCT k FROM unnest(p_keys) k WHERE k IS NOT NULL) o
       CROSS JOIN LATERAL jsonb_array_elements_text(v_bl->o.k) AS b(n)
-     WHERE NOT b.n = ANY(v_free);
+     WHERE NOT v_done ? b.n;
 END;
 $$;
 COMMENT ON FUNCTION ob1_blocked_roots(text[]) IS

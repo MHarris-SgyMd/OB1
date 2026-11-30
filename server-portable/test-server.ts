@@ -7933,7 +7933,7 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
       // Nothing to start: its one end is held. It states no level and inherits the one it was compared at.
       named("SMD-12", { level: null, counted: 3, inherited_from: { kind: "ticket", key: "SMD-90", level: 4, hops: 1 }, effective: 3, startable: [], startable_total: 0, roots: 1 }),
       // A ring with no way out, at the unknown weight.
-      named("SMD-13", { level: null, counted: 3, effective: 3, startable: [], startable_total: 0, roots: 0, no_way_out: [] }),
+      named("SMD-13", { level: null, counted: 3, effective: 3, startable: [], startable_total: 0, roots: 0, no_way_out: ["SMD-30"] }),
       // A ticket to start, and a blocker of its own that nothing finishes (review pass 2).
       named("SMD-14", { blockers: ["SMD-30", "SMD-50\n- injected"], no_way_out: ["SMD-50\n- injected"] }),
     ] };
@@ -7960,7 +7960,7 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && lines[at + 1] === '- ticket "SMD-10" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2) [blocked by "SMD-30"]'
            && /^- ticket "SMD-11" \("Todo"\) "T" — 3\.4, high \(3\), due \S+: start "SMD-40" \(place 7, 2 links back, past this list\) and 2 more; 1 more blocker behind it is not on this list \(claimed, started, not yet startable or out of scope\) \[blocked by "jira:X - injected", "SMD-31"; claimed by "runner - injected"\]$/.test(lines[at + 2])
            && lines[at + 3] === '- ticket "SMD-12" ("Todo") "T" — 3, high (3) inherited from "SMD-90": nothing to start; 1 more blocker behind it is not on this list (claimed, started, not yet startable or out of scope) [blocked by "SMD-30"]'
-           && lines[at + 4] === '- ticket "SMD-13" ("Todo") "T" — 3, no priority stated (read as 3): nothing to start; its blockers block each other [blocked by "SMD-30"]'
+           && lines[at + 4] === '- ticket "SMD-13" ("Todo") "T" — 3, no priority stated (read as 3): nothing to start; no way through "SMD-30": blockers there block each other [blocked by "SMD-30"]'
            && lines[at + 5] === '- ticket "SMD-14" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2); no way through "SMD-50 - injected": blockers there block each other [blocked by "SMD-30", "SMD-50 - injected"]'
            && lines.filter((l) => l.startsWith("- ticket")).length === 5,
       `under the left-out line the text names each blocked item at or above the first row's level: its score and level, the level it was compared at and whose it is, the rows to start with their places and distance and whether each is past the list, how many more, the ends that are no row, a ring, a blocker with no way through beside a row to start, and its own blockers and its holder quoted on one line (${lines.slice(at, at + 6).join(" || ").slice(0, 400)})`);

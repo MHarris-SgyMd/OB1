@@ -3011,9 +3011,8 @@ function blockedAboveLines(b: AgendaBlockedAbove | null | undefined, shown: numb
     const held = other > 0 ? `; ${other} more blocker${other === 1 ? "" : "s"} behind it ${other === 1 ? "is" : "are"} not on this list (claimed, started, not yet startable or out of scope)`
       : "";
     // A blocker no order of work finishes (review pass 2): a root elsewhere does not free the item, so it is said
-    // beside what to start. With no root at all, every chain ends so.
-    const stuck = i.noWayOut.length ? `; no way through ${i.noWayOut.slice(0, 5).map((k) => quoted(k, 80)).join(", ")}${more(i.noWayOut.length - 5)}: blockers there block each other`
-      : i.roots === 0 ? "; its blockers block each other" : "";
+    // beside what to start. An item with no root at all has every blocker so, and says it the same way (review pass 3).
+    const stuck = i.noWayOut.length ? `; no way through ${i.noWayOut.slice(0, 5).map((k) => quoted(k, 80)).join(", ")}${more(i.noWayOut.length - 5)}: blockers there block each other` : "";
     // The level compared with the floor, and whose it is when the item states none (review pass 1).
     const level = i.level !== null ? levelText(i.level) : i.inheritedFrom ? `${lv(i.counted)} inherited from ${quoted(i.inheritedFrom.key, 80)}` : `no priority stated (read as ${i.counted})`;
     // A live claim on it (review pass 1: read and never said, so the line said "start" for work someone holds).
