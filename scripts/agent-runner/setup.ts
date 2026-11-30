@@ -446,8 +446,10 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
  * `setup.ts checkout`: reads the runner's config for the main checkout, makes the runner's bare repository if it is
  * missing, sweeps it and brings it to the checkout's origin/main (live-run.ts ensureBareRepo; the one source the
  * install fetches main from), and makes or moves the install: to `commit`, or to that main. It holds the bare
- * repository's lock for both (live-run.ts lockBareRepo), and says first how many refs a sweep deleted.
- * It then says what the probe stamp makes of the install as it now is, a tidy that failed included (makeInstall).
+ * repository's lock for both (live-run.ts lockBareRepo), and says first how many refs a sweep deleted. It then says the
+ * move, how many refs the install's tidy deleted, the probed files the move changed, a diff or a tidy that failed
+ * (makeInstall), and what the probe stamp makes of the install as it now is. A diff or a tidy that failed leaves the
+ * move made, and fails the command.
  * Every path is the caller's, so the self-check runs it whole on a temp directory.
  */
 export function checkout(io: { runnerDir: string; state: string; home: string; git: GitRun; commit: string | null }): { ok: boolean; lines: string[] } {
@@ -656,6 +658,7 @@ export function selfCheck(): number {
       const refsIn = (repo: string): string => git(["-C", repo, "for-each-ref", "--format=%(refname)"]).stdout.trim();
       const holds = (repo: string, id: string): boolean => git(["-C", repo, "cat-file", "-e", `${id}^{commit}`]).code === 0;
       const remoteOf = (repo: string): string => ["url", "fetch", "tagOpt"].map((k) => git(["-C", repo, "config", "--get-all", `remote.origin.${k}`]).stdout.trim()).join(" ");
+      const asMade = `${src} +refs/heads/main:${INSTALL_REF} --no-tags`;
       let gcs = 0;
       const counting: GitRun = (args) => {
         if (args.includes("gc")) gcs++;
@@ -665,8 +668,9 @@ export function selfCheck(): number {
       const made = makeInstall(counting, state, src, c1);
       const path = join(state, INSTALL_DIR);
       ok(made.ok && made.from === null && made.changed.length === 0 && made.path === path && readFileSync(join(path, "notes.txt"), "utf8") === "one\n", "a checkout is made at the commit asked for");
-      // SMD-4513: a plain clone, as the install was made before, copies every branch of the source and its objects.
-      ok(holds(src, side) && made.ok && made.tidied === 0 && !made.tidyRan && refsIn(path) === INSTALL_REF && !holds(path, side) && remoteOf(path) === `${src} +refs/heads/main:${INSTALL_REF} --no-tags`, "a new install holds main alone: its one ref is the source's main, with no tag and no other branch, the commit the source holds on another branch is not in its objects, and its origin fetches main alone");
+      // SMD-4513: a new install holds main alone, where a plain clone, as the install was made before, copies every
+      // branch of the source and its objects.
+      ok(holds(src, side) && made.ok && made.tidied === 0 && !made.tidyRan && refsIn(path) === INSTALL_REF && !holds(path, side) && remoteOf(path) === asMade, "a new install holds main alone: its one ref is the source's main, with no tag and no other branch, the commit the source holds on another branch is not in its objects, and its origin fetches main alone");
       ok(made.ok && gcs === 0, "it is made so, with nothing to tidy: no gc runs");
       ok(git(["-C", path, "symbolic-ref", "-q", "HEAD"]).code !== 0, "on a detached HEAD: no branch to drift");
       const moved = makeInstall(git, state, src, c2);
@@ -716,7 +720,7 @@ export function selfCheck(): number {
       ok(elsewhereMade.ok && !refusedElsewhere.ok && refusedElsewhere.problem.includes("not a repository of its own") && readdirSync(elsewhereDir).join(" ") === "theirs.txt", "an install whose .git sets core.worktree elsewhere is refused before anything is written there");
       const short = makeInstall(git, join(root, "state-short"), src, c1.slice(0, 12));
       ok(!short.ok && short.problem.includes("full commit id") && !existsSync(join(root, "state-short")), "a commit id that isn't whole is refused before anything is made");
-      // A first make whose commit the source doesn't have: the install it made is removed, so the next try is a first make again.
+      // A first make whose commit the source doesn't have: the install it was making is removed, so the next try is a first make again.
       const unknown = makeInstall(git, join(root, "state-unknown"), src, "f".repeat(40));
       ok(!unknown.ok && unknown.problem.includes("not a commit of main") && !existsSync(join(root, "state-unknown", INSTALL_DIR)) && !existsSync(join(root, "state-unknown", INSTALL_MAKING)), "a commit the source doesn't have is refused, and the install being made is removed");
       const offMain = makeInstall(git, join(root, "state-unknown"), src, side);
@@ -778,7 +782,7 @@ export function selfCheck(): number {
       // Its first move stops at the prune, as a run stopped partway would.
       const gcFails: GitRun = (args) => (args.includes("gc") ? { code: 1, stdout: "", stderr: "gc stopped (the test)" } : git(args));
       const stopped = makeInstall(gcFails, oldState, src, c2);
-      ok(stopped.ok && stopped.from === c1 && stopped.tidied === 4 && (stopped.tidyProblem ?? "").includes(`is at ${c2}`) && (stopped.tidyProblem ?? "").includes("pruning the install failed") && (stopped.tidyProblem ?? "").includes("finishes it") && existsSync(join(oldPath, ".git", TIDY_PENDING)) && holds(oldPath, side), "a tidy that stops before its prune leaves the move made, says how many refs it deleted and why it stopped, and leaves its marker");
+      ok(stopped.ok && stopped.from === c1 && stopped.tidied === 4 && (stopped.tidyProblem ?? "").includes(`is at ${c2}`) && (stopped.tidyProblem ?? "").includes("pruning the install failed") && (stopped.tidyProblem ?? "").includes("finishes it") && existsSync(join(oldPath, ".git", TIDY_PENDING)) && holds(oldPath, side), "a tidy that stops at its prune leaves the move made, says how many refs it deleted and why it stopped, and leaves its marker");
       const finished = makeInstall(git, oldState, src, c2);
       ok(finished.ok && finished.from === c2 && finished.tidied === 0 && finished.tidyRan && finished.tidyProblem === null && refsIn(oldPath) === INSTALL_REF && !holds(oldPath, side) && !existsSync(join(oldPath, ".git", TIDY_PENDING)), "the next move finishes it by the marker, though no other ref is left: the commit only the other branch reached is pruned");
       // A whole tidy, on a second old install.
@@ -793,7 +797,7 @@ export function selfCheck(): number {
       backdate(join(oldPath2, ".git", "objects"));
       ok(/^[0-9a-f]{40}$/.test(wip) && holds(oldPath2, wip) && git(["-C", oldPath2, "reflog", "show", "HEAD"]).stdout.includes(wip.slice(0, 7)), "(the fixture) a second install made the old way, its local main an unpushed commit that HEAD's reflog names");
       const tidied = makeInstall(git, oldState2, src, c2);
-      ok(tidied.ok && tidied.from === c1 && tidied.tidied === 4 && tidied.tidyProblem === null && readFileSync(join(oldPath2, "notes.txt"), "utf8") === "two\n" && refsIn(oldPath2) === INSTALL_REF && !holds(oldPath2, side) && !holds(oldPath2, wip) && remoteOf(oldPath2) === `${src} +refs/heads/main:${INSTALL_REF} --no-tags` && !existsSync(join(oldPath2, ".git", TIDY_PENDING)), "a move of an install made the old way works, and leaves it as a new one is: main its one ref, the other branch's commit and the local main's unpushed one gone, its origin fetching main alone");
+      ok(tidied.ok && tidied.from === c1 && tidied.tidied === 4 && tidied.tidyProblem === null && readFileSync(join(oldPath2, "notes.txt"), "utf8") === "two\n" && refsIn(oldPath2) === INSTALL_REF && !holds(oldPath2, side) && !holds(oldPath2, wip) && remoteOf(oldPath2) === asMade && !existsSync(join(oldPath2, ".git", TIDY_PENDING)), "a move of an install made the old way works, and leaves it as a new one is: main its one ref, the other branch's commit and the local main's unpushed one gone, its origin fetching main alone");
       const quiet = makeInstall(git, oldState2, src, c2);
       ok(quiet.ok && quiet.tidied === 0 && !quiet.tidyRan && quiet.tidyProblem === null, "the next move has nothing to tidy");
       // An object no ref reaches after the prune, as one another git process wrote would be: the tidy refuses, its marker kept.
@@ -811,11 +815,11 @@ export function selfCheck(): number {
       // Its refs as made, but its origin set back to every branch, as a hand-run `git remote set-branches` would: the next move sets it again.
       git(["-C", oldPath2, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
       const reset = makeInstall(git, oldState2, src, c2);
-      ok(reset.ok && reset.tidied === 0 && reset.tidyProblem === null && remoteOf(oldPath2) === `${src} +refs/heads/main:${INSTALL_REF} --no-tags`, "an install whose one ref is main but whose origin fetches every branch has its origin set to main again");
+      ok(reset.ok && reset.tidied === 0 && reset.tidyProblem === null && remoteOf(oldPath2) === asMade, "an install whose one ref is main but whose origin fetches every branch has its origin set to main again");
       // Each remote key given a second value by hand (`git config --add`), which a plain `git config <key> <value>` refuses to set.
       for (const [k, v] of [["url", join(root, "elsewhere.git")], ["fetch", "+refs/heads/*:refs/remotes/origin/*"], ["tagOpt", "--tags"]]) git(["-C", oldPath2, "config", "--add", `remote.origin.${k}`, v]);
       const twice = makeInstall(git, oldState2, src, c2);
-      ok(twice.ok && twice.tidyProblem === null && remoteOf(oldPath2) === `${src} +refs/heads/main:${INSTALL_REF} --no-tags`, "remote keys given more than one value are each set to the one");
+      ok(twice.ok && twice.tidyProblem === null && remoteOf(oldPath2) === asMade, "remote keys given more than one value are each set to the one");
       // origin/HEAD naming a ref that is gone: for-each-ref skips it, with a warning.
       git(["-C", oldPath2, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"]);
       const dangling = makeInstall(git, oldState2, src, c2);
@@ -854,11 +858,10 @@ export function selfCheck(): number {
       // A ref the install shouldn't hold, as one made before SMD-4513 holds many: the command says it deleted it.
       git(["-C", cmdInstall, "update-ref", "refs/remotes/origin/agent/side-run", c1]);
       const tidiedCmd = checkout({ ...io, commit: c1 });
-      ok(tidiedCmd.ok && said(tidiedCmd).includes("Tidied: 1 other ref(s) deleted, and the objects") && git(["-C", cmdInstall, "for-each-ref", "--format=%(refname)"]).stdout.trim() === INSTALL_REF, "`checkout` says how many other refs it deleted from the install");
+      ok(tidiedCmd.ok && said(tidiedCmd).includes("Tidied: 1 other ref(s) deleted, and the objects") && refsIn(cmdInstall) === INSTALL_REF, "`checkout` says how many other refs it deleted from the install");
       // A move whose tidy stops at its prune: the move, the refs it deleted, the failure and the stamp are all said.
       git(["-C", cmdInstall, "update-ref", "refs/remotes/origin/agent/side-run", c1]);
-      const cmdGcFails: GitRun = (args) => (args.includes("gc") ? { code: 1, stdout: "", stderr: "gc stopped (the test)" } : git(args));
-      const cmdStopped = checkout({ ...io, git: cmdGcFails, commit: c3 });
+      const cmdStopped = checkout({ ...io, git: gcFails, commit: c3 });
       ok(!cmdStopped.ok && cmdStopped.lines[0].includes(`(moved from ${c1})`) && said(cmdStopped).includes("1 other ref(s) deleted before the tidy stopped") && said(cmdStopped).includes("The move changed 1 probed file(s)") && said(cmdStopped).includes("pruning the install failed") && said(cmdStopped).includes("stamp:"), "a tidy that fails after a move fails the command, and still says the move, the probed file it changed, the refs it deleted, why it stopped, and the stamp");
       const cmdFinished = checkout({ ...io, commit: c1 });
       ok(cmdFinished.ok && said(cmdFinished).includes("Tidied: 0 other ref(s) deleted") && !existsSync(join(cmdInstall, ".git", TIDY_PENDING)), "the next `checkout` finishes that tidy, and says so");
@@ -866,6 +869,7 @@ export function selfCheck(): number {
       const cmdDiffFails: GitRun = (args) => (args.includes("diff") ? { code: 1, stdout: "", stderr: "diff failed (the test)" } : git(args));
       const cmdNoDiff = checkout({ ...io, git: cmdDiffFails, commit: c3 });
       ok(!cmdNoDiff.ok && cmdNoDiff.lines[0].includes(`(moved from ${c1})`) && said(cmdNoDiff).includes("couldn't be read: diff failed (the test)") && said(cmdNoDiff).includes("stamp:") && git(["-C", cmdInstall, "rev-parse", "HEAD"]).stdout.trim() === c3, "a move whose diff of the probed files fails stands, and the command says the move, the failure and the stamp, and fails");
+      // Back at c1, which the refused move below must leave it at.
       checkout({ ...io, commit: c1 });
       const kept = makeInstall(git, cmdState, join(cmdState, "repo.git"), side);
       ok(!kept.ok && kept.problem.includes("not a commit of main") && git(["-C", cmdInstall, "rev-parse", "HEAD"]).stdout.trim() === c1 && existsSync(join(cmdInstall, "notes.txt")), "a refused move leaves a checkout that was there, clean, as it was");

@@ -67,8 +67,8 @@ export const BARE_REPO = join(STATE_DIR, "repo.git");
 /**
  * git args for the runner's own LOCAL operations: no credential helper, no background gc or auto maintenance (an
  * auto-gc mid-run races the review checkout's clone — run.ts; one after the install's fetch would race its tidy's prune
- * — SMD-4513 review pass 2), no hook files and no fsmonitor command (a hook planted in the bare repository
- * would run, as the runner's user, at its fetches and imports — SMD-4087 cut 3b-1 review pass 5). Config-based hooks
+ * — SMD-4513 review pass 2), no hook files and no fsmonitor command (a hook planted in the bare repository would run,
+ * as the runner's user, at its fetches and imports — SMD-4087 cut 3b-1 review pass 5). Config-based hooks
  * (git 2.54's `hook.<name>.*`) aren't turned off by `core.hooksPath`: `ensureBareRepo` refuses a bare repository whose
  * config holds any key outside github.ts's allowlist before it fetches, so none can be there (review pass 6). Every
  * repo the runner's own git touches is local — the main checkout, its own bare repo, the per-run clone — never a
@@ -77,7 +77,7 @@ export const BARE_REPO = join(STATE_DIR, "repo.git");
  */
 export const LOCAL_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
 
-/** git for the runner's own steps (the bare repo, the clone), hermetic (gitEnv: no maintainer config, no prompt) and local-only (LOCAL_GIT). */
+/** git for the runner's own steps (the bare repo, the clone, the install), hermetic (gitEnv: no maintainer config, no prompt) and local-only (LOCAL_GIT). */
 export function gitRunner(home: string): GitRun {
   const env = gitEnv(home);
   return (args: string[]) => {
@@ -186,11 +186,11 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
  * false (`--plan`) it refuses, naming what a sweep would delete, and writes nothing. With `apply` it writes SWEEP_PENDING
  * first, deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never
  * pruned) and the commit-graph and multi-pack-index caches, and prunes what is older than the sweep's start second
- * (prune.ts pruneUnreached). Then it checks: no stray ref, and no object left that no ref reaches (`fsck --unreachable`), before it
- * writes RUNNER_MADE and removes SWEEP_PENDING. A run that fails or is stopped partway leaves SWEEP_PENDING, and the
- * next run finishes the sweep. The caller holds lockBareRepo. The per-run clones take `main` alone through git's
- * transport whatever is here (clone.ts CLONE_MAIN). `now` is the sweep's start (a test gives its own). Returns how many
- * refs it deleted, or a problem.
+ * (prune.ts pruneUnreached). Then it checks: no stray ref, and no object left that no ref reaches
+ * (`fsck --unreachable`, prune.ts unreachedObjects), before it writes RUNNER_MADE and removes SWEEP_PENDING. A run
+ * that fails or is stopped partway leaves SWEEP_PENDING, and the next run finishes the sweep. The caller holds
+ * lockBareRepo. The per-run clones take `main` alone through git's transport whatever is here (clone.ts CLONE_MAIN).
+ * `now` is the sweep's start (a test gives its own). Returns how many refs it deleted, or a problem.
  */
 export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now = Date.now()): { ok: true; deleted: number } | { ok: false; problem: string } {
   const started = now;

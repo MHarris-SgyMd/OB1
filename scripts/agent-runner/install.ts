@@ -102,9 +102,9 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * store, every branch's objects with it, `--single-branch` or not (SMD-4513). `commit` must be a commit of that main. A
  * checkout with changes of its own is refused, not overwritten.
  * A first make builds it at INSTALL_MAKING and renames it into place once it is at `commit`.
- * Once it is at `commit`, tidyInstall takes out anything else an install made before SMD-4513 holds; `tidied` counts the
- * refs it deleted, and `tidyRan` says whether one ran (one left pending, finished, among them). A tidy that fails leaves
- * the move made, and says why in `tidyProblem`; the next make or move finishes it.
+ * Then tidyInstall takes out anything else an install made before SMD-4513 holds; `tidied` counts the refs it deleted,
+ * and `tidyRan` says whether one ran (one left pending, finished, among them). A tidy that fails leaves the move made,
+ * and says why in `tidyProblem`; the next make or move finishes it.
  * `changed` names each probed file that differs between the commit it was on and the one it is on now: any there
  * means the probe sweep must run again from it; `changedProblem` says, the move made, when that couldn't be read.
  * `from` is null for a checkout just made. An install that is not its own repository's top, with its git directory at
@@ -134,7 +134,8 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   } else {
     mkdirSync(state, { recursive: true, mode: 0o700 });
     work = join(state, INSTALL_MAKING);
-    // A make stopped partway left this: the bare repository's lock, held by the caller, means no make is running it now.
+    // A make stopped partway may have left this: the bare repository's lock, held by the caller, means no make is
+    // running it now.
     const left = removed(work);
     if (left) return { ok: false, problem: `${work}, left by a make stopped partway, couldn't be removed: ${left}` };
     const made = git(["init", "--quiet", work]);
@@ -153,7 +154,8 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   const fetched = git(["-C", work, "fetch", "--quiet", "--no-tags", source, MAIN_FETCH]);
   if (fetched.code !== 0) return undo(fail(`fetching ${source} into ${work} failed`, fetched.stderr));
   // Only a commit of main: an install made before SMD-4513 holds every branch of the bare repository until its tidy,
-  // the branches agent sessions wrote among them. The install is the code that holds a session, so it is never put at one of those.
+  // the branches agent sessions wrote among them. The install is the code that holds a session, so it is never put at
+  // one of those.
   const onMain = git(["-C", work, "merge-base", "--is-ancestor", commit, INSTALL_REF]);
   if (onMain.code !== 0) return undo({ ok: false, problem: `${commit} is not a commit of main in ${source}: the install is put only at one` });
   const out = git(["-C", work, "checkout", "--quiet", "--detach", commit]);
@@ -209,12 +211,12 @@ const ORIGIN_HEAD = "refs/remotes/origin/HEAD";
  * maintainer's main checkout: it holds that checkout's every branch as `origin/*`, its tags, and a local `main` that may
  * carry unpushed commits, with their objects. With nothing to delete, its remote as made, and no tidy pending, it reads
  * and does nothing else: it then trusts the object store, which only a tidy by hand (refs deleted, no prune) would
- * leave holding what no ref reaches. Otherwise it writes TIDY_PENDING first, deletes every other ref (a symbolic one itself, not the
- * ref it names), sets the remote, and prunes what no ref reaches (prune.ts pruneUnreached). Then it checks: no other
- * ref, and no object left that no ref reaches, before it removes TIDY_PENDING; a tidy that fails or is stopped partway
- * leaves it, and the next make or move finishes it. The caller holds the bare repository's lock (live-run.ts
- * lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns whether it ran, how many refs it
- * deleted, and a problem or null.
+ * leave holding what no ref reaches. Otherwise it writes TIDY_PENDING first, deletes every other ref (a symbolic one
+ * itself, not the ref it names), sets the remote, and prunes what no ref reaches (prune.ts pruneUnreached). Then it
+ * checks: no other ref, and no object left that no ref reaches, before it removes TIDY_PENDING; a tidy that fails or is
+ * stopped partway leaves it, and the next make or move finishes it. The caller holds the bare repository's lock
+ * (live-run.ts lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns whether it ran,
+ * how many refs it deleted, and a problem or null.
  */
 function tidyInstall(git: GitRun, path: string, source: string): { ran: boolean; deleted: number; problem: string | null } {
   const started = Date.now();

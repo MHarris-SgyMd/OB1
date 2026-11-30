@@ -333,7 +333,7 @@ export async function selfCheck(): Promise<number> {
       ok(!bad.ok && bad.final === true && bad.detail.includes("full commit id"), "a commit that isn't a full id (a ref name) is refused");
     });
 
-    await section("LOCAL_GIT: a hook planted in the bare repository doesn't run at the runner's fetch", () => {
+    await section("LOCAL_GIT: a hook planted in the bare repository doesn't run at the runner's fetch, and no auto gc or maintenance is set to", () => {
       const hooked = join(root, "hooked.git");
       sh(["clone", "-q", "--bare", source, hooked]);
       const ran = join(root, "hook-ran");

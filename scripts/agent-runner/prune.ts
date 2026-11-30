@@ -1,7 +1,7 @@
 /**
  * prune.ts — dropping the objects no kept ref reaches from a repository the runner keeps, once the refs it may not
  * hold are deleted: its bare repository at a sweep (live-run.ts sweepBareRepo, SMD-4574) and its install at a tidy
- * (install.ts makeInstall, SMD-4513). Pure over an injected git (gate.ts's GitRun), so it runs on fixtures.
+ * (install.ts tidyInstall, SMD-4513). Its git is injected (gate.ts's GitRun), so it runs on fixtures.
  */
 
 import { existsSync, readdirSync, rmSync } from "node:fs";
