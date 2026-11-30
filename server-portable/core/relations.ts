@@ -33,7 +33,8 @@ export type RelationsHit = { relations: RelationShown[]; relationsMore: number }
 /** The `relations` read: the thought, how many relations stand under the word asked for, the page, and the cursor past it (null at the end). */
 export type RelationsResult = { id: string; relation: RelationWord | null; total: number; relations: RelationShown[]; cursor: string | null };
 
-const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
+/** A trust as one of the brain's words, or none: a word this server does not know is not given. The settled label reads it too (core/settled.ts). */
+export const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
 
 /** The pages as the reads show them: each other thought's trust and the thought superseding it (one read for all), and its title when `titles`. */
 async function shown(store: Pick<ThoughtStore, "supersededAmong">, pages: readonly RelationsOf[], titles: boolean): Promise<RelationShown[][]> {

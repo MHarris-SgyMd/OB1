@@ -2857,14 +2857,16 @@ else {
     handPart(ids[1], ids[2], "a rejected statement", "rejected", "20 days"), handPart(ids[1], ids[2], "an accepted statement", "accepted", "30 days")]);
   const partsQueued = await run(SQL_ENV);
   await claims.unsafe(`DELETE FROM settled_parts WHERE id IN (${queueParts.map((id) => `'${id}'`).join(", ")})`);
-  const partsEmptied = await run(SQL_ENV);
   const PARTS_LIST = "cd db && bun consolidate.ts --url $DATABASE_URL --parts";
-  assert(queueParts.length === 5 && partsBase.pending === 0 && partsBase.stale === 0
+  assert(partsBase.pending === 0 && partsBase.stale === 0
       && row(partsQueued.out, "settled parts").trimEnd().endsWith(`  2 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
-      && /^\s*✓\s+settled parts\s+2 pending, /m.test(partsQueued.out) && /^\s*✓\s+settled parts\s+none pending\s*$/m.test(partsEmptied.out),
-    `the settled parts row counts the pending with the oldest pending part's age and the stale beside them, not a decided part and not an older stale one's age, ok — a queue, not a fault; with none it says so (${row(partsQueued.out, "settled parts").trim().slice(0, 240)} | ${row(partsEmptied.out, "settled parts").trim()})`);
+      && /^\s*✓\s+settled parts\s+2 pending, /m.test(partsQueued.out),
+    `the settled parts row counts the pending with the oldest pending part's age and the stale beside them, not a decided part and not an older stale one's age, ok — a queue, not a fault (${row(partsQueued.out, "settled parts").trim().slice(0, 240)})`);
   await claims`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.8, 'stub reason', 0.9, ${CONS}, NULL)`;
   const consBoth = await run(SQL_ENV);
+  // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
+  // was spent on this line).
+  assert(/^\s*✓\s+settled parts\s+none pending\s*$/m.test(consBoth.out), `…and with no part pending or stale the settled parts row says none (${row(consBoth.out, "settled parts").trim()})`);
   assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
          `…and pending beside stale reads as two clauses, the listing naming both (${row(consBoth.out, "proposals").slice(0, 240)})`);
   // The queue's age (SMD-2680): the oldest pending row past
