@@ -389,8 +389,8 @@
  * thought whose tags are behind its text or their recipe the capture's tag
  * extractor's answer, one call to the metadata model a thought. It starts
  * where the subject sweep does, once extraction's whole pool has drained or a
- * statement holds it, once a period, and is not stopped until the period
- * ends: re-tag calls extraction's own model, so a capture's extraction goes
+ * statement holds it, once a period, stopped before the period ends only by
+ * a key recorded under it (below): re-tag calls extraction's own model, so a capture's extraction goes
  * first, and it yields to extraction's calls wherever the judge's passes do
  * (SMD-4495's rule); where the judge's model is another on one local model
  * server it waits besides on the judge's calls, consolidation's and a model
@@ -2292,7 +2292,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   /** Re-tag held or set down in this period, or idle in a one-shot run: its pool left, so a one-shot run exits 1, said with why. */
   let retagLeft = false;
   let retagLeftWhy = "";
-  /** Whether the period's re-tag was started: once a period, beside consolidation, and never stopped in it. */
+  /** Whether the period's re-tag was started: once a period, beside consolidation — again only after a stop for a key moved under it whose hold lifted in the period (review pass 5). */
   let retagStarted = false;
   /** Whether re-tag may run: one of the passes, its key fit, and neither held, set down nor held by a statement (N9). */
   const retagRuns = (): boolean => RETAG_OK && retagHeld === null && retagDown === null && !statementHeld.has("retag");
@@ -3855,8 +3855,9 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     /**
      * Re-tag's start beside consolidation (SMD-2298 PR 4b-3, the maintainer's choice of 2026-11-27): at the subject
      * sweep's point, once extraction's whole pool has drained or a statement holds it — re-tag calls extraction's own
-     * model, and a capture's extraction goes first — once a period, and never stopped in it: its follower pools again
-     * at every pass, and the period's end stops it holding no claim. Where no key is recorded its run records this
+     * model, and a capture's extraction goes first — once a period, stopped in it only by a key recorded under it
+     * (review pass 1), and started again should that hold lift in the period (pass 5): its follower pools again at every
+     * pass, and the period's end stops it holding no claim. Where no key is recorded its run records this
      * stack's, as a first run by hand does, and re-tags what is behind it.
      */
     const startRetag = (): void => {
