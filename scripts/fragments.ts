@@ -1,6 +1,6 @@
 /**
  * fragments.ts — read and validate a changes/smd-NNNN.md release fragment
- * (SMD-1804).
+ * (SMD-1804), or one pull request's changes/smd-NNNN-<piece>.md (SMD-4630).
  *
  * One definition of what a fragment is — its parts AND its rules
  * (fragmentProblems) — shared by the check that validates them
@@ -84,6 +84,15 @@ export function fragmentRecord(body: string): string | null {
 function headingAt(body: string, name: string): number {
   const unfenced = body.replace(/^```[\s\S]*?^```/gm, (m) => m.replace(/[^\n]/g, " "));
   return unfenced.search(new RegExp(`(?:^|\\n)## ${name}[ \\t]*(?:\\n|$)`));
+}
+
+/**
+ * A record's title: its first line, a heading mark cut (check 16 refuses one;
+ * the writer strips it anyway). What the cut writes after `# N. `, what the
+ * index lists, and what check 15 holds to one record (SMD-4630).
+ */
+export function recordTitle(record: string): string {
+  return record.trim().split("\n")[0].replace(/^#+\s*/, "").trim();
 }
 
 export const FRAGMENT_TYPES = new Set(["added", "changed", "deprecated", "removed", "fixed", "security"]);

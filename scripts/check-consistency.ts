@@ -120,12 +120,14 @@
  *      file or a row of the 1–17 table — lists and wrapped lines included, a
  *      thousands group, a decimal, a date or a number before a unit word
  *      excluded, and a slugged path (or a relative link inside the record)
- *      naming the file as it is. A changes/smd-NNNN.md fragment (16) is held to
- *      the name and the cap here, and is not in the index: the block renders
+ *      naming the file as it is. A changes/smd-NNNN.md fragment (16), or one
+ *      pull request's changes/smd-NNNN-<piece>.md, is held here to the name,
+ *      the cap, one fragment for a ticket and piece, and a title no other
+ *      record has (SMD-4630), and is not in the index: the block renders
  *      from the numbered files alone, so a PR that adds a fragment leaves the
  *      index untouched and the block moves when a numbered file does — at a
  *      release cut or a retitle (SMD-1917, SMD-2084)
- *  16. every changes/smd-NNNN.md fragment is well-formed — one of Keep a
+ *  16. every changes/smd-NNNN.md fragment, a piece's included, is well-formed — one of Keep a
  *      Changelog's six types, a bump the migrations it lists allow (a `patch`
  *      that ships a migration fails), an SMD-#### ticket list; exactly one
  *      `## Changelog` (one to three plain lines naming every listed ticket and
@@ -692,9 +694,9 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, classifyChanges, indexSpan, pad3, readChangeEntries, renderIndex, secondFragments, ticketsOf } from "./changes-index.ts";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, secondFragments, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { fragmentProblems } from "./fragments.ts";
+import { RECORD_HEADINGS, fragmentProblems, fragmentRecord, parseFragment, recordTitle } from "./fragments.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -4022,8 +4024,21 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   const { numbered, other } = changes;
   for (const o of other) at(`${CHANGES_DIR}/${o.name}`, "bad-name", o.text === null
     ? "is not a regular file (a directory, a symlink, a pipe) — changes/ holds change files and fragments alone"
-    : "is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes) — the index cannot list it");
-  for (const { second, first } of secondFragments(changes.fragments)) at(`${CHANGES_DIR}/${second.name}`, "duplicate-fragment", `is a second fragment for ${second.ticket}${second.piece ? `, piece ${second.piece},` : ""} beside ${CHANGES_DIR}/${first.name} — one PR, one fragment; the release step would number both`);
+    : "is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2) — the index cannot list it");
+  for (const { second, first } of secondFragments(changes.fragments)) at(`${CHANGES_DIR}/${second.name}`, "duplicate-fragment", `is a second fragment for ${second.ticket}${second.piece ? `, piece ${second.piece},` : ""} beside ${CHANGES_DIR}/${first.name} — one fragment for a ticket and piece; the release step would number both`);
+  // A title of its own (SMD-4630): the index lists each record by it, and the cut reads a pending fragment titled as a
+  // numbered file as a cut that stopped half-way. A fragment with no record to read is check 16's to refuse.
+  const titled = new Map<string, string>();
+  for (const c of numbered) if (c.heading) titled.set(c.heading.title, c.name);
+  for (const f of changes.fragments) {
+    const parsed = parseFragment(f.text);
+    const record = parsed ? fragmentRecord(parsed.body) : null;
+    const title = record ? recordTitle(record) : "";
+    if (!title) continue;
+    const other = titled.get(title);
+    if (other) at(`${CHANGES_DIR}/${f.name}`, "duplicate-title", `has the title of ${CHANGES_DIR}/${other} — each record has a title of its own, which says what its pull request ships: the index lists both, and the release step reads a fragment titled as a numbered file as a cut that stopped half-way`);
+    else titled.set(title, f.name);
+  }
   if (numbered.length === 0) { at(CHANGES_DIR, "no-files", `holds no numbered change file — every change from ${FIRST_FILED} on is one`); }
   const byN = new Map<number, NumberedChange>();
   for (const c of numbered) {
@@ -4043,7 +4058,7 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
     } else if (ceiling !== undefined) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${c.n} (ceiling ${ceiling}) but ${CHANGES_DIR}/${c.name} is ${c.lines} lines, under the cap — drop the entry`);
   }
   for (const n of Object.keys(ceilings).map(Number)) if (!byN.has(n)) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${n}, which has no file — drop the entry`);
-  for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row (changes/README.md)`);
+  for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)`);
   for (const [where, text] of [[FRONT_DOOR, frontText], [FORK_RECORD, forkText]] as const) {
     const sec = /^(#{1,6}) (\d+)\. /m.exec(text.replace(/^```[\s\S]*?^```/gm, "")); // a `# 1. fetch` comment in a fenced snippet is not a section
     if (sec) at(where, "section-in-fork", `carries a \`${sec[1]} ${sec[2]}.\` section — a numbered change is a file, ${CHANGES_DIR}/${String(sec[2]).padStart(3, "0")}-<slug>.md, and ${INDEX_FILE} lists it`);
@@ -4067,6 +4082,20 @@ const LAYOUT_ENTRIES = (...files: [string, string | null][]): ChangeEntry[] => f
 const CH = (n: number, title = "A thing — a consequence (SMD-1)", body = "Body.\n"): [string, string] => [`${String(n).padStart(3, "0")}-a-thing.md`, `# ${n}. ${title}\n\n${body}`];
 const INDEX_FOR = (entries: ChangeEntry[], extra = "") => `# changes/\n\nintro\n\n${INDEX_START}\n${renderIndex(classifyChanges(entries).numbered)}${INDEX_END}\n\ntail\n${extra}`;
 const LONG = "line\n".repeat(200);
+/**
+ * Names FRAGMENT must not take, each refused by one part of the pattern: a piece in capitals at its first word or a
+ * later one, an empty piece, one ending in a dash, a dot or an underscore in a word, a doubled dash before a piece or
+ * inside it, no dash before a piece or after `smd`, a piece that opens with a digit, no ticket number, a letter in the
+ * number, another dot than the one before `md` or none, capitals in `smd`, and a fragment's name with more before it
+ * (on its line or on the line above) or after it.
+ */
+const NO_FRAGMENTS = [
+  "smd-9-PR2.md", "smd-9-Pr.md", "smd-9-pr-3B.md", "smd-9-.md", "smd-9-pr-.md", "smd-9-pr.2.md", "smd-9-pr-2.x.md", "smd-9-pr_2.md", "smd-9-pr-2_b.md",
+  "smd-9--pr.md", "smd-9-pr--2.md", "smd-9pr.md", "smd9.md", "smd-9-2.md", "smd-9-2b.md", "smd-1301-1302.md", "smd-.md", "smd--pr-2.md", "smd-9a.md",
+  "smd-9-md", "smd-9xmd", "SMD-9.md", "old-smd-9-pr-2.md", "x\nsmd-9.md", "smd-9-pr-2.md.orig",
+];
+/** A fragment's text with this title, under `## Record` or the heading a record had before SMD-3765. */
+const FR = (title: string, heading = "Record") => `---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## ${heading}\n${title}\n\nBody.\n`;
 const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   // [label, args, expected kinds]
   ["a consistent layout", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19), ["README.md", "x"], ["smd-1804.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {}, citations: [{ where: "a.ts:1", n: 19 }, { where: "b.md:2", n: 3 }] }; }, []],
@@ -4104,11 +4133,15 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a directory (or symlink, or pipe) under changes/", () => { const en = LAYOUT_ENTRIES(CH(18), ["drafts", null]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
   ["a numbered file below 18", () => { const en = LAYOUT_ENTRIES(CH(18), ["005-below.md", "# 5. Below (SMD-1)\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["below-first"]],
   ["a dotfile the OS left", () => { const en = LAYOUT_ENTRIES(CH(18), [".DS_Store", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
-  ["two fragments for one ticket", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-09.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
+  ["two fragments for one ticket, its number spelled two ways", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-09.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
   // A ticket that lands as several pull requests: each may ship a fragment named for its piece (SMD-4630).
-  ["a ticket's fragment and its pieces' beside it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-9-pr-2.md", "---\n"], ["smd-9-pr-3b-1.md", "---\n"], ["smd-9-2.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["a ticket's fragment and its pieces' beside it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-9-pr-2.md", "---\n"], ["smd-9-pr-3b-1.md", "---\n"], ["smd-9-part2.md", "---\n"], ["smd-10-pr-2.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["two fragments for one piece, its number spelled two ways", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n"], ["smd-9-pr-02.md", "---\n"], ["smd-9-pr-20.md", "---\n"], ["smd-9-pr-3b-01.md", "---\n"], ["smd-9-pr-3b-1.md", "---\n"], ["smd-9-pr-3b-10.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment", "duplicate-fragment"]],
+  ["a fragment titled as another fragment", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", FR("One thing — it holds (SMD-9)")], ["smd-9-pr-2.md", FR("One thing — it holds (SMD-9)")], ["smd-9-pr-3.md", FR("Another thing — it holds (SMD-9)")]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-title"]],
+  ["a fragment titled as a numbered file, under either heading and with a heading mark", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-1.md", FR("A thing — a consequence (SMD-1)")], ["smd-1-pr-2.md", FR("### A thing — a consequence (SMD-1)", RECORD_HEADINGS[1])], ["smd-1-pr-3.md", FR("A thing — another consequence (SMD-1)")]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-title", "duplicate-title"]],
+  ["fragments with titles of their own, and two with no record to read", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", FR("One thing (SMD-9)")], ["smd-9-pr-2.md", FR("One thing, its second cut (SMD-9)")], ["smd-7.md", "---\n"], ["smd-8.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
   ["two fragments for one piece of a ticket", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n"], ["smd-09-pr-2.md", "---\n"], ["smd-9-pr-3.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
-  ["a piece in capitals, an empty piece, a piece ending in a dash, a piece with a dot, and a fragment's name with more before or after it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-PR2.md", "---\n"], ["smd-9-.md", "---\n"], ["smd-9-pr-.md", "---\n"], ["smd-9-pr.2.md", "---\n"], ["smd-9-pr-2.md.orig", "---\n"], ["old-smd-9-pr-2.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name", "bad-name", "bad-name", "bad-name", "bad-name", "bad-name"]],
+  ["names that are no fragment's, one for each part of the pattern", () => { const en = LAYOUT_ENTRIES(CH(18), ...NO_FRAGMENTS.map((name): [string, string] => [name, "---\n"])); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, NO_FRAGMENTS.map(() => "bad-name")],
   ["a piece's fragment over the cap", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["oversize"]],
   ["a stale index (a numbered file added, the index untouched)", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19)); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, ["index-stale"]],
   // A PR adds a fragment and nothing else; the index is as main left it (SMD-2084).
@@ -4193,6 +4226,41 @@ function checkForkLayout() {
     const got = forkLayoutProblems({ frontText: "", forkText: "", ...args() }).map((p) => p.kind);
     if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 15's layout decision reports [${got}] for ${label}, expected [${want}] (its own probe)`);
   }
+  // The order a cut numbers one merge's fragments in, and which fragment is a second one (SMD-4630). Held here: CI runs
+  // this file, and no job runs the release step's self-check. Each list is handed over in another order than it must come back in.
+  const fragmentsNamed = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
+  for (const [label, names, want] of [
+    ["by ticket number, not by the name's letters", ["smd-10.md", "smd-9.md", "smd-100-pr-1.md"], "smd-9.md,smd-10.md,smd-100-pr-1.md"],
+    ["a ticket's own file before its pieces", ["smd-9-pr-1.md", "smd-9-a.md", "smd-9.md"], "smd-9.md,smd-9-a.md,smd-9-pr-1.md"],
+    ["a piece's numbers read as numbers, at each place", ["smd-9-pr-10.md", "smd-9-pr-3c-1.md", "smd-9-pr-2.md", "smd-9-pr-3b-10.md", "smd-9-pr-3b-2.md"], "smd-9-pr-2.md,smd-9-pr-3b-2.md,smd-9-pr-3b-10.md,smd-9-pr-3c-1.md,smd-9-pr-10.md"],
+    ["pieces not numbered alike, by the alphabet", ["smd-9-verify.md", "smd-9-pr-1.md", "smd-9-follow-up.md"], "smd-9-follow-up.md,smd-9-pr-1.md,smd-9-verify.md"],
+    ["the alphabet as English has it: aa before b", ["smd-9-b.md", "smd-9-aa.md", "smd-9-z.md"], "smd-9-aa.md,smd-9-b.md,smd-9-z.md"],
+  ] as const) {
+    const got = fragmentsNamed(...names).map((f) => f.name).join();
+    if (got !== want) fail(SELF, `check 15's order of fragments is ${got} for ${label}, expected ${want} (its own probe)`);
+    const back = [...fragmentsNamed(...names)].sort((a, b) => fragmentOrder(b, a)).map((f) => f.name).reverse().join();
+    if (back !== want) fail(SELF, `check 15's order of fragments, compared the other way round and reversed, is ${back} for ${label}, expected ${want} (its own probe)`);
+  }
+  for (const [label, names, want] of [
+    ["a ticket's own fragment and its pieces are each one, one piece of two tickets is two, and no piece is not a piece named null", ["smd-9.md", "smd-9-pr-2.md", "smd-9-pr-3.md", "smd-10-pr-2.md", "smd-10.md", "smd-9-null.md"], ""],
+    ["three spellings of one ticket's number: each later one against the first", ["smd-9.md", "smd-09.md", "smd-009.md"], "smd-09.md<smd-009.md,smd-9.md<smd-009.md"],
+    ["two spellings of a ticket's number, whole and by piece, the later name the second", ["smd-9.md", "smd-09.md", "smd-9-pr-2.md", "smd-009-pr-2.md"], "smd-9.md<smd-09.md,smd-9-pr-2.md<smd-009-pr-2.md"],
+    ["two spellings of a piece's number; a zero inside a number, or a number alone of zeros, is another piece", ["smd-9-pr-2.md", "smd-9-pr-02.md", "smd-9-pr-20.md", "smd-9-pr-200.md", "smd-9-pr-0.md", "smd-9-pr-00.md", "smd-9-pr-10.md", "smd-9-pr-1.md"], "smd-9-pr-00.md<smd-9-pr-0.md,smd-9-pr-2.md<smd-9-pr-02.md"],
+  ] as const) {
+    const got = secondFragments(fragmentsNamed(...names)).map((d) => `${d.second.name}<${d.first.name}`).join();
+    if (got !== want) fail(SELF, `check 15's second fragments are [${got}] for ${label}, expected [${want}] (its own probe)`);
+  }
+  const pieces = fragmentsNamed("smd-9.md", "smd-9-pr-3c-2.md").map((f) => `${f.ticket}:${f.piece}`).join();
+  if (pieces !== "SMD-9:null,SMD-9:pr-3c-2") fail(SELF, `check 15 reads the pieces of smd-9.md and smd-9-pr-3c-2.md as ${pieces}, expected SMD-9:null,SMD-9:pr-3c-2 (its own probe)`);
+  // What a refusal says: the file it is about, the ticket and the piece, and the file it stands beside; the name a stray is pointed to.
+  const said = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n"], ["smd-09-pr-2.md", "---\n"], ["smd-9.md", "---\n"], ["smd-09.md", "---\n"], ["smd-7-PR2.md", "---\n"], ["smd-5.md", FR("A thing — a consequence (SMD-1)")]), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "", forkText: "", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
+  for (const [label, want] of [
+    ["a stray's refusal names a piece's pattern", "changes/smd-7-PR2.md is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request"],
+    ["a second fragment for a ticket", "changes/smd-9.md is a second fragment for SMD-9 beside changes/smd-09.md — one fragment for a ticket and piece"],
+    ["a second fragment for a piece", "changes/smd-9-pr-2.md is a second fragment for SMD-9, piece pr-2, beside changes/smd-09-pr-2.md — one fragment for a ticket and piece"],
+    ["a fragment with a numbered file's title", "changes/smd-5.md has the title of changes/018-a-thing.md — each record has a title of its own"],
+  ] as const) if (said.filter((line) => line.startsWith(want)).length !== 1) fail(SELF, `check 15 does not say, once, "${want}…" for ${label}; it says ${JSON.stringify(said)} (its own probe)`);
+  if (said.length !== 4) fail(SELF, `check 15 says ${said.length} things of four faulty names, expected 4: ${JSON.stringify(said)} (its own probe)`);
 
   const [indexText, frontText, forkText] = [INDEX_FILE, FRONT_DOOR, FORK_RECORD].map((rel) => readFileSync(join(ROOT, rel), "utf8"));
   // Each text is the file it is passed as: the layout decision is pure, so a swap or a dropped argument

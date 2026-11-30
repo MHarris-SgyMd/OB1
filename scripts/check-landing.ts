@@ -9,7 +9,8 @@
  *
  * The rule, CONTRIBUTING.md's "Changelog & versioning": every PR that touches
  * db/migrations/, server-portable/, rest-client/, mcp-server/, plugins/, evals/ or jev/ ships a changes/smd-NNNN.md
- * fragment — added, or extended when a ticket lands in slices (SMD-1806 did);
+ * fragment — added, or extended when a ticket lands in slices (SMD-1806 did),
+ * or a slice's own changes/smd-NNNN-<piece>.md (SMD-4630);
  * a deleted one is not shipped. The one exception is a release cut (SMD-1860):
  * it adds the migration that writes the version and deletes the fragments it
  * numbered, and records itself in releases.json — the manifest written beside a
@@ -56,7 +57,7 @@ export function landingProblem(changes: readonly Change[]): string | null {
   if (!asking.length) return null;
   if (shippedFragments(changes).length) return null;
   if (isReleaseCut(changes)) return null;
-  return `touches ${asking.join(", ")} and ships no changes/smd-NNNN.md fragment — every PR that changes ${FRAGMENT_DIRS.join(", ")} beyond tests and docs records itself (CONTRIBUTING.md, "Changelog & versioning"; SMD-1857), a release cut in ${RELEASE_MANIFEST} (SMD-1860)`;
+  return `touches ${asking.join(", ")} and ships no fragment (changes/smd-NNNN.md, or changes/smd-NNNN-<piece>.md for one pull request of a ticket that lands as several) — every PR that changes ${FRAGMENT_DIRS.join(", ")} beyond tests and docs records itself (CONTRIBUTING.md, "Changelog & versioning"; SMD-1857), a release cut in ${RELEASE_MANIFEST} (SMD-1860)`;
 }
 /** The fragments a landing ships: added or modified, not deleted. */
 export function shippedFragments(changes: readonly Change[]) {
@@ -89,6 +90,7 @@ export const LANDING_PROBES: [why: string, changes: Change[], says: string | nul
   ["a server change extending a fragment — a ticket landing in slices", [["M", "server-portable/store.ts"], ["M", "changes/smd-1806.md"]], null],
   ["a server change with a fragment of its own piece — a ticket landing as several pull requests (SMD-4630)", [["M", "server-portable/store.ts"], ["A", "changes/smd-1806-pr-2.md"]], null],
   ["a migration beside files that only start like a piece's fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/smd-1806-PR2.md"], ["A", "changes/smd-1806-.md"], ["A", "changes/smd-1806-pr-2.md.bak"]], "ships no"],
+  ["a migration beside a fragment's name outside changes/", [["A", "db/migrations/048_x.sql"], ["A", "docs/changes/smd-1806-pr-2.md"], ["A", "smd-1806-pr-2.md"], ["A", "changes/drafts/smd-1806.md"]], "ships no"],
   ["a migration beside a DELETED fragment", [["A", "db/migrations/048_x.sql"], ["D", "changes/smd-1490.md"]], "ships no"],
   ["a migration with a numbered change file, which is not a fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/018-long-captures-stay-searchable.md"]], "ships no"],
   ["a fragment for a change outside the directories", [["A", "changes/smd-1857.md"], ["M", "scripts/x.ts"]], null],

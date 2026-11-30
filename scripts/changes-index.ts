@@ -39,12 +39,13 @@ export const NUMBERED = /^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 /**
  * A release fragment's file name, unanchored: `smd-NNNN.md`, or `smd-NNNN-<piece>.md`
  * for one pull request of a ticket that lands as several (SMD-4630). A piece is
- * lower-case ASCII words joined by dashes, as a numbered file's slug is (`pr-3c-2`).
+ * lower-case ASCII words joined by dashes, as a numbered file's slug is (`pr-3c-2`),
+ * and opens with a letter: `smd-1301-1302.md`, a name for two tickets, is no fragment's.
  * Every reader of a fragment's name is built on this one pattern: the index, the
  * fragment check, the release step and the landing check. Its groups are the
  * ticket's number and the piece.
  */
-export const FRAGMENT_NAME = String.raw`smd-(\d+)(?:-([a-z0-9]+(?:-[a-z0-9]+)*))?\.md`;
+export const FRAGMENT_NAME = String.raw`smd-(\d+)(?:-([a-z][a-z0-9]*(?:-[a-z0-9]+)*))?\.md`;
 export const FRAGMENT = new RegExp(`^${FRAGMENT_NAME}$`);
 export const H1 = /^# ([1-9]\d*)\. (.+?)\s*$/;
 
@@ -156,7 +157,8 @@ export function classifyChanges(entries: ChangeEntry[]): ClassifiedChanges {
 /**
  * The order fragments are listed in, and numbered in when they landed in one
  * merge: by ticket number; a ticket's `smd-NNNN.md` before its pieces; the pieces
- * as a person counts them (`pr-2` before `pr-10`, `pr-3b-2` before `pr-3c-1`).
+ * by name, a run of digits read as its number (`pr-2` before `pr-10`, `pr-3b-2`
+ * before `pr-3c-1`). Names that are not numbered alike go by the alphabet.
  */
 export function fragmentOrder(a: FragmentChange, b: FragmentChange): number {
   return Number(a.ticket.slice(4)) - Number(b.ticket.slice(4))
@@ -166,15 +168,16 @@ export function fragmentOrder(a: FragmentChange, b: FragmentChange): number {
 
 /**
  * Each fragment that is a second one for its ticket and piece, with the first:
- * two spellings of one number (`smd-9.md` beside `smd-09.md`), which the release
- * step would number twice. A ticket's pieces are each a fragment of their own
- * (SMD-4630), so `smd-9.md`, `smd-9-pr-2.md` and `smd-9-pr-3.md` are three.
+ * two spellings of one number (`smd-9.md` beside `smd-09.md`, `smd-9-pr-2.md`
+ * beside `smd-9-pr-02.md`), which the release step would number twice and
+ * fragmentOrder cannot tell apart. A ticket's pieces are each a fragment of
+ * their own (SMD-4630), so `smd-9.md`, `smd-9-pr-2.md` and `smd-9-pr-3.md` are three.
  */
 export function secondFragments(fragments: FragmentChange[]): { second: FragmentChange; first: FragmentChange }[] {
   const seen = new Map<string, FragmentChange>();
   const out: { second: FragmentChange; first: FragmentChange }[] = [];
   for (const f of fragments) {
-    const key = `${f.ticket} ${f.piece ?? ""}`;
+    const key = `${f.ticket} ${(f.piece ?? "").replace(/0+(?=\d)/g, (zeros, at: number, piece: string) => (/\d/.test(piece[at - 1] ?? "") ? zeros : ""))}`; // a number's leading zeros are no part of a piece
     const first = seen.get(key);
     if (first) out.push({ second: f, first });
     else seen.set(key, f);

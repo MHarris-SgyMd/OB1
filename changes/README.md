@@ -67,33 +67,6 @@ cut numbers every fragment and rewrites no mention of one, so a
 "SMD-NNNN's record" instead; a path pinned to a commit
 (`<sha>:changes/smd-NNNN.md`) still resolves.
 
-### A ticket that lands as several pull requests
-
-**Each pull request may ship a fragment of its own** (SMD-4630):
-`smd-NNNN-<piece>.md`, the piece as the ticket's plan names it, in lower-case
-words joined by dashes, so `smd-2435-pr-3c-2.md` for SMD-2435's PR 3c-2. It is
-a fragment like any other:
-
-- its own front matter, and a changelog line that says what that pull request
-  ships;
-- its own title, which no other record of the ticket has: the index lists each;
-- the 150-line cap to itself;
-- a change number of its own at the cut. Pieces that arrive in one merge are
-  numbered in their own order, `pr-2` before `pr-10`.
-
-A ticket that lands whole uses the plain `smd-NNNN.md`, and so may a ticket's
-first pull request. A later pull request may still add to that file while it
-has room.
-
-**When the ticket's record has no room for the next pull request, that pull
-request ships a fragment of its own.** It leaves the merged cuts' record as it
-merged. It does not join their lists into paragraphs, drop their review rows or
-reword them to get under the cap: a list stays a list, and the cap counts lines
-so that a record stays a size a reader can hold. Before this rule five records
-sat at the cap that way, the largest 134 KB in 150 lines. A later piece cites
-an earlier one by ticket and piece ("SMD-2435's record, PR 3c-1"), as it would
-another ticket's.
-
 `CONTRIBUTING.md` says when a fragment is required. `check-consistency`
 validates every fragment (the six types, a bump the migrations allow, both bodies
 present and in that order, the changelog line and the title naming the tickets,
@@ -101,6 +74,41 @@ no numbered heading in the record, no path to a fragment, the line cap below)
 — the same function the release step runs before it writes. The record's
 heading is `## Record`; a fragment written before SMD-3765 carries it as
 `## FORK`, which is read the same way, and one carrying both is refused.
+
+### A ticket that lands as several pull requests
+
+**Each pull request may ship a fragment of its own** (SMD-4630):
+`smd-NNNN-<piece>.md`. The piece is the pull request's name in the ticket's
+plan, in lower-case words joined by dashes, a letter first:
+`smd-2435-pr-3c-2.md` for SMD-2435's PR 3c-2. It is a fragment like any other:
+
+- its own front matter: the type, the bump and the migrations of that pull
+  request alone;
+- a changelog line that says what that pull request ships;
+- its own title, which no other record has: the index lists each;
+- the 150-line cap to itself;
+- a change number of its own at the cut. Pieces that arrive in one merge are
+  numbered by name, a run of digits read as its number: `pr-2` before `pr-10`.
+
+A ticket that lands whole uses the plain `smd-NNNN.md`, and so may a ticket's
+first pull request. A later pull request may add to that file while its
+section fits under the 150 lines.
+
+**A pull request whose section does not fit ships a fragment of its own.** It
+leaves the ticket's merged text as it is, the title and the changelog line
+too. It does not join lists into paragraphs, drop review rows or reword the
+earlier cuts to get under the cap: a list stays a list, and the cap counts
+lines so that a record stays a size a reader can hold. Five records were
+within two lines of the cap before this rule, the largest 133,725 bytes in 150
+lines. A later piece cites an earlier one by its piece ("PR 3c-1's record"),
+and another ticket's record cites it by ticket and piece.
+
+A merged fragment keeps its name. Its place in the order is the merge that
+brought the name, so a file renamed, or split out of a merged record later, is
+numbered at that later merge.
+
+Check 15 holds the name, one fragment for a ticket and piece, the title and
+the cap. That a list stays a list is held by review.
 
 ## The shape of the record
 
@@ -166,7 +174,7 @@ the split.
 ## Held by
 
 `scripts/check-consistency.ts` check 15: file names (numbered, a fragment or a
-piece's fragment, and no two fragments for one ticket and piece),
+piece's fragment), no two fragments for one ticket and piece or with one title,
 contiguous numbers, the `# N.` heading matching the name, the line cap and its
 ratchet, MAINTAINING.md and FORK.md each under the byte ceiling and carrying
 neither a numbered section at any heading level nor the index's markers, the
