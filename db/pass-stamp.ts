@@ -407,7 +407,7 @@ export function passStamper(opts: {
   /**
    * The sleep scheduler's re-tag key (`retag:<model>@p<version>`), on its row
    * beside `reembedJob`, for the same reason: who runs re-tag under a key is
-   * read from the row (SMD-2298 PR 4b-2). Only the scheduler sets it, once it
+   * read from the row (SMD-2298 PR 4b-2). Only the scheduler sets it, where it
    * runs re-tag (PR 4b-3); a row without one runs none.
    */
   retagJob?: string;

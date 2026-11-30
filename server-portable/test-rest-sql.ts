@@ -2586,6 +2586,31 @@ console.log("\n[17] The agenda through both doors (migrations 123 and 124, SMD-3
       && !withStartedMcp.isError && /ticket SMD-9915 \("started"\)/.test(withStartedMcp.text)
       && /\nLeft out: 1 started \(include_started lists them\)\./.test(noStartedMcp.text),
     `a started ticket is left out and counted, said in the text; include_started lists it with its status over REST and MCP; claimsLive a count (${noStarted.status} ${JSON.stringify(noStarted.body.leftOut)} ${noStarted.body.claimsLive} | ${startedRow?.status}/${startedRow?.statusType})`);
+  // 157 (SMD-4594): a blocked item at or above the first row's level, through both doors: the database's own
+  // blocked_above read by the store and said by the text (review pass 1: each was tested apart, on fixtures).
+  {
+    const PB = "Agenda rest [17] blocked";
+    const linked = async (issue: string, blocks: string[] = []) => {
+      const content = `${issue} — [17] ${issue}`;
+      const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: "backlog", status_type: "backlog", project: PB })}::text)::jsonb) RETURNING id`;
+      await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+      if (blocks.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(blocks.map((target) => ({ relation: "blocks", target })))}::text)::jsonb)`;
+    };
+    await linked("SMD-99572"); await linked("SMD-99573"); await linked("SMD-99571", ["SMD-99572", "SMD-99573"]);
+    const levels = [await rest("POST", "/v1/priorities/ticket/SMD-99571", { level: 3 }), await rest("POST", "/v1/priorities/ticket/SMD-99572", { level: 5 }), await rest("POST", "/v1/priorities/ticket/SMD-99573", { level: 1 })];
+    const qb = `/v1/agenda?project=${encodeURIComponent(PB)}`;
+    const [br, bm, listed] = [await rest("GET", qb), await mcp("agenda", { project: PB }), await rest("GET", `${qb}&include_blocked=true`)];
+    type Above = { floor: number | null; total: number; items: { key: string; level: number | null; counted: number; inheritedFrom: unknown; claimed: unknown[]; blockers: string[]; startable: { key: string; rank: number; hops: number }[]; startableTotal: number; roots: number }[] };
+    const ba = br.body.blockedAbove as Above | null | undefined;
+    const n0 = ba?.items[0];
+    assert(levels.every((l) => l.status === 200) && br.status === 200 && (br.body.leftOut as { blocked?: number }).blocked === 2
+        && ba?.floor === 3 && ba.total === 1 && ba.items.length === 1 && n0?.key === "SMD-99572" && n0.level === 5 && n0.counted === 5 && n0.inheritedFrom === null && n0.claimed.length === 0
+        && JSON.stringify([n0.blockers, n0.startable, n0.startableTotal, n0.roots]) === '[["SMD-99571"],[{"key":"SMD-99571","rank":1,"hops":1}],1,1]'
+        && !bm.isError && same({ ...bm.sc, now: null }, { ...br.body, now: null })
+        && bm.text.includes(`\nLeft out: 2 blocked.\nBlocked, at or above the first row's level (high (3)): 1.\n- ticket "SMD-99572" ("backlog") "SMD-99572 — [17] SMD-99572" — 5, critical (5): start "SMD-99571" (place 1) [blocked by "SMD-99571"]\n`)
+        && listed.status === 200 && listed.body.blockedAbove === null && listed.body.total === 3,
+      `the blocked Critical the agenda only counted is named over REST and said over MCP with the ticket to start; the blocked Low is below the floor; with the blocked items listed there is none to name (${br.status} ${JSON.stringify(ba).slice(0, 300)} | ${bm.text.split("\n").filter((l) => /Blocked|SMD-99572/.test(l)).join(" || ")})`);
+  }
   // 129 (SMD-4192): order due through both doors — the Medium due tomorrow first, then the undated by priority; the
   // answer and the text say the order; any other order refused 400 by the schema.
   const [dueRest, dueMcp, badOrder] = [await rest("GET", `${q}&order=due`), await mcp("agenda", { project: P, order: "due" }), await rest("GET", `${q}&order=soonest`)];
