@@ -881,6 +881,8 @@ const SEEDED = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKB
 const SEEDLESS = "ZVEiR2BwpZOOkE/Z0/BVnhZYL71oZV34bKfWjQIt6V/isSMahdsAASACp4ZTGtwi";
 console.log("\n[4] The secret scan catches every shape it names and leaves the summary's own tokens alone");
 {
+  // SMD-4592's Nostr secret key: `nsec1` and 58 bech32 characters, made up.
+  const NSEC = "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58);
   const probes = [
     ["anthropic key", "sk-ant-api03-" + "Ab1".repeat(12)],
     ["openai key", "sk-proj-" + "Zq9".repeat(14)],
@@ -935,6 +937,22 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["access key in a URL", "https://brain.example.com/mcp?x=1&access_token=" + "Ab9".repeat(12)],
     ["access key in a URL", "http://h/?key=" + "k".repeat(20)],
     ["access key in a URL", "https://acct.blob.core.windows.net/c/f.txt?sv=2022&sig=" + "Ab9%2F".repeat(8)],
+    // SMD-4592: a hex key of 128 or 96 digits, bare, `0x`-led, or before two spaces mid-sentence; a Nostr secret key in
+    // either case.
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", "ed25519 secret: " + "0123456789abcdef".repeat(8)],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", "0123456789abcdef".repeat(6)],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", "0x" + "9f86".repeat(32)],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", "the key is " + "3f9a".repeat(24) + "  and then we moved on"],
+    // Review pass 3: upper case; markdown's underscores, a name glued before it with `_` or `-`.
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", "0123456789ABCDEF".repeat(8)],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", `_${"0123456789abcdef".repeat(8)}_`],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", `privkey_${"0123456789abcdef".repeat(8)}`],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", `seed-${"0123456789abcdef".repeat(6)}`],
+    ["nostr secret key", NSEC],
+    ["nostr secret key", NSEC.toUpperCase()],
+    ["nostr secret key", `_${NSEC}_`], // review pass 1: markdown's italics, and a name glued before it
+    ["nostr secret key", `key_${NSEC}`],
+    ["nostr secret key", `two keys: ${NSEC}s are secret`], // review pass 3: a letter glued after it, a plural
   ];
   for (const [name, probe] of probes) {
     const f = scanForSecrets(`the summary says ${probe} and goes on`);
@@ -985,6 +1003,15 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     "postgres://u:[redacted:url with a password]@h/db", "Authorization: Bearer [redacted:bearer token]", "http://127.0.0.1:8010/?key=[redacted:access key in a URL]", "api_key = [YOUR_API_KEY_1]", "POSTGRES_PASSWORD=[set in the vault, rotated 2026]",
   ];
   for (const c of clean) assert(scanForSecrets(`text ${c} text`).length === 0, `clean: ${c.slice(0, 50)}`);
+  // SMD-4592: a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or of 130, a Nostr public key or a key one
+  // character short are clean.
+  const h128 = "9f86".repeat(32), h96 = "9f86".repeat(24);
+  const near4592 = ["sha512:" + h128, "SHA384=" + h96, "--sha512 " + h128, "sha-512: " + h128, "\n" + h128 + "  release.tar.gz", "\n" + h96 + "  release.tar.gz",
+    "\n" + h128 + "  a.tgz: OK\n" + h128 + "  b.tgz: OK", "9f86".repeat(25), "9f86".repeat(32) + "ab", "npub1" + NSEC.slice(5), NSEC.slice(0, -1),
+    // Review pass 1: a character outside bech32 in the key.
+    NSEC.slice(0, 30) + "b" + NSEC.slice(31)];
+  assert(near4592.every((t) => scanForSecrets(`seen ${t} ok`).length === 0),
+    `a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or 130, a Nostr public key, a key one short and one with a character outside bech32 are clean (SMD-4592) (${JSON.stringify(near4592.map((t) => scanForSecrets(`seen ${t} ok`).map((f) => f.reason)))})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
@@ -1530,6 +1557,32 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   ].map((t) => redactSecrets(t).blocks.length);
   assert(loneKeys.every((k) => k.prompt && k.outcome && k.blocks === 0) && stillBlock.every((n) => n === 1),
     `a 64-hex key alone on its line beside a capitalised word with no key-shaped run beyond it is blanked and sent, in a prompt and the outcome, the gate passing; any other key-shaped run beside it, and a label of one word or two before a value, is still a block (SMD-4588) (${JSON.stringify([loneKeys, stillBlock])})`);
+
+  // SMD-4592: a hex key of 128 or 96 digits and a Nostr secret key are blanked in a prompt and in the outcome, the gate
+  // passing, and each withholds the model's excerpt. Before this change no rule took them, and each went to the brain
+  // and the model whole.
+  const key128 = "9c".repeat(16) + "e4d2b1a0".repeat(12), key96 = "9c".repeat(16) + "e4d2b1a0".repeat(8);
+  const nsecKey = "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58);
+  const leaks = (t) => [key128, key96, nsecKey].some((s) => t.includes(s));
+  const oneLine = [[`key:\n${key128}\nPlease rotate it.`, "96- or 128-hex token"], [`my key ${key96} rotate it`, "96- or 128-hex token"], [`nostr ${nsecKey} ok`, "nostr secret key"],
+    // Review pass 3: a key before a blank line, which a sum line's gap must not read as its two spaces (SMD-4546's case,
+    // for this rule); markdown's underscores and a glued name, for both rules.
+    [`key:\n${key128}\n\nPlease rotate it.`, "96- or 128-hex token"], [`the key is _${key128}_`, "96- or 128-hex token"], [`privkey_${key96} rotate it`, "96- or 128-hex token"],
+    [`the key is _${nsecKey}_`, "nostr secret key"], [`key_${nsecKey} ok`, "nostr secret key"]].map(([text, reason]) => {
+    const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
+    const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
+    const sent = (c) => !leaks(c.text) && c.text.includes(`[redacted:${reason}`) && gateFindings(c, c.text).length === 0;
+    return { prompt: sent(inPrompt), outcome: sent(inOutcome), withheld: (assistantExcerpt({ assistant: [text] }).withheld ?? "").includes(reason) };
+  });
+  // …and the 96- or 128-hex rule reads as the 64-hex rule does: a URL's path is an address (URL_BLIND), a `sha512sum` line
+  // in the outcome stays a digest when the outcome is read soft-wrapped (LINE_BOUND), and a key-shaped run under the key
+  // makes it a block, refused, where a capitalised word does not (KEY_MATERIAL, as SMD-4588 reads a 64-hex line).
+  const sumOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text: `checksums:\n${key128}  release.tar.gz\nall good` }]).episodes[0], "redact");
+  const asSixtyFour = { url: scanForSecrets(`see https://example.test/blobs/${key128} now`).length, sum: sumOutcome.text.includes(key128) && gateFindings(sumOutcome, sumOutcome.text).length === 0,
+    block: redactSecrets(`key:\n${key128}\na1b2c3\nend`).blocks.length, word: redactSecrets(`key:\n${key128}\nPlease rotate it.`).blocks.length };
+  assert(oneLine.every((k) => k.prompt && k.outcome && k.withheld)
+    && asSixtyFour.url === 0 && asSixtyFour.sum && asSixtyFour.block === 1 && asSixtyFour.word === 0,
+    `a 128- or 96-hex key and a Nostr secret key, in markdown's underscores or glued to a name too, and a 128-hex key before a blank line, are blanked and sent in a prompt and the outcome, and withhold the model's excerpt; a 128-hex id in a URL's path is clean, a sha512sum line in the outcome a digest, and a key-shaped run under a 128-hex key a block, a capitalised word none (SMD-4592) (${JSON.stringify([oneLine, asSixtyFour])})`);
 }
 
 // ── [6] Posting ──────────────────────────────────────────────────────────────
