@@ -3009,12 +3009,16 @@ function blockedAboveLines(b: AgendaBlockedAbove | null | undefined, shown: numb
       ? `start ${i.startable.map((s) => `${quoted(s.key, 80)} (place ${s.rank}${s.hops > 1 ? `, ${s.hops} links back` : ""}${s.rank > shown ? ", past this list" : ""})`).join(", ")}${more(i.startableTotal - i.startable.length)}`
       : "nothing to start";
     const held = other > 0 ? `; ${other} more blocker${other === 1 ? "" : "s"} behind it ${other === 1 ? "is" : "are"} not on this list (claimed, started, not yet startable or out of scope)`
+      : "";
+    // A blocker no order of work finishes (review pass 2): a root elsewhere does not free the item, so it is said
+    // beside what to start. With no root at all, every chain ends so.
+    const stuck = i.noWayOut.length ? `; no way through ${i.noWayOut.slice(0, 5).map((k) => quoted(k, 80)).join(", ")}${more(i.noWayOut.length - 5)}: blockers there block each other`
       : i.roots === 0 ? "; its blockers block each other" : "";
     // The level compared with the floor, and whose it is when the item states none (review pass 1).
     const level = i.level !== null ? levelText(i.level) : i.inheritedFrom ? `${lv(i.counted)} inherited from ${quoted(i.inheritedFrom.key, 80)}` : `no priority stated (read as ${i.counted})`;
     // A live claim on it (review pass 1: read and never said, so the line said "start" for work someone holds).
     const claimed = i.claimed.length ? `; claimed by ${i.claimed.map((c) => quoted(c.holder, 80)).join(", ")}` : "";
-    return `- ${what} ${quoted(i.title)} — ${i.effective}, ${level}${i.overdue ? ", OVERDUE" : i.dueAt ? `, due ${dueText(i.dueAt)}` : ""}: ${start}${held} [blocked by ${i.blockers.slice(0, 10).map((k) => quoted(k, 80)).join(", ")}${more(i.blockers.length - 10)}${claimed}]`;
+    return `- ${what} ${quoted(i.title)} — ${i.effective}, ${level}${i.overdue ? ", OVERDUE" : i.dueAt ? `, due ${dueText(i.dueAt)}` : ""}: ${start}${held}${stuck} [blocked by ${i.blockers.slice(0, 10).map((k) => quoted(k, 80)).join(", ")}${more(i.blockers.length - 10)}${claimed}]`;
   })];
 }
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */

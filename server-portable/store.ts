@@ -2056,6 +2056,8 @@ export type AgendaBlockedItem = {
   startable: { key: string; rank: number; hops: number }[];
   startableTotal: number;
   roots: number;
+  /** Its own blockers that no order of work finishes, each on a blocks ring or behind one (review pass 2): starting a root does not free it. */
+  noWayOut: string[];
 };
 /**
  * The blocked items at or above the first listed row's level (migration 157): `floor` is the level that row counted
@@ -2204,7 +2206,8 @@ const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => 
     const due = i?.due_at ?? null;
     if (!i || (i.kind !== "ticket" && i.kind !== "item") || typeof i.key !== "string" || typeof i.source !== "string" || !Number.isFinite(num(i.effective))
         || (i.level !== null && i.level !== undefined && !Number.isInteger(num(i.level))) || !Number.isFinite(num(i.counted)) || (due !== null && typeof due !== "string" && !(due instanceof Date))
-        || !Array.isArray(i.blockers) || !(i.blockers as unknown[]).every((b) => typeof b === "string") || !Array.isArray(i.startable)) throw bad();
+        || !Array.isArray(i.blockers) || !(i.blockers as unknown[]).every((b) => typeof b === "string") || !Array.isArray(i.startable)
+        || !Array.isArray(i.no_way_out) || !(i.no_way_out as unknown[]).every((b) => typeof b === "string")) throw bad();
     const inh = i.inherited_from === null || i.inherited_from === undefined ? null : typeof i.inherited_from === "object" ? (i.inherited_from as Record<string, unknown>) : undefined;
     if (inh === undefined || (inh && (typeof inh.kind !== "string" || typeof inh.key !== "string" || !Number.isFinite(num(inh.level)) || !Number.isInteger(num(inh.hops))))) throw bad();
     const startable = (i.startable as unknown[]).map((st) => {
@@ -2219,7 +2222,7 @@ const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => 
       inheritedFrom: inh ? { kind: inh.kind as PriorityItem["kind"], key: inh.key as string, level: num(inh.level), hops: num(inh.hops) } : null, counted: num(i.counted),
       dueAt: due === null ? null : isoTimestamp(due as string | Date),
       overdue: i.overdue === true, claimed: claimsOf(i.claimed, what), blockers: i.blockers as string[],
-      startable, startableTotal: count(i.startable_total), roots: count(i.roots),
+      startable, startableTotal: count(i.startable_total), roots: count(i.roots), noWayOut: i.no_way_out as string[],
     };
   });
   return { floor: o.floor === null ? null : num(o.floor), total: count(o.total), items };

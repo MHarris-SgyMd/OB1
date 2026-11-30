@@ -24895,7 +24895,7 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   assert(line(await agenda(A)) === line(after) && line(await agenda(B)) === line(b) && line(await agenda(C, { order: "due" })) === line(c), "a re-apply is a no-op: the same reads under both orders");
 }
 
-console.log("\n[142] Migration 157: the agenda names a blocked item at or above its first row's level — `blocked_above`, with the level the first listed row counted as the floor, the blocked items at or above it counted and the first 10 named, the higher level first, each with the level compared and the startable tickets at the end of its chains; an inherited level counted and said, with a live claim; a root that is no row counted and not named; a ring with no way out named with none; no floor when no row is listed; the floor under `due`; null with the blocked items listed; no row of the list changed; ob1_blocked_roots equals a walk back from each ticket on a random board; the shape; a re-apply a no-op (SMD-4594)");
+console.log("\n[142] Migration 157: the agenda names a blocked item at or above its first row's level — `blocked_above`, with the level the first listed row counted as the floor, the blocked items at or above it counted and the first 10 named, the higher level first, each with the level compared and the startable tickets at the end of its chains; an inherited level counted and said, with a live claim; a root that is no row counted and not named; a ring with no way out named with none, and a blocker on a ring named beside a ticket to start; no floor when no row is listed; the floor under `due`; null with the blocked items listed; no row of the list changed; ob1_blocked_roots equals a walk back from each ticket on a random board, its dead blockers those a fixpoint leaves; the shape; a re-apply a no-op (SMD-4594)");
 {
   const file = files.find((f) => /^\d{3}_agenda_blocked_above\.sql$/.test(f)) ?? "no NNN_agenda_blocked_above.sql";
   const the156 = files.find((f) => /^\d{3}_agenda_gated_key\.sql$/.test(f)) ?? "no NNN_agenda_gated_key.sql";
@@ -24904,7 +24904,7 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
   const NOW = "2027-03-10T15:00:00Z", TOMORROW = "2027-03-11T12:00:00Z";
   await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('ag142-op', 'operator')`);
   const OP = { name: "ag142-op", scope: "write" };
-  type Named = { key: string; level: number | null; effective: number; blockers: string[]; startable: { key: string; rank: number; hops: number }[]; startable_total: number; roots: number };
+  type Named = { key: string; level: number | null; effective: number; blockers: string[]; startable: { key: string; rank: number; hops: number }[]; startable_total: number; roots: number; no_way_out: string[] };
   type Ag = { items: { key: string; rank: number }[]; total: number; left_out: { blocked: number; waiting: number }; blocked_above: { floor: number | null; total: number; items: Named[] } | null };
   const ticket = async (issue: string, project: string, links: [string, string][] = [], st = "backlog") => {
     const content = `${issue} — [142] ${issue}\nbody`;
@@ -25030,6 +25030,22 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
   const a10 = a.blocked_above?.items.find((n) => n.key === "NBA-10") as Counted | undefined;
   assert(a10?.counted === 5 && a10.level === 5 && a10.inherited_from === null && a10.claimed === null, `an item that states its level counts that level, inherits from none and names no claim (${a10?.counted}, ${a10?.level})`);
 
+  // A blocker that no order of work finishes (review pass 2). Behind NBG-1, a High and the one row:
+  //   NBG-2 High, blocked by NBG-1 and by NBG-3, which blocks and is blocked by NBG-4: a ring beside a ticket to start
+  //   NBG-5 High, blocked by NBG-6, which NBG-1 and NBG-5 itself block: the ring runs through the item
+  //   NBG-7 High, blocked by NBG-8, which NBG-3 blocks: behind a ring, on none
+  // On board A, NBA-15's one blocker is on its ring, and NBA-11's can each be finished.
+  const G = "Agenda [142] g";
+  await ticket("NBG-2", G); await put("NBG-2", 3); await ticket("NBG-4", G, blocks("NBG-3")); await ticket("NBG-8", G, blocks("NBG-7"));
+  await ticket("NBG-3", G, blocks("NBG-2", "NBG-4", "NBG-8"));
+  await ticket("NBG-5", G, blocks("NBG-6")); await put("NBG-5", 3); await ticket("NBG-6", G, blocks("NBG-5")); await ticket("NBG-7", G); await put("NBG-7", 3);
+  await ticket("NBG-1", G, blocks("NBG-2", "NBG-6")); await put("NBG-1", 3);
+  const g = await agenda(G);
+  const stuck = (x: Ag) => (x.blocked_above?.items ?? []).map((n) => `${n.key}:${n.no_way_out.join(",") || "-"}`).join(" ");
+  assert(rows(g) === "NBG-1=1" && above(g) === "3|3|NBG-5[NBG-1@1/2;1/1] NBG-2[NBG-1@1/1;1/1] NBG-7[;0/0]" && stuck(g) === "NBG-5:NBG-6 NBG-2:NBG-3 NBG-7:NBG-8"
+      && stuck(a) === "NBA-10:- NBA-15:NBA-16 NBA-11:- NBA-17:- NBA-18:-",
+    `an item names each of its own blockers that no order of work finishes: one on a ring beside a ticket to start, one on a ring through the item itself, one behind a ring; a blocker that is only held, or another project's, is none (${above(g)} | ${stuck(g)} | ${stuck(a)})`);
+
   // ob1_blocked_roots against a walk back from each ticket, on a random board: 40 tickets, 6 of them settled, 70 links,
   // rings among them. Asked together and each alone.
   {
@@ -25055,23 +25071,35 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
       return roots.sort().join(" ");
     };
     const open = keys.filter((k) => !settled.has(k));
+    // What can be finished: a ticket nothing blocks, then one whose every blocker can be, until no more. A ticket's
+    // dead blockers are its own that are left.
+    const free = new Set(open.filter((k) => blockersOf(k).length === 0));
+    for (let grew = true; grew;) { grew = false; for (const k of open) if (!free.has(k) && blockersOf(k).every((bk) => free.has(bk))) { free.add(k); grew = true; } }
+    const deadOf = (o: string) => blockersOf(o).filter((bk) => !free.has(bk)).sort().join(" ");
     const read = async (asked: string[]) => {
-      const got = new Map<string, string[]>();
-      for (const r of (await db.query<{ key: string; root: string; hops: number }>(`SELECT key, root, hops FROM ob1_blocked_roots($1::text[])`, [asked])).rows) got.set(r.key, [...(got.get(r.key) ?? []), `${r.root}/${r.hops}`]);
-      return (k: string) => (got.get(k) ?? []).sort().join(" ");
+      const got = new Map<string, string[]>(), dead = new Map<string, string[]>();
+      for (const r of (await db.query<{ key: string; root: string; hops: number; dead: boolean }>(`SELECT key, root, hops, dead FROM ob1_blocked_roots($1::text[])`, [asked])).rows) {
+        if (r.dead) dead.set(r.key, [...(dead.get(r.key) ?? []), `${r.root}${Number(r.hops) === 1 ? "" : `/${r.hops}`}`]);
+        else got.set(r.key, [...(got.get(r.key) ?? []), `${r.root}/${r.hops}`]);
+      }
+      return { roots: (k: string) => (got.get(k) ?? []).sort().join(" "), dead: (k: string) => (dead.get(k) ?? []).sort().join(" ") };
     };
     const together = await read(open);
-    let differ = 0, rooted = 0, far = 0, ringOnly = 0, first = "";
+    let differ = 0, rooted = 0, far = 0, ringOnly = 0, deadEnds = 0, mixed = 0, first = "";
     for (const k of open) {
-      const w = walk(k);
+      const w = walk(k), dw = deadOf(k);
       if (w) rooted++;
       if (/\/[3-9]/.test(w)) far++;
       if (!w && blockersOf(k).length) ringOnly++;
-      const t = together(k), al = (await read([k]))(k);
-      if (t !== w || al !== w) { differ++; first ||= `${k}: walk [${w}], together [${t}], alone [${al}]`; }
+      if (dw) deadEnds++;
+      if (dw && w) mixed++;
+      const alone = await read([k]);
+      if (together.roots(k) !== w || alone.roots(k) !== w || together.dead(k) !== dw || alone.dead(k) !== dw) {
+        differ++; first ||= `${k}: walk [${w}] dead [${dw}], together [${together.roots(k)}] dead [${together.dead(k)}], alone [${alone.roots(k)}] dead [${alone.dead(k)}]`;
+      }
     }
-    assert(differ === 0 && rooted > 15 && far > 5,
-      `ob1_blocked_roots reads what a walk back from each ticket reads, asked together and each alone: ${open.length} open tickets, ${rooted} with a root, ${far} with one three or more links back, ${ringOnly} blocked with none${first ? `; ${differ} differ, first ${first}` : ""}`);
+    assert(differ === 0 && rooted > 15 && far > 5 && deadEnds > 3 && mixed > 0,
+      `ob1_blocked_roots reads what a walk back from each ticket reads, and names as dead the blockers a fixpoint never finishes, asked together and each alone: ${open.length} open tickets, ${rooted} with a root, ${far} with one three or more links back, ${ringOnly} blocked with none, ${deadEnds} with a dead blocker, ${mixed} with a root and a dead blocker${first ? `; ${differ} differ, first ${first}` : ""}`);
     // Nothing asked, a NULL, a key the brain does not hold, a ticket nothing blocks: no row, no error.
     const none = (await db.query<{ c: number }>(`SELECT (SELECT count(*) FROM ob1_blocked_roots('{}'::text[]))::int + (SELECT count(*) FROM ob1_blocked_roots(NULL))::int
                                                         + (SELECT count(*) FROM ob1_blocked_roots(ARRAY['NBR-7777', NULL, 'NBA-1']))::int AS c`)).rows[0].c;

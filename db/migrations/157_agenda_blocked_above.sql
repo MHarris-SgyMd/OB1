@@ -27,7 +27,8 @@
 --     each with its row's fields, `counted` (the level compared, which
 --     `level` shows only when stated), its `blockers`, and `startable`, the first
 --     5 listed rows among its roots by place ({key, rank, hops}), with
---     `startable_total` and `roots`, the count of all its roots.
+--     `startable_total`, `roots`, the count of all its roots, and
+--     `no_way_out`, its own blockers that no order of work finishes.
 --   * No order and no score moves, and no row of `items` changes.
 --
 -- DECIDED IN THIS BUILD (the ticket left each to it)
@@ -45,7 +46,8 @@
 --     counted in `roots` and not named.
 --   * The limits are fixed: 10 items, 5 startable tickets each.
 --   * An item on a blocks ring with no way out has no root: it is named with
---     none.
+--     none. And a root on one chain does not free an item another of whose
+--     blockers is on a ring: `no_way_out` names each such blocker of its own.
 --
 -- WHO READS
 --   As 156: the server, through the agenda tool (MCP) and GET /v1/agenda.
@@ -86,8 +88,13 @@ $qc$;
 -- and a (ticket, blocker) pair is walked once, at its fewest links, so a ring
 -- ends. Only a ticket key is read on: another system's blocker ends there, as
 -- a root that is no agenda row.
+--
+-- Its second kind of row, `dead`: a blocker of the ticket itself that no order
+-- of work finishes, being on a blocks ring or behind one. The same links,
+-- read once: an item can be finished when nothing blocks it or everything
+-- blocking it can be, and what the passes never reach cannot.
 CREATE OR REPLACE FUNCTION ob1_blocked_roots(p_keys text[])
-RETURNS TABLE (key text, root text, hops int)
+RETURNS TABLE (key text, root text, hops int, dead boolean)
 LANGUAGE plpgsql
 STABLE
 AS $$
@@ -105,6 +112,8 @@ DECLARE
   v_o   text[];
   v_n   text[];
   d     int := 0;
+  v_free text[];
+  v_more text[];
 BEGIN
   SELECT array_agg(x.k), array_agg(x.k) INTO f_o, f_n FROM (SELECT DISTINCT k FROM unnest(p_keys) k WHERE k IS NOT NULL) x;
   s_o := f_o; s_n := f_n;
@@ -129,11 +138,27 @@ BEGIN
     s_o := s_o || f_o; s_n := s_n || f_n;
     d := d + 1;
   END LOOP;
-  RETURN QUERY SELECT r.o, r.n, r.h FROM unnest(r_o, r_n, r_h) AS r(o, n, h);
+  RETURN QUERY SELECT r.o, r.n, r.h, false FROM unnest(r_o, r_n, r_h) AS r(o, n, h);
+  -- What can be finished at all: an item nothing blocks, then, pass by pass, an item whose every blocker can be. What
+  -- is left blocks itself around a ring, or waits on something that does. A root on another chain says nothing of
+  -- it, so each ticket's own blockers that are left are answered too (review pass 2).
+  SELECT COALESCE(array_agg(e.k), '{}') INTO v_free FROM jsonb_each(v_bl) AS e(k, v) WHERE jsonb_array_length(e.v) = 0;
+  LOOP
+    SELECT array_agg(e.k) INTO v_more
+      FROM jsonb_each(v_bl) AS e(k, v)
+     WHERE NOT e.k = ANY(v_free) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(e.v) AS b(n) WHERE NOT b.n = ANY(v_free));
+    EXIT WHEN v_more IS NULL;
+    v_free := v_free || v_more;
+  END LOOP;
+  RETURN QUERY
+    SELECT o.k, b.n, 1, true
+      FROM (SELECT DISTINCT k FROM unnest(p_keys) k WHERE k IS NOT NULL) o
+      CROSS JOIN LATERAL jsonb_array_elements_text(v_bl->o.k) AS b(n)
+     WHERE NOT b.n = ANY(v_free);
 END;
 $$;
 COMMENT ON FUNCTION ob1_blocked_roots(text[]) IS
-  'The roots behind each ticket in p_keys: every open item reached back along its blockers (ob1_item_blockers, a link at a time) that no open item blocks, with the fewest links between them (hops, 1 for a blocker of the ticket itself). No depth and no cap; a (ticket, blocker) pair is walked once, so a ring ends, and a ticket on a ring with no way out has no row. Only a ticket key is read on: another system''s blocker (system:key) is a root. One row a (key, root); none for a ticket nothing blocks. The agenda''s blocked_above reads it. Migration 157 / SMD-4594.';
+  'The roots behind each ticket in p_keys: every open item reached back along its blockers (ob1_item_blockers, a link at a time) that no open item blocks, with the fewest links between them (hops, 1 for a blocker of the ticket itself). No depth and no cap; a (ticket, blocker) pair is walked once, so a ring ends, and a ticket on a ring with no way out has no row. Only a ticket key is read on: another system''s blocker (system:key) is a root. One such row a (key, root), dead false; none for a ticket nothing blocks. And a row with dead true for each open blocker of the ticket itself (root, hops 1) that no order of work finishes: one on a blocks ring, or blocked by one that is, found by passes that finish what nothing blocks and then what only finished items block. The agenda''s blocked_above reads it. Migration 157 / SMD-4594.';
 
 -- ---------------------------------------------------------------------------
 -- agenda — 156's, and a blocked item at or above its first row's level named
@@ -411,9 +436,9 @@ BEGIN
          AND NOT EXISTS (SELECT 1 FROM first f WHERE f.lvl > j.lvl)
     ), roots AS MATERIALIZED (
       -- The open blockers behind each named one that nothing blocks; one that is a row here can be started.
-      SELECT b.key, b.root, b.hops, r.rank
+      SELECT b.key, b.root, b.hops, b.dead, r.rank
         FROM ob1_blocked_roots(ARRAY(SELECT a.c->>'key' FROM above a WHERE a.place <= 10 AND a.c->>'kind' = 'ticket')) b
-        LEFT JOIN ranked r ON r.c->>'kind' = 'ticket' AND r.c->>'key' = b.root
+        LEFT JOIN ranked r ON NOT b.dead AND r.c->>'kind' = 'ticket' AND r.c->>'key' = b.root
     )
     SELECT jsonb_build_object(
       'items', COALESCE((SELECT jsonb_agg(
@@ -477,7 +502,9 @@ BEGIN
                                               FROM (SELECT ro.root, ro.rank, ro.hops FROM roots ro
                                                      WHERE ro.key = a.c->>'key' AND ro.rank IS NOT NULL ORDER BY ro.rank LIMIT 5) x), '[]'),
                      'startable_total', (SELECT count(*) FROM roots ro WHERE ro.key = a.c->>'key' AND ro.rank IS NOT NULL),
-                     'roots', (SELECT count(*) FROM roots ro WHERE ro.key = a.c->>'key'))
+                     'roots', (SELECT count(*) FROM roots ro WHERE ro.key = a.c->>'key' AND NOT ro.dead),
+                     -- Its own blockers that no order of work finishes: on a ring, or behind one (review pass 2).
+                     'no_way_out', COALESCE((SELECT jsonb_agg(ro.root ORDER BY ro.root) FROM roots ro WHERE ro.key = a.c->>'key' AND ro.dead), '[]'))
                    ORDER BY a.place) FROM above a WHERE a.place <= 10), '[]')) END,
       'board_sync', v_board,
       'claims_read', v_claims_ok,
@@ -494,4 +521,4 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION agenda(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) IS
-  'What matters now: every ticket whose head has a known, unsettled status type (its status and status_type on its row) and every open item with status open (proposed too with p_include_proposed), in p_scope (source: linear, items or a plugin''s name; project and label, Linear''s on a ticket; keys, 1 to 500 ticket keys: those tickets alone, no open item, refused beside any other scope or a holder), and with p_holder (a key''s {name, agent_id}) only the tickets it holds a live claim on; scored by effective_priority (122) and sorted by p_order: priority by the level plus the urgency (effective less its unblocks term), then the sooner due time, then what it gates (ob1_gated_keys: the higher counted level, then the sooner due time, of one open item behind it), then effective (the unblocks step), then the more open items it unblocks (122''s count, to its cap), then kind and key; due by the due time, the dated items first, soonest first (so the longest overdue leads), the undated after (a stated None, level 0, counted undated), each tie by the same chain. The order is applied before p_limit, and no score moves: a row''s gates names the item read ({key, level, due_at, hops}, null for none), its score_rank the place effective, the sooner due time and the count alone gave it (137''s order), and its moved_by what put it above any row of the whole list whose score_rank is better: gates, where the chain without the gated key has that row first too, and due, where its own due time, read before the unblocks step, did; both, either or neither ([]). Left out unless asked, and counted: a ticket blocked by an open item (p_include_blocked lists its blockers), a ticket under a live claim (p_include_claimed names the holder), a started ticket no live claim covers (p_include_started lists it; a started ticket under a live claim is a claimed one, listed by p_include_claimed or p_holder), and always an item whose not_before is ahead. A lapsed claim hides nothing, and a listed row names it. Returns {items (the first p_limit, 1 to 100; each with rank, score_rank, moved_by and gates), total, unknown (of total, no counted or inherited level), left_out {blocked, claimed, started, waiting}, blocked_above (null with p_include_blocked; else {floor: the counted level of the first listed row, its stated, item''s or inherited level or the unknown weight, null when no row is listed; total: the blocked items left_out counts whose counted level is at or above floor, all of them with no floor; items: the first 10 of those, the higher level first, then the sooner due time, the higher effective, kind and key, each with its row''s kind, key, source, title, project, status and status_type, effective, level, inherited_from, counted (the level compared with floor: the stated one, else the inherited one or the unknown weight), due_at, overdue, claimed (its live claims, null for none), blockers, startable (the first 5 by rank of its roots that are rows of this agenda, past p_limit too: {key, rank, hops}), startable_total, and roots, the count of every open blocker behind it that nothing blocks (ob1_blocked_roots)}), board_sync {at, outcome} or null, claims_read (false when this role may not read work_claims: no claim filtered or named, and holder mine refused), claims_live (the live claims this brain records on any ticket, null when claims_read is false: 0 means nothing could be left out for a claim, as on a brain whose board is claimed through another), keyed (null without keys; else {others: each named ticket that is no candidate, its head settled or its status type unknown, with key, title, status, status_type and settled; waiting: each named ticket a not_before ahead keeps out, with key, title, status, status_type and not_before; missing: each named key no thought records whose prefix some ticket carries}), order, now}. Raises 22023 on a bad limit, scope, holder, clock, weight or order, or a NULL include flag; 42501 for holder mine on a role that may not read work_claims. The nine-argument agenda calls this with priority; this one takes no defaults. Migrations 123 (SMD-3669), 124 (SMD-4162), 126 (SMD-2684), 129 (SMD-4192), 137 (SMD-4264), 156 and 157 (SMD-4594).';
+  'What matters now: every ticket whose head has a known, unsettled status type (its status and status_type on its row) and every open item with status open (proposed too with p_include_proposed), in p_scope (source: linear, items or a plugin''s name; project and label, Linear''s on a ticket; keys, 1 to 500 ticket keys: those tickets alone, no open item, refused beside any other scope or a holder), and with p_holder (a key''s {name, agent_id}) only the tickets it holds a live claim on; scored by effective_priority (122) and sorted by p_order: priority by the level plus the urgency (effective less its unblocks term), then the sooner due time, then what it gates (ob1_gated_keys: the higher counted level, then the sooner due time, of one open item behind it), then effective (the unblocks step), then the more open items it unblocks (122''s count, to its cap), then kind and key; due by the due time, the dated items first, soonest first (so the longest overdue leads), the undated after (a stated None, level 0, counted undated), each tie by the same chain. The order is applied before p_limit, and no score moves: a row''s gates names the item read ({key, level, due_at, hops}, null for none), its score_rank the place effective, the sooner due time and the count alone gave it (137''s order), and its moved_by what put it above any row of the whole list whose score_rank is better: gates, where the chain without the gated key has that row first too, and due, where its own due time, read before the unblocks step, did; both, either or neither ([]). Left out unless asked, and counted: a ticket blocked by an open item (p_include_blocked lists its blockers), a ticket under a live claim (p_include_claimed names the holder), a started ticket no live claim covers (p_include_started lists it; a started ticket under a live claim is a claimed one, listed by p_include_claimed or p_holder), and always an item whose not_before is ahead. A lapsed claim hides nothing, and a listed row names it. Returns {items (the first p_limit, 1 to 100; each with rank, score_rank, moved_by and gates), total, unknown (of total, no counted or inherited level), left_out {blocked, claimed, started, waiting}, blocked_above (null with p_include_blocked; else {floor: the counted level of the first listed row, its stated, item''s or inherited level or the unknown weight, null when no row is listed; total: the blocked items left_out counts whose counted level is at or above floor, all of them with no floor; items: the first 10 of those, the higher level first, then the sooner due time, the higher effective, kind and key, each with its row''s kind, key, source, title, project, status and status_type, effective, level, inherited_from, counted (the level compared with floor: the stated one, else the inherited one or the unknown weight), due_at, overdue, claimed (its live claims, null for none), blockers, startable (the first 5 by rank of its roots that are rows of this agenda, past p_limit too: {key, rank, hops}), startable_total, roots, the count of every open blocker behind it that nothing blocks, and no_way_out, its own blockers that no order of work finishes, each on a blocks ring or behind one (ob1_blocked_roots)}), board_sync {at, outcome} or null, claims_read (false when this role may not read work_claims: no claim filtered or named, and holder mine refused), claims_live (the live claims this brain records on any ticket, null when claims_read is false: 0 means nothing could be left out for a claim, as on a brain whose board is claimed through another), keyed (null without keys; else {others: each named ticket that is no candidate, its head settled or its status type unknown, with key, title, status, status_type and settled; waiting: each named ticket a not_before ahead keeps out, with key, title, status, status_type and not_before; missing: each named key no thought records whose prefix some ticket carries}), order, now}. Raises 22023 on a bad limit, scope, holder, clock, weight or order, or a NULL include flag; 42501 for holder mine on a role that may not read work_claims. The nine-argument agenda calls this with priority; this one takes no defaults. Migrations 123 (SMD-3669), 124 (SMD-4162), 126 (SMD-2684), 129 (SMD-4192), 137 (SMD-4264), 156 and 157 (SMD-4594).';

@@ -2815,7 +2815,9 @@ back along `ob1_item_blockers` a link at a time, with no depth and no cap, since
 the ticket to start is the one at the end of the chain however long (the longest
 on the dogfood boards was 29 links). A root that is no row (claimed, started,
 waiting, out of the scope, another system's, a ticket the brain does not hold)
-is counted and not named, and an item on a ring with no way out has none. No
+is counted and not named, and an item on a ring with no way out has none. `no_way_out`
+names each of an item's own blockers that no order of work finishes, one on a
+blocks ring or behind one: a root on another chain does not free the item. No
 order, score or row moves. Needs 123 and 156, whose agenda it carries; a
 re-apply is a no-op. test-schema [142], test-upgrade [20ct].
 

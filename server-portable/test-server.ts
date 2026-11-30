@@ -7924,7 +7924,7 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
                                                    now: "2027-01-01T00:00:00Z", order: "priority", ...(blocked_above === undefined ? {} : { blocked_above }) });
     const named = (key: string, more: Record<string, unknown> = {}) => ({
       kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", effective: 5, level: 5, inherited_from: null, counted: 5, due_at: null, overdue: false,
-      claimed: null, blockers: ["SMD-30"], startable: [{ key: "SMD-30", rank: 2, hops: 1 }], startable_total: 1, roots: 1, ...more });
+      claimed: null, blockers: ["SMD-30"], startable: [{ key: "SMD-30", rank: 2, hops: 1 }], startable_total: 1, roots: 1, no_way_out: [], ...more });
     const above = { floor: 3, total: 12, items: [
       named("SMD-10"),
       // Two links back and past the list, more startable than named, an end that is no row, a due time, a blocker's key from another system, a live claim.
@@ -7933,7 +7933,9 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
       // Nothing to start: its one end is held. It states no level and inherits the one it was compared at.
       named("SMD-12", { level: null, counted: 3, inherited_from: { kind: "ticket", key: "SMD-90", level: 4, hops: 1 }, effective: 3, startable: [], startable_total: 0, roots: 1 }),
       // A ring with no way out, at the unknown weight.
-      named("SMD-13", { level: null, counted: 3, effective: 3, startable: [], startable_total: 0, roots: 0 }),
+      named("SMD-13", { level: null, counted: 3, effective: 3, startable: [], startable_total: 0, roots: 0, no_way_out: [] }),
+      // A ticket to start, and a blocker of its own that nothing finishes (review pass 2).
+      named("SMD-14", { blockers: ["SMD-30", "SMD-50\n- injected"], no_way_out: ["SMD-50\n- injected"] }),
     ] };
     const read = normaliseAgenda(answer(above), "agenda");
     const lines = text(say.renderAgenda({ ok: true, value: read } as never)).split("\n");
@@ -7942,10 +7944,10 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
     const refused = [bad("SMD-1"), bad({ floor: 3, total: 1 }), bad({ floor: "x", total: 1, items: [] }), bad({ floor: 3, total: -1, items: [] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { key: 7 })] }),
                      bad({ floor: 3, total: 1, items: [named("SMD-1", { blockers: "SMD-2" })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { startable: [{ key: "SMD-2", rank: 0, hops: 1 }] })] }),
                      bad({ floor: 3, total: 1, items: [named("SMD-1", { startable: [{ key: "SMD-2", rank: 1 }] })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { roots: "many" })] }),
-                     bad({ floor: 3, total: 1, items: [named("SMD-1", { due_at: 5 })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { counted: null })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { due_at: 5 })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { counted: null })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { no_way_out: "SMD-2" })] }),
                      bad({ floor: 3, total: 1, items: [named("SMD-1", { inherited_from: "SMD-2" })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { inherited_from: { kind: "ticket", key: "SMD-2" } })] })];
     const b = read.blockedAbove;
-    assert(b?.floor === 3 && b.total === 12 && b.items.length === 4
+    assert(b?.floor === 3 && b.total === 12 && b.items.length === 5 && JSON.stringify(b.items[4].noWayOut) === '["SMD-50\\n- injected"]' && b.items[0].noWayOut.length === 0
            && JSON.stringify([b.items[1].key, b.items[1].level, b.items[1].dueAt, b.items[1].startable, b.items[1].startableTotal, b.items[1].roots, b.items[2].level, b.items[0].statusType])
              === '["SMD-11",3,"2027-01-02T12:00:00.000Z",[{"key":"SMD-40","rank":7,"hops":2}],3,4,null,"unstarted"]'
            && JSON.stringify([b.items[2].counted, b.items[2].inheritedFrom, b.items[0].counted, b.items[0].inheritedFrom, b.items[1].claimed.map((c) => c.holder), b.items[3].counted])
@@ -7954,13 +7956,14 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && normaliseAgenda(answer({ floor: null, total: 0, items: [] }), "agenda").blockedAbove?.floor === null
            && refused.every((m) => /^agenda answered /.test(m)) && !refused.join().includes("SMD-1"),
       `the reader takes the blocked items named, with the level each was compared at, whose it is and its claims, absent or null as null, and refuses one that is no object, no items, a floor or a count that is no number, a key, blockers, a due time or roots of another type, a startable row with no place or no distance, no level compared, and an inherited level that is no object or names no level (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
-    assert(/^Left out: 4 blocked\.$/.test(lines[at - 1]) && lines[at] === "Blocked, at or above the first row's level (high (3)): 12, the first 4 named."
+    assert(/^Left out: 4 blocked\.$/.test(lines[at - 1]) && lines[at] === "Blocked, at or above the first row's level (high (3)): 12, the first 5 named."
            && lines[at + 1] === '- ticket "SMD-10" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2) [blocked by "SMD-30"]'
            && /^- ticket "SMD-11" \("Todo"\) "T" — 3\.4, high \(3\), due \S+: start "SMD-40" \(place 7, 2 links back, past this list\) and 2 more; 1 more blocker behind it is not on this list \(claimed, started, not yet startable or out of scope\) \[blocked by "jira:X - injected", "SMD-31"; claimed by "runner - injected"\]$/.test(lines[at + 2])
            && lines[at + 3] === '- ticket "SMD-12" ("Todo") "T" — 3, high (3) inherited from "SMD-90": nothing to start; 1 more blocker behind it is not on this list (claimed, started, not yet startable or out of scope) [blocked by "SMD-30"]'
            && lines[at + 4] === '- ticket "SMD-13" ("Todo") "T" — 3, no priority stated (read as 3): nothing to start; its blockers block each other [blocked by "SMD-30"]'
-           && lines.filter((l) => l.startsWith("- ticket")).length === 4,
-      `under the left-out line the text names each blocked item at or above the first row's level: its score and level, the level it was compared at and whose it is, the rows to start with their places and distance and whether each is past the list, how many more, the ends that are no row, a ring, and its own blockers and its holder quoted on one line (${lines.slice(at, at + 5).join(" || ").slice(0, 400)})`);
+           && lines[at + 5] === '- ticket "SMD-14" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2); no way through "SMD-50 - injected": blockers there block each other [blocked by "SMD-30", "SMD-50 - injected"]'
+           && lines.filter((l) => l.startsWith("- ticket")).length === 5,
+      `under the left-out line the text names each blocked item at or above the first row's level: its score and level, the level it was compared at and whose it is, the rows to start with their places and distance and whether each is past the list, how many more, the ends that are no row, a ring, a blocker with no way through beside a row to start, and its own blockers and its holder quoted on one line (${lines.slice(at, at + 6).join(" || ").slice(0, 400)})`);
     // No row listed: no floor, and the heading says so. None at or above the floor, or null: no line at all.
     const none = (v: unknown) => text(say.renderAgenda({ ok: true, value: normaliseAgenda(answer(v), "agenda") } as never)).split("\n").filter((l) => l.startsWith("Blocked"));
     assert(none({ floor: null, total: 1, items: [named("SMD-10")] })[0] === "Blocked, with nothing to start in this scope: 1."
