@@ -74,7 +74,8 @@
 --        day old: a session that opened its pull request and did not say so
 --        would otherwise read "in work" for good, and stay off the review
 --        list. Read as `maintainer`. `since` is NULL: each renewal sets the
---        week again, so the claim does not say when the wait began. A day,
+--        week again, so the claim does not say when the wait began. A day
+--        (24 hours, in every time zone),
 --        because a session at work stamps at each turn and no turn runs that
 --        long; the stamp's age alone is read, never the lease's, since the
 --        hook renews a week's lease hourly and the agent at each commit, so
@@ -97,7 +98,12 @@
 --   work_claim_waits, and this file grants them to each role that holds the
 --   group's grants on work_claims already (140's carry), so a server's first
 --   stamp after the upgrade needs no `migrate.ts --grant`. No UPDATE and no
---   DELETE: a stamp is history. A role holding the group can insert a row
+--   DELETE: a stamp is history. Soft: a role holding the group's older grants
+--   alone (granted after this file ran, by a tool from before it) still
+--   claims, renews and releases, and is refused a stamp and a read of the
+--   state by a permission error (42501) naming work_claim_waits, until
+--   `migrate.ts --grant` runs; the preflight row that says so comes with the
+--   operations, the server's first caller. A role holding the group can insert a row
 --   directly; the trigger holds what a row may be — its claim standing and
 --   unreleased, an operator's state named by an operator key's agent id — and
 --   set_work_claim_waiting who may stamp a holder's state.
@@ -267,18 +273,21 @@ $grant$;
 -- ---------------------------------------------------------------------------
 -- The one place the lease reading is spelled: the claim is live at p_now, its
 -- lease is a week, and p_stamped_at, its newest work stamp's time, is more
--- than a day before p_now (NULL: the claim has no holder stamp).
+-- than a day before p_now (NULL: the claim has no holder stamp). The day is
+-- 24 hours: `interval '1 day'` is taken off in the session's time zone, 23 or
+-- 25 hours across a daylight-saving change, so two sessions read one stamp
+-- two ways (review pass 3). STABLE, as a time less an interval is.
 CREATE OR REPLACE FUNCTION ob1_work_claim_lease_waits(c work_claims, p_stamped_at timestamptz, p_now timestamptz)
 RETURNS boolean
 LANGUAGE sql
-IMMUTABLE
+STABLE
 AS $$
   SELECT COALESCE(c.released_at IS NULL AND c.expires_at > p_now
                   AND c.expires_at - COALESCE(c.renewed_at, c.claimed_at) >= interval '604800 seconds'
-                  AND (p_stamped_at IS NULL OR p_stamped_at < p_now - interval '1 day'), false)
+                  AND (p_stamped_at IS NULL OR p_stamped_at < p_now - interval '24 hours'), false)
 $$;
 COMMENT ON FUNCTION ob1_work_claim_lease_waits(work_claims, timestamptz, timestamptz) IS
-  'True when a claim''s lease says it waits on the maintainer: live at p_now, under a lease of a week (a session sets one when its pull request opens), with p_stamped_at more than a day before p_now (NULL: no holder stamp). False otherwise, never NULL. ob1_work_claim_waiting reads it for a claim with no holder stamp and for one whose newest is work; set_work_claim_waiting, to write a work stamp again where the lease is read over the last. Migration 158 / SMD-4596.';
+  'True when a claim''s lease says it waits on the maintainer: live at p_now, under a lease of a week (a session sets one when its pull request opens), with p_stamped_at more than 24 hours before p_now (NULL: no holder stamp). False otherwise, never NULL. ob1_work_claim_waiting reads it for a claim with no holder stamp and for one whose newest is work; set_work_claim_waiting, to write a work stamp again where the lease is read over the last. Migration 158 / SMD-4596.';
 
 -- ---------------------------------------------------------------------------
 -- ob1_work_claim_waiting — a claim's state, and where it came from
