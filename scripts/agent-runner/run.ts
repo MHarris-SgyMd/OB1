@@ -53,7 +53,7 @@ export type RunDeps = {
   git: GitRun;
   /** Runs a worker session — the first run, or the resume when `req.resume` is set. */
   runWorker: RunSession;
-  /** Runs the review session. */
+  /** Runs a review session — its first read, or its second (SMD-4573) when `req.resume` is set. */
   runReview: RunSession;
   /**
    * The worker session's temp directory, where its bundle goes: the brief names a path under it and `verifyBundle` reads
@@ -122,7 +122,7 @@ export type Publishable = {
    */
   openFindings: string[];
   /**
-   * The review's findings the second review read as addressed by a taken resume (SMD-4573): the review session itself,
+   * The review's findings its second read found a taken resume addressed (SMD-4573): the review session itself,
    * resumed, read the resume's changes against them. Cut 3b-2b's PR body is to list them as the review read them,
    * beside the resume's report (publish.ts takes no such field yet).
    */
@@ -292,7 +292,8 @@ export function parseSecondReview(report: string, count: number, code: string): 
     const m = NEW_TAIL.exec(after);
     if (m !== null) {
       const said = unwrapped(opened, m[1]!);
-      if (trimMarkup(said) !== "" && !NOTHING_NEW.test(trimMarkup(said))) added.push(said);
+      const trimmed = trimMarkup(said);
+      if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) added.push(said);
     }
   }
   const numbers = Array.from({ length: count }, (_, i) => i + 1);
@@ -413,7 +414,7 @@ const RESUME_REF = "refs/runner/resume";
  * Whether the resume's commit can be taken, its commit and its staged bundle; else why not, and whether its report
  * still speaks for the branch. A takeable commit is taken only once the second review has read it (keepResumeBundle).
  */
-type ResumeTake = { taken: true; head: string; staged: string } | { taken: false; why: string; report: boolean };
+type ResumeTake = { takeable: true; head: string; staged: string } | { takeable: false; why: string; report: boolean };
 
 /**
  * Read the resumed worker's bundle, or say why its commit can't be taken. Its bundle is copied into the run's directory
@@ -425,20 +426,19 @@ type ResumeTake = { taken: true; head: string; staged: string } | { taken: false
  */
 function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
   const { dir, bundlePath, bareRepo, branch, head, git } = o;
-  const unusable = (why: string): ResumeTake => ({ taken: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
+  const unusable = (why: string): ResumeTake => ({ takeable: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
   // A resumed worker that wrote no bundle took the way out, or left the findings: said so, not as a bad bundle. The
   // run keeps the reviewed commit and lists the findings open, as it has since cut 2b; whether a resume's way out
   // should hand the ticket back instead, as the resume brief says, is 3b-2b's to decide (docs, "Cuts").
   try {
     lstatSync(bundlePath);
   } catch {
-    return { taken: false, why: "the resumed worker wrote no bundle", report: false };
+    return { takeable: false, why: "the resumed worker wrote no bundle", report: false };
   }
-  const kept = bundleFile(dir);
-  const staged = `${kept}.resume`;
+  const staged = `${bundleFile(dir)}.resume`;
   const copied = copyBundleIn(bundlePath, staged);
   if (!copied.ok) return unusable(copied.problem ?? "");
-  let taken = false;
+  let takeable = false;
   const drop = () => git(["-C", bareRepo, "update-ref", "-d", "--no-deref", RESUME_REF]);
   try {
     const v = verifyBundle({ bundlePath: staged, bareRepo, branch, git });
@@ -448,13 +448,13 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
     const resumed = commitAt(git, bareRepo, RESUME_REF);
     if (resumed === null) return unusable("its ref doesn't resolve to a commit");
-    if (resumed === head) return { taken: false, why: "the resumed worker made no new commit", report: true };
+    if (resumed === head) return { takeable: false, why: "the resumed worker made no new commit", report: true };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
-    taken = true;
-    return { taken: true, head: resumed, staged };
+    takeable = true;
+    return { takeable: true, head: resumed, staged };
   } finally {
     drop();
-    if (!taken) discard(staged);
+    if (!takeable) discard(staged);
   }
 }
 
@@ -500,10 +500,9 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
 
 /**
  * One whole local run (cut 2b): prepare, work, review (verify/import, diff, review session, the one resume and the
- * review's second read of it) and gate, on
- * the record. A session, git or bundle failure is recorded as an outcome and the clone and review checkout cleaned up,
- * never thrown; only a catastrophic I/O error (the record itself unwritable) propagates, leaving a run that step 0's
- * reconcile recovers (cut 3). Returns how it ended.
+ * review's second read of it) and gate, on the record. A session, git or bundle failure is recorded as an outcome and
+ * the clone and review checkout cleaned up, never thrown; only a catastrophic I/O error (the record itself unwritable)
+ * propagates, leaving a run that step 0's reconcile recovers (cut 3). Returns how it ended.
  */
 export async function run(input: RunInput): Promise<RunResult> {
   const { state, ticket, base, bareRepo, bot, sizeCapBytes, limits, deps } = input;
@@ -553,7 +552,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   if (wEnd.kind === "api-error") return finish("work", "work-failure", `the worker session ${wEnd.why} after ${w.calls.length} tool call(s)`, false);
   if (wEnd.kind !== "finished") return finish("work", "work-failure", `the worker session ${wEnd.why}`, false);
 
-  // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then resume once if there is budget.
+  // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then, if there is room,
+  // resume the worker once and the review to read what it changed.
   updateRecord(dir, (r) => { r.step = "review"; });
   // Keep git from launching background maintenance on the bare repo: an auto-gc or `git maintenance run --auto` after the
   // import's fetch would repack objects while the review checkout's clone reads them, failing it intermittently
@@ -584,7 +584,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review });
   const reviewStarted = deps.now().getTime();
   const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
-  const reviewMs = deps.now().getTime() - reviewStarted;
+  const firstReadMs = deps.now().getTime() - reviewStarted;
   const revEnd = recordSession(dir, "review", rev, null);
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
   // (SMD-4490): parsed, "Invalid API key" would be one finding, the worker resumed to address it.
@@ -605,19 +605,19 @@ export async function run(input: RunInput): Promise<RunResult> {
   const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
   const sessionId = w.init && typeof w.init.sessionId === "string" ? w.init.sessionId : null;
   const reviewSessionId = rev.init && typeof rev.init.sessionId === "string" ? rev.init.sessionId : null;
-  const room = secondReviewRoom(num(rev.result?.totalCostUsd), reviewMs, limits);
+  const room = secondReviewRoom(num(rev.result?.totalCostUsd), firstReadMs, limits);
   const unread = reviewSessionId === null ? "the review session gave no id to resume it by" : room.ok ? null : room.why;
   if (decision.resume && sessionId !== null && reviewSessionId !== null && unread === null) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
     const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
-    // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the way
-    // out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
+    // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the
+    // way out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
     // made no new commit.
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { taken: false, why: `the resumed worker ${r2End.why}`, report: false };
-    if (take.taken) {
+    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, report: false };
+    if (take.takeable) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
       // over the reviewed one, against its findings. A resume that read doesn't finish, or that leaves a finding
       // without an answer (an empty report, the way out, answers the run can't read), is not taken: its staged bundle

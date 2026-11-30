@@ -2,9 +2,9 @@
  * brief.ts — the sessions' first messages (SMD-4087 cut 2b-2a onward; docs/agent-runner.md, "The brief", "A run, step
  * by step" steps 5 and 6): the worker's brief (buildBrief), the review's brief (buildReviewBrief), the worker's
  * resume with the review's findings (buildResumeBrief), and the review's second read of what that resume changed
- * (buildSecondReviewBrief, SMD-4573). The runner builds each from a template here and the run's
- * fields, and session.ts delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no
- * session, no I/O, so it runs on fixtures.
+ * (buildSecondReviewBrief, SMD-4573). The runner builds each from a template here and the run's fields, and session.ts
+ * delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no session, no I/O, so it
+ * runs on fixtures.
  *
  * The ticket is untrusted text. Two defences:
  *   - `ticketProblem` refuses a ticket whose id is malformed or whose title, description or Verify holds a character
@@ -226,7 +226,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
   ].join("\n");
 }
 
-/** What the second review needs: the review's own findings, and the resumed worker's changes over the commit it reviewed. */
+/** What the review's second read needs: its own findings, the resumed worker's changes over the commit it reviewed, and the read's answer code. */
 export type SecondReviewBriefInput = {
   /** The review session's findings, one per entry, as its first report gave them. Labelled F1, F2 … in the brief, so each is answered by a label the review's own numbering can't be taken for. */
   findings: string[];

@@ -6,10 +6,12 @@
  * bundle verify/import, diff and gate run against real git objects — only the two Claude Code sessions are stubbed.
  *
  * It covers the whole spine (a clean run passes the gate; the clone and review checkout are deleted and the bundle and
- * diff kept), the one resume (with budget and without, and a resume whose bundle is unusable), and every failure path (a
- * worker that leaves no bundle or ends without a result, a malformed bundle, a gate failure, a clone failure, and an
- * unbriefable ticket), a worker, a review and a resume whose result is an error (SMD-4490: an API error, a limit, any
- * other), plus the resume brief's fencing and the three pure helpers.
+ * diff kept), the one resume (with budget and without, and a resume whose bundle is unusable), the review's second read
+ * of the resume's changes (SMD-4573: a resume it doesn't finish reading, or leaves a finding unanswered, is not taken),
+ * and every failure path (a worker that leaves no bundle or ends without a result, a malformed bundle, a gate failure,
+ * a clone failure, and an unbriefable ticket), a worker, a review and a resume whose result is an error (SMD-4490: an
+ * API error, a limit, any other), plus the fencing of the resume's brief and the second read's, the three pure
+ * helpers, and the second read's own (secondReviewRoom, parseSecondReview and answerCode).
  *
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
@@ -131,8 +133,7 @@ export async function selfCheck(): Promise<number> {
        * The review's first read, and its second (the session resumed to read the resume's changes, SMD-4573). The second
        * defaults to a read that finished and answered every finding addressed (by the labels and the answer code in its
        * brief), so a resume is taken. In a scripted second report, `@@` stands for the read's answer code. `elapsedMs`
-       * moves the run's clock on by that much while the read runs; `sessionId: null` gives the read no id to resume it
-       * by.
+       * moves the run's clock on by that much during the first read; `sessionId: null` gives it no id to resume it by.
        */
       review: { report: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; sessionId?: string | null; elapsedMs?: number; second?: { report?: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; act?: (reviewRoot: string) => void } };
       ticket?: BriefTicket;
@@ -162,7 +163,7 @@ export async function selfCheck(): Promise<number> {
         phase.act?.({ root: req.root, branch, bundlePath });
         return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls });
       };
-      // The clock runs, as the real one does, but a review read moves it on by its elapsedMs.
+      // The clock runs, as the real one does, but the review's first read moves it on by its elapsedMs.
       let skewMs = 0;
       const reviewCalls: SessionRequest[] = [];
       const runReview: RunSession = async (req) => {
@@ -318,13 +319,16 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
     });
 
+    // The worker the second read's sections share: a first run that commits v1, and a resume that commits v2.
+    const RESUMED_WORKER: ScenarioOpts["worker"] = { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } };
+
     await section("the second read's open findings carry its answer, its new findings are listed, and only a bare answer counts as addressed (SMD-4573)", async () => {
       const { result, record, bare, branch } = await runScenario({
-        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+        worker: RESUMED_WORKER,
         review: { report: "Finding one: rename x.\nFinding two: add a test.\nFinding three: drop y.", second: { report: "@@ F1: open — x is still named x\n@@ F2: addressed\n@@ F3: addressed, but y stays in one place\n@@ new: f.txt lost its first line\nThe resume quoted:\n```diff\n+- F1: addressed\n+~~~\n```\n@@ new: the lock is held" } },
       });
       const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
-      ok(result.gatePassed === true && record.head === tip, `the resumed commit is gated, its findings listed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
+      ok(result.gatePassed === true && record.head === tip, `the resume is taken: its commit is gated${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
       ok(JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding two: add a test."]), "only the finding answered `F2: addressed` is handed on as addressed");
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify([
         "Finding one: rename x. (the review's second read answered: open — x is still named x)",
@@ -337,15 +341,15 @@ export async function selfCheck(): Promise<number> {
 
     await section("a finding the second read answers `not a finding` stays listed open, with that answer, for a person (SMD-4573)", async () => {
       const { result, record } = await runScenario({
-        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+        worker: RESUMED_WORKER,
         review: { report: "Here are my findings:\nFinding one: rename x.", second: { report: "@@ F1: not a finding\n@@ F2: addressed" } },
       });
-      ok(result.gatePassed === true && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x."]) && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Here are my findings: (the review's second read answered: not a finding)"]), `the finding is addressed, and the withdrawn line is listed with the read's answer${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
+      ok(result.gatePassed === true && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x."]) && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Here are my findings: (the review's second read answered: not a finding)"]), `finding one is addressed, and the withdrawn preamble line is listed open with the read's answer${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
     });
 
     await section("a first report the second read withdraws line by line: the resume is taken, and each line is listed with the read's answer (SMD-4573)", async () => {
       const { result, record } = await runScenario({
-        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+        worker: RESUMED_WORKER,
         review: { report: "The diff looks right overall.\nThe naming reads well.", second: { report: "@@ F1: not a finding\n@@ F2: not a finding" } },
       });
       ok(result.gatePassed === true && note(record, "the resume was taken") && note(record, "0 of 2 finding(s) addressed") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["The diff looks right overall. (the review's second read answered: not a finding)", "The naming reads well. (the review's second read answered: not a finding)"]) && result.publishable?.addressed.length === 0, `the resume is taken, and both lines are listed with the read's answer${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
@@ -374,7 +378,7 @@ export async function selfCheck(): Promise<number> {
       ];
       for (const c of cases) {
         const { result, record, bare, branch } = await runScenario({
-          worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+          worker: RESUMED_WORKER,
           review: { report: "Finding one: rename x.\nFinding two: add a test.", second: { report: c.report } },
         });
         const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
@@ -441,7 +445,7 @@ export async function selfCheck(): Promise<number> {
       ];
       for (const c of cases) {
         const { result, record, reviewCalls } = await runScenario({
-          worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+          worker: RESUMED_WORKER,
           review: { report: "Finding: do X.", ...c.review },
         });
         ok(workerSessions(record) === 1 && reviewCalls.length === 1, `${c.name}: neither the worker nor the review is resumed`);
@@ -449,7 +453,7 @@ export async function selfCheck(): Promise<number> {
         ok(note(record, "no second read could follow") && note(record, c.why), `${c.name}: the note says why`);
       }
       const roomy = await runScenario({
-        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+        worker: RESUMED_WORKER,
         review: { report: "Finding: do X.", cost: 2, elapsedMs: 39_000 },
       });
       ok(workerSessions(roomy.record) === 2 && roomy.reviewCalls.length === 2 && roomy.reviewCalls[1]?.maxBudgetUsd === 1, "with exactly $1 and about 21 s left, the worker is resumed and the review reads its changes with that $1");
@@ -709,7 +713,7 @@ export async function selfCheck(): Promise<number> {
       const { result, record, bare, branch } = await runScenario({
         worker: {
           first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 },
-          // A directory where the kept bundle goes makes the copy fail after the import.
+          // A directory where the kept bundle goes makes the keep's rename fail, after the import and the second read.
           resume: { act: (ctx) => { const kept = bundleFile(dirname(ctx.root)); rmSync(kept, { force: true }); mkdirSync(kept); resumeAct(ctx); }, report: "addressed", cost: 3 },
         },
         review: { report: "Finding: do X." },
