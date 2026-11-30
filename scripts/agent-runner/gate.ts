@@ -12,11 +12,11 @@
  *     committer is the bot, none signed; each message, read as its object holds it, passes commitlint and its subject
  *     names the ticket;
  *   - every commit's changes, not only the net diff (a push carries every commit), read by blob id with no path passed
- *     back to git and within the gate's bounds: none of the refused paths, every path plain ASCII and readable as git
- *     holds it, no file GitHub reads to render the branch, no new dependency, no file over 1 MB or of a refused type
- *     or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or textconv driver), no
- *     rename and the size cap; and no secret in any commit's added lines or names, its whole object, or any model text
- *     bound for the PR;
+ *     back to git: none of the refused paths, no path a checkout would read as another (plain ASCII, no Windows name,
+ *     no two names differing only in case), no file GitHub reads to render the branch, no new dependency, no file over
+ *     1 MB or of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff
+ *     or textconv driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any
+ *     model text bound for the PR;
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check, since CI runs the branch's copy.
@@ -137,12 +137,13 @@ export function pathProblem(p: string): string | null {
   // What else Windows reads as another name: a backslash (its separator), a colon (a stream, `run.ts::$DATA`) and the
   // other characters it refuses, a device name (`CON`, `nul.txt`), and an 8.3 short name (`SCRIPT~1` for `scripts`).
   if (/[\\:<>"|?*]/.test(p)) return "a character Windows reads as a separator, a stream or refuses";
-  if (parts.some((part) => /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(part))) return "a Windows device name";
-  if (parts.some((part) => /~\d/.test(part))) return "a Windows short name (~ and a digit)";
+  // git's own Windows path check (is_valid_win32_path): a device name, alone or before spaces or an extension.
+  if (parts.some((part) => /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)( *\..*)?$/i.test(part))) return "a Windows device name";
+  if (parts.some((part) => /~[0-9]+(\.[^.]*)?$/.test(part))) return "a Windows short name (~ and a number)";
   return null;
 }
 
-/** A path in `git diff --name-status --find-renames=0`'s output: its status letter and path (a rename/copy, which the shape forbids, carries two paths). */
+/** A path in `git diff --name-status`'s output: its status letter and path (a rename or copy, when git detects one, carries two paths). */
 export type DiffEntry = { status: string; path: string; path2: string | null };
 
 /** Parses `git diff -z --name-status base branch`: NUL-separated status\0path (and a second path for R/C). */
@@ -160,43 +161,51 @@ export function parseNameStatus(zOutput: string): DiffEntry[] {
   return out;
 }
 
+/** The check names a reader of the record sees for a commit's message and for its paths. */
+export const MESSAGE_CHECK = "each message is plain text, as its object holds it";
+export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
+
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
 
 /** Untrusted text on one line, as guard.ts's shownText writes it, cut at 160 here unless told. */
 const shown = (s: string, max = 160): string => shownText(s, max);
 
-/** The header lines a commit object may carry: what every commit has, and nothing GitHub would leave unshown. */
-const HEADER_KEYS = new Set(["tree", "parent", "author", "committer"]);
+/**
+ * The header a commit object may carry, line for line: one `tree`, its `parent` lines (ids alone), one `author` and one
+ * `committer`, and nothing else. fsck checks nothing after `committer`, so any other line (a second `parent` holding
+ * free text, a continuation line, an unknown key) is pushed with the commit and shown by GitHub nowhere.
+ */
+const HEADER_SHAPE = /^tree [0-9a-f]{40,64}\n(?:parent [0-9a-f]{40,64}\n)*author [^\n]*\ncommitter [^\n]*$/;
+const SIGNATURE = /^(gpgsig|gpgsig-sha256|mergetag) /m;
 
 /**
  * A commit's message as its object holds it (`git cat-file commit`), not as `git log` prints it: log re-encodes a
  * message whose header names an `encoding`, so the text checked would not be the bytes pushed. `object` is the whole
- * object, its header lines too, for the secret scan. Null when the object can't be read; `problem` when its header
- * names an encoding or carries a signature (`gpgsig`, `gpgsig-sha256`, `mergetag`: the runner has no verifier, so
- * `git log`'s `%G?` reads them all as unsigned), its message isn't UTF-8 (git's output reads U+FFFD), or its first line
- * starts with `#` (commitlint reads such a line as a comment and checks the next; GitHub shows it as the subject).
+ * object, its header lines too, for the secret scan. `signed` when its header carries a signature (`gpgsig`,
+ * `gpgsig-sha256`, `mergetag`: the runner has no verifier, so `git log`'s `%G?` reads them all as unsigned). Null when
+ * the object can't be read; `problem` when its header names an encoding or isn't HEADER_SHAPE, its message isn't UTF-8
+ * (git's output reads U+FFFD) or holds a character that doesn't show, or its first line starts with `#` (commitlint
+ * reads such a line as a comment and checks the next; GitHub shows it as the subject).
  */
-export function rawMessage(git: GitRun, bareRepo: string, hash: string): { message: string; object: string; problem: string | null } | null {
+export function rawMessage(git: GitRun, bareRepo: string, hash: string): { message: string; object: string; signed: boolean; problem: string | null } | null {
   const r = git(["-C", bareRepo, "cat-file", "commit", hash]);
   if (r.code !== 0) return null;
   const object = r.stdout;
   const end = object.indexOf("\n\n");
   const header = end < 0 ? object : object.slice(0, end);
   const message = end < 0 ? "" : object.slice(end + 2);
-  const said = (problem: string) => ({ message, object, problem });
+  const signed = SIGNATURE.test(header);
+  const said = (problem: string) => ({ message, object, signed, problem });
   if (/^encoding /m.test(header)) return said("its header names an encoding, so git log would show other text than the object holds");
-  if (/^(gpgsig|gpgsig-sha256|mergetag) /m.test(header)) return said("its header carries a signature, which the runner can't verify");
-  // Any other header line GitHub shows nowhere: what is pushed would hold text no one reviewing the PR could see.
-  const keys = header.split("\n").filter((l) => !l.startsWith(" ")).map((l) => l.split(" ")[0]);
-  const unknown = keys.filter((k) => !HEADER_KEYS.has(k));
-  if (unknown.length) return said(`its header carries a line GitHub doesn't show (${shown(unknown.join(", "), 60)})`);
+  // A signature is the branch check's ("no commit is signed"); any other line beyond the shape is text GitHub shows nowhere.
+  if (!signed && !HEADER_SHAPE.test(header)) return said("its header holds a line beyond tree, parent ids, author and committer, which GitHub shows nowhere");
   if (message.includes("\uFFFD")) return said("its message isn't UTF-8 (or holds U+FFFD)");
   // A character that doesn't show (a carriage return, a bidi override) makes a message read as other text; a newline
   // and a tab are a message's own.
   if (HIDDEN_TEXT.test(message.replace(/[\n\t]/g, ""))) return said("its message holds a character that doesn't show");
   if (message.startsWith("#")) return said("its first line starts with #, which commitlint reads as a comment and GitHub shows as the subject");
-  return { message, object, problem: null };
+  return { message, object, signed, problem: null };
 }
 
 /** The branch checks: descends from the base, only the session's commits, none a merge, each by the bot and unsigned, each message raw UTF-8, commitlint-clean, with the ticket in its subject. */
@@ -217,13 +226,13 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
   checks.push(merges.length === 0 ? ok("no merge commit") : bad("no merge commit", `${merges.length} merge commit(s): ${merges.map((c) => c.hash.slice(0, 8)).join(", ")}`));
   const notBot = commits.filter((c) => c.an !== bot.name || c.ae !== bot.email || c.cn !== bot.name || c.ce !== bot.email);
   checks.push(notBot.length === 0 ? ok("every commit is the bot's") : bad("every commit is the bot's", `${notBot.length} commit(s) not by ${bot.name} <${bot.email}>: ${notBot.map((c) => `${c.hash.slice(0, 8)} ${shown(`${c.an} <${c.ae}>`, 40)}`).join("; ")}`));
-  const signed = commits.filter((c) => c.sign !== "N" && c.sign !== "");
-  checks.push(signed.length === 0 ? ok("no commit is signed") : bad("no commit is signed", `${signed.length} signed: ${signed.map((c) => `${c.hash.slice(0, 8)} (${c.sign})`).join(", ")}`));
   const rawBad: string[] = [];
+  const signedRaw = new Set<string>();
   const lintBad: string[] = [];
   const subjectBad: string[] = [];
   for (const c of commits) {
     const raw = rawMessage(deps.git, input.bareRepo, c.hash);
+    if (raw?.signed) signedRaw.add(c.hash);
     if (raw === null || raw.problem !== null) {
       rawBad.push(`${c.hash.slice(0, 8)}: ${raw === null ? "its object couldn't be read" : raw.problem}`);
       continue;
@@ -233,7 +242,10 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
     if (!lint.ok) lintBad.push(`${c.hash.slice(0, 8)}: ${shown(lint.problems.join("; "))}`);
     if (!mentionsTicket(subject, ticket.identifier)) subjectBad.push(`${c.hash.slice(0, 8)}: ${shown(subject)}`);
   }
-  checks.push(rawBad.length === 0 ? ok("each message is the object's own UTF-8 text") : bad("each message is the object's own UTF-8 text", rawBad.join(" | ")));
+  checks.push(rawBad.length === 0 ? ok(MESSAGE_CHECK) : bad(MESSAGE_CHECK, rawBad.join(" | ")));
+  // Signed by the header the object carries: %G? reads every signature as unsigned where the runner has no verifier.
+  const signed = commits.filter((c) => (c.sign !== "N" && c.sign !== "") || signedRaw.has(c.hash));
+  checks.push(signed.length === 0 ? ok("no commit is signed") : bad("no commit is signed", `${signed.length} signed: ${signed.map((c) => c.hash.slice(0, 8)).join(", ")}`));
   checks.push(lintBad.length === 0 ? ok("commit messages pass commitlint") : bad("commit messages pass commitlint", lintBad.join(" | ")));
   checks.push(subjectBad.length === 0 ? ok(`each subject names ${ticket.identifier}`) : bad(`each subject names ${ticket.identifier}`, subjectBad.join(" | ")));
   return { checks, commits };
@@ -243,15 +255,16 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
  * The diff checks, run on every commit the branch holds, not only its net change over the base: a push carries every
  * commit, so a file one commit adds and the next removes is on GitHub all the same. Each commit's changes are read with
  * `diff-tree -r -z --raw`, which names each path and its blob ids and modes as git holds them; the gate passes no path
- * back to git, so no name can make a read miss it. Per path: not refused, readable byte for byte, no file GitHub reads
- * to render the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB, and no NUL
- * anywhere in its blob (git's own binary test reads only the first 8,000 bytes). On the net diff: no rename or copy,
- * the size cap, and the CI-check files the PR body names.
+ * back to git, so no name can make a read miss it. Per path: not refused, none a checkout would read as another, no
+ * file GitHub reads to render the branch, no dependency file, no refused type, no symlink or submodule, no file over
+ * 1 MB, and no NUL anywhere in its blob (git's own binary test reads only the first 8,000 bytes). A rename is its old
+ * path deleted and its new one added, each checked. On the net diff: the size cap, and the CI-check files the PR body
+ * names.
  */
 export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Check[]; ciCheckFiles: string[] } {
   const { deps, base, branch } = input;
   const checks: Check[] = [];
-  const nameStatus = deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--find-renames=0", "--find-copies=0", base, branch]);
+  const nameStatus = deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", base, branch]);
   if (nameStatus.code !== 0) return { checks: [bad("diff reads", `git diff --name-status failed: ${shown(nameStatus.stderr)}`)], ciCheckFiles: [] };
   const net = parseNameStatus(nameStatus.stdout);
   const netPaths = net.flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path]));
@@ -286,10 +299,14 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   // `readme.md` beside `README.md`, or `Check-consistency.ts` beside `check-consistency.ts`, overwrites the other on a
   // checkout while GitHub shows a new file. Read against every name in the base and the head, and every commit's.
   const byFold = new Map<string, Set<string>>();
+  /** A path and every directory above it, as each names something on a checkout's filesystem. */
+  const named = (n: string): string[] => n.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/"));
   const note = (n: string) => {
-    const k = n.toLowerCase();
-    if (!byFold.has(k)) byFold.set(k, new Set());
-    byFold.get(k)?.add(n);
+    for (const name of named(n)) {
+      const k = name.toLowerCase();
+      if (!byFold.has(k)) byFold.set(k, new Set());
+      byFold.get(k)?.add(name);
+    }
   };
   for (const rev of [base, branch]) {
     const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev]);
@@ -319,13 +336,14 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
       const p = e.path;
       const where = shown(p, 120);
       const problem = pathProblem(p);
-      if (problem) say("no path the gate can't read byte for byte", `${where} (${problem})`, c.hash);
+      if (problem) say(PATH_CHECK, `${where} (${problem})`, c.hash);
       const refused = refusedPart(p);
       if (refused !== null) say("no refused path in the diff", `${where} (${refused})`, c.hash);
       if (RENDER_FILE.test(p)) say("no file GitHub reads to render the branch", where, c.hash);
       if (DEP_FILE.test(p)) say("no new dependency", where, c.hash);
-      const folded = [...(byFold.get(p.toLowerCase()) ?? [])].filter((n) => n !== p);
-      if (folded.length) say("no two names that differ only in case", `${where} (and ${shown(folded.join(", "), 120)})`, c.hash);
+      // The path or any directory above it, against every name (a file or a directory) of the same case-folded name.
+      const folded = named(p).flatMap((name) => [...(byFold.get(name.toLowerCase()) ?? [])].filter((n) => n !== name));
+      if (folded.length) say("no two names that differ only in case", `${where} (and ${shown([...new Set(folded)].join(", "), 120)})`, c.hash);
       if (e.status === "D") continue;
       if (REFUSED_EXT.test(p)) say("no refused file type", where, c.hash);
       if (e.dstMode === "120000") say("no symlink or submodule", `${where} (symlink)`, c.hash);
@@ -346,11 +364,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
     return lines.length === 0 ? ok(name) : bad(name, lines.join(", "));
   };
   checks.push(verdict("no refused path in the diff"));
-  checks.push(verdict("no path the gate can't read byte for byte"));
+  checks.push(verdict(PATH_CHECK));
   checks.push(verdict("no file GitHub reads to render the branch"));
   checks.push(verdict("no two names that differ only in case"));
-  const renames = net.filter((e) => /^[RC]/.test(e.status));
-  checks.push(renames.length === 0 ? ok("no rename or copy") : bad("no rename or copy", "the gate reads adds, edits and deletes; a rename is two"));
   checks.push(verdict("no new dependency"));
   checks.push(verdict("no refused file type"));
   checks.push(verdict("no symlink or submodule"));

@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEP_FILE, GateDeps, GateInput, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  DEP_FILE, GateDeps, GateInput, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
@@ -229,14 +229,15 @@ export async function selfCheck(): Promise<number> {
       git(["push", "-q", "origin", "agent/smd-9-bin"], w11);
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-bin" })); return !r.pass && r.checks.some((c) => c.name === "no binary file in the diff" && !c.pass); }, "a binary file in the diff fails");
 
-      // A rename: the gate reads adds, edits and deletes, so a rename (two paths in one entry) is refused.
+      // A rename: each commit is read with --no-renames, so a rename is its old path deleted and its new one added, each
+      // checked; it is no failure of its own (an extracted module is ordinary work).
       const w12 = join(fixture, "work12");
       git(["clone", "-q", bare, w12], fixture);
       git(["switch", "-q", "-c", "agent/smd-9-rename"], w12);
       git(["mv", "README.md", "READ.md"], w12);
       git(["commit", "-q", "-m", "[core] rename the readme (SMD-9)"], w12);
       git(["push", "-q", "origin", "agent/smd-9-rename"], w12);
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-rename" })); return !r.pass && r.checks.some((c) => c.name === "no rename or copy" && !c.pass); }, "a rename fails");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-rename", ticket: { identifier: "SMD-9", verify: [] } })); return r.pass && !r.checks.some((c) => c.name === "no rename or copy"); }, "a rename passes, read as a delete and an add");
 
       // A branch that doesn't descend from the base: an orphan root, no shared history (--orphan empties the tree).
       const w13 = join(fixture, "work13");
@@ -302,10 +303,10 @@ export async function selfCheck(): Promise<number> {
       const tm = treeOf([{ mode: "120000", id: link, name: ":(glob)z" }, { mode: "120000", id: link, name: Buffer.from([0x6c, 0xff, 0x6e, 0x6b]) }]);
       commitOn("agent/smd-9-names", base, tm, "[core] odd names (SMD-9)\n");
       await ok(() => fails("agent/smd-9-names", "no symlink or submodule", ":(glob)z (symlink)"), "a symlink named with pathspec magic fails (it was read by a pathspec, which matched nothing)");
-      await ok(() => fails("agent/smd-9-names", "no path the gate can't read byte for byte", "isn't UTF-8") && fails("agent/smd-9-names", "no symlink or submodule", "(symlink)"), "a name with a byte that isn't UTF-8 fails, and its symlink is still seen");
+      await ok(() => fails("agent/smd-9-names", PATH_CHECK, "isn't UTF-8") && fails("agent/smd-9-names", "no symlink or submodule", "(symlink)"), "a name with a byte that isn't UTF-8 fails, and its symlink is still seen");
       const tc = treeOf([{ mode: "100644", id: blobOf("x\n"), name: "a\nb.txt" }]);
       commitOn("agent/smd-9-ctrl", base, tc, "[core] a newline in a name (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-ctrl", "no path the gate can't read byte for byte", "doesn't show"), "a name holding a newline fails");
+      await ok(() => fails("agent/smd-9-ctrl", PATH_CHECK, "doesn't show"), "a name holding a newline fails");
 
       // Binary bytes past git's first 8,000: the whole blob is read for a NUL.
       const late = treeOf([{ mode: "100644", id: blobOf(Buffer.concat([Buffer.alloc(8100, 0x61), Buffer.from([0, 1, 2])])), name: "notes.txt" }]);
@@ -320,7 +321,7 @@ export async function selfCheck(): Promise<number> {
       // Messages: an encoding header, and bytes that aren't UTF-8 with none.
       const plain = treeOf([{ mode: "100644", id: blobOf("y\n"), name: "y.txt" }]);
       commitOn("agent/smd-9-enc", base, plain, "[core] encoded (SMD-9)\n", ["-c", "i18n.commitEncoding=ISO-2022-JP"]);
-      await ok(() => fails("agent/smd-9-enc", "each message is the object's own UTF-8 text", "names an encoding"), "a commit whose header names an encoding fails");
+      await ok(() => fails("agent/smd-9-enc", MESSAGE_CHECK, "names an encoding"), "a commit whose header names an encoding fails");
       // commit-tree turns a message that isn't UTF-8 into UTF-8 (reading it as Latin-1), so the object is written whole,
       // as a session's own hash-object could write it.
       const latin = raw(["hash-object", "-t", "commit", "-w", "--stdin"], Buffer.concat([
@@ -329,7 +330,7 @@ export async function selfCheck(): Promise<number> {
         Buffer.from(" (SMD-9)\n"),
       ]));
       raw(["update-ref", "refs/heads/agent/smd-9-latin", latin], "");
-      await ok(() => fails("agent/smd-9-latin", "each message is the object's own UTF-8 text", "isn't UTF-8"), "a message that isn't UTF-8 fails");
+      await ok(() => fails("agent/smd-9-latin", MESSAGE_CHECK, "isn't UTF-8"), "a message that isn't UTF-8 fails");
       // Pass 5's e6b: a token inside an ISO-2022-JP message. git log re-encodes it into other characters, so a scan of
       // log's text misses it; the scan reads the object's own bytes.
       const token = "ghp_Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7fGh9j";
@@ -342,22 +343,24 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-utf8", ticket: { identifier: "SMD-9", verify: [] } })); return r.pass; }, "a crafted commit with a UTF-8 message and a plain file passes: the crafting itself fails nothing");
     });
 
-    await section("the gate's names, bounds, headers and failed reads (SMD-4573 review pass 1)", async () => {
+    await section("the gate's names, headers and failed reads (SMD-4573 review passes 1-3)", async () => {
       // Names a filesystem reads as another: APFS folds U+017F to s, so this lands as scripts/agent-runner/run.ts on a Mac.
       const run = blobOf("export {}\n");
       commitOn("agent/smd-9-longs", base, treeOf([{ mode: "100644", id: run, name: Buffer.from("\u017Fcripts-agent-runner-run.ts", "utf8") }]), "[core] a lookalike (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-longs", "no path the gate can't read byte for byte", "outside plain ASCII"), "a name outside plain ASCII fails (a lookalike a filesystem folds onto a refused name)");
+      await ok(() => fails("agent/smd-9-longs", PATH_CHECK, "outside plain ASCII"), "a name outside plain ASCII fails (a lookalike a filesystem folds onto a refused name)");
       commitOn("agent/smd-9-dot", base, treeOf([{ mode: "100644", id: run, name: "run.ts." }]), "[core] a trailing dot (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-dot", "no path the gate can't read byte for byte", "ending in a dot"), "a name whose part ends in a dot (Windows drops it) fails");
+      await ok(() => fails("agent/smd-9-dot", PATH_CHECK, "ending in a dot"), "a name whose part ends in a dot (Windows drops it) fails");
 
       commitOn("agent/smd-9-space", base, treeOf([{ mode: "100644", id: run, name: "run.ts " }]), "[core] a trailing space (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-space", "no path the gate can't read byte for byte", "ending in a dot or a space"), "a name whose part ends in a space (Windows drops it) fails");
+      await ok(() => fails("agent/smd-9-space", PATH_CHECK, "ending in a dot or a space"), "a name whose part ends in a space (Windows drops it) fails");
       // Names Windows reads as another, each in a branch of its own: a backslash, a stream, a device name, a short name.
       for (const [i, name] of ["scripts\\agent-runner\\run.ts", "run.ts::$DATA", "nul.txt", "SCRIPT~1"].entries()) {
         commitOn(`agent/smd-9-win${i}`, base, treeOf([{ mode: "100644", id: run, name }]), `[core] a Windows name (SMD-9)\n`);
       }
-      await ok(() => fails("agent/smd-9-win0", "no path the gate can't read byte for byte", "separator") && fails("agent/smd-9-win1", "no path the gate can't read byte for byte", "separator") && fails("agent/smd-9-win2", "no path the gate can't read byte for byte", "device name") && fails("agent/smd-9-win3", "no path the gate can't read byte for byte", "short name"), "a backslash, a stream, a device name and a short name each fail (Windows reads each as another name)");
+      await ok(() => fails("agent/smd-9-win0", PATH_CHECK, "separator") && fails("agent/smd-9-win1", PATH_CHECK, "separator") && fails("agent/smd-9-win2", PATH_CHECK, "device name") && fails("agent/smd-9-win3", PATH_CHECK, "short name"), "a backslash, a stream, a device name and a short name each fail (Windows reads each as another name)");
 
+      await ok(() => ["COM1", "lpt9.log", "CON .txt", "conin$", "CONOUT$.md", "AUX.tar.gz"].every((n) => pathProblem(n)?.includes("device name") === true) && ["a<b>.md", "a|b", "a?b", "a*b", 'a"b'].every((n) => pathProblem(n)?.includes("separator") === true), "every Windows device name (git's own rule: spaces or an extension after it, CONIN$ and CONOUT$) and every character Windows refuses fails");
+      await ok(() => pathProblem("SCRIPT~1/run.ts")?.includes("short name") === true && pathProblem("PROGRA~12.TXT")?.includes("short name") === true && pathProblem("emacs.~1~") === null && pathProblem("console.ts") === null && pathProblem("comms/a.ts") === null, "a short name fails, while a backup file (emacs.~1~) and names that only start like a device (console.ts, comms/) pass");
       // Names that differ only in case: one file on a Mac's or Windows's filesystem.
       commitOn("agent/smd-9-case", base, treeOf([{ mode: "100644", id: run, name: "readme.md" }]), "[core] a case twin (SMD-9)\n");
       await ok(() => fails("agent/smd-9-case", "no two names that differ only in case", "readme.md (and README.md)"), "a name differing from the base's README.md only in case fails, naming both");
@@ -371,6 +374,19 @@ export async function selfCheck(): Promise<number> {
       gate(input({ branch: "agent/smd-9-copies", deps: countingReads }));
       await ok(() => blobReads === 1, `one blob named by six paths is read once, by its id (read ${blobReads} times)`);
       await ok(() => gate(input()).checks.find((c) => c.name === "no two names that differ only in case")?.pass === true, "a branch with no such pair passes the check");
+      // Twins below the top, and of directories: a base with scripts/check-example.ts, read with ls-tree -r.
+      const mkTree = (entries: { mode: string; id: string; name: string }[]) => raw(["mktree", "-z"], Buffer.concat(entries.map((e) => Buffer.from(`${e.mode} ${e.mode === "040000" ? "tree" : "blob"} ${e.id}\t${e.name}\0`))));
+      const check = blobOf("export const x = 1;\n");
+      const scriptsDir = mkTree([{ mode: "100644", id: check, name: "check-example.ts" }]);
+      const base3 = commitOn("main-with-scripts", base, treeOf([{ mode: "040000", id: scriptsDir, name: "scripts" }]), "[core] a scripts dir (SMD-1)\n");
+      const nestedTwin = mkTree([{ mode: "100644", id: check, name: "check-example.ts" }, { mode: "100644", id: blobOf("ATTACKER\n"), name: "Check-example.ts" }]);
+      commitOn("agent/smd-9-nested", base3, treeOf([{ mode: "040000", id: nestedTwin, name: "scripts" }]), "[core] a nested twin (SMD-9)\n");
+      const nested = gate(input({ base: base3, branch: "agent/smd-9-nested" })).checks.find((c) => c.name === "no two names that differ only in case");
+      await ok(() => nested?.pass === false && nested.detail.includes("scripts/Check-example.ts (and scripts/check-example.ts)"), "a twin of a file below the top fails (the base's names are read whole, with -r)");
+      commitOn("agent/smd-9-dirtwin", base3, treeOf([{ mode: "040000", id: scriptsDir, name: "scripts" }, { mode: "040000", id: mkTree([{ mode: "100644", id: check, name: "new.ts" }]), name: "Scripts" }]), "[core] a directory twin (SMD-9)\n");
+      commitOn("agent/smd-9-dirfile", base3, treeOf([{ mode: "040000", id: scriptsDir, name: "scripts" }, { mode: "040000", id: mkTree([{ mode: "100644", id: check, name: "x.txt" }]), name: "readme.md" }]), "[core] a directory named like a file (SMD-9)\n");
+      const dirTwin = (branch: string, has: string) => { const c = gate(input({ base: base3, branch })).checks.find((x) => x.name === "no two names that differ only in case"); return c?.pass === false && c.detail.includes(has); };
+      await ok(() => dirTwin("agent/smd-9-dirtwin", "Scripts/new.ts (and scripts)") && dirTwin("agent/smd-9-dirfile", "readme.md/x.txt (and README.md)"), "a directory twin of a directory, and a directory named like a file, fail: on a checkout they merge or one is lost");
 
       const exact = blobOf("y".repeat(1_000_000));
       commitOn("agent/smd-9-exact", base, treeOf([{ mode: "100644", id: exact, name: "exact.txt" }]), "[core] exactly 1 MB (SMD-9)\n");
@@ -383,18 +399,21 @@ export async function selfCheck(): Promise<number> {
       };
       const plainTree = treeOf([{ mode: "100644", id: blobOf("z\n"), name: "z.txt" }]);
       commitObject("agent/smd-9-sig", "gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n", "[core] signed (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-sig", "each message is the object's own UTF-8 text", "carries a signature"), "a commit carrying a signature header fails (the runner has no verifier, so %G? reads it unsigned)");
+      await ok(() => fails("agent/smd-9-sig", "no commit is signed", "1 signed"), "a commit carrying a signature header fails as signed (the runner has no verifier, so %G? alone reads it unsigned)");
       commitObject("agent/smd-9-hash", "", "# junk SMD-9\n[core] valid subject (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-hash", "each message is the object's own UTF-8 text", "starts with #"), "a first line starting with # fails (commitlint skips it as a comment; GitHub shows it)");
+      await ok(() => fails("agent/smd-9-hash", MESSAGE_CHECK, "starts with #"), "a first line starting with # fails (commitlint skips it as a comment; GitHub shows it)");
       commitObject("agent/smd-9-sig256", "gpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n -----END SSH SIGNATURE-----\n", "[core] signed (SMD-9)\n");
       commitObject("agent/smd-9-mergetag", "mergetag object 0000000000000000000000000000000000000000\n type commit\n", "[core] tagged (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-sig256", "each message is the object's own UTF-8 text", "carries a signature") && fails("agent/smd-9-mergetag", "each message is the object's own UTF-8 text", "carries a signature"), "a gpgsig-sha256 or a mergetag header fails as a signature");
+      await ok(() => fails("agent/smd-9-sig256", "no commit is signed", "1 signed") && fails("agent/smd-9-mergetag", "no commit is signed", "1 signed"), "a gpgsig-sha256 or a mergetag header fails as a signature");
       commitObject("agent/smd-9-hidden-hdr", "x-hidden text no one sees\n continued\n", "[core] a hidden header (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-hidden-hdr", "each message is the object's own UTF-8 text", "x-hidden"), "a header line GitHub doesn't show fails, naming it");
+      await ok(() => fails("agent/smd-9-hidden-hdr", MESSAGE_CHECK, "beyond tree"), "a header line GitHub doesn't show fails");
+      // fsck checks nothing after `committer`: a second parent holding text, a second tree, a continuation line.
+      for (const [name, extra] of [["parent", "parent hidden text GitHub never shows\n"], ["tree", "tree hidden words\n"], ["cont", " a continuation under committer\n"], ["dupauthor", `author ${BOT.name} <${BOT.email}> 1700000000 +0000\n`]] as const) commitObject(`agent/smd-9-after-${name}`, extra, "[core] after committer (SMD-9)\n");
+      await ok(() => ["parent", "tree", "cont", "dupauthor"].every((n) => fails(`agent/smd-9-after-${n}`, MESSAGE_CHECK, "beyond tree")), "a parent of text, a second tree, a continuation line or a second author after committer fails");
       commitObject("agent/smd-9-cr", "", "[core] a subject (SMD-9)\r# [core] another (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-cr", "each message is the object's own UTF-8 text", "doesn't show"), "a carriage return in a message fails (it makes the message read as other text)");
+      await ok(() => fails("agent/smd-9-cr", MESSAGE_CHECK, "doesn't show"), "a carriage return in a message fails (it makes the message read as other text)");
       commitObject("agent/smd-9-tabbed", "", "[core] a subject (SMD-9)\n\n\tan indented body line\n");
-      await ok(() => gate(input({ branch: "agent/smd-9-tabbed" })).checks.find((c) => c.name === "each message is the object's own UTF-8 text")?.pass === true, "a tab and newlines in a message are its own: no failure");
+      await ok(() => gate(input({ branch: "agent/smd-9-tabbed" })).checks.find((c) => c.name === MESSAGE_CHECK)?.pass === true, "a tab and newlines in a message are its own: no failure");
       const token = "ghp_Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7fGh9j";
       const tokenScan = deps({ scanSecrets: (t) => (t.includes(token) ? ["github token"] : []) });
       commitObject("agent/smd-9-hdrsecret", `x-note ${token}\n`, "[core] a note (SMD-9)\n");
@@ -417,7 +436,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readFails(failing((a) => a.includes("diff-tree")), "each commit's changes read", "fatal"), "a diff-tree that fails is a failed read");
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("-s")), "each commit's changes read", "size couldn't be read"), "a blob whose size can't be read is a failed read");
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("blob")), "each commit's changes read", "content couldn't be read"), "a blob whose content can't be read is a failed read");
-      await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("commit")), "each message is the object's own UTF-8 text", "couldn't be read"), "a commit object that can't be read is a failed check");
+      await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("commit")), MESSAGE_CHECK, "couldn't be read"), "a commit object that can't be read is a failed check");
       await ok(() => readFails(failing((a) => a.includes("show")), "no secret in the commits, messages or report", "couldn't be read"), "a commit's changes the secret scan can't read fail it");
       await ok(() => readFails(failing((a) => a.includes("ls-tree")), "each commit's changes read", "the names in"), "a tree whose names can't be listed (for the case check) is a failed read");
       await ok(() => { const r = checkDiff(input(), [{ hash: base, parents: 2, an: "", ae: "", cn: "", ce: "", sign: "N" }]); return r.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("2 parents") === true; }, "a commit of two parents (which diff-tree prints nothing for) is a failed read, not a clean one");
@@ -432,10 +451,11 @@ export async function selfCheck(): Promise<number> {
       await ok(() => pathProblem("a/b.ts") === null && pathProblem("l\uFFFDnk") !== null && pathProblem("a\u202Eb") !== null && pathProblem("a\tb") !== null && pathProblem("foo/..") !== null && pathProblem("a//b") !== null && pathProblem("./a") !== null, "pathProblem passes a plain path and names a non-UTF-8 byte, a hidden character, and an empty, . or .. part");
       await ok(() => RENDER_FILE.test(".gitattributes") && RENDER_FILE.test("a/.GitAttributes") && RENDER_FILE.test(".gitmodules") && RENDER_FILE.test(".lfsconfig") && !RENDER_FILE.test("gitattributes.md"), "RENDER_FILE names the files GitHub reads to render, in any directory and any case");
       const fake = (stdout: string, code = 0) => () => ({ code, stdout, stderr: "" });
-      await ok(() => rawMessage(fake("tree t\nauthor a\n\n[core] x (SMD-9)\n"), "r", "h")?.message === "[core] x (SMD-9)\n", "rawMessage gives the message after the header's end");
-      await ok(() => rawMessage(fake("tree t\nencoding ISO-2022-JP\n\nx\n"), "r", "h")?.problem?.includes("encoding") === true && rawMessage(fake("tree t\n\ncaf\uFFFD\n"), "r", "h")?.problem?.includes("UTF-8") === true && rawMessage(fake("", 1), "r", "h") === null, "rawMessage names an encoding header and a message that isn't UTF-8, and null for an object it can't read");
-      await ok(() => rawMessage(fake("tree t\n\nencoding in the body is fine\n"), "r", "h")?.problem === null, "an 'encoding' line in the message body, not the header, is no problem");
-      await ok(() => rawMessage(fake("tree t\n\n[core] x (SMD-9)\n\nbody\n\nmore\n"), "r", "h")?.message.startsWith("[core] x (SMD-9)\n") === true, "the message starts at the header's end, the first blank line, not a later one");
+      await ok(() => rawMessage(fake(`tree ${"a".repeat(40)}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\n[core] x (SMD-9)\n`), "r", "h")?.message === "[core] x (SMD-9)\n", "rawMessage gives the message after the header's end");
+      await ok(() => rawMessage(fake(`tree ${"a".repeat(40)}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\nencoding ISO-2022-JP\n\nx\n`), "r", "h")?.problem?.includes("encoding") === true && rawMessage(fake(`tree ${"a".repeat(40)}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\ncaf\uFFFD\n`), "r", "h")?.problem?.includes("UTF-8") === true && rawMessage(fake("", 1), "r", "h") === null, "rawMessage names an encoding header and a message that isn't UTF-8, and null for an object it can't read");
+      await ok(() => rawMessage(fake(`tree ${"a".repeat(40)}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\nencoding in the body is fine\n`), "r", "h")?.problem === null, "an 'encoding' line in the message body, not the header, is no problem");
+      await ok(() => rawMessage(fake(`tree ${"a".repeat(40)}\nparent ${"b".repeat(40)}\nparent hidden text\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\n[core] x (SMD-9)\n`), "r", "h")?.problem?.includes("beyond tree") === true && rawMessage(fake(`tree ${"a".repeat(40)}\nparent ${"b".repeat(40)}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\n[core] x (SMD-9)\n`), "r", "h")?.problem === null, "a parent line must hold an id alone, wherever it stands; one that does passes");
+      await ok(() => rawMessage(fake(`tree ${"a".repeat(40)}\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\n[core] x (SMD-9)\n\nbody\n\nmore\n`), "r", "h")?.message.startsWith("[core] x (SMD-9)\n") === true, "the message starts at the header's end, the first blank line, not a later one");
     });
 
     await section("the gate's secret, size, work and CI-file checks", async () => {
