@@ -74,8 +74,9 @@ export const PATTERNS: { readonly restricted: readonly (readonly [string, string
  * whole (2026-11-17, review pass 4): the provider keys, credential and
  * password assignments, URLs that carry a password or a `?key=`, bearer
  * tokens, private-key blocks, work-claim tokens, hex keys of 64, 96 or 128
- * digits and Nostr secret keys the brain's own session capture refuses. Copied, not imported: the hook is pasted into a
- * user's own settings, and `db/` code ships without it. Each is restricted,
+ * digits and Nostr secret keys the brain's own session capture refuses.
+ * Copied, not imported: the hook is pasted into a user's own settings, and
+ * `db/` code ships without it. Each is restricted,
  * its name the label. Keep the two in step when either changes:
  * `db/test-live.ts` [51] compares this table with the hook's text. The
  * comments are the hook's and describe it there: here the `d` flag is dropped
@@ -180,13 +181,15 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
   // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in its
   // spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6 million
-  // transcript lines, no 96- or 128-hex run was in a prompt or an answer, so nothing else is exempt. A run of 32, 40 or
-  // 48 (a trace id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key here.
+  // transcript lines, no 96- or 128-hex run of digits and letters was in a prompt or an answer, so nothing else is
+  // exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
+  // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
+  // italics, and `key_<hex>` were missed); only a hex digit before it does, so a longer run is never cut into one.
   // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
-  // it. No word boundary at either end (review pass 1: `_nsec1…_`, markdown's italics, and `key_nsec1…` were missed),
-  // only no 59th bech32 character after it.
-  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?<![A-Za-z0-9_-])(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
-  ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}(?![02-9ac-hj-np-z])/i],
+  // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
+  // missed), nor a letter glued after it (review pass 3: `nsec1…s are secret`, a plural, was).
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */
 const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);

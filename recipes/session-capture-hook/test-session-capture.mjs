@@ -943,10 +943,16 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["96- or 128-hex token (a raw key, or a digest out of its context)", "0123456789abcdef".repeat(6)],
     ["96- or 128-hex token (a raw key, or a digest out of its context)", "0x" + "9f86".repeat(32)],
     ["96- or 128-hex token (a raw key, or a digest out of its context)", "the key is " + "3f9a".repeat(24) + "  and then we moved on"],
+    // Review pass 3: upper case; markdown's underscores, a name glued before it with `_` or `-`.
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", "0123456789ABCDEF".repeat(8)],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", `_${"0123456789abcdef".repeat(8)}_`],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", `privkey_${"0123456789abcdef".repeat(8)}`],
+    ["96- or 128-hex token (a raw key, or a digest out of its context)", `seed-${"0123456789abcdef".repeat(6)}`],
     ["nostr secret key", NSEC],
     ["nostr secret key", NSEC.toUpperCase()],
     ["nostr secret key", `_${NSEC}_`], // review pass 1: markdown's italics, and a name glued before it
     ["nostr secret key", `key_${NSEC}`],
+    ["nostr secret key", `two keys: ${NSEC}s are secret`], // review pass 3: a letter glued after it, a plural
   ];
   for (const [name, probe] of probes) {
     const f = scanForSecrets(`the summary says ${probe} and goes on`);
@@ -1002,10 +1008,10 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   const h128 = "9f86".repeat(32), h96 = "9f86".repeat(24);
   const near4592 = ["sha512:" + h128, "SHA384=" + h96, "--sha512 " + h128, "sha-512: " + h128, "\n" + h128 + "  release.tar.gz", "\n" + h96 + "  release.tar.gz",
     "\n" + h128 + "  a.tgz: OK\n" + h128 + "  b.tgz: OK", "9f86".repeat(25), "9f86".repeat(32) + "ab", "npub1" + NSEC.slice(5), NSEC.slice(0, -1),
-    // Review pass 1: a 59th bech32 character, and a character outside bech32 in the key.
-    NSEC + "q", NSEC.slice(0, 30) + "b" + NSEC.slice(31)];
+    // Review pass 1: a character outside bech32 in the key.
+    NSEC.slice(0, 30) + "b" + NSEC.slice(31)];
   assert(near4592.every((t) => scanForSecrets(`seen ${t} ok`).length === 0),
-    `a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or 130, a Nostr public key, a key one short, a 59th bech32 character and one outside bech32 are clean (SMD-4592) (${JSON.stringify(near4592.map((t) => scanForSecrets(`seen ${t} ok`).map((f) => f.reason)))})`);
+    `a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or 130, a Nostr public key, a key one short and one with a character outside bech32 are clean (SMD-4592) (${JSON.stringify(near4592.map((t) => scanForSecrets(`seen ${t} ok`).map((f) => f.reason)))})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
@@ -1557,7 +1563,11 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   const key128 = "9c".repeat(16) + "e4d2b1a0".repeat(12), key96 = "9c".repeat(16) + "e4d2b1a0".repeat(8);
   const nsecKey = "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58);
   const leaks = (t) => [key128, key96, nsecKey].some((s) => t.includes(s));
-  const oneLine = [[`key:\n${key128}\nPlease rotate it.`, "96- or 128-hex token"], [`my key ${key96} rotate it`, "96- or 128-hex token"], [`nostr ${nsecKey} ok`, "nostr secret key"]].map(([text, reason]) => {
+  const oneLine = [[`key:\n${key128}\nPlease rotate it.`, "96- or 128-hex token"], [`my key ${key96} rotate it`, "96- or 128-hex token"], [`nostr ${nsecKey} ok`, "nostr secret key"],
+    // Review pass 3: a key before a blank line, which a sum line's gap must not read as its two spaces (SMD-4546's case,
+    // for this rule); markdown's underscores and a glued name, for both rules.
+    [`key:\n${key128}\n\nPlease rotate it.`, "96- or 128-hex token"], [`the key is _${key128}_`, "96- or 128-hex token"], [`privkey_${key96} rotate it`, "96- or 128-hex token"],
+    [`the key is _${nsecKey}_`, "nostr secret key"], [`key_${nsecKey} ok`, "nostr secret key"]].map(([text, reason]) => {
     const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
     const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
     const sent = (c) => !leaks(c.text) && c.text.includes(`[redacted:${reason}`) && gateFindings(c, c.text).length === 0;
@@ -1571,7 +1581,7 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
     block: redactSecrets(`key:\n${key128}\na1b2c3\nend`).blocks.length, word: redactSecrets(`key:\n${key128}\nPlease rotate it.`).blocks.length };
   assert(oneLine.every((k) => k.prompt && k.outcome && k.withheld)
     && asSixtyFour.url === 0 && asSixtyFour.sum && asSixtyFour.block === 1 && asSixtyFour.word === 0,
-    `a 128- or 96-hex key and a Nostr secret key are blanked and sent in a prompt and the outcome, and withhold the model's excerpt; a 128-hex id in a URL's path is clean, a sha512sum line in the outcome a digest, and a key-shaped run under a 128-hex key a block (SMD-4592) (${JSON.stringify([oneLine, asSixtyFour])})`);
+    `a 128- or 96-hex key and a Nostr secret key, before a blank line, in markdown's underscores or glued to a name too, are blanked and sent in a prompt and the outcome, and withhold the model's excerpt; a 128-hex id in a URL's path is clean, a sha512sum line in the outcome a digest, and a key-shaped run under a 128-hex key a block (SMD-4592) (${JSON.stringify([oneLine, asSixtyFour])})`);
 }
 
 // ── [6] Posting ──────────────────────────────────────────────────────────────
