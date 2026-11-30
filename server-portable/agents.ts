@@ -58,7 +58,7 @@
  */
 
 import type { Principal } from "./auth.ts";
-import type { AgentResolution, ThoughtStore } from "./store.ts";
+import type { AgentResolution, LatestListenOrder, ThoughtStore } from "./store.ts";
 
 /**
  * How long a successful resolution is reused, in milliseconds.
@@ -347,6 +347,16 @@ export class AgentResolver {
       for (const key of this.cache.keys()) if (key.startsWith(`${keyHash} `)) this.cache.delete(key);
     }
     return revoked;
+  }
+
+  /**
+   * The latest order an operator made to end each of these names' listen streams, for the names that have one (the
+   * store's latestListenOrders, migration 158; SMD-4493 PR 3a): asked beside `revoked`, by the route that asks
+   * whether callers stand. A read through to the store and nothing remembered, since an order must reach the pass
+   * that asks next. Throws where the orders cannot be read; what that means is the route's to say.
+   */
+  async orders(store: Promise<ThoughtStore>, names: readonly string[]): Promise<LatestListenOrder[]> {
+    return (await store).latestListenOrders(names);
   }
 
   /**

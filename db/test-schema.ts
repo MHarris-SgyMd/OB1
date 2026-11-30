@@ -25119,6 +25119,94 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
   assert(above(await agenda(A)) === above(a) && above(await agenda(D)) === above(d) && above(await agenda(E, { order: "due" })) === above(ed), "a re-apply is a no-op: the same reads under both orders");
 }
 
+console.log("\n[143] Migration 158: an operator's order that ends one caller's listen streams — order_listen_streams_end an operator key's alone, by its agent id (an agent key, a name alone, an unclassified key refused NOT_OPERATOR; no envelope raises); a blank name NO_NAME, one past 1,024 characters BAD_NAME, a blank reason NO_REASON, a long one raised; the order a row with the name as given, the reason and who made it; a second on that name inside the least time TOO_SOON with the first and when the next may be, another name's taken, one made once the least time has passed; the rows history, never changed, removed or truncated, and none written for a key that is no operator's; SECURITY INVOKER not DEFINER, VOLATILE, 158 its last definer; a re-apply a no-op (SMD-4493)");
+{
+  const file = files.find((f) => /^\d{3}_listen_stream_orders\.sql$/.test(f)) ?? "no NNN_listen_stream_orders.sql";
+  type Order = { id: string; name: string; reason: string; ordered_by: string; ordered_at: string };
+  type OrderOut = { ok: boolean; error?: string; kind?: string | null; key?: string; message?: string; order?: Order; least_seconds?: number; again_at?: string; name?: string; last?: { id: string; ordered_by: string; ordered_at: string } };
+  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0];
+  const failure = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return "taken"; } catch (e) { return `${String((e as { code?: string }).code ?? "?")} ${String((e as Error).message).split("\n")[0]}`; }
+  };
+  const order = async (name: string | null, reason: string | null, actor: unknown): Promise<OrderOut> =>
+    (await one<{ r: OrderOut }>(`SELECT order_listen_streams_end($1, $2, $3::jsonb) AS r`, [name, reason, actor === null ? null : JSON.stringify(actor)])).r;
+  const rows = async () => (await db.query<{ name: string; reason: string; ordered_by: string; agent: string }>(
+    `SELECT name, reason, ordered_by, ordered_by_agent_id::text AS agent FROM listen_stream_orders WHERE ordered_by LIKE '[143]%' ORDER BY ordered_at, id`)).rows;
+
+  await db.exec(`SELECT set_agent_kind('[143] op', 'operator'); SELECT set_agent_kind('[143] ag', 'agent'); INSERT INTO ob1_agents (label) VALUES ('[143] plain') ON CONFLICT DO NOTHING`);
+  const idOf = async (label: string) => (await one<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).id;
+  const OP = { name: "[143] op", agent_id: await idOf("[143] op") };
+  const AG = { name: "[143] ag", agent_id: await idOf("[143] ag") };
+  const PLAIN = { name: "[143] plain", agent_id: await idOf("[143] plain") };
+
+  // The function: one of the name, SECURITY INVOKER (not DEFINER), VOLATILE, 158's comment, 158 the last definer; the least time a function of its own.
+  const meta = await one<{ d: boolean; v: string; c: string | null }>(
+    `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'order_listen_streams_end(text, text, jsonb)'::regprocedure`);
+  const least = Number((await one<{ s: number }>(`SELECT ob1_listen_order_least_seconds() AS s`)).s);
+  assert(meta.d === false && meta.v === "v" && /[Mm]igration 158 \/ SMD-4493/.test(meta.c ?? "") && lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && least === 900,
+    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 158's comment, 158 its last definer and the only one of the name; the least time between two orders 900 s (${meta.d}/${meta.v}/${lastDefinerOf("order_listen_streams_end")}/${await functionsNamed("order_listen_streams_end")}/${least})`);
+
+  // Who may: an operator key by its agent id; an agent's key, a name alone, an unclassified key refused NOT_OPERATOR saying what it is; no envelope raises. What it takes: a name, at most 1,024 characters, and a reason, at most 500. Nothing written.
+  const byAgent = await order("[143] laptop", "nope", AG);
+  const byName = await order("[143] laptop", "nope", { name: "[143] op" });
+  const byPlain = await order("[143] laptop", "nope", PLAIN);
+  const noEnvelope = await failure(`SELECT order_listen_streams_end('[143] laptop', 'x', NULL)`);
+  const noName = await order("", "a reason", OP);
+  const nullName = await order(null, "a reason", OP);
+  const longName = await order("n".repeat(1025), "a reason", OP);
+  const noReason = await order("[143] laptop", "   ", OP);
+  const longReason = await failure(`SELECT order_listen_streams_end('[143] laptop', $1, $2::jsonb)`, ["r".repeat(501), JSON.stringify(OP)]);
+  assert(byAgent.ok === false && byAgent.error === "NOT_OPERATOR" && byAgent.kind === "agent" && byAgent.key === "[143] ag"
+         && byName.ok === false && byName.error === "NOT_OPERATOR" && byName.kind === null && /named by its name alone$/.test(String(byName.message))
+         && byPlain.ok === false && byPlain.error === "NOT_OPERATOR" && byPlain.kind === null && /is unclassified$/.test(String(byPlain.message))
+         && /needs a holder: no actor envelope names one/.test(noEnvelope)
+         && noName.error === "NO_NAME" && nullName.error === "NO_NAME" && longName.error === "BAD_NAME" && noReason.error === "NO_REASON" && /^22023 a reason is at most 500 characters/.test(longReason)
+         && (await rows()).length === 0,
+    `an agent key, a name alone and an unclassified key answer NOT_OPERATOR, no envelope raises, a blank name NO_NAME, a long one BAD_NAME, a blank reason NO_REASON and a long one raises 22023, nothing written (${byAgent.error}:${byAgent.kind}, ${byName.kind}, ${byPlain.kind}, ${noName.error}, ${nullName.error}, ${longName.error}, ${noReason.error}, ${longReason.slice(0, 40)}, ${noEnvelope.slice(0, 40)}; ${(await rows()).length} row(s))`);
+
+  // The operator's order: a row with the name as given, whole (a space before it kept, its case kept), the reason with its white space collapsed, who made it, and when the next may be.
+  const made = await order(" [143] Laptop", "  its client   is gone ", OP);
+  const row = (await rows())[0];
+  assert(made.ok === true && made.order?.name === " [143] Laptop" && made.order.reason === "its client is gone" && made.order.ordered_by === "[143] op" && /^[0-9a-f-]{36}$/.test(made.order.id) && made.least_seconds === 900
+         && Date.parse(String(made.again_at)) - Date.parse(made.order.ordered_at) === 900_000
+         && row?.name === " [143] Laptop" && row.reason === "its client is gone" && row.ordered_by === "[143] op" && row.agent === OP.agent_id && (await rows()).length === 1,
+    `an operator's order is a row: the name as given, the reason, the operator by name and agent id, and when the next may be made, 900 s on (${JSON.stringify(made.order?.name)}, ${JSON.stringify(row)})`);
+
+  // A second on that name inside the least time is TOO_SOON, with the first and when the next may be; another name's, one that differs by a space or a letter's case among them, is taken; and once the least time has passed, so is one on the first name.
+  const again = await order(" [143] Laptop", "again", OP);
+  const otherName = await order("[143] Laptop", "another name", OP);
+  const otherCase = await order(" [143] laptop", "another case", OP);
+  // The first order made 900 s earlier, by a writer the guard does not see: the table's own trigger put aside for one statement.
+  await db.exec(`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`);
+  await db.query(`UPDATE listen_stream_orders SET ordered_at = ordered_at - interval '900 seconds' WHERE id = $1::uuid`, [made.order!.id]);
+  await db.exec(`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`);
+  const later = await order(" [143] Laptop", "after the least time", OP);
+  assert(again.ok === false && again.error === "TOO_SOON" && again.name === " [143] Laptop" && again.last?.id === made.order!.id && again.last.ordered_by === "[143] op" && again.again_at === made.again_at && again.least_seconds === 900
+         && otherName.ok === true && otherCase.ok === true && later.ok === true && later.order?.id !== made.order!.id && (await rows()).length === 4,
+    `a second order on the name inside the least time is TOO_SOON with the first and when the next may be made; a name that differs by a space or a case is another name; and one made 900 s on is taken (${again.error}, ${otherName.ok}, ${otherCase.ok}, ${later.ok}; ${(await rows()).length} rows)`);
+
+  // History: a row is never changed or removed, the table never truncated, and none is written for a key the registry does not classify operator.
+  const update = await failure(`UPDATE listen_stream_orders SET reason = 'changed' WHERE id = $1::uuid`, [made.order!.id]);
+  const remove = await failure(`DELETE FROM listen_stream_orders WHERE id = $1::uuid`, [made.order!.id]);
+  const truncate = await failure(`TRUNCATE listen_stream_orders`);
+  const direct = await failure(`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) VALUES ('[143] x', 'r', '[143] ag', $1::uuid, now())`, [AG.agent_id]);
+  assert(/^23001 listen_stream_orders is history: UPDATE refused/.test(update) && /^23001 listen_stream_orders is history: DELETE refused/.test(remove) && /^23001 listen_stream_orders is history: TRUNCATE refused/.test(truncate)
+         && /^42501 listen_stream_orders: ordered_by_agent_id .* is no key the registry classifies operator/.test(direct) && (await rows()).length === 4,
+    `the orders are history: a change, a removal and a truncation each refused 23001, and a row naming a key that is no operator's refused 42501 (${update.slice(0, 30)} | ${remove.slice(0, 30)} | ${truncate.slice(0, 30)} | ${direct.slice(0, 30)})`);
+
+  // A re-apply is a no-op: one function, 158 still its last definer, the rows as they were, and a third order on the name still too soon.
+  await reapply(file);
+  const afterReapply = await order(" [143] Laptop", "after a re-apply", OP);
+  assert(lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && (await rows()).length === 4 && afterReapply.error === "TOO_SOON",
+    `158 applied again is a no-op: one order_listen_streams_end, 158 its last definer, the four rows kept and the least time still held (${await functionsNamed("order_listen_streams_end")}, ${(await rows()).length}, ${afterReapply.error})`);
+
+  // The section's own rows and agents, removed past the guard that keeps an order for ever.
+  await db.exec(`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`);
+  await db.exec(`DELETE FROM listen_stream_orders WHERE ordered_by LIKE '[143]%'`);
+  await db.exec(`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`);
+  await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[143] op', '[143] ag', '[143] plain')`);
+}
+
 // The suite's total is published to the wiki's Test-counts page on a push to
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to
 // the run's (SMD-1805).

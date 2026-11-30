@@ -8748,6 +8748,73 @@ console.log("\n[36f] The operator's holder-release in the core and the words (SM
     `a NO_HOLDER the schema should have caught throws as a divergence fault (${threw.slice(0, 70)})`);
 }
 
+console.log("\n[36f-2] An operator's order that ends one caller's listen streams, in the core and the words (SMD-4493 PR 3a, migration 158): endListenStreams passing the name as given, the reason and the caller's key to the store; the order said with its cost and when the next may be made; NOT_OPERATOR and TOO_SOON said; the no-agent-id paths (the registry away LISTEN_ORDER_UNATTRIBUTED, a principal with none by design REFUSED_NOT_OPERATOR) reaching no store; an argument the schema requires refused by the database a fault; the store's envelope read whole or thrown; the fault's hint");
+{
+  const { endListenStreams } = await import("./core/listen.ts");
+  const { normaliseOrderListenEnd } = await import("./store.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const asked: Record<string, unknown>[] = [];
+  const core = (answer: unknown) => ({ door: "test", store: async () => ({ orderListenEnd: async (o: Record<string, unknown>) => { asked.push(o); return normaliseOrderListenEnd(answer); } }) });
+  const P = { name: "op-key", scope: "write", agentId: "a1" } as never;
+  // 158's envelopes, as a scratch brain answers them.
+  const ID = "464cfc44-e73c-4a1f-b17f-aeb6e83c1472";
+  const okA = { ok: true, least_seconds: 900, again_at: "2026-11-30T20:36:13.75514+00:00", order: { id: ID, name: " Laptop", reason: "its client is gone", ordered_by: "op-key", ordered_at: "2026-11-30T20:21:13.75514+00:00" } };
+  const agentA = { ok: false, error: "NOT_OPERATOR", key: "op-key", kind: "agent", message: "only an operator key, named by its agent id, may order a caller's listen streams ended; op-key is agent" };
+  const soonA = { ok: false, error: "TOO_SOON", name: " Laptop", least_seconds: 900, last: { id: ID, ordered_by: "op-key", ordered_at: "2026-11-30T20:21:13.75514+00:00" }, again_at: "2026-11-30T20:36:13.75514+00:00", message: "an order on this name was made 12 seconds ago" };
+  const nameA = { ok: false, error: "NO_NAME", message: "name the caller whose listen streams to end" };
+  const made = await endListenStreams(core(okA) as never, P, { name: " Laptop", reason: "its client is gone" } as never);
+  const agent = await endListenStreams(core(agentA) as never, P, { name: " Laptop", reason: "x" } as never);
+  const soon = await endListenStreams(core(soonA) as never, P, { name: " Laptop", reason: "x" } as never);
+  const sent = asked[0] as Record<string, unknown> | undefined;
+  const actor = sent?.actor as Record<string, unknown> | undefined;
+  assert(sent?.name === " Laptop" && sent?.reason === "its client is gone" && actor?.name === "op-key" && actor?.agentId === "a1" && actor?.via === "test"
+      && made.ok && made.value.order.id === ID && made.value.order.name === " Laptop" && made.value.order.orderedBy === "op-key" && made.value.order.orderedAt === "2026-11-30T20:21:13.755Z"
+      && made.value.leastSeconds === 900 && made.value.againAt === "2026-11-30T20:36:13.755Z"
+      && !agent.ok && agent.refusal.code === "REFUSED_NOT_OPERATOR" && agent.refusal.kind === "agent"
+      && !soon.ok && soon.refusal.code === "LISTEN_ORDER_TOO_SOON" && soon.refusal.retryable === false && soon.refusal.orderedAt === "2026-11-30T20:21:13.755Z" && soon.refusal.againAt === "2026-11-30T20:36:13.755Z" && soon.refusal.leastSeconds === 900,
+    `the name as given and the reason reach the store with the caller's key, its agent id and the door; the order, the NOT_OPERATOR refusal and the TOO_SOON one, with when the last was made and when the next may be, said (${JSON.stringify(sent)} | ${made.ok} | ${!agent.ok ? agent.refusal.code : "?"} | ${!soon.ok ? soon.refusal.code : "?"})`);
+
+  // The no-agent-id paths: the registry away is LISTEN_ORDER_UNATTRIBUTED (retryable, or not when an operator must act); a principal with none by design is REFUSED_NOT_OPERATOR, named so; neither reaches the store.
+  const before = asked.length;
+  const away = await endListenStreams(core(okA) as never, { name: "op-key", scope: "write", agentUnresolved: "unreachable" } as never, { name: "laptop", reason: "x" } as never);
+  const stuck = await endListenStreams(core(okA) as never, { name: "op-key", scope: "write", agentUnresolved: "misconfigured" } as never, { name: "laptop", reason: "x" } as never);
+  const none = await endListenStreams(core(okA) as never, { name: "op-key", scope: "write" } as never, { name: "laptop", reason: "x" } as never);
+  assert(asked.length === before && !away.ok && away.refusal.code === "LISTEN_ORDER_UNATTRIBUTED" && away.refusal.retryable === true
+      && !stuck.ok && stuck.refusal.code === "LISTEN_ORDER_UNATTRIBUTED" && stuck.refusal.retryable === false
+      && !none.ok && none.refusal.code === "REFUSED_NOT_OPERATOR" && none.refusal.unidentified === true
+      && /reached the brain with none; call with the operator's own key\.$/.test(text(say.renderEndListenStreams(none))),
+    `with no agent id nothing reaches the store: the registry away LISTEN_ORDER_UNATTRIBUTED (retryable or not), a principal with none REFUSED_NOT_OPERATOR unidentified (${!away.ok ? away.refusal.code : "?"}/${!stuck.ok ? String(stuck.refusal.retryable) : "?"}/${!none.ok ? none.refusal.code : "?"})`);
+
+  // NO_NAME, BAD_NAME and NO_REASON are unreachable from the schema: a database that answers one is a divergence fault, a throw. And an envelope the store does not read, an order with no id or a TOO_SOON with no last among them, throws there.
+  let threw = "";
+  try { await endListenStreams(core(nameA) as never, P, { name: "laptop", reason: "x" } as never); } catch (e) { threw = (e as Error).message; }
+  const unread = [{ ok: true, least_seconds: 900, again_at: "2026-11-30T20:36:13Z", order: { name: "x" } }, { ok: false, error: "TOO_SOON", name: "x", least_seconds: 900, again_at: "2026-11-30T20:36:13Z" }, { ok: false, error: "SOMETHING_ELSE" }, null]
+    .map((envelope) => { try { normaliseOrderListenEnd(envelope); return "read"; } catch (e) { return /answered no envelope this server reads/.test((e as Error).message) ? "thrown" : "other"; } });
+  assert(/order_listen_streams_end: the database refused an argument the schema requires/.test(threw) && unread.every((r) => r === "thrown"),
+    `a NO_NAME the schema should have caught throws as a divergence fault, and an envelope the store does not read throws there (${threw.slice(0, 70)} | ${unread.join(",")})`);
+
+  // The words: the order with its id, its cost and when the next may be made; each refusal; the value whole; the hint for a brain before 158 and for a role without the grant.
+  const rMade = say.renderEndListenStreams(made);
+  const rAgent = say.renderEndListenStreams(agent);
+  const rSoon = say.renderEndListenStreams(soon);
+  const rAway = say.renderEndListenStreams(away);
+  const rStuck = say.renderEndListenStreams(stuck);
+  const sv = rMade.structuredContent as { order: { id: string; caller: string | null; orderedBy: string | null; orderedAt: string }; leastSeconds: number; againAt: string };
+  const plain = say.renderEndListenStreams({ ok: true, value: { order: { id: ID, name: "oauth:op+gui", reason: "gone", orderedBy: "claude-code@laptop", orderedAt: "2026-11-30T20:21:13.755Z" }, leastSeconds: 900, againAt: "2026-11-30T20:36:13.755Z" } } as never).structuredContent as typeof sv;
+  assert(text(rMade) === `Ordered: the listen streams held under " Laptop" are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:36:13.755Z. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing.`
+      && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 900 && sv.againAt === "2026-11-30T20:36:13.755Z"
+      && !JSON.stringify(rMade).includes("its client is gone") && plain.order.caller === "oauth:op+gui" && plain.order.orderedBy === "claude-code@laptop"
+      && rAgent.isError === true && text(rAgent).includes("This key, op-key, is classified agent") && text(rAgent).startsWith("Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
+      && rSoon.isError === true && text(rSoon) === "Refused: an order on this name was made at 2026-11-30T20:21:13.755Z, and the least time between two is 900 seconds, since each order has every live client of the caller open its stream again. The next may be made after 2026-11-30T20:36:13.755Z."
+      && rAway.isError === true && text(rAway) === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly. Until it does, the lever is restarting the MCP server."
+      && rStuck.isError === true && /the agent registry cannot give this server until an operator acts/.test(text(rStuck)),
+    `end_listen_streams' render: the order with its id, the name in quotes, its cost and when the next may be made; the value its id, time, maker and caller by name, a name with a space nulled there and the reason nowhere; and each refusal (${text(rMade).slice(0, 80)} | ${text(rAgent).slice(0, 60)} | ${text(rSoon).slice(0, 50)})`);
+  assert(/migration 158/.test(say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist")) && /migration 158/.test(say.endListenStreamsHint('relation "listen_stream_orders" does not exist'))
+      && /server group's grant on listen_stream_orders/.test(say.endListenStreamsHint("permission denied for table listen_stream_orders")) && say.endListenStreamsHint("connection refused") === "",
+    `end_listen_streams' hint names a brain before 158 and a role without the grant, and nothing for another fault (${say.endListenStreamsHint("function order_listen_streams_end does not exist").slice(0, 60)})`);
+}
+
 console.log("\n[36g] The priority review's findings in the core and the words (SMD-3671 PR 2, migration 142): the list passing its filters to the store and a row read from its evidence; a decision's arguments that do not go together refused before the store, a date due at its day's end, the id lower-cased and the key's scope in the envelope; each of 142's answers as a value or its refusal; the no-agent-id paths; an envelope the store cannot read a fault; the words and values; the hint for a brain before 142; brain_info's row");
 {
   const { listPriorityFindings, reviewPriorityFinding } = await import("./core/findings.ts");

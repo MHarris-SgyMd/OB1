@@ -47,6 +47,12 @@ export interface RestDeps {
    * SMD-4493); a throw is a registry that could not be read. Absent, the route that asks it answers that it cannot.
    */
   revoked?(keyHashes: readonly string[]): Promise<string[]>;
+  /**
+   * The latest order an operator made to end each of these names' listen streams, for the names that have one (the
+   * store's `latestListenOrders`, migration 158; SMD-4493 PR 3a); a throw is orders that could not be read. Absent,
+   * the route that asks it answers with no order.
+   */
+  orders?(names: readonly string[]): Promise<{ name: string; id: string; orderedAt: string }[]>;
   /** Wraps a detached run (a job), so the stop waits for it. */
   track: CallOptions["track"];
   /** Where the one line per request goes (telemetry.ts's requestLine); telemetry.ts's request log unless a suite listens. */
@@ -254,6 +260,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const app = new Hono<RestEnv>();
   const write = (r: RequestRecord) => (deps.log ? deps.log(requestLine(r)) : logRequest(r));
   const faultLog = deps.faultLog ?? ((line: string) => console.error(line));
+  /** Whether the standing route's read of the orders last failed: its line is written as that begins and as it ends, not at every pass of every MCP server. */
+  let ordersUnread = false;
 
   // The enabled plugins' operations (SMD-2310), read at the first request that
   // needs them — the environment is seeded by then — and the document with
@@ -574,6 +582,15 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // when the forwarder's answer is not cached (BUSY, `credential: "forwarder"`,
   // after its retries, some two seconds). A name is taken on the asker's word:
   // one that begins `oauth:` is answered as a token caller's.
+  //   Each pair also carries `order` where an operator has ordered that name's
+  // listen streams ended (decision 4, migration 158): the name's latest order,
+  // its `id` and when it was made (`at`, the database's clock). The MCP server
+  // ends that name's streams once for each id. The orders are read after the
+  // revocations and are never this answer's failure: where they cannot be read
+  // (a database before 158, a role without the grant, a held table) every pair
+  // is answered with its standing and no order, and one line here says so, so
+  // an order then waits for a pass that can read it and no revocation waits on
+  // an order.
   app.post("/v1/callers/standing", async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;
@@ -616,8 +633,22 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
     }
     const listed = callerDigests(keys);
+    const orders = new Map<string, { id: string; at: string }>();
+    if (deps.orders && callers.length > 0) {
+      try {
+        for (const o of await deps.orders([...new Set(callers.map((p) => p.name))])) orders.set(o.name, { id: o.id, at: o.orderedAt });
+        if (ordersUnread) faultLog("callers/standing: an operator's orders to end listen streams are read again");
+        ordersUnread = false;
+      } catch (err) {
+        if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 158 applied? the server group's grant on listen_stream_orders held?)`);
+        ordersUnread = true;
+      }
+    }
     return c.json({
-      callers: callers.map(({ name, digest }) => ({ name, digest, standing: revoked.has(digest) ? "revoked" : name.startsWith("oauth:") || listed.has(digest) ? "stands" : "unknown" })),
+      callers: callers.map(({ name, digest }) => {
+        const order = orders.get(name);
+        return { name, digest, standing: revoked.has(digest) ? "revoked" : name.startsWith("oauth:") || listed.has(digest) ? "stands" : "unknown", ...(order ? { order } : {}) };
+      }),
     });
   });
 

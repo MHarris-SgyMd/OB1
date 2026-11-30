@@ -29,7 +29,7 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -49,6 +49,8 @@ import type {
   SetCapResult,
   SetSubjectRepoResult,
   ReleaseHolderResult,
+  OrderListenEndResult,
+  LatestListenOrder,
   ProvenanceNode,
   QueryActionLog,
   QueryAgendaLog,
@@ -1321,6 +1323,13 @@ export class SqlStore implements ThoughtStore {
     return normaliseReleaseHolder(rows[0]?.r);
   }
 
+  // SMD-4493 PR 3a: 158's operator write, one statement. The name rides as given, whole; the function decides who may, holds the least time between two orders on a name, and writes the order's row.
+  async orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult> {
+    const rows = await this.sql`
+      SELECT order_listen_streams_end(${opts.name}::text, ${opts.reason}::text, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    return normaliseOrderListenEnd(rows[0]?.r);
+  }
+
   // SMD-3671 PR 2: 142's findings, one statement. The matching rows are read narrow — the id and the order's keys
   // (FindingPosition) — for `total`, `before` (those at or ahead of the cursor) and the page, one more than `limit` so
   // `next` is read rather than guessed; the wide columns (evidence and outcome jsonb) are read for the page's rows alone.
@@ -1588,6 +1597,20 @@ export class SqlStore implements ThoughtStore {
       const rows = await tx`SELECT key_hash FROM ob1_agent_keys WHERE key_hash = ANY(${this.sql.array([...keyHashes], "TEXT")}::text[]) AND revoked_at IS NOT NULL`;
       return rows.map((r: Record<string, unknown>) => String(r.key_hash));
     }) as string[];
+  }
+
+  async latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]> {
+    if (names.length === 0) return [];
+    // A plain read of 158's table, by name exactly, with its lock wait capped as revokedKeys' is and for its reason:
+    // it runs at every pass of every MCP server, beside that read, and must not wait on a migration. The latest order
+    // of a name is its newest by the database's clock, ties by id.
+    return await this.sql.begin(async (tx) => {
+      await tx`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true)
+                 FROM (SELECT setting::int AS lt FROM pg_settings WHERE name = 'lock_timeout') s`;
+      const rows = await tx`SELECT DISTINCT ON (name) name, id, ordered_at FROM listen_stream_orders
+                             WHERE name = ANY(${this.sql.array([...names], "TEXT")}::text[]) ORDER BY name, ordered_at DESC, id`;
+      return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at) }));
+    }) as LatestListenOrder[];
   }
 
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {

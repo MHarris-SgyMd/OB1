@@ -4173,6 +4173,55 @@ console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migra
   }
 }
 
+console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migration 158): an operator orders one caller's listen streams ended — POST /v1/listen-streams/orders and MCP end_listen_streams — the order a row with the name as given and the reason, the REST answer whole and the tool's value its ids and names; a second on the name 409 LISTEN_ORDER_TOO_SOON with when the next may be made; an agent key 403 REFUSED_NOT_OPERATOR, a read key refused its scope, a blank reason 400; and the pass's route gives each pair of an ordered name its latest order, a name with none none");
+{
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  const NAME = "[30] oauth:someone+a client/α";
+  const OTHER = "[30] laptop";
+  const rowsOf = async () => (await sql`SELECT name, reason, ordered_by FROM listen_stream_orders WHERE name LIKE '[30]%' ORDER BY ordered_at, id`).map((r: Record<string, unknown>) => `${String(r.name)}|${String(r.reason)}|${String(r.ordered_by)}`);
+  try {
+    // Over REST: the order whole, its name as given, and when the next may be made.
+    const made = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "  its client   is gone " });
+    const order = (made.body.order ?? {}) as { id?: string; name?: string; reason?: string; orderedBy?: string; orderedAt?: string };
+    // A second on the name, over MCP: refused, with when the next may be made. Another name's, over MCP, is taken.
+    const again = await mcp("end_listen_streams", { name: NAME, reason: "again" });
+    const againRest = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "again" });
+    const other = await mcp("end_listen_streams", { name: OTHER, reason: "over MCP" });
+    const otherOrder = (other.sc.order ?? {}) as { id?: string; caller?: string | null; orderedBy?: string | null };
+    assert(made.status === 200 && /^[0-9a-f-]{36}$/.test(String(order.id)) && order.name === NAME && order.reason === "its client is gone" && order.orderedBy === "writer" && made.body.leastSeconds === 900
+        && Date.parse(String(made.body.againAt)) - Date.parse(String(order.orderedAt)) === 900_000
+        && again.isError === true && again.sc.code === "LISTEN_ORDER_TOO_SOON" && again.sc.againAt === made.body.againAt && /The next may be made after /.test(again.text)
+        && againRest.status === 409 && againRest.body.code === "LISTEN_ORDER_TOO_SOON" && againRest.body.againAt === made.body.againAt && againRest.body.orderedAt === order.orderedAt && againRest.body.leastSeconds === 900
+        && !other.isError && /^[0-9a-f-]{36}$/.test(String(otherOrder.id)) && otherOrder.caller === null && otherOrder.orderedBy === "writer" && other.text.includes(`held under ${JSON.stringify(OTHER)} are ended`) && !other.text.includes("over MCP")
+        && same(await rowsOf(), [`${NAME}|its client is gone|writer`, `${OTHER}|over MCP|writer`]),
+      `an operator's order over REST is a row, its name as given and its reason kept, answered whole with when the next may be made; a second on the name is 409 LISTEN_ORDER_TOO_SOON over both doors; another name's over MCP is taken, its value the order's id and its maker, a name with a space said in the text alone (${made.status} ${JSON.stringify(order.name)} | ${String(again.sc.code)} ${againRest.status} | ${other.isError ? "refused" : "made"}; ${JSON.stringify(await rowsOf())})`);
+
+    // Who may not: an agent key, by the database's gate; a read key, by its scope; and what the schema refuses before the database is asked.
+    const byAgent = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.rival);
+    const byAgentMcp = await mcp("end_listen_streams", { name: "[30] phone", reason: "nope" }, KEYS.rival);
+    const byReader = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.reader);
+    const blank = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "   " });
+    const noName = await rest("POST", "/v1/listen-streams/orders", { name: "", reason: "x" });
+    const longName = await rest("POST", "/v1/listen-streams/orders", { name: "n".repeat(1025), reason: "x" });
+    assert(byAgent.status === 403 && byAgent.body.code === "REFUSED_NOT_OPERATOR" && byAgentMcp.isError === true && byAgentMcp.sc.code === "REFUSED_NOT_OPERATOR"
+        && byReader.status === 403 && byReader.body.code !== "REFUSED_NOT_OPERATOR" && blank.status === 400 && noName.status === 400 && longName.status === 400 && (await rowsOf()).length === 2,
+      `an agent key is refused 403 REFUSED_NOT_OPERATOR over both doors, a read key by its scope, and a blank reason, an empty name and one past 1,024 characters 400, nothing written (${byAgent.status} ${String(byAgent.body.code)} | ${String(byAgentMcp.sc.code)} | ${byReader.status} ${String(byReader.body.code)} | ${blank.status} ${noName.status} ${longName.status}; ${(await rowsOf()).length} rows)`);
+
+    // The pass's route: each pair of an ordered name carries that name's latest order, by its id and its time; a name with none carries none.
+    const asked = [{ name: NAME, digest: hashKey(KEYS.reader) }, { name: NAME, digest: "c".repeat(64) }, { name: OTHER, digest: hashKey(KEYS.writer) }, { name: "[30] no order", digest: hashKey(KEYS.reader) }];
+    const r = await fetch(`${API}/v1/callers/standing`, { method: "POST", headers: { "x-brain-forwarder": KEYS.forwarder, "content-type": "application/json" }, body: JSON.stringify({ callers: asked }) });
+    const answered = ((await r.json() as { callers?: { name: string; standing: string; order?: { id: string; at: string } }[] }).callers ?? []);
+    assert(r.status === 200 && answered.length === 4 && answered[0].order?.id === order.id && answered[0].order?.at === order.orderedAt && same(answered[1].order, answered[0].order)
+        && answered[2].order?.id === otherOrder.id && answered[3].order === undefined && answered.every((c) => typeof c.standing === "string"),
+      `the pass's route gives each pair of an ordered name that name's latest order, by its id and its time, beside its standing, and a name with none no order (${r.status}; ${JSON.stringify(answered.map((c) => [c.standing, c.order?.id?.slice(0, 8) ?? null]))})`);
+  } finally {
+    // This section's orders, removed past the guard that keeps an order for ever.
+    await sql`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`;
+    await sql`DELETE FROM listen_stream_orders WHERE name LIKE '[30]%'`;
+    await sql`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

@@ -2638,6 +2638,14 @@ export const ROLE_GRANTS = Object.freeze({
     // board (SMD-2682). Soft as the rest: without it the Findings row says
     // the table is not readable by this role, and nothing else changes.
     Object.freeze({ table: "board_findings_posted", privileges: Object.freeze(["SELECT"]),           since: "087" }),
+    // An operator's orders that end one caller's listen streams (158, SMD-4493):
+    // `POST /v1/callers/standing` reads each name's latest order at every pass
+    // of an MCP server, and `end_listen_streams` writes one through
+    // order_listen_streams_end, which runs as the caller. Soft as the rest:
+    // without SELECT the pass is answered with no order and the REST core says
+    // so in a line, and without INSERT the operation is refused with this grant
+    // named. 158 carries both to a role that holds ob1_agent_keys already.
+    Object.freeze({ table: "listen_stream_orders", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
     // forget_thought (SMD-1723) runs as its owner since 144, which revoked it
     // from PUBLIC: EXECUTE is all a role needs to forget, and the stores it
     // reaches stay the owner's. Soft as the rest of this group — without it

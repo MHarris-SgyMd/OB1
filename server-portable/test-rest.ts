@@ -363,6 +363,55 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   assert(same(resolvedNames, ["f"]) && calls.length === 0, `…the forwarder alone looked up, so no caller asked of is registered or stamped, and no operation run (${JSON.stringify(resolvedNames)}, ${calls.length})`);
   const line = JSON.parse(lines[lines.length - 1]) as Record<string, unknown>;
   assert(line.route === "/v1/callers/standing" && line.agent === "f" && line.status === 200 && line.outcome === "ok" && line.tool === undefined, `…and its line names the route and the forwarder, and no tool (${lines[lines.length - 1]})`);
+  // Each pair's latest order (decision 4, SMD-4493 PR 3a): read once a question, each name once, after the revocations;
+  // carried by every pair of its name, whatever the pair's standing, and by no other; and never the answer's failure.
+  {
+    const ORDER = { id: "464cfc44-e73c-4a1f-b17f-aeb6e83c1472", at: "2026-11-30T20:21:13.755Z" };
+    const ordersAsked: string[][] = [];
+    const faults: string[] = [];
+    let ordersRead: "read" | "thrown" = "read";
+    let revokedRead: "read" | "thrown" = "read";
+    const ordered = createRestApp({
+      core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:read:${R},w:write:${W},f:forward:${F}` }), resolve: async () => ({ status: "ok" }),
+      revoked: async () => { if (revokedRead === "thrown") throw new Error("the registry is away"); return [W]; },
+      orders: async (names) => {
+        ordersAsked.push([...names]);
+        if (ordersRead === "thrown") throw new Error('relation "listen_stream_orders" does not exist\nLINE 1: a second line the log does not need');
+        return [{ name: "r", id: ORDER.id, orderedAt: ORDER.at }, { name: "w", id: ORDER.id, orderedAt: ORDER.at }, { name: "not asked of", id: ORDER.id, orderedAt: ORDER.at }];
+      },
+      faultLog: (line) => faults.push(line), track: (run) => run(),
+    });
+    const askOrdered = async (callers: { name: string; digest: string }[]) =>
+      json(await ordered.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers }) })));
+    const orderOf = (body: Record<string, unknown>) => (body.callers as { name: string; standing: string; order?: { id: string; at: string } }[]).map((c) => [c.name, c.standing, c.order ?? null]);
+    const four = [{ name: "r", digest: R }, { name: "r", digest: GONE }, { name: "w", digest: W }, { name: "gone", digest: GONE }];
+    const withOrders = await askOrdered(four);
+    assert(withOrders.status === 200 && same(orderOf(withOrders.body), [["r", "stands", ORDER], ["r", "unknown", ORDER], ["w", "revoked", ORDER], ["gone", "unknown", null]])
+        && ordersAsked.length === 1 && same(ordersAsked[0], ["r", "w", "gone"]) && faults.length === 0,
+      `a name's latest order rides on each pair of that name, whatever the pair's standing, as its id and its time; a name with none carries none, and an order for a name not asked of is not answered; the orders are read once, each name once (${JSON.stringify(orderOf(withOrders.body))}; asked ${JSON.stringify(ordersAsked)})`);
+    // The orders unread: every pair answered with its standing and no order, said in one line as it begins and one as it ends.
+    ordersRead = "thrown";
+    const unread1 = await askOrdered(four);
+    const unread2 = await askOrdered(four);
+    const linesWhileUnread = faults.length;
+    ordersRead = "read";
+    const readAgain = await askOrdered(four);
+    const linesOnceRead = faults.length;
+    ordersRead = "thrown";
+    await askOrdered(four);
+    assert(unread1.status === 200 && same(orderOf(unread1.body), [["r", "stands", null], ["r", "unknown", null], ["w", "revoked", null], ["gone", "unknown", null]]) && same(orderOf(unread2.body), orderOf(unread1.body))
+        && linesWhileUnread === 1 && /^callers\/standing: an operator's orders to end listen streams could not be read \(relation "listen_stream_orders" does not exist\); each caller is answered with its standing and no order/.test(faults[0]) && !faults[0].includes("LINE 1")
+        && same(orderOf(readAgain.body), orderOf(withOrders.body)) && linesOnceRead === 2 && faults[1] === "callers/standing: an operator's orders to end listen streams are read again" && faults.length === 3,
+      `orders that cannot be read are never the answer's failure: each pair has its standing and no order, in one line while it lasts, by the fault's first line, one more as they are read again, and one for the next time (${unread1.status}; ${JSON.stringify(faults.map((l) => l.slice(0, 70)))})`);
+    // No caller asked of reads no order; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
+    ordersRead = "read";
+    const askedBefore = ordersAsked.length;
+    const none = await askOrdered([]);
+    revokedRead = "thrown";
+    const away = await askOrdered(four);
+    assert(none.status === 200 && same(none.body.callers, []) && away.status === 503 && away.body.code === "STORE_UNAVAILABLE" && ordersAsked.length === askedBefore,
+      `a question that names no caller reads no order, and one the registry's revocations cannot be read for is the 503 it was, the orders not read (${none.status}, ${away.status} ${away.body.code}; ${ordersAsked.length - askedBefore} read(s))`);
+  }
   // The old single key is in no list, and is a caller's all the same.
   const legacy = createRestApp({ core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:read:${R},f:forward:${F}`, MCP_ACCESS_KEY: "legacy-raw" }), resolve: async () => ({ status: "ok" }), revoked: async () => [], track: (run) => run() });
   r = await json(await legacy.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers: [{ name: "MCP_ACCESS_KEY", digest: hashKey("legacy-raw") }, { name: "MCP_ACCESS_KEY", digest: GONE }, { name: "r", digest: R }] }) })));

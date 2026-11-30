@@ -170,6 +170,10 @@
       "scope": "write"
     },
     {
+      "name": "end_listen_streams",
+      "scope": "write"
+    },
+    {
       "name": "set_subject_repo",
       "scope": "write"
     },

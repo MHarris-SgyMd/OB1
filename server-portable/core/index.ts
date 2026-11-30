@@ -10,6 +10,7 @@ import * as writes from "./writes.ts";
 import * as workers from "./workers.ts";
 import * as mend from "./mend.ts";
 import * as claims from "./claims.ts";
+import * as listen from "./listen.ts";
 import * as priority from "./priority.ts";
 import * as weights from "./weights.ts";
 import * as findings from "./findings.ts";
@@ -76,6 +77,7 @@ export function createCore(deps: CoreDeps) {
     listClaims: bind(ctx, claims.listClaims),
     setWorkClaimCap: bind(ctx, claims.setWorkClaimCap),
     releaseHolderClaims: bind(ctx, claims.releaseHolderClaims),
+    endListenStreams: bind(ctx, listen.endListenStreams),
     thread: bind(ctx, threads.thread),
     setSubjectRepo: bind(ctx, threads.setSubjectRepo),
     relations: bind(ctx, relations.relations),
