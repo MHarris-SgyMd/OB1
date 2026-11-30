@@ -2549,7 +2549,8 @@ else {
    * own backlog, db/config.mjs's RETAG_BACKLOG_SQL. A live lease, or a
    * follower's fresh heartbeat for the key (PR 4a-2), is a run going, unless
    * the key's follower row is stale or ended (a follower gone); the sleep
-   * scheduler's run of it is read from PR 4b-4, so otherwise pending rows wait for a run, one
+   * scheduler's run of it is read since PR 4b-4, a fresh scheduler row naming
+   * the key the run; otherwise pending rows wait for a run, one
    * that stopped or a rebuild's requeue; an earlier key's pool with no live
    * lease and no follower running it is no worker's. With nothing unfinished, a
    * backlog waiting is said, with the follower that takes it where one is
@@ -2566,6 +2567,23 @@ else {
   const rtWaiting = await run(RENV);
   assert(/^\s*✓\s+retag pass\s+none unfinished; 3 thought\(s\) behind their tags wait for a run \(none has run here: ob1_config\.retag_key is unset\) — cd db && bun retag\.ts --url \$DATABASE_URL re-tags them\s*$/m.test(rtWaiting.out),
          `a backlog with no run yet is ok, counted, with the run that takes it (${row(rtWaiting.out, "retag pass")})`);
+  // Beside a sleep scheduler that takes re-tag (SMD-2298 PR 4b-4): its row names the key it runs (retagJob), so the
+  // backlog is its — a period other work begins, or after its next rescan, its first recording the key — with no hand run
+  // named; held (key), said so; a stopped one, once started again.
+  const sleepRow = (extra: Record<string, unknown>, age = "10 seconds") =>
+    claims`INSERT INTO ob1_config (key, value, updated_at) VALUES ('heartbeat:sleep', ${JSON.stringify({ v: 1, every_s: 60, running: false, outcome: "ok", reads: "yes", ...extra })}, now() - ${age}::interval)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`;
+  await sleepRow({ retagJob: RT });
+  const rtSchedWaiting = await run(RENV);
+  await sleepRow({ retagJob: RT, holds: [{ pass: "retag", why: "key", until: null }] });
+  const rtSchedHeldWaiting = await run(RENV);
+  await sleepRow({ retagJob: RT, ended: true, outcome: "stopped" });
+  const rtSchedStoppedWaiting = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:sleep'`;
+  assert(new RegExp(`^\\s*✓\\s+retag pass\\s+none unfinished; 3 thought\\(s\\) behind their tags wait for a run \\(none has run here: ob1_config\\.retag_key is unset\\) — the sleep scheduler re-tags them \\(stamped 1\\d s ago\\): in a period other work begins, or after its next rescan of its pools, its first recording ${rx(RT)}\\s*$`, "m").test(rtSchedWaiting.out)
+      && /— the sleep scheduler holds re-tag \(key\) until its key is settled \(the sleep row says how\), then re-tags them\s*$/m.test(row(rtSchedHeldWaiting.out, "retag pass"))
+      && /— the sleep scheduler re-tags them once it is started again \(the sleep row\)\s*$/m.test(row(rtSchedStoppedWaiting.out, "retag pass")),
+         `the backlog beside a scheduler that takes re-tag is its: running, held or stopped, no hand run named (PR 4b-4; ${row(rtSchedWaiting.out, "retag pass")} | ${row(rtSchedHeldWaiting.out, "retag pass")} | ${row(rtSchedStoppedWaiting.out, "retag pass")})`);
   // A run under the recorded key stopped: one re-tagged (still behind its text: due again), one pending, the fallback never pooled.
   await claims`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${RT})`;
   await claims.unsafe(`SELECT enqueue_thoughts('${RT}', ARRAY['${ids[0]}', '${ids[1]}']::uuid[])`);
@@ -2575,6 +2593,17 @@ else {
   assert(rtStopped.code === 0 && new RegExp(`^\\s*!\\s+retag pass\\s+${rx(RT)}: 3 thoughts pooled or behind their tags — 1 succeeded, 0 failed, 0 in flight, 1 pending, 1 not yet in the pool — 1 pending row\\(s\\) wait for a run under this key: one that stopped, or a text move's rebuild requeued them\\s*$`, "m").test(rtStopped.out)
       && /^\s*→ Finish it: cd db && bun retag\.ts --url \$DATABASE_URL; bun retag\.ts --url \$DATABASE_URL --status shows where it stands\.\s*$/.test(fix(rtStopped.out, "retag pass")),
          `pending rows warn with the counts, a stop or a rebuild's requeue named, and the command that finishes them (${row(rtStopped.out, "retag pass")} | ${fix(rtStopped.out, "retag pass").trim()})`);
+  // …the scheduler running the key (PR 4b-4): its pool, ok, no "finish it"; held (key), a warning naming the hold.
+  await sleepRow({ retagJob: RT });
+  const rtSchedPending = await run(RENV);
+  await sleepRow({ retagJob: RT, holds: [{ pass: "retag", why: "key", until: null }] });
+  const rtSchedHeld = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:sleep'`;
+  assert(new RegExp(`^\\s*✓\\s+retag pass\\s+${rx(RT)}: 3 thoughts pooled or behind their tags — .* — the sleep scheduler runs this key \\(stamped 1\\d s ago; idle, no period running\\)\\s*$`, "m").test(rtSchedPending.out)
+      && !/Finish it/.test(fix(rtSchedPending.out, "retag pass"))
+      && new RegExp(`^\\s*!\\s+retag pass\\s+${rx(RT)}: .* — the sleep scheduler runs this key \\(stamped 1\\d s ago; held out: retag \\(key\\)\\)\\s*$`, "m").test(rtSchedHeld.out)
+      && /^\s*→ The scheduler holds re-tag \(key\): ob1_config\.retag_key records another key, and it re-tags nothing until that is settled — the sleep row says the ways out\.\s*$/.test(fix(rtSchedHeld.out, "retag pass")),
+         `pending rows under the key a running scheduler carries are its, no hand run; held, said, the sleep row's ways out (PR 4b-4; ${row(rtSchedPending.out, "retag pass")} | ${row(rtSchedHeld.out, "retag pass")} | ${fix(rtSchedHeld.out, "retag pass").trim()})`);
   /** The line comparing the server's key with the recorded one, and its fix (PR 3b). */
   const keyLine = (out: string) => {
     const ls = out.split("\n");
@@ -2622,6 +2651,15 @@ else {
   assert(new RegExp(`^\\s*!\\s+retag pass\\s+${rx(RT)}: .* — its follower is not running \\(the workers row says so\\), and 1 claim\\(s\\) it held keep live leases until \\S+ UTC\\s*$`, "m").test(rtGoneLive.out)
       && /^\s*→ Start it again as the workers row says: it reclaims them once their leases lapse; the release_stale_leases tool \(work_type \S+, include_live/.test(fix(rtGoneLive.out, "retag pass")),
          `a follower gone with a live lease left warns: not running, its restart and the lease's release (review pass 1: no cell reached it; ${row(rtGoneLive.out, "retag pass")} | ${fix(rtGoneLive.out, "retag pass").trim()})`);
+  // …but beside a scheduler working the key, the live lease is its, not a follower gone's: no release of its own lease
+  // offered (PR 4b-3 review pass 1's carried note, PR 4b-4).
+  await rtBeat({ ended: true, outcome: "stopped" });
+  await sleepRow({ retagJob: RT, running: true, outcome: null, slept: { from: new Date(Date.now() - 60_000).toISOString().replace(/\d{3}Z$/, "000Z"), to: null } });
+  const rtSchedLive = await run(RENV);
+  await claims`DELETE FROM ob1_config WHERE key IN (${`heartbeat:${RT}`}, 'heartbeat:sleep')`;
+  assert(!/its follower is not running/.test(row(rtSchedLive.out, "retag pass")) && !/release_stale_leases/.test(fix(rtSchedLive.out, "retag pass"))
+      && /a pass under this key is running: 1 in flight/.test(row(rtSchedLive.out, "retag pass")),
+         `a live lease beside a stopped hand follower's row, the scheduler working the key: its run, no release offered (PR 4b-4; ${row(rtSchedLive.out, "retag pass")} | ${fix(rtSchedLive.out, "retag pass").trim()})`);
   await claims`UPDATE thought_work_claims SET ttl_expires_at = now() - interval '1 minute' WHERE work_type = ${RT} AND status = 'claimed'`;
   const rtDied = await run(RENV);
   // A follower of the key running beside it: its next poll reclaims the expired one (review pass 4: untested).
@@ -6015,7 +6053,11 @@ else {
       await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: false, outcome: "ok", reads: "yes", slept: { from: await at(300), to: await at(130) } }), 10);
       const retagBesideFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
       await beat("heartbeat:sleep", v({ every_s: 60, outcome: "failed", ended: true, reads: "yes" }), 20);
-      const retagNoneFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
+      // A stopped scheduler's row with no retagJob is read by its start under this configuration (PR 4b-4): under
+      // OB1_SLEEP_RETAG=off it runs no re-tag, nothing said; with re-tag on, started again it takes re-tag and refuses
+      // beside the follower, so it is named.
+      const retagNoneFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta", OB1_SLEEP_RETAG: "off" })).out, "sleep");
+      const retagStoppedOnFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
       // Two of them, in the plural (review pass 5).
       await beat("heartbeat:retag:old-meta@p1", v({ job: "retag:old-meta@p1", every_s: 60, running: true, outcome: null }), 10);
       await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", outcome: "failed", ended: true, reads: "yes" }), 20);
@@ -6024,9 +6066,55 @@ else {
       assert(/A re-tag follower run by hand runs here \(retag:stub-meta@p1\), and the scheduler will not run beside it: stop that retag\.ts --follow \(Ctrl-C, or its container\) — its row ends as it stops — then start the scheduler again/.test(retagDownFix)
           && !/ended on a failure — its log says why: start it again/.test(retagDownFix)
           && /A re-tag follower run by hand runs here \(retag:stub-meta@p1\), .*: at its next poll, idle or working, the scheduler refuses beside it and ends/.test(retagBesideFix)
-          && !/re-tag follower run by hand/.test(retagNoneFix)
+          && !/re-tag follower run by hand/.test(retagNoneFix) && /A re-tag follower run by hand runs here \(retag:stub-meta@p1\), .* — then start the scheduler again/.test(retagStoppedOnFix)
           && /Re-tag followers run by hand run here \((retag:stub-meta@p1, retag:old-meta@p1|retag:old-meta@p1, retag:stub-meta@p1)\), and the scheduler will not run beside them: stop those retag\.ts --follow runs \(Ctrl-C, or their containers\) — each row ends as its run stops/.test(retagTwoFix),
-        `a hand re-tag follower keeping a scheduler that runs re-tag down is named with its stop; running beside one, the next poll's end; beside one that runs none, nothing (${retagDownFix} | ${retagBesideFix} | ${retagNoneFix} | ${retagTwoFix})`);
+        `a hand re-tag follower keeping a scheduler that runs re-tag down is named with its stop; running beside one, the next poll's end; a stopped one under OB1_SLEEP_RETAG=off, nothing; with re-tag on, named, its start taking re-tag (${retagDownFix} | ${retagBesideFix} | ${retagNoneFix} | ${retagStoppedOnFix} | ${retagTwoFix})`);
+      // The sleep row's own words for re-tag (SMD-2298 PR 4b-4), by the subject sweep's rule: held (key), the ways out the
+      // scheduler's log gives (db/config.mjs's retagHoldWays), the recorded key read here; a record put right since, the
+      // next poll's lift; set down for a period, by its kind, with no generic "a pass failed" beside its hold alone;
+      // OB1_SLEEP_RETAG=off said, by a stopped row's start or a running one's word.
+      await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
+      await claims`INSERT INTO ob1_config (key, value) VALUES ('retag_key', 'retag:other-meta@p1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      const slept = { from: await at(300), to: await at(130) };
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: false, outcome: "ok", reads: "yes", slept, holds: [{ pass: "retag", why: "key", until: null }] }), 10);
+      const keyHeldFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
+      await claims`UPDATE ob1_config SET value = 'retag:stub-meta@p1' WHERE key = 'retag_key'`;
+      const keyLiftedFix = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
+      await claims`DELETE FROM ob1_config WHERE key = 'retag_key'`;
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: false, outcome: "failed", reads: "yes", slept, holds: [{ pass: "retag", why: "model", until: null }] }), 10);
+      const retagDownRow = await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" });
+      await beat("heartbeat:sleep", v({ every_s: 60, outcome: "stopped", ended: true, reads: "yes", slept }), 20);
+      const offStopped = row((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta", OB1_SLEEP_RETAG: "off" })).out, "sleep");
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", running: false, outcome: "ok", reads: "yes", slept }), 10);
+      const offRunning = row((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta", OB1_SLEEP_RETAG: "off" })).out, "sleep");
+      const onRunning = row((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "sleep");
+      await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
+      assert(keyHeldFix.includes("Re-tag is held: ob1_config.retag_key records retag:other-meta@p1, and this configuration tags under retag:stub-meta@p1 — the scheduler records the key when none is, and never switches one. To re-tag the corpus under retag:stub-meta@p1, run cd db && OB1_METADATA_MODEL=stub-meta bun retag.ts --url $DATABASE_URL --switch-key --limit 1")
+          && keyHeldFix.includes("to keep retag:other-meta@p1, set OB1_METADATA_MODEL back to other-meta in deploy/.env and recreate api and the coordinator (up -d api coordinator)")
+          && /Re-tag is held \(key\) by the row's last word, but ob1_config\.retag_key records retag:stub-meta@p1, this configuration's: the scheduler lifts the hold at its next poll/.test(keyLiftedFix),
+        `the sleep row's re-tag key hold: the ways out the scheduler's log gives, the recorded key read; put right since, the next poll's lift (${keyHeldFix} | ${keyLiftedFix})`);
+      assert(fix(retagDownRow.out, "sleep").includes("Re-tag was set down for its last period (model) — the metadata model is not served: pull the model its log names, or set OB1_METADATA_MODEL to one the provider serves")
+          && !/Its last pass failed/.test(fix(retagDownRow.out, "sleep")),
+        `re-tag set down for a period, its kind's remedy, and no generic "a pass failed" beside its hold alone (${fix(retagDownRow.out, "sleep")})`);
+      assert(offStopped.includes("re-tag does not run in sleep — OB1_SLEEP_RETAG=off here, the opt-out: a re-tag run by hand is its runner")
+          && offRunning.includes("re-tag runs as it started, until the coordinator is recreated — OB1_SLEEP_RETAG=off here, the opt-out")
+          && !/OB1_SLEEP_RETAG/.test(onRunning),
+        `OB1_SLEEP_RETAG=off said on the sleep row: a stopped scheduler's start runs no re-tag; a running one's as it started; with re-tag on, nothing (${offStopped} | ${offRunning})`);
+      // The workers row's retire by the same rule (PR 4b-4): a stopped scheduler's row with no retagJob, started again under
+      // this configuration, takes re-tag — retire the stopped follower; under OB1_SLEEP_RETAG=off or an unfit model name it
+      // does not, and the follower is started again, re-tag's runner (PR 4b-3 review pass 5's carried note: an old row's
+      // retagJob had it retired under off).
+      await beat("heartbeat:retag:stub-meta@p1", v({ job: "retag:stub-meta@p1", every_s: 60, outcome: "stopped", ended: true }), 30);
+      await beat("heartbeat:sleep", v({ every_s: 60, outcome: "stopped", ended: true, reads: "yes", slept }), 20);
+      const stoppedOnRetire = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" })).out, "workers");
+      await beat("heartbeat:sleep", v({ every_s: 60, retagJob: "retag:stub-meta@p1", outcome: "stopped", ended: true, reads: "yes", slept }), 20);
+      const stoppedOffStart = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub-meta", OB1_SLEEP_RETAG: "off" })).out, "workers");
+      const stoppedUnfitStart = fix((await run({ ...LOG_ON, OB1_METADATA_MODEL: "stub meta" })).out, "workers");
+      await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
+      assert(stoppedOnRetire.includes("retag:stub-meta@p1 stopped, and the sleep scheduler runs re-tag here instead once it is started again (the sleep row)")
+          && !/runs re-tag here instead/.test(stoppedOffStart) && /start it again — cd db && bun retag\.ts --url \$DATABASE_URL --follow/.test(stoppedOffStart)
+          && !/runs re-tag here instead/.test(stoppedUnfitStart),
+        `a stopped scheduler's start under this configuration decides the retire: re-tag on, retired; off, or an unfit model name, the follower started again (${stoppedOnRetire} | ${stoppedOffStart} | ${stoppedUnfitStart})`);
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
 
       // The thoughts its stops hold back (SMD-2694): one gaining windows across

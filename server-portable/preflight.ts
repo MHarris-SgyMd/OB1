@@ -33,7 +33,7 @@ import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding } from "./consolidate-decide.ts";
-import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, RESTART_OVERDUE_S, secondsSince, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
+import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
 import { drainBoundFrom } from "./shutdown.ts";
@@ -45,7 +45,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
 import { migrationSha } from "../db/version.mjs";
-import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
+import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagHoldWays, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
 import type { PassCounts } from "../db/config.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
 
@@ -217,6 +217,23 @@ const embUnfit = reembedKeyUnfit(embModel, embDim);
  */
 const resolvedEmbed = resolveEmbedConfig(env);
 const { metadataModel: metaModel, judgeModel, egress } = resolvedEmbed;
+/** This tree's tag prompt version: the re-tag key's, with the metadata model (SMD-2298). */
+const { METADATA_PROMPT_VERSION: retagVersion } = await import("./metadata.ts");
+/**
+ * Whether the sleep scheduler, started under this configuration, runs re-tag (SMD-2298 PR 4b-4): OB1_SLEEP_RETAG not
+ * `off` — the coordinator hands it as --retag, the maintainer's opt-out — and a metadata model's name forming a key its
+ * row carries (retagKeyUnfit); either keeps re-tag out of it, a follower by hand then re-tag's runner, not refused.
+ */
+const retagOffHere = env.OB1_SLEEP_RETAG === "off";
+const retagUnfitHere = retagKeyUnfit(metaModel, retagVersion);
+const retagOnHere = !retagOffHere && retagUnfitHere === null;
+/**
+ * Whether the scheduler a sleep row is takes re-tag (PR 4b-4): a fresh row's own word, its retagJob, as a running
+ * scheduler read its settings at its start; a stopped or stale one's start under this configuration — its row's word
+ * outlives it, and under --retag off its old retagJob would have a hand follower stopped that is now re-tag's runner
+ * (PR 4b-3 review pass 5). Where it takes re-tag, it refuses beside a re-tag follower by hand.
+ */
+const sleepTakesRetag = (b: WorkerHeartbeat | undefined): boolean => b !== undefined && (freshBeat(b) ? b.retagJob !== undefined : retagOnHere);
 /**
  * The two endpoints, by embed.ts's rule — the one the server dials by — so the
  * rows below print what a capture will do, not a second opinion of it. Until
@@ -444,6 +461,16 @@ const subjectsDownRemedy = (kind: string): string =>
   : kind === "model" ? "the judge model is not served: pull the model its log names, or set OB1_JUDGE_MODEL to one the provider serves"
   : kind === "provider" ? "the provider refused the judge model's one-token call: check the chat endpoint's key and base URL (OB1_CHAT_API_KEY and OB1_CHAT_BASE_URL, else OB1_LLM_API_KEY and OB1_LLM_BASE_URL), and the account's credit where it answered 402"
   : startRefusalRemedy(kind);
+/**
+ * What mends the cause that set the sleep scheduler's re-tag down for a period (heartbeat:sleep's `holds`, SMD-2298 PR
+ * 4b-4): its start refusal's remedy in the metadata model's and the chat endpoint's words, and the scheduler's for an end
+ * of its own, whose cause its log names.
+ */
+const retagDownRemedy = (kind: string): string =>
+  kind === "failed" ? "it ended by itself — the provider refusing the request itself (three thoughts refused in a row, its shape check's note refused too), a grant refused, the database lost past its start, or a throw — and its log gives the reason"
+  : kind === "model" ? "the metadata model is not served: pull the model its log names, or set OB1_METADATA_MODEL to one the provider serves"
+  : kind === "provider" ? "the provider refused the metadata model's one-token call: check the chat endpoint's key and base URL (OB1_CHAT_API_KEY and OB1_CHAT_BASE_URL, else OB1_LLM_API_KEY and OB1_LLM_BASE_URL), and the account's credit where it answered 402"
+  : startRefusalRemedy(kind, "retag");
 /**
  * A running pass's failed rows: a worker never retries them on its own (a
  * follower's --retry-failed runs once, before it follows), so a running row
@@ -5369,8 +5396,10 @@ if (configFailed) {
          * lease, or a follower's fresh heartbeat for the key (PR 4a-2), is a
          * run in progress — but a live lease beside the key's follower row
          * stale or ended is a follower gone, its leases named for release; the
-         * sleep scheduler's run of it, since PR 4b-3, is read here from PR 4b-4,
-         * so otherwise pending rows wait for a run: one that stopped, or a text move's rebuild requeued them (150),
+         * sleep scheduler's run of it (PR 4b-3) is read here since PR 4b-4 — a
+         * fresh scheduler row naming the key (retagJob) is the run, its leases and
+         * its pool its, and the backlog its next period's — so otherwise pending
+         * rows wait for a run: one that stopped, or a text move's rebuild requeued them (150),
          * which nothing here tells apart. An earlier key's pool with no live
          * lease and no follower running it is no worker's and counts as nothing
          * unfinished. With nothing unfinished, a backlog waiting for a run is
@@ -5448,6 +5477,14 @@ if (configFailed) {
             // one-shot run named here as well would be a second worker.
             const followerKey = recorded ?? serverKey;
             const followerGone = (facts.workers?.heartbeats ?? []).some((h) => h.worker === "retag" && !freshBeat(h));
+            // The sleep scheduler, fresh, running `key` (SMD-2298 PR 4b-4): its row names the key it runs (retagJob, PR
+            // 4b-2), so no configuration is read to guess it, as the consolidate row must. Its followers stamp through its
+            // row, so a pool it works is its, with no remedy that starts a worker beside it.
+            const sleepRow = sleepBeatOf(facts.workers?.heartbeats ?? []);
+            const schedulerOn = (key: string): WorkerHeartbeat | undefined =>
+              sleepRow !== undefined && freshBeat(sleepRow) && sleepRow.retagJob === key ? sleepRow : undefined;
+            /** The scheduler's re-tag held (key), by its row: it re-tags nothing until its key is settled (the sleep row's fix). */
+            const keyHeld = (b: WorkerHeartbeat): boolean => (b.holds ?? []).some((x) => x.pass === "retag" && x.why === "key");
             for (const [key, c] of [...byKey].sort(([a], [b]) => a.localeCompare(b))) {
               if (!passUnfinished(c)) continue;
               c.unpooled = Number((await backlogOf(key)).unpooled);
@@ -5461,7 +5498,10 @@ if (configFailed) {
               // fresher word, so the follower reads gone, not running.
               const beat = facts.workers?.heartbeats.find((h) => h.worker === "retag" && h.job === key);
               const follower = beat && freshBeat(beat) ? beat : undefined;
-              if (beat && !follower && l.live > 0) {
+              const sleeping = schedulerOn(key);
+              // Live leases beside a stale hand follower's row are the scheduler's while it works this key, not a follower
+              // gone (PR 4b-3 review pass 1's carried note: the row offered the release of the scheduler's own leases).
+              if (beat && !follower && l.live > 0 && !sleeping?.running) {
                 unfinished++;
                 // Under another key than K no start here runs this pool again (review pass 5): its leases lapse, or are
                 // returned; under K, the follower's start reclaims them.
@@ -5488,6 +5528,30 @@ if (configFailed) {
                   : "";
                 const r = runningRow(key, c, `${key}: ${counts} — ${l.live > 0 ? runningWords(l, c) : followerWords}`);
                 add("retag pass", r.status, r.detail, r.fix);
+                continue;
+              }
+              // No live lease, no follower: the scheduler works the key it runs between its periods (PR 4b-4), as the
+              // consolidate row reads it — its pool its, with no "finish it" beside it, and a dead worker's expired leases
+              // its to reclaim when it next works the key.
+              if (sleeping) {
+                const beside = [...followersBeside(facts.workers?.heartbeats ?? [], sleeping), ...handFollowersOf(facts.workers?.heartbeats ?? [], "retag")];
+                const died = l.expired ? `; ${l.expired} left by a worker that died, which the scheduler reclaims when it next works this key${besideWords(beside)}` : "";
+                const diedFix = l.expired ? fixOf(besideFix(beside), reclaim(key)) : "";
+                const words = `${key}: ${counts} — the sleep scheduler runs this key (stamped ${ago(sleeping.ageS)} ago; ${passWords(sleeping, "retag", "idle, no period running")})`;
+                unfinished++;
+                if (keyHeld(sleeping)) {
+                  add("retag pass", "warn", `${words}${died}`, fixOf("The scheduler holds re-tag (key): ob1_config.retag_key records another key, and it re-tags nothing until that is settled — the sleep row says the ways out.", diedFix));
+                } else if (sleeping.outcome === "failed") {
+                  const failedRows = c.failed ? ` The retry_failed tool (work_type ${key}) puts its ${c.failed} failed row(s) back to pending once their cause is fixed.` : "";
+                  add("retag pass", "warn", `${words}, and its last pass failed${died}`,
+                      fixOf(sleeping.running && sleeping.waitingMidPass?.includes("retag")
+                        ? `The provider stopped answering mid-pass — check it, and the model provider rows here (--deep probes chat); the scheduler's pass goes on by itself once it answers, with no second worker.${failedRows}`
+                        : `The scheduler's log and the sleep row say why — re-tag set down for a period, a pass refused at its start, or the provider kept failing — with no second worker.${failedRows}`, diedFix));
+                } else {
+                  const r = runningRow(key, c, words, died);
+                  if (l.expired) add("retag pass", "warn", r.detail, fixOf(r.fix ?? "", diedFix));
+                  else add("retag pass", r.status, r.detail, r.fix);
+                }
                 continue;
               }
               // A key other than the recorded one: a pool a --switch-key left (PR 2's record names it). db/retag.ts runs
@@ -5527,7 +5591,20 @@ if (configFailed) {
               // A follower of the key takes the backlog at its next poll; one stopped, at its restart — not a one-shot run
               // beside it, a second worker (review pass 1: the line named the run whatever the follower did).
               const beat = facts.workers?.heartbeats.find((h) => h.worker === "retag" && h.job === key);
+              // The scheduler that takes re-tag re-tags the backlog (PR 4b-4): a running one on this key — its claims each
+              // poll, the rest at a rescan of its pools or a period other work begins — held, once its key is settled; a
+              // stopped one, once started again. Where none is recorded, its first period records this configuration's
+              // key, the count's target.
+              const sched = sleepRow !== undefined && sleepTakesRetag(sleepRow) ? sleepRow : undefined;
+              const schedKey = sched && freshBeat(sched) ? sched.retagJob : serverKey;
+              // Held, it runs this configuration's key beside another recorded: said whatever key the count is under.
+              const schedWords = sched === undefined ? null
+                : freshBeat(sched) && keyHeld(sched) ? "the sleep scheduler holds re-tag (key) until its key is settled (the sleep row says how), then re-tags them"
+                : schedKey !== (recorded === null ? serverKey : key) ? null
+                : !freshBeat(sched) ? "the sleep scheduler re-tags them once it is started again (the sleep row)"
+                : `the sleep scheduler re-tags them (stamped ${ago(sched.ageS)} ago): in a period other work begins, or after its next rescan of its pools${recorded === null ? `, its first recording ${serverKey}` : ""}`;
               if (behind === 0) add("retag pass", "ok", "none unfinished");
+              else if (schedWords !== null) add("retag pass", "ok", `${words} — ${schedWords}`);
               else if ("words" in how) add("retag pass", "ok", `${words} — ${how.words}`);
               else if (beat && freshBeat(beat)) add("retag pass", "ok", `${words} — the follower running this key (stamped ${ago(beat.ageS)} ago) pools them at its next poll`);
               else if (beat || followerGone) add("retag pass", "ok", `${words} — its follower is not running: start it again as the workers row says, and it re-tags them`);
@@ -5848,8 +5925,10 @@ if (configFailed) {
                 }
                 // A scheduler that runs re-tag — its row carries its key — will not run beside a re-tag follower (SMD-2298 PR
                 // 4b-3): one stopped is a retag.ts --follow run by hand, retired, as a re-embed follower is, not started again.
-                if ((h.stale || h.ended) && h.worker === "retag" && sleepBeat?.retagJob !== undefined) {
-                  const own = sleepBeat.retagJob;
+                // Whether it takes re-tag: a running row's retagJob, a stopped one's start under this configuration — not
+                // under --retag off or an unfit model name, where the follower is re-tag's runner (PR 4b-4).
+                if ((h.stale || h.ended) && h.worker === "retag" && sleepBeat !== undefined && sleepTakesRetag(sleepBeat)) {
+                  const own = (sleepRuns && sleepBeat.retagJob) || retagKey(metaModel, retagVersion);
                   const other = h.job !== undefined && h.job !== own ? ` The scheduler runs ${own} alone, not ${h.job}: the retag pass row says how ${h.job}'s pass goes on, if it has not ended.` : "";
                   // Held (key), it refuses beside a follower all the same, but re-tags nothing until its key is settled (review pass 5).
                   const keyHeld = (sleepBeat.holds ?? []).some((x) => x.pass === "retag" && x.why === "key");
@@ -6040,8 +6119,14 @@ if (configFailed) {
             // the embedding config row, which skips this one (review pass 1).
             const unfitName = (h.reembedJob === undefined || down) && embUnfit === "model";
             const unfitDetail = unfitName ? `; ${h.reembedJob !== undefined ? "started again, " : ""}re-embed does not run in sleep — this stack's OB1_EMBEDDING_MODEL is no model name its row can carry (ASCII letters, digits and . _ : @ / + -, the name and its width at most 120 characters as <name>@<width>); any backlog is re-embedded by hand, as the vector models and re-embed pass rows say` : "";
+            // Re-tag kept out of it, by this configuration (SMD-2298 PR 4b-4): OB1_SLEEP_RETAG=off, the opt-out, or a metadata
+            // model's name no row carries — said, its row's own word where it runs on as it started.
+            const retagOutWhy = retagOffHere ? "OB1_SLEEP_RETAG=off here, the opt-out" : retagUnfitHere !== null ? "this stack's OB1_METADATA_MODEL is no model name its row can carry (ASCII letters, digits and . _ : @ / + -, the name and the prompt version at most 120 characters as <name>@p<version>)" : null;
+            const retagDetail = retagOutWhy === null ? ""
+              : sleepTakesRetag(h) ? `; re-tag runs as it started, until the coordinator is recreated — ${retagOutWhy}, which keeps re-tag out of it then`
+              : `; re-tag does not run in sleep — ${retagOutWhy}: a re-tag run by hand is its runner, as the retag pass row says`;
             // Re-embed's hold is said with its remedy below, where it is set aside or down (review pass 1).
-            const detail = `${heartbeatState(h, set ? { leave: ["reembed"] } : {})}${refusedBy ? `, refused at a pass's start (${refusedBy})` : ""}; ${sleepWords}; ${down ? `when it runs, ${wakes}` : wakes}${budgetDetail}${heldDetail}${setDetail}${unfitDetail}`;
+            const detail = `${heartbeatState(h, set ? { leave: ["reembed"] } : {})}${refusedBy ? `, refused at a pass's start (${refusedBy})` : ""}; ${sleepWords}; ${down ? `when it runs, ${wakes}` : wakes}${budgetDetail}${heldDetail}${setDetail}${unfitDetail}${retagDetail}`;
             const fixes: string[] = [];
             // An ended row's set-down is mended first: the restart below starts it (review pass 2: the order read restart, then mend).
             // Not under a model name that keeps re-embed out once started again: nothing would set it down (review pass 3).
@@ -6053,11 +6138,12 @@ if (configFailed) {
             // Only beside a scheduler that runs re-embed — its row carries the key: v1.9.0's
             // does not refuse beside one, which may be the only worker (review pass 7) —
             // or one kept out of it by its model name, which still refuses beside one (SMD-3486 review pass 1).
-            // And a re-tag follower run by hand, beside a scheduler that runs re-tag — its row carries its key (SMD-2298 PR
-            // 4b-3, review pass 3: one refused it, and this read "ended on a failure: start it again", which refuses again).
+            // And a re-tag follower run by hand, beside a scheduler that takes re-tag — a running row's key, a stopped one's
+            // start under this configuration (sleepTakesRetag; SMD-2298 PR 4b-3, review pass 3: one refused it, and this read
+            // "ended on a failure: start it again", which refuses again).
             const handFollowers = [
               ...(h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats, "reembed") : []),
-              ...(h.retagJob !== undefined ? handFollowersOf(w.heartbeats, "retag") : []),
+              ...(sleepTakesRetag(h) ? handFollowersOf(w.heartbeats, "retag") : []),
             ];
             const retagHands = handFollowers.filter((b) => b.worker === "retag").length;
             // One in the singular, as before; more in the plural (review pass 5).
@@ -6074,7 +6160,10 @@ if (configFailed) {
             const subjectsJudgeHeld = subjectsHold?.why === "judge";
             const subjectsDown = subjectsHold !== undefined && subjectsHold.why !== "judge" && subjectsHold.why !== "key" ? subjectsHold.why : null;
             // Another pass held beside it, a start refusal the scheduler retries among them: not running on meanwhile.
-            const othersHeld = h.holds?.some((x) => x.pass !== "subjects") ?? false;
+            // Re-tag's, by the sweep's rule (SMD-2298 PR 4b-4): held for another key recorded, or set down for a period.
+            const retagHold = h.holds?.find((x) => x.pass === "retag" && x.why !== "statement");
+            const retagDown = retagHold !== undefined && retagHold.why !== "key" ? retagHold.why : null;
+            const othersHeld = h.holds?.some((x) => x.pass !== "subjects" && x.pass !== "retag") ?? false;
             // Whether a line here said a failed pass's cause, so the judge hold's fix names another pass's failure
             // where none did (SMD-3306 PR 6b-1's review pass 6, cold read: a pass waiting on its provider took the
             // line, and the failure went unsaid): the generic cause's line or a statement hold's; nor where a line
@@ -6136,7 +6225,7 @@ if (configFailed) {
               // (SMD-2679); and once the setting passes the bound it stopped
               // at, the next sleep tells (review passes 1 and 2).
               fixes.push(`Its last sleep stopped when a pass's statement passed ${stmtWhat}: its log names the pass and Postgres's words. A scan the brain has outgrown needs longer — ${stmtHow} in deploy/.env (--statement-timeout from a checkout), then ${restartCommand("sleep", null)}; until then each sleep tries again and stops there.`);
-            } else if (h.outcome === "failed" && !stmtHeld.length && (setFix === null || set?.kind === "outage") && (subjectsHold === undefined || othersHeld)) {
+            } else if (h.outcome === "failed" && !stmtHeld.length && (setFix === null || set?.kind === "outage") && ((subjectsHold === undefined && retagHold === undefined) || othersHeld)) {
               // Not where the subject sweep's judge hold says why: its alarm ends its run failed, and neither cause
               // here is its (SMD-3306 PR 6b-1's review pass 4, the consumer's prototype: the hold's fix came after
               // them); but beside another pass's hold, a start refusal this line names, and the hold's fix names
@@ -6184,6 +6273,20 @@ if (configFailed) {
             // setting mended in deploy/.env reaches it once the coordinator is recreated (review pass 1, walkthrough).
             if (subjectsDown !== null) {
               fixes.push(`The subject sweep was set down for ${h.running && !down ? "this" : "its last"} period (${subjectsDown}) — ${subjectsDownRemedy(subjectsDown)}; ${down ? "mend that before the scheduler starts again, a setting in deploy/.env reaching it once the coordinator is recreated (up -d coordinator), or its next period sets the sweep down again" : "a setting mended in deploy/.env reaches the scheduler once the coordinator is recreated (up -d coordinator), and the next period with work tries the sweep again"}.${subjectsTail()}`);
+            }
+            // Re-tag held for another key recorded, by the scheduler's word (SMD-2298 PR 4b-4): it records the key when none
+            // is and never switches one; the ways out are its log's, defined once (db/config.mjs's retagHoldWays), the
+            // recorded key read here — a hold the row carries past a record put right since reads lifted at its next poll.
+            if (retagHold?.why === "key") {
+              const named = recorded.retag_key || null;
+              const ours = retagKey(metaModel, retagVersion);
+              fixes.push(named !== null && named !== ours
+                ? `Re-tag is held: ob1_config.retag_key records ${named}, and this configuration tags under ${ours} — the scheduler records the key when none is, and never switches one. ${retagHoldWays(named, metaModel, retagVersion, shellWord)}${subjectsTail()}`
+                : `Re-tag is held (key) by the row's last word, but ob1_config.retag_key ${named === null ? "records no key now" : `records ${ours}, this configuration's`}: the scheduler lifts the hold at its next poll${down ? " once it is started again" : ""}, and re-tags in the next period with work.${subjectsTail()}`);
+            }
+            // Set down for a period, by its word (PR 4b-4), as the sweep's is: re-armed at each.
+            if (retagDown !== null) {
+              fixes.push(`Re-tag was set down for ${h.running && !down ? "this" : "its last"} period (${retagDown}) — ${retagDownRemedy(retagDown)}; ${down ? "mend that before the scheduler starts again, a setting in deploy/.env reaching it once the coordinator is recreated (up -d coordinator), or its next period sets re-tag down again" : "a setting mended in deploy/.env reaches the scheduler once the coordinator is recreated (up -d coordinator), and the next period with work tries re-tag again"}.${subjectsTail()}`);
             }
             if (stuck.length) {
               const one = stuck.length === 1;
