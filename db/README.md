@@ -6848,9 +6848,10 @@ re-embed out of sleep and says so once at its start (SMD-3486) — and a
 stopped one by the configuration its restart takes),
 `retagJob` is its own re-tag key (`retag:<model>@p<version>`, bounded as
 re-embed's is: the name in the alphabet, `<model>@p<version>` at most 120
-characters; kept by the parse since SMD-2298 PR 4b-2, written once the
-scheduler runs re-tag, PR 4b-3, and acted on by preflight from PR 4b-4 — a row
-without one is from a scheduler that runs no re-tag),
+characters; kept by the parse since SMD-2298 PR 4b-2, written by a
+scheduler that runs re-tag since PR 4b-3, and acted on by preflight from PR
+4b-4 — a row without one is from a scheduler that runs no re-tag: before 4b-3,
+under --retag off, or under a metadata model's name no row carries),
 and `aside` carries re-embed set aside on a model switch —
 `{ reembed: { kind: "model-switch", recorded, configured } }`, the model the
 brain records and the stack's — until the record is put right (read at each
@@ -7225,8 +7226,8 @@ before any write, a provider that does not answer at start waited for, a
 database outage waited out, an outage mid-pass waited out on its heartbeat
 (`heartbeat:retag:<job>`, which preflight's workers and `retag pass` rows
 read), and the backlog pooled again at every pass — no capture trigger feeds
-the pool. Not yet: the sleep pass (PR 4b). test-live [29] drives it against a
-stub chat endpoint.
+the pool. The sleep scheduler runs it as a pass beside consolidation since
+PR 4b-3 (db/sleep.ts). test-live [29] drives it against a stub chat endpoint.
 
 ## Extensions
 
