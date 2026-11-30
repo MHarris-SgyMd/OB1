@@ -1424,7 +1424,8 @@ export async function vectorCome(sql: SQL, mark: VectorMark, slackS: number): Pr
 const FOLLOWER_KEY = new RegExp(`^heartbeat:(extract|consolidate|reembed):${NAME_CHARS}{1,120}$`);
 /**
  * …and a re-tag follower's beside them, where the scheduler runs re-tag (SMD-2298 PR 4b-3): one by hand does not yield
- * to a live call either. Where the scheduler runs no re-tag — --retag off, or a metadata model's name no row carries
+ * to a live call either — held (key) too, which lifts at any idle poll, both then running (review pass 6); the hold's
+ * own way out is a one-shot run, which writes no heartbeat. Where the scheduler runs no re-tag — --retag off, or a metadata model's name no row carries
  * (review pass 1: refused beside one, where preflight reads its row with no retagJob and starts it) — it is no follower
  * beside the scheduler but re-tag's runner, the pass a hand run's, and is not counted.
  */
@@ -2329,11 +2330,17 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       : rec !== null ? ` — ${shown}'s tag prompt, version ${rec.promptVersion}, is older than this tree's, which no setting here runs under` : ` — ${shown} is no key db/retag.ts makes (retag:<model>@p<version>), which no run is under`;
     return `${lead} To re-tag the corpus under ${JOBS.retag}, run ${switchRun} --limit 1 from a checkout at this stack's release, the scheduler's runs taking the rest — its --dry-run first counts what is behind it, one call to ${cleanForDisplay(cfg.metadataModel)} a thought${keep}.${tail}`;
   };
-  /** Re-tag's hold as just read: said when it changes — held, or lifted, the next period with work re-tagging — and its pool left while it stands. True when it changed, for the row's next write (sayAside). */
-  const noteRetagHold = (now: { held: "key" | null; named: string | null }): boolean => {
+  /**
+   * Re-tag's hold as just read: said when it changes — held, or lifted, the next period with work re-tagging, or
+   * (`inPeriod`) this period once its stopped run ends — and its pool left while it stands; lifted, its pool left no
+   * more unless a set-down stands (review pass 6: a one-shot run whose hold lifted mid-period and whose re-tag drained
+   * exited 1). True when it changed, for the row's next write (sayAside), which each caller makes.
+   */
+  const noteRetagHold = (now: { held: "key" | null; named: string | null }, inPeriod = false): boolean => {
     const changed = now.held !== retagHeld || (now.held === "key" && now.named !== retagNamed);
     if (changed && now.held === "key") err(retagKeyLine(now.named as string));
-    else if (changed) out(`  re-tag's hold (key) is lifted: ob1_config.retag_key ${now.named === null ? `names no key now, and re-tag records ${JOBS.retag}` : `is ${JOBS.retag}, this stack's`} — the next period with work re-tags`);
+    else if (changed) out(`  re-tag's hold (key) is lifted: ob1_config.retag_key ${now.named === null ? `names no key now, and re-tag records ${JOBS.retag}` : `is ${JOBS.retag}, this stack's`} — ${inPeriod ? "re-tag starts again in this period once its stopped run ends" : "the next period with work re-tags"}`);
+    if (changed && now.held === null && retagDown === null) retagLeft = false;
     retagHeld = now.held;
     retagNamed = now.named;
     if (now.held !== null) {
@@ -4134,8 +4141,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       if (rtRunning) {
         const held = await reading(retagHoldNow);
         if (held === null) return stopped();
-        if (noteRetagHold(held) && retagHeld !== null) {
-          softStop(rtRunning);
+        // Said on the row either way: held, or lifted again before the stopped run settled (review pass 6: the row kept
+        // the hold once it lifted here, and no later read saw a change to write).
+        if (noteRetagHold(held, true)) {
+          if (retagHeld !== null) softStop(rtRunning);
           sayAside();
           await sayOutcome();
         }

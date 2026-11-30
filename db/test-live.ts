@@ -34193,41 +34193,56 @@ if (want("38t")) await (async () => {
     assert(heldJ && endedJ && lateJ === 0 && rowJ && codeJ === 0,
       `a key recorded under a running re-tag holds it, said, re-tag stopped after the thought in hand and the period ended, the row holding it (held ${heldJ}; period ended ${endedJ}; ${lateJ} re-tag call(s) begun 2.5 s or more after; row ${rowJ}; exit ${codeJ}${heldJ && endedJ ? "" : lastLines()})`);
 
+    /**
+     * One run of it: under --follow (the row's word, the lift said for this period) or one-shot (its exit: 0 once the hold
+     * lifted and re-tag drained — review pass 6: the lift left its pool marked left, exit 1, and the row kept the hold).
+     */
+    const keyBack = async (follow: boolean) => {
+      await reset();
+      const backIds: string[] = [];
+      for (let i = 0; i < 4; i++) backIds.push(await tagless(`An older note re-tagged as the key moves and moves back, number ${i}.`, 3 + i, 63));
+      for (let i = 0; i < 4; i++) await capture(`A capture on the ledger the judge weighs, number ${i}.`, "sync-sleep", 0, 63);
+      sw.slowRetag = 1500;
+      sw.slowJudge = 500;
+      const from = Date.now();
+      const ac = new AbortController();
+      const run = sleepRun({ retag: true, pollMs: 250, signal: ac.signal, ...(follow ? { follow: true, minStampEveryS: 1 } : { captureMs: 300 }) });
+      const r = { lifted: false, inPeriod: false, tagged: 0, ended: false, rowClear: !follow, code: -9, n: backIds.length };
+      try {
+        await pollUntil(async () => retagCalls(from).length > 0 && (await recorded()) === RT, 30_000);
+        await sql`UPDATE ob1_config SET value = ${OTHER} WHERE key = 'retag_key'`;
+        await pollUntil(async () => lines.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}`)), 10_000);
+        await sql`UPDATE ob1_config SET value = ${RT} WHERE key = 'retag_key'`;
+        const LIFT = "  re-tag's hold (key) is lifted: ob1_config.retag_key is retag:stub-sleep@p1, this stack's — re-tag starts again in this period once its stopped run ends";
+        r.lifted = await pollUntil(async () => lines.some((l) => l === LIFT), 10_000);
+        // Lifted within the period: no period ended between the hold and the lift.
+        const heldAt = lines.findIndex((l) => l.startsWith("  re-tag held (key)"));
+        const liftAt = lines.findIndex((l) => l === LIFT);
+        r.inPeriod = heldAt >= 0 && liftAt > heldAt && !lines.slice(heldAt, liftAt).some((l) => /— the period ends/.test(l));
+        await pollUntil(async () => (r.tagged = await retaggedOf(backIds, RT)) === backIds.length, 30_000);
+        r.ended = await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 30_000);
+        // The row holds re-tag no more once the hold lifts (review pass 6), stamped by the period's end at the latest.
+        if (follow) r.rowClear = await pollUntil(async () => !((await beat())?.holds ?? []).some((h) => h.pass === "retag"), 5000);
+        if (!follow) r.code = await Promise.race([run, Bun.sleep(60_000).then(() => -1)]);
+      } finally {
+        sw.slowRetag = 0;
+        sw.slowJudge = 0;
+        if (follow || r.code === -9 || r.code === -1) ac.abort();
+      }
+      if (follow || r.code === -9 || r.code === -1) r.code = await bounded(run, ac);
+      return r;
+    };
     // …and the key put back while that re-tag still finishes its thought in hand, 1.5 s a call, with consolidation still
     // judging, 500 ms a pair, so the period stays open (review pass 5): the hold lifts before re-tag settles, and it starts
     // again in the period, re-tagging the rest — where it was never restarted, and the claims its follower had pooled
     // held the period open for good once consolidation drained. With nothing else at work the period ends at the hold,
     // and the lift is the next period's (the probe that found this case's first cut passing either way).
-    await reset();
-    const backIds: string[] = [];
-    for (let i = 0; i < 4; i++) backIds.push(await tagless(`An older note re-tagged as the key moves and moves back, number ${i}.`, 3 + i, 63));
-    for (let i = 0; i < 4; i++) await capture(`A capture on the ledger the judge weighs, number ${i}.`, "sync-sleep", 0, 63);
-    sw.slowRetag = 1500;
-    sw.slowJudge = 500;
-    const fromJ2 = Date.now();
-    const acJ2 = new AbortController();
-    const runJ2 = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, signal: acJ2.signal });
-    let liftedJ2 = false, taggedJ2 = 0, endedJ2 = false, inPeriodJ2 = false;
-    try {
-      await pollUntil(async () => retagCalls(fromJ2).length > 0 && (await recorded()) === RT, 30_000);
-      await sql`UPDATE ob1_config SET value = ${OTHER} WHERE key = 'retag_key'`;
-      await pollUntil(async () => lines.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}`)), 10_000);
-      await sql`UPDATE ob1_config SET value = ${RT} WHERE key = 'retag_key'`;
-      liftedJ2 = await pollUntil(async () => lines.some((l) => l.startsWith("  re-tag's hold (key) is lifted")), 10_000);
-      // Lifted within the period: no period ended between the hold and the lift.
-      const heldAt = lines.findIndex((l) => l.startsWith("  re-tag held (key)"));
-      const liftAt = lines.findIndex((l) => l.startsWith("  re-tag's hold (key) is lifted"));
-      inPeriodJ2 = heldAt >= 0 && liftAt > heldAt && !lines.slice(heldAt, liftAt).some((l) => /— the period ends/.test(l));
-      await pollUntil(async () => (taggedJ2 = await retaggedOf(backIds, RT)) === backIds.length, 30_000);
-      endedJ2 = await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 30_000);
-    } finally {
-      acJ2.abort();
-      sw.slowRetag = 0;
-      sw.slowJudge = 0;
-    }
-    const codeJ2 = await bounded(runJ2, acJ2);
-    assert(liftedJ2 && inPeriodJ2 && taggedJ2 === backIds.length && endedJ2 && codeJ2 === 0,
-      `the key put back in the period while the stopped re-tag finishes its thought: lifted, re-tag starts again and re-tags the rest, and the period ends (lifted ${liftedJ2}, in the period ${inPeriodJ2}; ${taggedJ2} of ${backIds.length} re-tagged; period ended ${endedJ2}; exit ${codeJ2}${endedJ2 && inPeriodJ2 ? "" : lastLines()})`);
+    const j2 = await keyBack(true);
+    assert(j2.lifted && j2.inPeriod && j2.tagged === j2.n && j2.ended && j2.rowClear && j2.code === 0,
+      `the key put back in the period while the stopped re-tag finishes its thought: lifted, said for this period, re-tag starts again and re-tags the rest, the period ends and the row holds it no more (lifted ${j2.lifted}, in the period ${j2.inPeriod}; ${j2.tagged} of ${j2.n} re-tagged; period ended ${j2.ended}; row clear ${j2.rowClear}; exit ${j2.code}${j2.ended && j2.inPeriod ? "" : lastLines()})`);
+    const j3 = await keyBack(false);
+    assert(j3.lifted && j3.inPeriod && j3.tagged === j3.n && j3.ended && j3.code === 0,
+      `…one-shot, the run exits 0: the hold lifted and re-tag drained, nothing left (lifted ${j3.lifted}, in the period ${j3.inPeriod}; ${j3.tagged} of ${j3.n} re-tagged; exit ${j3.code}${j3.code === 0 ? "" : lastLines()})`);
 
     // Set down for the period by an end of its own: every re-tag call refused 400, its shape check's note too, so the
     // follower stops on the request's shape (exit 2) — re-tag set down (failed), said; the period ends once the others
