@@ -647,26 +647,28 @@ const APPLY_067_MARK = "Apply db/migrations/067_pass_settles_stale.sql, then db/
 /** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 157's read of the parts standing on a thought. */
 const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_067 : hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS);
 /**
- * 149's thought_validity is last defined by the stale parts' file (SMD-4446),
- * which carries it whole with an arm for a settled part's lineage row. 149
+ * 149's thought_validity has two later definers, each carrying the read
+ * whole: the stale parts' file (SMD-4446), with an arm for a settled part's
+ * lineage row, and the partly settled file (SMD-4446 PR 3c-3), the last, with
+ * the accepted parts standing on a thought beside its validity state. 149
  * applied by hand alone puts back a read with no such arm: a part's row reads
  * as standing whatever its part's status, so a part a reviewer decided reads
- * stale for good once its text moves. So where the parts' table stands, 149's
- * remedy names that file after it. On a brain from before the parts' table the
- * remedy is 149's alone, and the migrator applies the file in its turn: its
- * guard would refuse a hand apply ahead of 151.
+ * stale for good once its text moves.
  *
- * Since the partly settled file (SMD-4446 PR 3c-3) the read's last definer is
- * that file, which carries the stale parts' body whole with the accepted parts
- * standing on a thought beside its validity state. So where 157's read of
- * those parts stands, the remedy names both files after 149. Where the parts'
- * table stands and that read does not (a brain between 151 and 157), it names
- * the stale parts' file alone and says the migrator applies the rest: the
- * partly settled file's guard would refuse a hand apply ahead of 157.
+ * So the by-hand remedy names one file, the last definer the brain can take
+ * (review pass 2 of PR 3c-3: it named every definer in turn, 149, 154 and
+ * 158, a chain that passes through two states where an older read is there
+ * and the validity row says ok, and grows a file, a clause and a literal with
+ * each new carrier). Where 157's read of the parts on a thought stands, that
+ * is the partly settled file. Where the parts' table stands and that read
+ * does not (a brain between 151 and 157), it is the stale parts' file, and
+ * the migrator applies the rest: the partly settled file's guard would refuse
+ * a hand apply ahead of 157. On a brain from before the parts' table it is
+ * 149's own, and the migrator applies the later files in their turn.
  */
 const APPLY_149 = "Apply db/migrations/149_thought_validity.sql.";
-const APPLY_149_PARTS = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql — 154 defines thought_validity after it (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator applies the files after it in their turn, 158 among them, the read's last definer.";
-const APPLY_149_MARK = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql, then db/migrations/158_partly_settled.sql — 158 last defines thought_validity (154's, with the partly settled mark; 154's is 149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided, and 149 and 154 one without the mark, which the validity tool then says it did not read.";
+const APPLY_149_PARTS = "Apply db/migrations/154_stale_parts.sql — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator applies the files after it in their turn, 158 among them, the read's last definer.";
+const APPLY_149_MARK = "Apply db/migrations/158_partly_settled.sql — it last defines thought_validity and carries the read whole (149's, with 154's arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or 154 applied after it puts back a read without the mark, which the validity tool then says it did not read.";
 /** 149's by-hand remedy, by what the schema holds: the parts' table (151), and 157's read of the parts standing on a thought. */
 const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_149 : hasPartsOn ? APPLY_149_MARK : APPLY_149_PARTS);
 /**
@@ -3475,8 +3477,9 @@ if (configFailed) {
          * resting on it unknown, named in each answer's `unread`; thoughts itself faults the tool. Before 149 a skip;
          * the function missing where the ledger records 149, a failure, and where the role cannot read the ledger, a warning.
          * Since the stale parts' file (SMD-4446) the read reads a settled part's row by its part, so settled_parts is
-         * among the tables, where it stands; and a by-hand remedy for 149 names that file after it (APPLY_149_PARTS),
-         * and the partly settled file last where 157's read stands (APPLY_149_MARK, PR 3c-3).
+         * among the tables, where it stands; and a by-hand remedy for 149 names the read's last definer the brain can
+         * take, alone: that file (APPLY_149_PARTS), or the partly settled file where 157's read stands
+         * (APPLY_149_MARK, PR 3c-3).
          */
         {
           const VALIDITY_TABLES = ["thoughts", "ob1_superseded_by", "supersession_proposals", "deliverable_events", "thought_facets", "derivations",

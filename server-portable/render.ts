@@ -1241,6 +1241,8 @@ const SETTLED_UNREAD = "Settled parts could not be read: a result without a `⚠
 const SETTLED_QUOTE = 160;
 /** What settled a statement, by its group, as a page's line says it; a group this server does not know is said settled. */
 const SETTLED_SAID: Record<PartGroup, string> = { no_longer_holds: "no longer holds", done_or_settled: "is done or settled" };
+/** What settled a statement, in words: by its group where this server knows it, else settled (one wording for a page's line and the validity read's). */
+const settledSaid = (group: unknown): string => { const g = partGroupOf(group); return g ? SETTLED_SAID[g] : "is settled"; };
 /** What a part marked edited since judged means, once a reply that shows one, as the relations' key is said. */
 const SETTLED_EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
 /**
@@ -1256,7 +1258,7 @@ const settledNotes = (data: readonly { settled?: readonly SettledMark[] | null }
  * by this result or by another named by its place on the page, else its id; and that thought's text no longer
  * holding the words that showed it.
  */
-const settledMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, string>) =>
+const settledMarks = (p: { editedSince: boolean; shownByInText: boolean; by: { id: string; supersededBy?: string | null } }, self: string, onPage: ReadonlyMap<string, string>) =>
   [p.editedSince ? "edited since judged" : "",
     p.by.supersededBy == null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
     p.shownByInText ? "" : "its text no longer holds the words that showed it"].filter(Boolean).join("; ");
@@ -1276,8 +1278,8 @@ function settledWords(settled: readonly SettledMark[] | null | undefined, more: 
   // whole reply became the tool's fault).
   if (!Array.isArray(settled) || settled.length === 0) return "";
   const said = settled.map((p) => {
-    const group = partGroupOf(p.group), marks = settledMarks(p, self, onPage);
-    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${group ? SETTLED_SAID[group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
+    const marks = settledMarks(p, self, onPage);
+    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${settledSaid(p.group)}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
   });
   return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
 }
@@ -3518,6 +3520,8 @@ const orphanCount = (t: ValidityFound): number => t.freshness.records.filter((r)
  * no mark at all (a REST core from before it, behind this renderer) reads as not read too.
  */
 const settledCount = (t: ValidityFound): number | null => standingParts(t.validity.settled, t.validity.settledMore);
+/** The parts the mark lists, none where it was not read or is no list: the one guard the mark's lines read it through (review pass 2: three guards stood, and a mark that was no array threw at one of them). */
+const listedParts = (t: ValidityFound): ValidityPart[] => (Array.isArray(t.validity.settled) ? t.validity.settled : []);
 /**
  * The mark beside the validity state: how many parts stand on the thought, or that they were not read; nothing for
  * a thought with none. Parts, each one pair's judgement, as the read counts them: a statement that two thoughts each
@@ -3529,18 +3533,22 @@ const settledMark = (n: number | null): string => (n === null ? ", partly settle
  * group this server does not know is said settled, as a page's line says one (review pass 1: any group that was not
  * null indexed SETTLED_SAID, and a REST core ahead of this server's words printed "undefined").
  */
-const validityPartLine = (p: ValidityPart): string => {
-  const group = partGroupOf(p.group);
-  return `  - settled part ${p.id}: a statement of it ${group ? SETTLED_SAID[group] : "is settled"} (the writer's word: ${snipText(p.word, 40)}), shown by ${p.by.id}, the ${p.otherIs} of the pair`
-    + `${p.shownByInText ? "" : " (whose text no longer holds the words that showed it)"}${p.acceptedAt ? `, accepted ${p.acceptedAt}` : ""}${p.editedSince ? "; the thought's text has moved since it was judged" : ""}`;
+const validityPartLine = (self: string) => (p: ValidityPart): string => {
+  // Its marks in the pages' own words, by the pages' own function (review pass 2: a second wording stood here, and
+  // the reply gave no key for a part edited since judged, which every page gives).
+  const marks = settledMarks(p, self, NO_PAGE);
+  return `  - settled part ${p.id}: a statement of it ${settledSaid(p.group)} (the writer's word: ${snipText(p.word, 40)}), shown by ${p.by.id}, the ${p.otherIs} of the pair`
+    + `${p.acceptedAt ? `, accepted ${p.acceptedAt}` : ""}${marks ? ` (${marks})` : ""}`;
 };
+/** No other result to name by its place: the validity reply names a thought by its id. */
+const NO_PAGE: ReadonlyMap<string, string> = new Map();
 /**
  * The parts the text gives no line, and where they are: the value lists every part the read listed, which is all of
  * them up to the read's own bound (review pass 1: the line printed that bound as the count the value holds, whatever
  * the value held).
  */
 const validityPartsMore = (t: ValidityFound, parts: number): string[] => {
-  const listed = t.validity.settled?.length ?? 0, more = parts - Math.min(listed, TEXT_RECORDS);
+  const listed = listedParts(t).length, more = parts - Math.min(listed, TEXT_RECORDS);
   return more > 0 ? [`  partly settled: ${more} more settled part(s) (the value lists ${listed < parts ? `the first ${listed} of the ${parts}` : "them"})`] : [];
 };
 const validityFoundLines = (t: ValidityFound): string[] => {
@@ -3551,7 +3559,7 @@ const validityFoundLines = (t: ValidityFound): string[] => {
       + `; version ${t.version.fingerprint.slice(0, 12)}${t.version.seq === null ? "" : `, seq ${t.version.seq}`}`,
     ...t.validity.records.slice(0, TEXT_RECORDS).map(validityRecordLine),
     ...(t.validity.records.length > TEXT_RECORDS ? [`  validity: ${t.validity.records.length - TEXT_RECORDS} more record(s) (the value lists them)`] : []),
-    ...(t.validity.settled ?? []).slice(0, TEXT_RECORDS).map(validityPartLine),
+    ...listedParts(t).slice(0, TEXT_RECORDS).map(validityPartLine(t.id)),
     ...validityPartsMore(t, parts ?? 0),
     ...newestFirst(t.review.records).slice(0, TEXT_RECORDS).map(reviewRecordLine),
     ...(t.review.records.length > TEXT_RECORDS ? [`  review: ${t.review.records.length - TEXT_RECORDS} more record(s) (the value lists them)`] : []),
@@ -3567,24 +3575,36 @@ const validityLines = (t: ValidityThought): string[] =>
  * What the mark means, said once a reply where a thought carries it: what it counts, and how far fetch shows the
  * statements (review pass 1: it said fetch shows each, which holds to fetch's own bound).
  */
-const PARTLY_SETTLED = `Partly settled: a reviewer accepted that another thought settles a statement of this one (it no longer holds, or is done), while the thought itself stands; the mark sits beside the validity state and changes none. It counts parts, each one pair's judgement: a statement that several thoughts each show settled counts once for each. fetch shows each statement and the words that show it, to a thought's first ${PARTS_ON_FETCH} parts.`;
+const PARTLY_SETTLED = `Partly settled: a reviewer accepted that another thought settles a statement of this one (it no longer holds, or is done). The mark sits beside the validity state and changes none: the state is the one on the thought's line, and a superseded thought with a part is superseded. It counts parts, each one pair's judgement: a statement that several thoughts each show settled counts once for each. fetch shows each statement and the words that show it, to a thought's first ${PARTS_ON_FETCH} parts.`;
 /**
- * …and where the parts were not read, by which of the two it was. The read names `part` unread exactly where its
- * role may not read the parts' table (158's own line for it); an answer with no mark and `part` read is from a
- * thought_validity without the mark, or from a REST core older than this server. Review pass 1: one note gave a
- * role and an unapplied file as the only causes, both false where an earlier file's read was put back over 158's by
- * hand and behind an older core; the answer tells the two apart, so the note does.
+ * …and where the parts were not read, by each cause that holds. Three, which the answer tells apart (review pass 2:
+ * two notes were chosen by `part` under not read alone, as if their causes excluded each other, so a read without
+ * the mark under a role without the table named the role alone, and the operator met the second cause only after
+ * mending the first):
+ * - the role: the read names `part` unread where its role may not read the parts' table, whichever read it is;
+ * - no mark: the answer has no `settled` key, from a thought_validity before 158 or a REST core older than this
+ *   server;
+ * - the read: the key is null with `part` read, where 158's read of the parts could not run migration 157's
+ *   function (158 answers so since its review pass 2; before, the whole call raised).
  */
 const PARTLY_SETTLED_UNREAD_ROLE = "Partly settled not read: the server's role may not read settled_parts (`part` is under not read), so whether a statement of the thought is settled is not known; it may hold one.";
-const PARTLY_SETTLED_UNREAD_NO_MARK = "Partly settled not read: the answer carries no mark, so whether a statement of the thought is settled is not known; it may hold one. Either the brain's thought_validity is from before migration 158 (db/migrations/158_partly_settled.sql: not applied, which `cd db && bun migrate.ts --url <url>` mends, or an earlier file's read applied by hand over it, which applying that file again mends), or the REST core is older than this server.";
-const partsUnread = (t: ValidityThought): t is ValidityFound => t.found && settledCount(t) === null;
+const PARTLY_SETTLED_UNREAD_READ = "Partly settled not read: the brain's read of the parts standing on a thought could not be run, so whether a statement of the thought is settled is not known; it may hold one. Migration 157's settled_parts_on, or the function under it, is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back, or is closed to the server's role, which a grant of EXECUTE mends.";
+const PARTLY_SETTLED_UNREAD_NO_MARK = "Partly settled not read: the answer carries no mark, so whether a statement of the thought is settled is not known; it may hold one. Either the brain's thought_validity is from before migration 158 (db/migrations/158_partly_settled.sql), or the REST core is older than this server. Where 158 is not applied, `cd db && bun migrate.ts --url <url>` applies it; where an earlier file's read was applied by hand over it, a plain run skips the recorded file, and `cd db && bun migrate.ts --url <url> --reapply` runs every file again, 158 last.";
+/** Why a found thought's mark was not read, each cause that holds; none where it was read. */
+const markUnread = (t: ValidityThought): ("role" | "read" | "no_mark")[] =>
+  !t.found || Array.isArray(t.validity.settled) ? [] : [
+    ...(t.unread.includes("part") ? ["role" as const] : []),
+    ...(t.validity.settled === undefined ? ["no_mark" as const] : t.unread.includes("part") ? [] : ["read" as const]),
+  ];
 
 export const renderValidity = (o: Outcome<ValidityResult, ValidityCode>): Reply => render(o, (v) =>
   [
     `${v.thoughts.length} thought(s) on three axes — validity, review, freshness (up to ${v.cap} ids a call). A judge's confidence is raw model output, ${UNCALIBRATED}.`,
     ...(v.thoughts.some((t) => t.found && (settledCount(t) ?? 0) > 0) ? [PARTLY_SETTLED] : []),
-    ...(v.thoughts.some((t) => partsUnread(t) && t.unread.includes("part")) ? [PARTLY_SETTLED_UNREAD_ROLE] : []),
-    ...(v.thoughts.some((t) => partsUnread(t) && !t.unread.includes("part")) ? [PARTLY_SETTLED_UNREAD_NO_MARK] : []),
+    ...(v.thoughts.some((t) => t.found && listedParts(t).some((p) => p.editedSince === true)) ? [SETTLED_EDITED_KEY] : []),
+    ...(v.thoughts.some((t) => markUnread(t).includes("role")) ? [PARTLY_SETTLED_UNREAD_ROLE] : []),
+    ...(v.thoughts.some((t) => markUnread(t).includes("read")) ? [PARTLY_SETTLED_UNREAD_READ] : []),
+    ...(v.thoughts.some((t) => markUnread(t).includes("no_mark")) ? [PARTLY_SETTLED_UNREAD_NO_MARK] : []),
     ...v.thoughts.flatMap(validityLines),
   ].join("\n"),
   unknownRefusal, AS_JSON);

@@ -24,11 +24,21 @@
 --     the writer's word, the other thought of its pair and which of the pair
 --     that is, when a reviewer accepted it, whether the thought's text has
 --     moved since the part was judged, and whether the other thought still
---     holds the words that show it. At most 20 parts, in the order the
---     thought's text says them; `total` counts them all.
+--     holds the words that show it. At most 3 parts, in the order the
+--     thought's text says them, as a search or list page shows a result's;
+--     `total` counts them all, and fetch shows a thought's first twenty with
+--     their words. (Review pass 2: the read listed twenty, as fetch does.
+--     The tool's text prints three, a part here carries no statement, and at
+--     the cap of a hundred thoughts twenty each had 157's read look into up
+--     to 2,000 other thoughts' texts: COST.)
 --   * It carries no word of either thought. The statement is fetch's to show.
 --   * With none it is {total: 0, parts: []}. Where the role may not read
---     settled_parts it is null, and `part` is in unread, as it was.
+--     settled_parts it is null, and `part` is in unread, as it was. It is
+--     null too, with `part` read, where 157's read could not be run: the
+--     function or the helper under it away, or EXECUTE closed to the caller.
+--     The rest of the answer stands either way (review pass 2: on such a
+--     brain, changed by hand, every validity call raised, where 154's body
+--     answered and fetch and the pages answer `settled: null`).
 --   * It is a mark BESIDE the state and moves none. No state, no found level
 --     and no record of the three axes reads an ACCEPTED part: a superseded
 --     thought with one is superseded, and an unchallenged one is unchallenged.
@@ -38,9 +48,10 @@
 --     never demotes a thought (docs/subject-anchored-claims.md, row 8).
 --   * One read for the call, of every id asked for, and the one read fetch and
 --     the pages make: a part stands on its thought while the text still says
---     the statement as whole words (157), so a statement edited out, or left
---     by an edit inside a longer word or number, is in no mark, and a pending,
---     stale or rejected part never is. The mark counts parts, each one pair's
+--     the statement as whole words (157), so a statement edited out, or that
+--     an edit ran on into a letter or digit, is in no mark (one continued
+--     past a punctuation mark still is: SMD-4638), and a pending, stale or
+--     rejected part never is. The mark counts parts, each one pair's
 --     judgement: a statement that several thoughts each show settled counts
 --     once for each.
 --   * The answer is gathered in an array and made JSON once, where 154's body
@@ -68,18 +79,24 @@
 --
 -- COST
 --   One more read a call: 157's settled_parts_on, of every id asked for, by
---   its index on the holder for accepted rows. Measured on 30,000 parts over
---   3,000 thoughts of about 1,100 characters, 14,000 of them accepted, about
---   five standing on each thought, against 154's function called in turn
---   with it on one connection (medians of 41 calls, in two runs that agree,
---   on a busy machine: the ratios are the figures to read). The cap of a
---   hundred took 39 ms against 25 ms without the mark, ten thoughts 4.7 ms
---   against 2.8 ms, and one 1.1 ms against 0.7 ms. On thoughts that hold
---   none, which is every thought on the dogfood brains today, the cap took
---   19.5 ms against 24 ms: the answer gathered once saves more than the
---   read costs. Measured in review pass 1 of PR 3c-3, on 157's read as its
---   own review left it. The figures first written here were taken over
---   157's first read and with the answer appended.
+--   its index on the holder for accepted rows. Measured on PostgreSQL 16, on
+--   30,000 parts over 3,000 thoughts of about 1,100 characters, 14,000 of
+--   them accepted, about five standing on each thought, against 154's
+--   function called in turn with it on one connection (medians of 21 calls,
+--   in review pass 2 of PR 3c-3: the ratios are the figures to read). The
+--   cap of a hundred took 26 ms against 16 ms without the mark, ten thoughts
+--   2.9 ms against 1.5 ms, and one 0.56 ms against 0.37 ms. On thoughts that
+--   hold none, which is every thought on the dogfood brains today, the cap
+--   took 12.9 ms against 15.6 ms: the answer gathered once saves more than
+--   the read costs.
+--   At the bound, a hundred thoughts that each hold twenty-five accepted
+--   parts, the call took 42 ms against 17 ms without the mark, and its
+--   answer is 117 kB against 37 kB. Listing twenty parts a thought, as this
+--   file first did, it took 59 ms and answered 549 kB. Three listed do not
+--   bound the read's own work: 157 places every accepted part of a thought
+--   before it keeps the first few (SMD-4643).
+--   The block around the read is one subtransaction a call, which these
+--   figures include: one thought read the same with it as without.
 --
 -- Prerequisites
 --   149 (thought_validity and everything it reads), 151 (settled_parts) and
@@ -207,11 +224,13 @@ DECLARE
   v_kinds     jsonb;
   v_part_status text;
   v_part_unread boolean;
-  -- partly settled (158): how many parts of a thought the read lists, and the
+  -- partly settled (158): how many parts of a thought the read lists, the
   -- accepted parts standing on each thought asked for, by the thought's id
-  -- (null until read, and where no thought asked for holds one).
-  c_parts     constant int := 20;
+  -- (null until read, and where no thought asked for holds one), and whether
+  -- 157's read of them answered.
+  c_parts     constant int := 3;
   v_settled   jsonb;
+  v_mark_read boolean := true;
 BEGIN
   IF p_ids IS NULL THEN
     RETURN jsonb_build_object('ok', false, 'error', 'NO_IDS', 'cap', c_cap);
@@ -255,13 +274,22 @@ BEGIN
   -- every read here is: a role that may not read settled_parts is never
   -- planned against it, gets null for the mark, and has `part` in unread.
   IF r_part THEN
-    SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled
-      FROM (SELECT s.holder_id, max(s.total) AS total,
-                   jsonb_agg(jsonb_build_object('part', s.id, 'group', s.word_group, 'word', s.word, 'other', s.other_id, 'other_is', s.other_is,
-                                                'accepted_at', s.accepted_at, 'edited', s.holder_edited, 'shown_by_in_text', s.shown_by_in_text)
-                             ORDER BY s.place, s.id) AS parts
-              FROM settled_parts_on(v_ids, c_parts) s
-             GROUP BY s.holder_id) x;
+    -- A block of its own (review pass 2): 157's read, or 156's helper under
+    -- it, can be away or closed to the caller on a brain changed by hand. The
+    -- mark is then not read, null with `part` still read, and the rest of the
+    -- answer stands, as fetch and the pages answer `settled: null` there.
+    -- Before, every validity call raised, where 154's body answered.
+    BEGIN
+      SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled
+        FROM (SELECT s.holder_id, max(s.total) AS total,
+                     jsonb_agg(jsonb_build_object('part', s.id, 'group', s.word_group, 'word', s.word, 'other', s.other_id, 'other_is', s.other_is,
+                                                  'accepted_at', s.accepted_at, 'edited', s.holder_edited, 'shown_by_in_text', s.shown_by_in_text)
+                               ORDER BY s.place, s.id) AS parts
+                FROM settled_parts_on(v_ids, c_parts) s
+               GROUP BY s.holder_id) x;
+    EXCEPTION WHEN undefined_function OR insufficient_privilege THEN
+      v_mark_read := false;
+    END;
   END IF;
 
   FOREACH v_id IN ARRAY v_ids LOOP
@@ -604,8 +632,9 @@ BEGIN
       'version', jsonb_build_object('fingerprint', v_fp, 'seq', v_seq),
       'validity', jsonb_build_object('state', v_state, 'found', (ARRAY['unchallenged', 'supported', 'unresolved', 'contested', 'superseded'])[v_level], 'records', v_vrecs,
                     -- Beside the state, never in place of it: the parts standing on this thought, none as an empty
-                    -- list (the one place none is given its shape), and null where the role may not read them.
-                    'settled', CASE WHEN r_part THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
+                    -- list (the one place none is given its shape), and null where the role may not read them or
+                    -- 157's read could not be run.
+                    'settled', CASE WHEN r_part AND v_mark_read THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
       'review', jsonb_build_object('state', v_rstate, 'records', v_rrecs),
       'freshness', jsonb_build_object('state', v_fstate, 'kinds', v_kinds, 'records', v_frecs),
       'unread', to_jsonb(v_unread)));
@@ -616,4 +645,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION thought_validity(uuid[]) IS
-  'A thought''s state on three axes, read from the records that already exist (docs/claim-validity.md, rows 1 to 7 and 9 to 11; migration 149 / SMD-3887). Up to 100 distinct ids (a repeat answered once; over the cap refused whole, TOO_MANY; NULL NO_IDS), answered in the order first given (a list over ten times the cap refused before de-duplication; a role that cannot read thoughts NOT_READABLE): {ok, cap, thoughts:[{id, found:false, forgotten (true, false, or null when the ledger could not be read), forgotten_at, unread} | {id, found:true, version:{fingerprint (the stored key, else the text''s, as 061 and 067 read it), seq}, validity:{state, found, records, settled}, review:{state, records}, freshness:{state, kinds, records}, unread}]}. Validity: superseded (068''s ob1_superseded_by), contested (a pending proposal on it as the falling side, both texts as judged; a corrected verification whose checkpoint reads current or unmatched), unresolved (a pending proposal on it as the falling side with a text moved since judged, or a stale one; a corrected verification at an earlier checkpoint, a stale stored key among them; a checkpoint is current only at the text''s own key), supported (an active citation whose source stands and, one level deep, is not superseded or challenged), else unchallenged; unknown when a record kind the role could not read could have set a state above the one found, or a corrected checkpoint could not be placed without the log. Review: pending, decided, checked, unchecked, none; unknown when proposals or verifications were not read. Freshness: over the lineage rows naming it whose artifact still stands, the worst of stale, requested, legacy, current, or none; an orphaned row (067''s test) listed as orphaned and not read; a pass-settled rejection read, a key''s decision not; a source: pass''s extraction kept on a moved text, as 067''s entities arm keeps it; a kind''s moved from its stale rows; a relation''s judge number carried; no_pool on a stale or requested kind no pool re-runs; unknown when lineage, proposals or facets were not read. Judges'' numbers carry calibrated:false. STABLE, SECURITY INVOKER: it reads what the caller may, and names in unread what it may not. Labels only; ranks nothing. Migration 149 / SMD-3887. Since migration 154 (SMD-4446) a settled part''s lineage row (151) is read by its part''s status: pending or stale it stands, stale it reads requested, a reviewer''s decision is history and not read, and with no part it is listed as orphaned; a role that may not read settled_parts has part in unread, and freshness unknown for a thought such a row names. Since migration 158 (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (157) reads them, at most 20 in the order its text says them with total counting them all; {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread). It is a mark beside the state and moves none: a partly settled thought stands.';
+  'A thought''s state on three axes, read from the records that already exist (docs/claim-validity.md, rows 1 to 7 and 9 to 11; migration 149 / SMD-3887). Up to 100 distinct ids (a repeat answered once; over the cap refused whole, TOO_MANY; NULL NO_IDS), answered in the order first given (a list over ten times the cap refused before de-duplication; a role that cannot read thoughts NOT_READABLE): {ok, cap, thoughts:[{id, found:false, forgotten (true, false, or null when the ledger could not be read), forgotten_at, unread} | {id, found:true, version:{fingerprint (the stored key, else the text''s, as 061 and 067 read it), seq}, validity:{state, found, records, settled}, review:{state, records}, freshness:{state, kinds, records}, unread}]}. Validity: superseded (068''s ob1_superseded_by), contested (a pending proposal on it as the falling side, both texts as judged; a corrected verification whose checkpoint reads current or unmatched), unresolved (a pending proposal on it as the falling side with a text moved since judged, or a stale one; a corrected verification at an earlier checkpoint, a stale stored key among them; a checkpoint is current only at the text''s own key), supported (an active citation whose source stands and, one level deep, is not superseded or challenged), else unchallenged; unknown when a record kind the role could not read could have set a state above the one found, or a corrected checkpoint could not be placed without the log. Review: pending, decided, checked, unchecked, none; unknown when proposals or verifications were not read. Freshness: over the lineage rows naming it whose artifact still stands, the worst of stale, requested, legacy, current, or none; an orphaned row (067''s test) listed as orphaned and not read; a pass-settled rejection read, a key''s decision not; a source: pass''s extraction kept on a moved text, as 067''s entities arm keeps it; a kind''s moved from its stale rows; a relation''s judge number carried; no_pool on a stale or requested kind no pool re-runs; unknown when lineage, proposals or facets were not read. Judges'' numbers carry calibrated:false. STABLE, SECURITY INVOKER: it reads what the caller may, and names in unread what it may not. Labels only; ranks nothing. Migration 149 / SMD-3887. Since migration 154 (SMD-4446) a settled part''s lineage row (151) is read by its part''s status: pending or stale it stands, stale it reads requested, a reviewer''s decision is history and not read, and with no part it is listed as orphaned; a role that may not read settled_parts has part in unread, and freshness unknown for a thought such a row names. Since migration 158 (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (157) reads them, at most 3 in the order its text says them with total counting them all (fetch shows a thought''s first 20 with their words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.';

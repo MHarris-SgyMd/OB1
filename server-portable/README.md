@@ -1815,8 +1815,8 @@ REST and MCP alike:
 - **It labels only.** No rank moves and no other read changes.
 - **The partly settled mark** (SMD-4446 PR 3c-3, migration 158) rides beside the validity
   state: `validity.settled`, the accepted settled parts standing on the thought ("Settled
-  parts on a thought", above), the first 20 in the order its text says them, and
-  `validity.settledMore` for the rest; `[]` with none.
+  parts on a thought", above), the first 3 in the order its text says them, a page's
+  count, and `validity.settledMore` for the rest; `[]` with none.
   - **Each part** is `{id, group, word, otherIs, by: {id}, acceptedAt, editedSince,
     shownByInText}`: a search page's part less its statement, and with less of `by`, the
     thought that shows it. Here `by` is that thought's id alone; a page also gives its
@@ -1825,17 +1825,21 @@ REST and MCP alike:
     it. `fetch` gives the statement and those words, for a thought's first 20 parts.
   - **It counts parts**, each one pair's judgement: a statement that two thoughts each
     show settled counts twice.
-  - **It changes no state.** A partly settled thought stands: a superseded one reads
-    superseded, an unchallenged one unchallenged.
-  - **`settled: null`** says the parts weren't read. Either the server's role holds no
-    SELECT on `settled_parts` (`unread` names `part`), or the brain's `thought_validity`
-    is from before 158: the file isn't applied, or an earlier file's read was applied by
-    hand over it. Applying 158 mends both of those.
+  - **It changes no state.** The state is the one the read gives: a superseded thought
+    with a part reads superseded, an unchallenged one unchallenged.
+  - **`settled: null`** says the read didn't read the parts. Either the server's role
+    holds no SELECT on `settled_parts` (`unread` names `part`), or migration 157's read of
+    them couldn't be run (`part` read): the function, or the one under it, is away or
+    closed to the role.
+  - **No `settled` key** says the answer carries no mark. Either the brain's
+    `thought_validity` is from before 158, or the REST core is older than the MCP server.
+    Where 158 isn't applied a plain `migrate.ts` run applies it. Where an earlier file's
+    read was applied by hand over it, `migrate.ts --reapply` runs every file again: a
+    plain run skips a recorded file.
   - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
-    each of the first three parts, says how many of the rest the value lists, and says
-    once what the mark means. Parts that weren't read get a note that names which cause
-    it was; behind a REST core older than the MCP server the mark is absent, and the note
-    says that too.
+    each of the first three parts with its marks in the pages' words, counts the rest,
+    keys a part edited since it was judged once a reply, as the pages do, and says once
+    what the mark means. Parts that weren't read get a note for each cause that holds.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

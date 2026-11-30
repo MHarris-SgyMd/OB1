@@ -5644,8 +5644,9 @@ own back.
 Needs 149 and all it reads, and 151. No table, column, trigger or grant, and
 no row is written at apply time. 149 applied by hand over it puts back the
 read with no arm; where the parts' table stands, preflight's by-hand remedy
-for 149 names 154 after it, and 158, the read's last definer since, after
-that. test-schema [139], test-upgrade [20cq].
+names the read's last definer the brain can take, alone: 154 here, and 158
+where 157's read of the parts on a thought stands too. test-schema [139],
+test-upgrade [20cq].
 
 **Migration 156 lists the settled parts** (SMD-4446 PR 3a): the first reader
 of a part that is not the pass.
@@ -5865,8 +5866,11 @@ state once the parts' store lands.
 
 - **`thought_validity` carries `settled` under `validity`:** `{total, parts}`,
   the accepted parts that stand on the thought, as 157's `settled_parts_on`
-  reads them. At most 20 parts, in the order the thought's text says them;
-  `total` counts them all.
+  reads them. At most 3 parts, in the order the thought's text says them, as
+  a page shows a result's; `total` counts them all, and `fetch` shows a
+  thought's first twenty with their words. (Review pass 2: the read listed
+  twenty. The tool's text prints three, a part here carries no statement, and
+  at the cap twenty each answered 549 kB against 117.)
   - **Each part** is `{part, group, word, other, other_is, accepted_at,
     edited, shown_by_in_text}`: its id, its group and the writer's word, the
     other thought of its pair and which of the pair that is, when a reviewer
@@ -5875,7 +5879,11 @@ state once the parts' store lands.
   - **No word of either thought.** `fetch` gives the statement and the words
     that show it.
   - **None** is `{total: 0, parts: []}`. Where the role may not read
-    `settled_parts` it is null, and `part` is in `unread`, as it was.
+    `settled_parts` it is null, and `part` is in `unread`, as it was. It is
+    null too, with `part` read, where 157's read could not be run: the
+    function or the helper under it away, or EXECUTE closed to the caller.
+    The rest of the answer stands either way (review pass 2: every validity
+    call raised there, where 154's body answered).
 - **It moves no state.** No state, found level or record of the three axes
   reads an accepted part. A superseded thought with one reads superseded,
   and an unchallenged one unchallenged. An undecided part is freshness's to
@@ -5885,35 +5893,42 @@ state once the parts' store lands.
   IF of its own: a role without the parts is never planned against the
   table. It is the read `fetch` and the pages make, so the mark and the parts
   shown there cannot disagree. A part stands while its thought's text says
-  the statement as whole words: a statement edited out, or left by an edit
-  inside a longer word or number, is in no mark, and a pending, stale or
-  rejected part never is.
+  the statement as whole words: a statement edited out, or that an edit ran
+  on into a letter or digit, is in no mark (one continued past a punctuation
+  mark still is: SMD-4638), and a pending, stale or rejected part never is.
 - **It counts parts**, each one pair's judgement: a statement that two
   thoughts each show settled counts twice.
-- **The body is 154's, carried whole**, with three pieces added (two
-  variables, the read, and the key) and the answer gathered another way: in
+- **The body is 154's, carried whole**, with three pieces added (three
+  variables, the read in a block of its own, and the key) and the answer
+  gathered another way: in
   an array, made JSON once. 154's body appended each thought to a JSON
   array, a copy of the whole answer every time. Its comment is 154's with
   the key named and one sentence after.
-- **Measured** on the fixture 157 was measured on, about five parts standing
-  on each thought, against 154's function called in turn with it on one
-  connection. These are medians of 41 calls, in two runs that agree, on a
-  busy machine, so the ratios are the figures to read. The cap of a hundred
-  took 39 ms against 25 ms without the mark, ten thoughts 4.7 ms against
-  2.8 ms, and one 1.1 ms against 0.7 ms. With the answer appended as 154
-  appends it, the cap took 54 ms. On thoughts that hold none, which is every
-  thought on the dogfood brains today, the cap took 19.5 ms against 24 ms:
+- **Measured** on PostgreSQL 16, on the fixture 157 was measured on, about
+  five parts standing on each thought, against 154's function called in turn
+  with it on one connection. These are medians of 21 calls, in review pass 2,
+  and the ratios are the figures to read. The cap of a hundred took 26 ms
+  against 16 ms without the mark, ten thoughts 2.9 ms against 1.5 ms, and one
+  0.56 ms against 0.37 ms. On thoughts that hold none, which is every thought
+  on the dogfood brains today, the cap took 12.9 ms against 15.6 ms:
   gathering the answer once saves more than the read costs.
+  - **At the bound,** a hundred thoughts that each hold twenty-five accepted
+    parts, the call took 42 ms against 17 ms without the mark, and its answer
+    is 117 kB against 37 kB. Listing twenty a thought it took 59 ms and
+    answered 549 kB.
+  - **Three listed do not bound the read's own work:** 157 places every
+    accepted part of a thought before it keeps the first few (SMD-4643).
 - **The `validity` operation gives it** as `settled` and `settledMore`
   (`server-portable/README.md`, Validity).
 
 It is SECURITY INVOKER as before. No grant changes, no table, column, trigger
 or index, and no row is written at apply time. Needs all 154 needs, and 157's
 `settled_parts_on`. This file is `thought_validity`'s last definer: 149 or
-154 applied by hand over it puts back a read with no mark. So preflight's
-two by-hand remedies that pass through 154 end at 158 where 157's read
-stands: the one for 149, and the one for 067, whose chain reaches 154 for
-the catalog comments. test-schema [143], test-upgrade [20cu].
+154 applied by hand over it puts back a read with no mark. So where 157's
+read stands, preflight's by-hand remedy for a missing read names this file
+alone (review pass 2: it named 149, 154 and this file in turn), and its
+remedy for 067, whose chain reaches 154 for the catalog comments, ends at
+this file. test-schema [143] and [31], test-upgrade [20cu].
 
 ### `consolidate.ts`
 
