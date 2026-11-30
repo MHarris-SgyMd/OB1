@@ -582,23 +582,13 @@ export function partQuoteText(q: PartQuote): string {
   return `${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
 }
 
-/** A whole-thought proposal's verdict as the proposals' listing words it. */
+/**
+ * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
+ * listing names the side in capitals, and adds what an accept of the third needs).
+ */
 const wholeVerdictWords = (v: string): string =>
   v === "newer_supersedes_older" ? "the newer thought supersedes the older" : v === "older_supersedes_newer" ? "the older thought supersedes the newer" : "one is out of date, which not stated";
 
-/**
- * A settled part as every listing prints it (SMD-4446 PR 3a), `indent` before each line and each date through `day`
- * (a reply's displayDate by default; the CLI gives its own, as its proposals' listing prints days): its place and status, the
- * group its word falls in and the word, the reason, each thought of its pair with the quote the part takes from it
- * shown in its text as it stands, the part's id and the pass that judged it, who decided it, and what else a reviewer
- * should know before deciding: an undecided part that waits for the pass (stale, or at a text that has moved), an
- * accepted one whose text has moved since, and a whole-thought proposal on the same pair.
- * Every text a thought, a judge or a reviewer wrote is on one line behind a label, so none starts an `ID:` line
- * (SMD-2533's rule for the proposals' listing). An ingested side's notice goes before its text (SMD-1724), and a side
- * another thought supersedes says so under its id, the two as the proposals' listing prints them (review pass 1: the
- * block printed outside text with no notice, and a side a third thought had replaced with no sign). One definition
- * for db/consolidate.ts --parts and the list_settled_parts reply.
- */
 /** Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. */
 export const partWaits = (p: SettledPart): boolean =>
   p.status !== "accepted" && p.status !== "rejected" && (p.status === "stale" || p.older.edited || p.newer.edited);
@@ -611,6 +601,20 @@ export const partWaits = (p: SettledPart): boolean =>
  */
 export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting (consolidate.ts --status counts the parts it sees, by what each waits for).";
 
+/**
+ * A settled part as every listing prints it (SMD-4446 PR 3a), `indent` before each line and each date through `day`
+ * (a reply's displayDate by default; the CLI gives its own, as its proposals' listing prints days): its place and status, the
+ * group its word falls in and the word, the reason, each thought of its pair with the quote the part takes from it
+ * shown in its text as it stands, the part's id and the pass that judged it, who decided it, and what else a reviewer
+ * should know before deciding: an undecided part that waits for the pass (stale, or at a text that has moved), an
+ * accepted one whose text has moved since, and a whole-thought proposal on the same pair.
+ * Every text a thought, a judge or a reviewer wrote is on one line behind a label, so none starts an `ID:` line
+ * (SMD-2533's rule for the proposals' listing). An ingested side's notice goes before its text (SMD-1724), and a side
+ * another thought supersedes says so under its id, the two as the proposals' listing prints them (review pass 1: the
+ * block printed outside text with no notice, and a side a third thought had replaced with no sign). One definition
+ * for db/consolidate.ts --parts and the list_settled_parts reply. (Review pass 3: this comment stood above partWaits,
+ * which pass 2 had written in between, and documented nothing.)
+ */
 export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?: (d: string | null) => string } = {}): string {
   const indent = o.indent ?? "";
   const day = o.day ?? ((d: string | null) => displayDate(d) ?? "undated");
@@ -619,9 +623,13 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   // reviewer's words, not in the quotes alone (review pass 2: these three lines printed them as they came).
   const note = p.reviewNote === null ? "" : ownMarks(snipText(p.reviewNote, PROPOSAL_TEXT_MAX));
   const reason = ownMarks(snipText(p.reason, PROPOSAL_TEXT_MAX));
+  // The holder, read once and as the listing's value gives it: `newer`, or else `older` (review pass 3 of PR 3a-2,
+  // which hands this block a value off the wire: its structured value mended a holder that is neither word, and
+  // the block read the raw one, so neither side held the statement and both printed the showing words).
+  const holder = p.holder === "newer" ? "newer" : "older";
   const side = (label: "older" | "newer"): string[] => {
     const s = p[label], other = label === "older" ? "newer" : "older";
-    const holds = p.holder === label;
+    const holds = holder === label;
     const head = ownMarks(snipText(s.head, 100));
     const notice = ingestedNotice({ trust: s.trust });
     const first = `${indent}   ${label} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
@@ -637,13 +645,16 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   const w = p.whole;
   const stood = w ? stoodSide({ status: w.status, supersedingId: w.supersedingId, older: p.older, newer: p.newer })?.toLowerCase() ?? null : null;
   // A rejection that is the pass's own settle (067) is said as the pass's: no reviewer read the pair (review pass 1:
-  // it was printed as a reviewer's rejection, with the verdict the pass had just found no longer true). The row
-  // carries the settle's marker and no more, so the line gives no cause (review pass 2: it said the pass had judged
-  // the pair again and found no conflict, which is one of the notes the settle writes. It also settles where that
-  // judgement recorded parts, where the judge said outdates under the floor, and where the pair is no longer a
-  // candidate and was not judged again). The proposal's note says which, and the proposals' listing prints it.
+  // it was printed as a reviewer's rejection, with the verdict the pass had just found no longer true). The line
+  // gives no cause of its own (review pass 2: it said the pass had judged the pair again and found no conflict,
+  // which is one of the notes the settle writes. It also settles where that judgement recorded parts, where the
+  // judge said outdates under the floor, and where the pair is no longer a candidate and was not judged again).
+  // The settle's note says which, and it is printed under the line, as it was written and cleaned as a part's own
+  // note is (review pass 3: the line sent its reader to the proposals' listing for the note, and no listing reads
+  // one proposal by its id: the row now carries the note).
+  const settleNote = w?.byPass && typeof w.note === "string" ? ownMarks(snipText(w.note, PROPOSAL_TEXT_MAX)) : "";
   const wholeSays = !w ? ""
-    : w.byPass ? "rejected by the pass's own settle, which no reviewer decided (its note, in the proposals' listing, says why)"
+    : w.byPass ? "rejected by the pass's own settle, which no reviewer decided"
     : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${wholeVerdictWords(w.verdict)})`}`;
   return [
     // The status on one line and cut, and the group's words by the words' own keys (review pass 2 of PR 3a-2, which
@@ -654,7 +665,9 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     ...side("older"),
     ...side("newer"),
     `${indent}   part ${p.id} — judged by ${judgeKeyText(p.judgeKey)} on ${day(p.judgedAt)}`,
-    ...(decided ? [`${indent}   decided by: ${p.reviewer ? reviewerText(p.reviewer) : "not recorded — no actor named the decision"}`] : []),
+    // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
+    // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
+    ...(decided ? [`${indent}   decided by: ${p.reviewer ? ownMarks(reviewerText(p.reviewer)) : "not recorded — no actor named the decision"}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
     // takes one up while it waits for a vector, for a rebuild or behind a failed claim, which this row does not read.
@@ -669,6 +682,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
       : []),
     ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read`] : []),
     ...(w ? [`${indent}   WHOLE: this pair also holds a whole-thought proposal, ${wholeSays} — proposal ${w.id}`] : []),
+    ...(settleNote ? [`${indent}      the settle's note: ${settleNote}`] : []),
   ].join("\n");
 }
 
