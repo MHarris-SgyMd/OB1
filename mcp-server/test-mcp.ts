@@ -989,7 +989,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     assert(plain.up && plainSays === false && plainStopped.code === 0 && !/held open/.test(plainStopped.out), `the entry as it is holds no listen stream, and stops as before (listChanged ${plainSays}; exit ${plainStopped.code}; ${plainStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
     // …and it sends no count of streams (SMD-4458): its metrics reached the collector, the uptime gauge among them, and no such series.
     assert(pointsOf("process.uptime", 0).length >= 1 && pointsOf("ob1.mcp.listen_streams", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.unanswered", 0).length === 0,
-      `…and its metrics, sent at its stop, hold no count of listen streams and no reading of a pass (${pointsOf("process.uptime", 0).length} uptime point(s); ${JSON.stringify(pointsOf("ob1.mcp.listen_streams", 0))})`);
+      `…and its metrics, sent at its stop, hold no count of listen streams and no reading of a pass (${pointsOf("process.uptime", 0).length} uptime point(s); ${JSON.stringify(pointsOf("ob1.mcp.listen_streams", 0))}; ${JSON.stringify(pointsOf("ob1.mcp.listen_pass.unanswered", 0))})`);
     // …and nothing of a stream's end (SMD-4459): no such line, no such record, no such series.
     assert(plainListened.includes('"resultType":"complete"') && plainStopped.lines.filter((l) => l.rpc === "subscriptions/listen" && l.outcome === "ok").length === 1 && plainListenSpans === 1
       && !plainStopped.lines.some((l) => "event" in l) && recordsOf(0).length >= 1 && recordsOf(0).every((r) => r.name === "ob1.request") && histogramOf("ob1.mcp.listen_stream.duration", 0).length === 0 && histogramOf("http.server.request.duration", 0).length >= 1,
@@ -2442,7 +2442,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         if (!ok) unanswered.push(`${what}: ${JSON.stringify([first, second, third, outage.lines, during, after])}`);
       }
       assert(unanswered.length === 0 && !(await s6.read(50)).ended,
-        `no answer ends nothing: the REST core away, a 503, the forwarder refused, a 404, a fault, and a 200 that does not give each pair asked back with a standing, one that says \`revoked\` of other pairs among them; each outage one line naming its cause and never the answer's own words, one more when a pass is answered again, each with what it says as fields for a log record, and keyed /health saying since when and keeping when it last was (${unanswered.join(" | ") || "each of fourteen"})`);
+        `no answer ends nothing: the REST core away, a 503, the forwarder refused, a 404, a fault, and a 200 that does not give each pair asked back with a standing, one that says \`revoked\` of other pairs among them; each outage one line naming its cause and never the answer's own words, one more when a pass is answered again, each with what it says as fields for a log record, and keyed /health saying since when and keeping when it last was (${unanswered.join(" | ") || `each of ${noAnswers.length}`})`);
       // The pass's own deadline: a request the REST core never answers is given up at it.
       const slow = passOver(standingStreams, () => false, { deadlineMs: 40 });
       // Answered of itself after a second and a half, so that a pass with no deadline fails this row and does not hang the suite.
@@ -2467,8 +2467,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const s6AtStop = await s6.read(50);
       const afterDrain = await late.pass.run();
       // …and a pass whose request fails as the drain ends writes no line promising another.
-      const failing = passOver(standingStreams, () => failingStopped);
       let failingStopped = false;
+      const failing = passOver(standingStreams, () => failingStopped);
       failing.the.answer = async () => {
         failingStopped = true;
         return { status: 503, body: null };

@@ -2215,7 +2215,8 @@ streams. A caller whose streams were ended and that asks again is refused,
 but for two cases in which it is admitted once more and ended at the pass
 after: a lookup of its key already in flight, and a registry that cannot be
 reached at that request. A key's line dropped by mistake and put back ends
-that caller's streams all the same; and a client that is then refused its
+that caller's streams all the same, where a pass was answered while it was
+gone; and a client that is then refused its
 stream might not ask again (Claude Code asks three times and no more,
 measured): a caller refused by mistake has no stream until its session
 restarts.
@@ -2249,7 +2250,8 @@ Loki carries no label for a record's name, so the body's
 `"event":"listen_pass"` is what finds one. On the container's own stderr a
 line is lost when the container is recreated.
 
-An outage lasts until a pass is answered. Its cause is the first one met, and
+An outage lasts until a pass is answered whole, every request of it: one
+answered in part keeps it open. Its cause is the first one met, and
 is not said again if it changes, so the cause named may no longer be the
 cause. While one is open the server goes on asking once a minute even when no
 stream is held (then of no caller), so that the outage ends when the REST core
@@ -2273,7 +2275,7 @@ Where the server sends metrics, one says how long in every case:
 (`ob1_mcp_listen_pass_unanswered_seconds` in the profile's Prometheus,
 measured on a scratch stack). It is the outage's age, counted from the pass
 that first had no answer, and read while a caller holds a stream. It reads 0
-once a pass is answered, while no caller holds a stream (one held for a
+once a pass is answered whole, while no caller holds a stream (one held for a
 caller with no digest is not asked of, and does not count), and from the end
 of the stop's drain; a server restarted while the REST core is away holds no
 stream, and reads 0. It is not one stream's age: a stream opened late in an
@@ -2288,12 +2290,13 @@ dashboard's Requests row shows it.
 Where a pass asks in more than one request and only some have no answer, the
 line says so: `listen pass: the REST core did not say whether some callers
 stand, in N of its M requests (<cause>): their listen streams are kept
-meanwhile, …`. A fourth line, `listen pass: failed, <an error's name>; made
+meanwhile, …`. Another line, `listen pass: failed, <an error's name>; made
 again in 60 s`, is a fault of this server's own, written at each pass that
 throws. A stream held for a caller that the REST core's `whoami` gave no
 digest for, as a REST core from before SMD-4493 gives none, is never asked of:
 one line says so while any is held (`listen pass: N listen streams held for a
-caller …`).
+caller …`). Each of these lines is a log record too, as the outage's own two
+are.
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
 up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured
@@ -2325,7 +2328,9 @@ bounds (`max` for the server and `perCaller` for one caller) and `callers`, one
 counts in name order; `open` is their sum. And `pass`, of the asking above:
 `answered`, when the REST core last answered a request of a pass, and
 `unanswered_since`, when the pass was made that first had a request with no
-answer, set until a pass is answered; both are null before the first pass.
+answer, set until a pass is answered whole. `answered` is null until a pass
+has been answered, which a server that has held no stream has never had, and
+`unanswered_since` whenever no outage is open.
 It stands through a time with no stream held, the REST core still
 being asked then, of no caller. It rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
@@ -2859,8 +2864,8 @@ folder, each evaluated every 30 s:
   fire it, and past 5 minutes apart it reads nothing. A server killed in an
   outage leaves its last reading for 5 minutes, and the rule can fire on that
   for a server that holds no stream. Measured on scratch stacks that exported
-  every 5 s, the registry's key table held under a lock. With a stream held
-  for 7 minutes of it: pending when the gauge read between 200 and 215 s,
+  every 5 s. With the registry's key table held under a lock for 7 minutes
+  and a stream held throughout: pending when the gauge read between 200 and 215 s,
   firing between 320 and 335 s, and normal again within about 40 s of the
   pass that was answered. With a stream opened a second after a lock of
   255 s was let go, none having been held through most of it: six readings
