@@ -28,6 +28,7 @@ import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, run
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
+import { boundedDiff, sizeProblem } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -271,18 +272,19 @@ function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, bra
 /** Where a resume's bundle is imported: the branch itself is never written by the resume. */
 const RESUME_REF = "refs/runner/resume";
 
-/** Whether the resume was taken, and its commit; else why not, and whether its report still speaks for the branch. */
-type ResumeTake = { taken: true; head: string } | { taken: false; why: string; report: boolean };
+/** Whether the resume was taken, its commit and that commit's diff; else why not, and whether its report still speaks for the branch. */
+type ResumeTake = { taken: true; head: string; diff: string } | { taken: false; why: string; report: boolean };
 
 /**
  * Take the resumed worker's bundle, or say why not. Its bundle is copied into the run's directory once (copyBundleIn),
  * and that copy is verified as the first bundle's was, then imported with fsck into a staging ref (RESUME_REF), never
- * the branch. It is taken only when its commit is new and builds on the reviewed one, and that same copy is then
- * renamed over the first run's kept bundle; otherwise the copy is taken out. Nothing here writes the branch: the run
- * sets it to whichever commit it gates. The staging ref is dropped on every path.
+ * the branch. It is taken only when its commit is new, builds on the reviewed one, and its branch stays within the
+ * runner's bounds with its diff under the size cap (size.ts, SMD-4635), and that same copy is then renamed over the first
+ * run's kept bundle; otherwise the copy is taken out. Nothing here writes the branch: the run sets it to whichever commit
+ * it gates. The staging ref is dropped on every path.
  */
-function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
-  const { dir, bundlePath, bareRepo, branch, head, git } = o;
+function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; base: string; head: string; sizeCapBytes: number; git: GitRun }): ResumeTake {
+  const { dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git } = o;
   const unusable = (why: string): ResumeTake => ({ taken: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
   // A resumed worker that wrote no bundle took the way out, or left the findings: said so, not as a bad bundle. The
   // run keeps the reviewed commit and lists the findings open, as it has since cut 2b; whether a resume's way out
@@ -308,24 +310,23 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     if (resumed === null) return unusable("its ref doesn't resolve to a commit");
     if (resumed === head) return { taken: false, why: "the resumed worker made no new commit", report: true };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
+    // Before anything of it is read whole, as the first run's: a resume over the bounds is not taken, and the gate
+    // never reads it.
+    const big = sizeProblem(git, bareRepo, base, resumed);
+    if (big) return unusable(`its branch is over the runner's bounds: ${big}`);
+    const diff = boundedDiff(git, bareRepo, base, resumed, sizeCapBytes);
+    if (!diff.ok) return unusable(`its diff couldn't be taken: ${diff.problem}`);
     try {
       renameSync(staged, kept);
     } catch (e) {
       return unusable(`it couldn't be kept beside the record: ${(e as Error)?.message ?? e}`);
     }
     taken = true;
-    return { taken: true, head: resumed };
+    return { taken: true, head: resumed, diff: diff.text };
   } finally {
     drop();
     if (!taken) discard(staged);
   }
-}
-
-/** The textual diff of the imported commit over the base, with the gate's own flags (gate.ts checkDiff): --text, no external diff, no textconv. */
-function takeDiff(git: GitRun, bareRepo: string, base: string, head: string): { ok: boolean; text: string; problem: string | null } {
-  const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, head]);
-  if (d.code !== 0) return { ok: false, text: "", problem: trunc(d.stderr) };
-  return { ok: true, text: d.stdout, problem: null };
 }
 
 /** Write the diff beside the record, owner-only and never through a link. */
@@ -421,7 +422,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   // push all see the same objects, whatever the ref holds later.
   let head = resolveHead(git, bareRepo, branch);
   if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
-  const diff1 = takeDiff(git, bareRepo, base, head);
+  // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
+  // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole (SMD-4635).
+  const big = sizeProblem(git, bareRepo, base, head);
+  if (big) return finish("review", "work-failure", `the worker's branch is over the runner's bounds: ${big}`, false);
+  const diff1 = boundedDiff(git, bareRepo, base, head, sizeCapBytes);
   if (!diff1.ok) return finish("review", "work-failure", `the diff couldn't be taken: ${diff1.problem}`, false);
   writeDiff(dir, diff1.text);
 
@@ -453,15 +458,14 @@ export async function run(input: RunInput): Promise<RunResult> {
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { taken: false, why: `the resumed worker ${r2End.why}`, report: false };
+    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { taken: false, why: `the resumed worker ${r2End.why}`, report: false };
     if (take.taken) {
       head = take.head;
       findingsFixed = true;
       workerReport = r2.report || w.report;
-      const diff2 = takeDiff(git, bareRepo, base, head);
-      if (diff2.ok) writeDiff(dir, diff2.text);
+      writeDiff(dir, take.diff);
       const taken = head;
-      updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}${diff2.ok ? "" : `; its diff couldn't be taken (${diff2.problem}), so the kept diff is the first run's`}`); });
+      updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}`); });
     } else {
       // A resume that finished but committed nothing keeps its report: it says why the findings were left.
       if (take.report) workerReport = r2.report || w.report;

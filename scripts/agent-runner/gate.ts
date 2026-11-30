@@ -21,8 +21,12 @@
 import { mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 
-/** How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config and environment; a test stands in for it. */
-export type GitRun = (args: string[]) => { code: number; stdout: string; stderr: string };
+/**
+ * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
+ * and environment; a test stands in for it. With `maxBytes`, git is stopped once either output passes that many bytes,
+ * and `overflow` says so: no more of an answer than that is held (size.ts, SMD-4635).
+ */
+export type GitRun = (args: string[], opts?: { maxBytes?: number }) => { code: number; stdout: string; stderr: string; overflow?: boolean };
 /** commitlint on one message: whether it passed and the problems it named. The runner wires it to the install's commitlint with origin/main's config. */
 export type Commitlint = (message: string) => { ok: boolean; problems: string[] };
 /** The session hook's `scanForSecrets` over a text: the reasons it found (empty = clean). The runner wires it to session-capture.mjs. */

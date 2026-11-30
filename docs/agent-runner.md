@@ -173,9 +173,17 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
      * a regular file, opened without following links;
      * `git bundle verify` in the bare repository;
      * exactly one ref, `refs/heads/agent/smd-<n>-<slug>`.
-   * Import that ref with `fetch.fsckObjects`, and take the diff there with the runner's own git config: `--text`, no external diff, no textconv, and attributes from the base commit.
+   * Import that ref with `fetch.fsckObjects`.
+   * Check the imported branch against the runner's bounds before any diff of it is taken (SMD-4635). A bundle is compressed, so its size says little about what it expands to.
+     * At most 100 commits over the base, none a merge.
+     * Each commit object at most 64 KiB.
+     * No blob any commit adds or changes over 1 MB, the gate's own rule, in an intermediate commit too.
+     * The commits' own patches at most 16 MiB in all: the gate's secret scan reads each.
+
+     A branch over a bound is a work failure there, before any review.
+   * Take the diff with the runner's own git config: `--text`, no external diff, no textconv, and attributes from the base commit. It is read up to the size cap and no further, and a diff over the cap is a work failure there.
    * The review session (decision 10) reads the diff.
-   * The runner then resumes the worker session once with the findings, when at least $1 of its $10 is left, and takes its new bundle the same way. With less left, the findings all go into the PR body as open.
+   * The runner then resumes the worker session once with the findings, when at least $1 of its $10 is left, and takes its new bundle the same way. A resume over the bounds, or whose diff is over the cap, is not taken. With less left, the findings all go into the PR body as open.
 7. **Gate** (below), on the imported branch. A failure ends the run without publishing.
 8. **Before publishing** (`publish` reads the ticket and its work first, then renews):
    * Renew the claim with the record's lease. Publish only on a renewal that succeeded with no `ticketClosed` and no lapse left unresolved. Read each other reply as CLAUDE.md step 4 says:

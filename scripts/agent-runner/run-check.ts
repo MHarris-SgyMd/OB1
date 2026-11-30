@@ -21,6 +21,7 @@ import { buildResumeBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, readRecord, reviewCheckout } from "./record.ts";
 import { parseFindings, resolveHead, resumeDecision, run, sessionEnding, type RunDeps, type RunLimits, type RunSession } from "./run.ts";
+import { COMMITS_CAP, COMMIT_OBJECT_CAP, FILE_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -70,21 +71,23 @@ export async function selfCheck(): Promise<number> {
   const fixture = mkdtempSync(join(tmpdir(), "obr-run-"));
   let seq = 0;
   try {
-    const git = (args: string[], stdin?: string) => {
-      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: stdin === undefined ? undefined : Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
-      return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+    // As the runner's gitRunner does: `maxBytes` stops git past that much output (Bun's maxBuffer), and `overflow` says so.
+    const git = (args: string[], opts?: { maxBytes?: number; stdin?: string }) => {
+      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: opts?.stdin === undefined ? undefined : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true };
     };
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
 
-    /** A fresh bare repository with one base commit on main, and that commit's sha. */
-    const freshRepo = (): { bare: string; base: string } => {
+    /** A fresh bare repository with one base commit on main (README.md, and any `seed` files), and that commit's sha. */
+    const freshRepo = (seed: Record<string, string> = {}): { bare: string; base: string } => {
       const id = `r${seq++}`;
       const bare = join(fixture, `${id}.git`);
       if (git(["init", "-q", "--bare", bare]).code !== 0) throw new Error("init --bare failed");
       const work = join(fixture, `${id}-seed`);
       git(["clone", "-q", bare, work]);
       writeFileSync(join(work, "README.md"), "base\n");
-      git(["-C", work, "add", "README.md"]);
+      for (const [name, content] of Object.entries(seed)) writeFileSync(join(work, name), content);
+      git(["-C", work, "add", "-A"]);
       git(["-C", work, "commit", "-q", "-m", "base"]);
       git(["-C", work, "push", "-q", "origin", "main"]);
       const base = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
@@ -120,7 +123,7 @@ export async function selfCheck(): Promise<number> {
     // version. git bundle verify passes it (verify does not fsck objects); the import's fetch.fsckObjects refuses it.
     const malformedBundle = () => ({ root, branch, bundlePath }: ActCtx): void => {
       const tree = git(["-C", root, "rev-parse", "HEAD^{tree}"]).stdout.trim();
-      const bad = git(["-C", root, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], `tree ${tree}\ncommitter X <x@x> 1 +0000\n\nno author line\n`).stdout.trim();
+      const bad = git(["-C", root, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], { stdin: `tree ${tree}\ncommitter X <x@x> 1 +0000\n\nno author line\n` }).stdout.trim();
       git(["-C", root, "update-ref", refOf(branch), bad]);
       if (git(["-C", root, "bundle", "create", bundlePath, branch]).code !== 0) throw new Error("bundle create failed");
     };
@@ -487,6 +490,151 @@ export async function selfCheck(): Promise<number> {
       ok(typeof record.head === "string" && result.publishable === null, "the record names the commit it gated, and nothing is handed on to publish");
       ok((record.gate?.failed ?? []).includes("no refused file type"), "the refused-type check is the one that failed (the gate ran on the imported branch)");
       ok(!existsSync(clonePath(dir)) && !existsSync(reviewCheckout(dir)), "the clone and review checkout are cleaned up after a gate failure");
+    });
+
+    // SMD-4635: a bundle is compressed, so its size says little about what its branch expands to. Before any diff is
+    // taken, written or reviewed, the branch is checked against bounds every later read relies on (size.ts).
+    /** A stub worker's commits: each a map of files to write (null: remove), committed in turn, then bundled. */
+    const commitsAndBundle = (steps: Record<string, string | null>[], msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
+      for (const files of steps) {
+        for (const [name, content] of Object.entries(files)) {
+          if (content === null) rmSync(join(root, name), { force: true });
+          else writeFileSync(join(root, name), content);
+        }
+        git(["-C", root, "add", "-A"]);
+        if (git(["-C", root, "commit", "-q", "--allow-empty", "-m", msg]).code !== 0) throw new Error("commit failed");
+      }
+      if (git(["-C", root, "bundle", "create", bundlePath, branch]).code !== 0) throw new Error("bundle create failed");
+    };
+    /** git around the real one, keeping every call's args and options, for what the run asked of git and how. */
+    const spying = (calls: { args: string[]; maxBytes?: number }[]) => (inner: RunDeps["git"]): RunDeps["git"] => (args, opts) => {
+      calls.push({ args, maxBytes: opts?.maxBytes });
+      return inner(args, opts);
+    };
+    /** A run refused before its diff: a work failure at the review step, no review session, no diff kept, no gate. */
+    const refusedBeforeDiff = (r: { result: { outcome: string | null; gatePassed: boolean | null }; record: { step: string; sessions: { role: string }[]; gate: unknown }; dir: string }) =>
+      r.result.outcome === "work-failure" && r.record.step === "review" && r.record.sessions.every((x) => x.role === "worker") && !existsSync(diffFile(r.dir)) && r.record.gate === null;
+
+    await section("a branch over the runner's bounds is a work failure before any diff is taken, written or reviewed (SMD-4635)", async () => {
+      const bigCalls: { args: string[]; maxBytes?: number }[] = [];
+      const big = await runScenario({ worker: { first: { act: commitFileAndBundle("big.txt", "a".repeat(FILE_CAP + 1)), report: WORKED } }, review: { report: "unused" }, wrapGit: spying(bigCalls) });
+      ok(refusedBeforeDiff(big) && note(big.record, "over the runner's bounds") && note(big.record, `adds or changes a file over ${FILE_CAP} bytes: big.txt (${FILE_CAP + 1} bytes)`), "a commit adding a file over the gate's 1 MB is refused: no review session, no diff kept, no gate");
+      ok(!bigCalls.some((c) => c.args.includes("diff") || c.args.includes("show")), "and git is never asked for a diff or a patch of it");
+      const overCalls: { args: string[]; maxBytes?: number }[] = [];
+      const half = "b\n".repeat(300_000);
+      const over = await runScenario({ worker: { first: { act: commitsAndBundle([{ "one.txt": half, "two.txt": half }]), report: WORKED } }, review: { report: "unused" }, wrapGit: spying(overCalls) });
+      ok(refusedBeforeDiff(over) && note(over.record, "the diff is over the size cap of 1000000 bytes"), "a branch whose files are each under 1 MB but whose diff is over the size cap is refused: no review session, no diff kept, no gate");
+      const diffCall = overCalls.find((c) => c.args.includes("diff") && c.args.includes("--text"));
+      ok(diffCall?.maxBytes === 1_000_000, `and its diff was read up to the cap alone (asked with maxBytes ${diffCall?.maxBytes})`);
+    });
+
+    await section("the ticket's diff bomb, scaled down: a 32 MiB file of `a\\n` in a bundle of a few KiB is refused unread (SMD-4635)", async () => {
+      const calls: { args: string[]; maxBytes?: number }[] = [];
+      let bundleBytes = 0;
+      const bomb = commitFileAndBundle("bomb.txt", "a\n".repeat(16 * 1024 * 1024));
+      const t = performance.now();
+      const r = await runScenario({ worker: { first: { act: (ctx) => { bomb(ctx); bundleBytes = Bun.file(ctx.bundlePath).size; }, report: WORKED } }, review: { report: "unused" }, wrapGit: spying(calls) });
+      const ms = Math.round(performance.now() - t);
+      ok(bundleBytes < 512 * 1024 && refusedBeforeDiff(r) && note(r.record, "bomb.txt (33554432 bytes)"), `a ${bundleBytes}-byte bundle whose commit holds 32 MiB is refused before any diff, review or gate`);
+      ok(!calls.some((c) => c.args.includes("diff") || c.args.includes("show")), `with no diff or patch of it asked of git (the whole run took ${ms} ms)`);
+    });
+
+    await section("what a commit in the middle of the branch holds is bounded too: the gate reads every commit (SMD-4573, SMD-4635)", async () => {
+      const middle = await runScenario({ worker: { first: { act: commitsAndBundle([{ "big.txt": "c".repeat(2 * FILE_CAP) }, { "big.txt": null, "f.txt": "the thing changed\n" }]), report: WORKED } }, review: { report: "unused" } });
+      ok(refusedBeforeDiff(middle) && note(middle.record, "big.txt (2000000 bytes)"), "a file over 1 MB that one commit adds and the next removes is refused, though the net diff is small");
+      const many = await runScenario({ worker: { first: { act: commitsAndBundle(Array.from({ length: COMMITS_CAP + 1 }, (_, i) => ({ "f.txt": `v${i}\n` }))), report: WORKED } }, review: { report: "unused" } });
+      ok(refusedBeforeDiff(many) && note(many.record, `more than ${COMMITS_CAP} commits`), `a branch of ${COMMITS_CAP + 1} commits is refused`);
+      const longMsg = await runScenario({ worker: { first: { act: commitsAndBundle([{ "f.txt": "the thing changed\n" }], `[core] work (SMD-9)\n\n${"m".repeat(COMMIT_OBJECT_CAP)}`), report: WORKED } }, review: { report: "unused" } });
+      ok(refusedBeforeDiff(longMsg) && note(longMsg.record, `over ${COMMIT_OBJECT_CAP}`), "a commit object over 64 KiB (its message) is refused");
+      // 34 commits each adding or removing a 900 KB file: each file under 1 MB, the net diff empty, the patches 30 MB.
+      const churn = Array.from({ length: 34 }, (_, i) => ({ "churn.txt": i % 2 === 0 ? `${"d".repeat(899)}\n`.repeat(1000) : null }));
+      const churned = await runScenario({ worker: { first: { act: commitsAndBundle([...churn, { "f.txt": "the thing changed\n" }]), report: WORKED } }, review: { report: "unused" } });
+      ok(refusedBeforeDiff(churned) && note(churned.record, `patches come to more than ${PATCH_CAP} bytes`), "commits whose own patches come to more than 16 MiB are refused, though each file is under 1 MB and the net diff small");
+      const merged = await runScenario({
+        worker: {
+          first: {
+            act: ({ root, branch: b, bundlePath }: ActCtx) => {
+              git(["-C", root, "switch", "-q", "-c", "side"]);
+              writeFileSync(join(root, "side.txt"), "side\n");
+              git(["-C", root, "add", "side.txt"]);
+              git(["-C", root, "commit", "-q", "-m", "[core] side (SMD-9)"]);
+              git(["-C", root, "switch", "-q", b]);
+              writeFileSync(join(root, "f.txt"), "the thing changed\n");
+              git(["-C", root, "add", "f.txt"]);
+              git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]);
+              git(["-C", root, "merge", "-q", "--no-ff", "-m", "[core] merge (SMD-9)", "side"]);
+              if (git(["-C", root, "bundle", "create", bundlePath, b]).code !== 0) throw new Error("bundle create failed");
+            },
+            report: WORKED,
+          },
+        },
+        review: { report: "unused" },
+      });
+      ok(refusedBeforeDiff(merged) && note(merged.record, "2 parents, not one"), "a merge commit is refused before its patch is read (the gate refuses one too)");
+    });
+
+    await section("a branch within the bounds passes them: a base's own big file, untouched, is no file the branch changes (SMD-4635)", async () => {
+      const repo = freshRepo({ "large.txt": "L".repeat(3 * FILE_CAP) });
+      const r = await runScenario({ repo, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED } }, review: { report: "No issues found." } });
+      ok(r.result.gatePassed === true && existsSync(diffFile(r.dir)), `a branch beside a 3 MB file in the base, which it doesn't touch, passes the bounds and the gate${r.result.gatePassed ? "" : `: ${r.record.notes.join(" | ")} ${r.record.gate?.failed.join(", ") ?? ""}`}`);
+    });
+
+    await section("a resume over the bounds is not taken: the reviewed commit is gated, its diff kept (SMD-4635)", async () => {
+      let preResume = "";
+      const firstAct = commitAndBundle("v1\n");
+      const { result, record, dir } = await runScenario({
+        worker: {
+          first: { act: (ctx) => { firstAct(ctx); preResume = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 },
+          resume: { act: commitFileAndBundle("big.txt", "e".repeat(FILE_CAP + 1), "[core] address review (SMD-9)"), report: "addressed", cost: 3 },
+        },
+        review: { report: "Finding: do X." },
+      });
+      ok(/^[0-9a-f]{40}$/.test(preResume) && record.head === preResume && result.publishable?.head === preResume, "the pre-resume commit is the one gated and handed on");
+      ok(note(record, "resume's bundle was unusable") && note(record, "over the runner's bounds"), "a note says the resume was over the bounds");
+      ok(!readFileSync(diffFile(dir), "utf8").includes("big.txt") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]), "the kept diff is the reviewed commit's, and its findings stay open");
+      // Each file under 1 MB, the diff over the size cap: the pre-check passes it, and the bounded diff refuses it.
+      let reviewed = "";
+      const half = "h\n".repeat(300_000);
+      const firstOver = commitAndBundle("v1\n");
+      const over = await runScenario({
+        worker: {
+          first: { act: (ctx) => { firstOver(ctx); reviewed = git(["-C", ctx.root, "rev-parse", "HEAD"]).stdout.trim(); }, report: WORKED, cost: 2 },
+          resume: { act: commitsAndBundle([{ "one.txt": half, "two.txt": half }], "[core] address review (SMD-9)"), report: "addressed", cost: 3 },
+        },
+        review: { report: "Finding: do X." },
+      });
+      ok(over.record.head === reviewed && note(over.record, "resume's bundle was unusable") && note(over.record, "the diff is over the size cap") && !readFileSync(diffFile(over.dir), "utf8").includes("one.txt"), "a resume whose diff is over the size cap is not taken either: the reviewed commit is gated, its diff kept");
+    });
+
+    await section("sizeProblem and boundedDiff on their own (SMD-4635)", async () => {
+      const { bare, base } = freshRepo({ "large.txt": "L".repeat(2 * FILE_CAP) });
+      const work = join(fixture, `size-${seq++}`);
+      git(["clone", "-q", bare, work]);
+      const commit = (files: Record<string, string>, msg = "c"): string => {
+        for (const [name, content] of Object.entries(files)) writeFileSync(join(work, name), content);
+        git(["-C", work, "add", "-A"]);
+        git(["-C", work, "commit", "-q", "-m", msg]);
+        return git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      };
+      const small = commit({ "s.txt": "s\n" });
+      git(["-C", work, "push", "-q", "origin", `${small}:refs/heads/b1`]);
+      ok(sizeProblem(git, bare, base, small) === null, "a small commit beside a base's untouched 2 MB file is within the bounds");
+      // A branch started from an older main: main has since changed its big file, which the branch never touched. The
+      // new main is built on the base, beside the branch, so `newMain..small` is the branch's one commit.
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      const newMain = commit({ "large.txt": "M".repeat(2 * FILE_CAP) });
+      git(["-C", work, "push", "-q", "origin", `${newMain}:refs/heads/main`]);
+      const ahead = git(["-C", bare, "rev-list", `${newMain}..${small}`]).stdout.trim();
+      ok(ahead === small && sizeProblem(git, bare, newMain, small) === null, "a branch started before main changed its big file is read against its own parent, not the new base: within the bounds");
+      ok(/adds or changes a file over/.test(sizeProblem(git, bare, base, newMain) ?? ""), "a commit that changes the big file is refused");
+      const exact = boundedDiff(git, bare, base, small, Buffer.byteLength(git(["-C", bare, "diff", "--text", "--no-ext-diff", "--no-textconv", base, small]).stdout));
+      ok(exact.ok && exact.text.includes("s.txt"), "a diff of exactly the cap is taken whole");
+      const under = boundedDiff(git, bare, base, small, 10);
+      ok(!under.ok && under.problem.includes("over the size cap of 10 bytes"), "a diff past the cap is refused");
+      const failing: RunDeps["git"] = (args, opts) => (args.includes("cat-file") ? { code: 128, stdout: "", stderr: "fatal: the test" } : git(args, opts));
+      ok(/size couldn't be read: fatal: the test/.test(sizeProblem(failing, bare, base, small) ?? ""), "a commit whose size can't be read is a problem, not a pass");
+      const unlisted: RunDeps["git"] = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "", stderr: "", overflow: true } : git(args, opts));
+      ok(/lists more than/.test(sizeProblem(unlisted, bare, base, small) ?? ""), "a tree listing past its cap is a problem, not a pass");
     });
 
     await section("a clone that cannot be placed at the base is an environment failure", async () => {
