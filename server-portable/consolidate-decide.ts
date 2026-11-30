@@ -1041,9 +1041,12 @@ export function pairHoldsPartSql(proposal: string): string {
  * pass 1: it set such a part stale at each pass's start, under the supersession advisory lock, and three findings
  * were seams of that one write): it reads the fact where it needs it. Columns: `id`, `older_id`, `newer_id`,
  * `status`, `vectorless` (a side of the pair has no vector) and `held` (partHeldSql). `pending`: movedPartsSql's.
- * Every part's row was read to find the stale ones, whatever `pending` is, while no index served the status
- * (SMD-4560). Migration 156's listing index leads with it. This read is an OR of two selections, and whether it goes
- * through that index is the planner's choice, which nothing here has measured.
+ * Every part's row is read to find the stale ones, whatever `pending` is (SMD-4560). Migration 156's listing index
+ * leads with the status, and this read still does not go through it: its WHERE is an OR of the stale status and a
+ * sub-select of the moved parts, and a sub-select under OR is no index condition. Measured on PostgreSQL 16 (review
+ * pass 3 of PR 3a-1): 30,000 parts read and 29,950 removed by the filter for the 50 kept, with sequential scans on
+ * and off. The index does serve the sub-select's own pending rows, and would serve the stale ones were the two
+ * selections read apart and joined (a UNION ALL: SMD-4560's to make).
  */
 export function waitingPartsSql(pending?: string): string {
   return `SELECT s.id, s.older_id, s.newer_id, s.status, (o.embedding IS NULL OR n.embedding IS NULL) AS vectorless, ${partHeldSql("s", "o", "n")} AS held
