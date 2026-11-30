@@ -8,10 +8,11 @@
  *   bun scripts/agent-runner/bundle-check.ts --self-check
  */
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { importBundle, verifyBundle } from "./bundle.ts";
+import { BUNDLE_CAP, copyBundleIn, importBundle, verifyBundle } from "./bundle.ts";
 import { BriefTicket, buildReviewBrief, fence } from "./brief.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -69,6 +70,60 @@ export async function selfCheck(): Promise<number> {
       ok(r.ok && r.problem === null, `a full bundle of the run's branch passes${r.ok ? "" : `: ${r.problem}`}`);
     });
 
+    section("copyBundleIn copies the session's bundle once, through no link, to a new file of its own", () => {
+      const dest = join(fixture, "copy-dest.bundle");
+      const r = copyBundleIn(good, dest);
+      ok(r.ok && readFileSync(dest).equals(readFileSync(good)), "a plain bundle is copied byte for byte");
+      const linked = join(fixture, "linked.bundle");
+      symlinkSync(good, linked);
+      ok(!copyBundleIn(linked, join(fixture, "copy-2.bundle")).ok, "a bundle path that is a symlink is refused");
+      const outside = join(fixture, "outside.txt");
+      writeFileSync(outside, "untouched\n");
+      const trap = join(fixture, "trap.bundle");
+      symlinkSync(outside, trap);
+      const t = copyBundleIn(good, trap);
+      ok(t.ok && readFileSync(outside, "utf8") === "untouched\n" && readFileSync(trap).equals(readFileSync(good)), "a link at the destination is taken out, never written through");
+      const dirDest = join(fixture, "dir-dest");
+      mkdirSync(dirDest);
+      let threw = false;
+      let dr = { ok: true, problem: null as string | null };
+      try {
+        dr = copyBundleIn(good, dirDest);
+      } catch {
+        threw = true;
+      }
+      ok(!threw && !dr.ok, "a directory at the destination is a refusal, never a throw");
+      ok(!copyBundleIn(dirDest, join(fixture, "copy-3.bundle")).ok, "a source that isn't a regular file is refused");
+      const header = Buffer.from(`# v2 git bundle\n${"0".repeat(40)} refs/heads/agent/smd-9-x\n\n`);
+      // A file of several MiB (more than one read's buffer) is copied whole.
+      const big = join(fixture, "big.bin");
+      writeFileSync(big, Buffer.concat([header, randomBytes(3 * 1024 * 1024 + 123)]));
+      const bigCopy = join(fixture, "big-copy.bin");
+      ok(copyBundleIn(big, bigCopy).ok && readFileSync(bigCopy).equals(readFileSync(big)), "a file larger than one read's buffer is copied whole, byte for byte");
+      // A sparse file over the cap is refused before a byte is written.
+      const sparse = join(fixture, "sparse.bundle");
+      writeFileSync(sparse, "");
+      truncateSync(sparse, 64 * 1024 * 1024);
+      const sparseDest = join(fixture, "sparse-copy.bundle");
+      const sr = copyBundleIn(sparse, sparseDest, 1024 * 1024);
+      ok(!sr.ok && (sr.problem ?? "").includes("over the runner's cap") && !existsSync(sparseDest), "a file over the cap is refused, and nothing is written");
+      ok(BUNDLE_CAP >= 512 * 1024 * 1024, "the cap leaves room for a whole-history bundle of this repo (about 184 MiB)");
+      // Exactly at the cap is taken; one byte over is not.
+      const atCap = join(fixture, "at-cap.bundle");
+      writeFileSync(atCap, Buffer.concat([header, Buffer.alloc(4096 - header.length, 1)]));
+      ok(copyBundleIn(atCap, join(fixture, "at-cap-copy.bundle"), 4096).ok && !copyBundleIn(atCap, join(fixture, "over-cap-copy.bundle"), 4095).ok, "a file of exactly the cap is copied, and one byte over it is refused");
+      // A sparse file of zeros under the cap is refused at its header, before a byte is written: git would read it a byte at a time.
+      const zeros = join(fixture, "zeros.bundle");
+      writeFileSync(zeros, "");
+      truncateSync(zeros, 8 * 1024 * 1024);
+      const zerosDest = join(fixture, "zeros-copy.bundle");
+      const zr = copyBundleIn(zeros, zerosDest);
+      ok(!zr.ok && (zr.problem ?? "").includes("not a git bundle") && !existsSync(zerosDest), "a file with no bundle header (zeros, a sparse file) is refused before a byte is written");
+      const fake = join(fixture, "fake.bundle");
+      writeFileSync(fake, Buffer.concat([Buffer.from("# v2 git bundle\n"), Buffer.alloc(80 * 1024, 0x61)]));
+      ok(!copyBundleIn(fake, join(fixture, "fake-copy.bundle")).ok, "a signature line with no header end in the first 64 KiB is refused");
+    });
+
     section("verifyBundle refuses every other shape", () => {
       const link = join(fixture, "link.bundle");
       symlinkSync(good, link);
@@ -91,6 +146,12 @@ export async function selfCheck(): Promise<number> {
       const wrong = bundleAt("wrong.bundle", "main");
       const wr = verifyBundle(input(wrong));
       ok(!wr.ok && wr.problem?.includes("not the run's branch"), "a bundle whose one ref isn't the run's branch is refused");
+
+      // The agent names the refs: a name with a control character or a bidi override is shown escaped in the problem.
+      if (git(["-C", work, "branch", "x\u202eevil", "HEAD"]).code !== 0) throw new Error("couldn't make the oddly named branch");
+      const odd = bundleAt("odd.bundle", "x\u202eevil");
+      const or = verifyBundle(input(odd));
+      ok(!or.ok && !(or.problem ?? "").includes("\u202e") && (or.problem ?? "").includes("<U+202E>"), "an agent's ref name is shown escaped in the problem, never raw");
     });
 
     section("importBundle lands the branch in the bare repository", () => {

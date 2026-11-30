@@ -26524,9 +26524,11 @@ if (want("29")) {
     /**
      * How the shape note is answered (PR 4a-2 review pass 2): a status, prose, held 4 s then tags, or a 400 after 1.5 s;
      * `noteSeen` resolves once it is sent, which the thoughts "[29] N3 down" (answered 503 while `n3Down`) and "[29] N4
-     * ok" wait for, so they meet the provider while the note is out.
+     * ok" wait for, so they meet the provider while the note is out, and the in-hand case (PR 4b-1), to abort it then.
      */
     let noteAnswer: number | "prose" | "hold" | "late400" | null = null;
+    /** A held note's request cut by its caller before the stub answered (SMD-2298 PR 4b-1 review pass 1). */
+    let noteCut = false;
     let noteSeenR: () => void = () => {};
     let noteSeen: Promise<void> = new Promise((r) => { noteSeenR = r; });
     let n3Down = false;
@@ -26538,7 +26540,7 @@ if (want("29")) {
         noteSeenR();
         if (noteAnswer === "prose") return Response.json({ choices: [{ message: { content: "Sure, here is a note about shapes." } }] });
         if (noteAnswer === "hold") {
-          await Bun.sleep(4000);
+          noteCut = await Promise.race([Bun.sleep(4000).then(() => false), new Promise<boolean>((r) => req.signal.addEventListener("abort", () => r(true), { once: true }))]);
           return Response.json({ choices: [{ message: { content: JSON.stringify(ANSWER) } }] });
         }
         if (noteAnswer === "late400") {
@@ -27227,6 +27229,41 @@ if (want("29")) {
       noteAnswer = null;
       assert(n4Ok && notesSent() > notes4 && n4Done.code === 0 && !/the request's shape/.test(n4Done.err),
         `a thought answered while the note is out: the note's refusal stops nothing, exit 0 (${n4Ok}; ${n4Done.code})`);
+      // The shape note is a call in hand (SMD-2298 PR 4b-1): the caller's abortInHand counts and aborts it while it is
+      // out — its request cut at the stub, the model server freed (review pass 1: flagged alone, it passed) — said
+      // nowhere and marking no pass: nothing known, so the follower carries on, and the next refusal asks again.
+      await sql`DELETE FROM ob1_config WHERE key = ${hbKey}`;
+      noteSeen = new Promise((r) => { noteSeenR = r; });
+      noteAnswer = "hold";
+      noteCut = false;
+      let inHand: InHandAbort | null = null;
+      const pi = follow({ follow: 1, pausesMs: [10], workers: 1, onPass: (_stop, abortInHand) => { inHand = abortInHand; } });
+      for (let i = 0; i < 100 && (await beat()) === undefined; i++) await Bun.sleep(50);
+      SPECIAL.set("[29] H long", 400);
+      const notesH = notesSent();
+      const hLongs = await streakOf("H");
+      const hSeen = await Promise.race([noteSeen.then(() => true), Bun.sleep(15_000).then(() => false)]);
+      const hAborted = inHand === null ? -1 : (inHand as InHandAbort)();
+      noteAnswer = null;
+      // The pass the note was aborted in marks nothing: its row reads ok through the idle polls after it, before a
+      // fourth refusal's pass would stamp ok again (review pass 2: a pass marked failed, unsaid, passed).
+      const hThree = await allFailed(hLongs);
+      let hMarked = false;
+      for (let i = 0; i < 40 && !hMarked; i++) {
+        hMarked = (await beat())?.outcome === "failed";
+        if (!hMarked) await Bun.sleep(50);
+      }
+      const h4 = await tagged("[29] H long 4");
+      await move(h4, "[29] H long 4, moved");
+      const hFailed = await allFailed([...hLongs, h4]);
+      const hAfter = await tagged("[29] H after");
+      await move(hAfter, "[29] H after, moved");
+      const hAfterOk = await settledSoon(hAfter);
+      pi.stop();
+      const piDone = await race(pi);
+      SPECIAL.delete("[29] H long");
+      assert(hSeen && hAborted === 1 && noteCut && hThree && !hMarked && hFailed && notesSent() - notesH === 2 && hAfterOk && piDone.code === 0 && !/the shape check's note was not answered/.test(piDone.err),
+        `the shape note is a call in hand: abortInHand aborts and counts it, its request cut, said nowhere, no pass marked; the follower carries on and the next refusal asks again (${hSeen}; ${hAborted} aborted, cut ${noteCut}, pass marked ${hMarked}; ${notesSent() - notesH} note(s); ${hFailed}/${hAfterOk}; ${piDone.code})`);
       // The egress gate's deny default, its allow list a topic the thoughts carry, the endpoint not local: the note is
       // judged under the metadata of the thought it stands for, so it is sent, answered, and the follower carries on
       // (review pass 2: under empty metadata the gate refused it).
@@ -27358,6 +27395,21 @@ if (want("29")) {
       const refusedFollow = await race(follow({ follow: 1 }, { ...base, OB1_METADATA_MODEL: "stub-meta-follow" }));
       const refusedBeat = await beat(stampKey("retag", otherKey));
       const checkNoFollow = await retag({ check: true });
+      // A follower whose own row no reader takes — a metadata model name outside the alphabet — is refused before it
+      // writes one, its key unprinted, as reembed.ts refuses one (SMD-2298 PR 4b-2, review pass 3): preflight and the
+      // sleep scheduler would not see it. Its --check, which writes no row, is not refused so. onStart hears it as
+      // usage, as every start refusal (review pass 4); and a --job no row carries, refused as a recipe this run does
+      // not write, ends no row under it either (the refusal's row ended under a key no reader takes, review pass 4).
+      const unreadableStarts: StartResult[] = [];
+      const unreadable = await race(follow({ follow: 1, onStart: (r) => unreadableStarts.push(r) }, { ...base, OB1_METADATA_MODEL: "stub meta" }));
+      const unreadableJob = await race(follow({ follow: 1, job: retagKey("stub meta", METADATA_PROMPT_VERSION) }));
+      const unreadableRows = Number((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key LIKE 'heartbeat:retag:stub meta%'`)[0].c);
+      const unreadableCheck = await race(follow({ follow: 1, check: true }, { ...base, OB1_METADATA_MODEL: "stub meta" }));
+      assert(unreadable.code === 2 && /Refusing to follow: this follower's heartbeat row would be one preflight and the sleep scheduler do not read/.test(unreadable.err)
+          && !unreadable.err.includes("stub meta") && JSON.stringify(unreadableStarts) === '[{"ok":false,"refused":"usage"}]'
+          && unreadableJob.code === 2 && /names a recipe this run does not write/.test(unreadableJob.err)
+          && unreadableRows === 0 && !/Refusing to follow/.test(unreadableCheck.err),
+        `a follower under a metadata model name no row carries is refused as usage, its key unprinted, and neither it nor a --job no row carries ends a row; its --check is not refused (exit ${unreadable.code}; ${JSON.stringify(unreadableStarts)}; --job exit ${unreadableJob.code}; ${unreadableRows} row(s); ${unreadable.err.slice(0, 200)}; check ${unreadableCheck.code})`);
       assert(checked.code === 0 && JSON.stringify(checkStarts) === '[{"ok":true,"provider":"up"}]' && !checkedPooled
           && refusedFollow.code === 2 && refusedBeat?.ended === true && refusedBeat.refused === "key"
           && checkNoFollow.code === 2 && /check is a follower run's start/.test(checkNoFollow.err),
