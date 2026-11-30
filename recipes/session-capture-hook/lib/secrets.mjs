@@ -155,12 +155,24 @@ export const SECRET_PATTERNS = [
   // digest is unlikely, and a shorter run is still no token.
   ["work-claim token", /wc\\?_[0-9a-f]{64,}/i], // `wc\_` as markdown escapes it (SMD-3602)
   ["64-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
+  // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in
+  // these spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6
+  // million transcript lines, no 96- or 128-hex run of digits and letters was in a prompt or an answer, so nothing else
+  // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
+  // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
+  // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
+  // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
+  // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 
 /** The patterns that read the URL-blanked text: shapes, not prefixes. */
-const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)"]);
+const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 /** The patterns that read where a line starts, left out of a soft-wrapped view's pass (SMD-4543). */
-const LINE_BOUND = new Set(["64-hex token (a raw key, or a digest out of its context)"]);
+const LINE_BOUND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 /** Each pattern once more with the `g` flag, for matchAll — the table's own objects stay stateless for exec. */
 const GLOBAL = new Map();
 const globalOf = (re) => { let g = GLOBAL.get(re); if (!g) { g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`); GLOBAL.set(re, g); } return g; };
@@ -283,7 +295,7 @@ export function secretMode(env = process.env) {
 /** A typographic quote or a guillemet closes with its partner; the straight quotes and the backtick with themselves (third review pass: pass 2's extension knew `"` and `'`, and a value in curly quotes still sent its tail). */
 const QUOTE_CLOSE = { "‘": "’", "“": "”", "«": "»" };
 /** The reasons whose span is KEY MATERIAL — what a block of base64 lines is made of. */
-const KEY_MATERIAL = new Set(["high-entropy token", "private key block", "64-hex token (a raw key, or a digest out of its context)"]);
+const KEY_MATERIAL = new Set(["high-entropy token", "private key block", "64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 /**
  * A whitespace-delimited run that reads as a line of a key block: base64
  * characters alone, thirty-two or more (or four or more ending in `=`, a
