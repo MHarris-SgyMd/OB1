@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEP_FILE, GateDeps, GateInput, MAX_COMMITS, MAX_PATHS, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  DEP_FILE, GateDeps, GateInput, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
@@ -350,29 +350,28 @@ export async function selfCheck(): Promise<number> {
       commitOn("agent/smd-9-dot", base, treeOf([{ mode: "100644", id: run, name: "run.ts." }]), "[core] a trailing dot (SMD-9)\n");
       await ok(() => fails("agent/smd-9-dot", "no path the gate can't read byte for byte", "ending in a dot"), "a name whose part ends in a dot (Windows drops it) fails");
 
-      // The gate's reach: past MAX_PATHS changed paths it fails unread, quickly, reading no blob and no text.
-      const many = Array.from({ length: MAX_PATHS + 1 }, (_, i) => ({ mode: "100644", id: run, name: `f${i}.txt` }));
-      commitOn("agent/smd-9-many", base, treeOf(many), "[core] many files (SMD-9)\n");
-      let calls = 0;
-      let blobReads = 0;
-      const counting = deps({ git: (args) => { calls++; if (args.includes("cat-file") && (args.includes("-s") || args.includes("blob"))) blobReads++; return git(args, fixture); } });
-      const t0 = Date.now();
-      const wide = gate(input({ branch: "agent/smd-9-many", deps: counting }));
-      await ok(() => !wide.pass && (wide.checks.find((c) => c.name === "each commit's changes read")?.detail ?? "").includes(`over the gate's ${MAX_PATHS}`), "a branch changing more paths than the gate reads fails, saying so");
-      await ok(() => blobReads === 0 && calls < 30 && Date.now() - t0 < 20_000 && wide.checks.find((c) => c.name === "diff taken")?.detail.startsWith("not taken") === true && wide.checks.some((c) => c.name.startsWith("no secret") && c.detail.startsWith("not scanned")), "and reads no blob, no text diff and no commit's changes for secrets: a few git calls, not thousands");
-      let tip = base;
-      for (let i = 0; i <= MAX_COMMITS; i++) tip = commitOn("agent/smd-9-long", tip, treeOf([{ mode: "100644", id: blobOf(`n${i}\n`), name: "n.txt" }]), `[core] step ${i} (SMD-9)\n`);
-      await ok(() => fails("agent/smd-9-long", "each commit's changes read", `over the gate's ${MAX_COMMITS}`), "a branch of more commits than the gate reads fails, saying so");
+      commitOn("agent/smd-9-space", base, treeOf([{ mode: "100644", id: run, name: "run.ts " }]), "[core] a trailing space (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-space", "no path the gate can't read byte for byte", "ending in a dot or a space"), "a name whose part ends in a space (Windows drops it) fails");
+      // Names Windows reads as another, each in a branch of its own: a backslash, a stream, a device name, a short name.
+      for (const [i, name] of ["scripts\\agent-runner\\run.ts", "run.ts::$DATA", "nul.txt", "SCRIPT~1"].entries()) {
+        commitOn(`agent/smd-9-win${i}`, base, treeOf([{ mode: "100644", id: run, name }]), `[core] a Windows name (SMD-9)\n`);
+      }
+      await ok(() => fails("agent/smd-9-win0", "no path the gate can't read byte for byte", "separator") && fails("agent/smd-9-win1", "no path the gate can't read byte for byte", "separator") && fails("agent/smd-9-win2", "no path the gate can't read byte for byte", "device name") && fails("agent/smd-9-win3", "no path the gate can't read byte for byte", "short name"), "a backslash, a stream, a device name and a short name each fail (Windows reads each as another name)");
 
-      // The branch's new content: every blob its commits add or change, once each, under CONTENT_CAP_FACTOR times the cap.
-      const big = (i: number) => blobOf(`${String(i)}${"x".repeat(900_000)}\n`);
-      const fat = treeOf([0, 1, 2, 3, 4].map((i) => ({ mode: "100644", id: big(i), name: `big${i}.txt` })));
-      const c1 = commitOn("agent/smd-9-fat", base, fat, "[core] fat (SMD-9)\n");
-      commitOn("agent/smd-9-fat", c1, treeOf([]), "[core] thin again (SMD-9)\n");
-      await ok(() => fails("agent/smd-9-fat", "the branch's new content under its cap", "times the diff's size cap"), "4.5 MB that one commit adds and the next removes fails the branch's content cap, though the net diff is empty");
-      const same = big(9);
-      commitOn("agent/smd-9-same", base, treeOf([0, 1, 2, 3, 4, 5].map((i) => ({ mode: "100644", id: same, name: `copy${i}.txt` }))), "[core] one blob six times (SMD-9)\n");
-      await ok(() => gate(input({ branch: "agent/smd-9-same" })).checks.find((c) => c.name === "the branch's new content under its cap")?.pass === true, "one blob named six times counts once toward the content cap (each blob is read once, by id)");
+      // Names that differ only in case: one file on a Mac's or Windows's filesystem.
+      commitOn("agent/smd-9-case", base, treeOf([{ mode: "100644", id: run, name: "readme.md" }]), "[core] a case twin (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-case", "no two names that differ only in case", "readme.md (and README.md)"), "a name differing from the base's README.md only in case fails, naming both");
+      const tw1 = commitOn("agent/smd-9-twins", base, treeOf([{ mode: "100644", id: run, name: "Notes.txt" }]), "[core] one (SMD-9)\n");
+      const tw2 = commitOn("agent/smd-9-twins", tw1, treeOf([{ mode: "100644", id: run, name: "notes.txt" }]), "[core] the other (SMD-9)\n");
+      commitOn("agent/smd-9-twins", tw2, treeOf([]), "[core] neither (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-twins", "no two names that differ only in case", "Notes.txt"), "two names one commit and the next add, differing only in case, fail though neither is in the base or the head");
+      let blobReads = 0;
+      const countingReads = deps({ git: (args) => { if (args.includes("cat-file") && args.includes("blob")) blobReads++; return git(args, fixture); } });
+      commitOn("agent/smd-9-copies", base, treeOf([0, 1, 2, 3, 4, 5].map((i) => ({ mode: "100644", id: run, name: `copy${i}.ts` }))), "[core] one blob six times (SMD-9)\n");
+      gate(input({ branch: "agent/smd-9-copies", deps: countingReads }));
+      await ok(() => blobReads === 1, `one blob named by six paths is read once, by its id (read ${blobReads} times)`);
+      await ok(() => gate(input()).checks.find((c) => c.name === "no two names that differ only in case")?.pass === true, "a branch with no such pair passes the check");
+
       const exact = blobOf("y".repeat(1_000_000));
       commitOn("agent/smd-9-exact", base, treeOf([{ mode: "100644", id: exact, name: "exact.txt" }]), "[core] exactly 1 MB (SMD-9)\n");
       await ok(() => gate(input({ branch: "agent/smd-9-exact", sizeCapBytes: 3_000_000 })).checks.find((c) => c.name === "no file over 1 MB")?.pass === true, "a file of exactly 1,000,000 bytes is not over 1 MB");
@@ -387,6 +386,15 @@ export async function selfCheck(): Promise<number> {
       await ok(() => fails("agent/smd-9-sig", "each message is the object's own UTF-8 text", "carries a signature"), "a commit carrying a signature header fails (the runner has no verifier, so %G? reads it unsigned)");
       commitObject("agent/smd-9-hash", "", "# junk SMD-9\n[core] valid subject (SMD-9)\n");
       await ok(() => fails("agent/smd-9-hash", "each message is the object's own UTF-8 text", "starts with #"), "a first line starting with # fails (commitlint skips it as a comment; GitHub shows it)");
+      commitObject("agent/smd-9-sig256", "gpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n -----END SSH SIGNATURE-----\n", "[core] signed (SMD-9)\n");
+      commitObject("agent/smd-9-mergetag", "mergetag object 0000000000000000000000000000000000000000\n type commit\n", "[core] tagged (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-sig256", "each message is the object's own UTF-8 text", "carries a signature") && fails("agent/smd-9-mergetag", "each message is the object's own UTF-8 text", "carries a signature"), "a gpgsig-sha256 or a mergetag header fails as a signature");
+      commitObject("agent/smd-9-hidden-hdr", "x-hidden text no one sees\n continued\n", "[core] a hidden header (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-hidden-hdr", "each message is the object's own UTF-8 text", "x-hidden"), "a header line GitHub doesn't show fails, naming it");
+      commitObject("agent/smd-9-cr", "", "[core] a subject (SMD-9)\r# [core] another (SMD-9)\n");
+      await ok(() => fails("agent/smd-9-cr", "each message is the object's own UTF-8 text", "doesn't show"), "a carriage return in a message fails (it makes the message read as other text)");
+      commitObject("agent/smd-9-tabbed", "", "[core] a subject (SMD-9)\n\n\tan indented body line\n");
+      await ok(() => gate(input({ branch: "agent/smd-9-tabbed" })).checks.find((c) => c.name === "each message is the object's own UTF-8 text")?.pass === true, "a tab and newlines in a message are its own: no failure");
       const token = "ghp_Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7fGh9j";
       const tokenScan = deps({ scanSecrets: (t) => (t.includes(token) ? ["github token"] : []) });
       commitObject("agent/smd-9-hdrsecret", `x-note ${token}\n`, "[core] a note (SMD-9)\n");
@@ -411,6 +419,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("blob")), "each commit's changes read", "content couldn't be read"), "a blob whose content can't be read is a failed read");
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("commit")), "each message is the object's own UTF-8 text", "couldn't be read"), "a commit object that can't be read is a failed check");
       await ok(() => readFails(failing((a) => a.includes("show")), "no secret in the commits, messages or report", "couldn't be read"), "a commit's changes the secret scan can't read fail it");
+      await ok(() => readFails(failing((a) => a.includes("ls-tree")), "each commit's changes read", "the names in"), "a tree whose names can't be listed (for the case check) is a failed read");
       await ok(() => { const r = checkDiff(input(), [{ hash: base, parents: 2, an: "", ae: "", cn: "", ce: "", sign: "N" }]); return r.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("2 parents") === true; }, "a commit of two parents (which diff-tree prints nothing for) is a failed read, not a clean one");
       await ok(() => checkDiff(input(), []).checks.find((c) => c.name === "each commit's changes read")?.pass === false, "no commits to read is a failed read");
     });

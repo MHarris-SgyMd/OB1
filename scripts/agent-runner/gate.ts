@@ -134,14 +134,13 @@ export function pathProblem(p: string): string | null {
   if (parts.some((part) => part === "" || part === "." || part === "..")) return "an empty, . or .. part";
   // Windows drops a part's trailing dot or space, so `run.ts.` names `run.ts` there.
   if (parts.some((part) => /[. ]$/.test(part))) return "a part ending in a dot or a space";
+  // What else Windows reads as another name: a backslash (its separator), a colon (a stream, `run.ts::$DATA`) and the
+  // other characters it refuses, a device name (`CON`, `nul.txt`), and an 8.3 short name (`SCRIPT~1` for `scripts`).
+  if (/[\\:<>"|?*]/.test(p)) return "a character Windows reads as a separator, a stream or refuses";
+  if (parts.some((part) => /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(part))) return "a Windows device name";
+  if (parts.some((part) => /~\d/.test(part))) return "a Windows short name (~ and a digit)";
   return null;
 }
-
-/** The most commits, and the most changed paths across them, the gate reads; a branch past either fails unread. */
-export const MAX_COMMITS = 100;
-export const MAX_PATHS = 1000;
-/** The branch's new content, every blob its commits add or change counted once, may hold this many times the diff's size cap. */
-export const CONTENT_CAP_FACTOR = 4;
 
 /** A path in `git diff --name-status --find-renames=0`'s output: its status letter and path (a rename/copy, which the shape forbids, carries two paths). */
 export type DiffEntry = { status: string; path: string; path2: string | null };
@@ -167,6 +166,9 @@ const bad = (name: string, detail: string): Check => ({ name, pass: false, detai
 /** Untrusted text on one line, as guard.ts's shownText writes it, cut at 160 here unless told. */
 const shown = (s: string, max = 160): string => shownText(s, max);
 
+/** The header lines a commit object may carry: what every commit has, and nothing GitHub would leave unshown. */
+const HEADER_KEYS = new Set(["tree", "parent", "author", "committer"]);
+
 /**
  * A commit's message as its object holds it (`git cat-file commit`), not as `git log` prints it: log re-encodes a
  * message whose header names an `encoding`, so the text checked would not be the bytes pushed. `object` is the whole
@@ -185,7 +187,14 @@ export function rawMessage(git: GitRun, bareRepo: string, hash: string): { messa
   const said = (problem: string) => ({ message, object, problem });
   if (/^encoding /m.test(header)) return said("its header names an encoding, so git log would show other text than the object holds");
   if (/^(gpgsig|gpgsig-sha256|mergetag) /m.test(header)) return said("its header carries a signature, which the runner can't verify");
+  // Any other header line GitHub shows nowhere: what is pushed would hold text no one reviewing the PR could see.
+  const keys = header.split("\n").filter((l) => !l.startsWith(" ")).map((l) => l.split(" ")[0]);
+  const unknown = keys.filter((k) => !HEADER_KEYS.has(k));
+  if (unknown.length) return said(`its header carries a line GitHub doesn't show (${shown(unknown.join(", "), 60)})`);
   if (message.includes("\uFFFD")) return said("its message isn't UTF-8 (or holds U+FFFD)");
+  // A character that doesn't show (a carriage return, a bidi override) makes a message read as other text; a newline
+  // and a tab are a message's own.
+  if (HIDDEN_TEXT.test(message.replace(/[\n\t]/g, ""))) return said("its message holds a character that doesn't show");
   if (message.startsWith("#")) return said("its first line starts with #, which commitlint reads as a comment and GitHub shows as the subject");
   return { message, object, problem: null };
 }
@@ -255,11 +264,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
     found.get(key)?.add(commit.slice(0, 8));
   };
   const unread: string[] = [];
-  // The gate's reach: it reads each commit, and each blob a commit adds or changes, so a branch of many commits or paths
-  // would hold the run for hours on a bundle of a few KiB. Past either bound the branch fails here, unread.
-  if (commits.length > MAX_COMMITS) unread.push(`${commits.length} commits, over the gate's ${MAX_COMMITS}`);
+  // The gate reads every commit and every blob one adds or changes; what bounds that work is SMD-4635's.
   const perCommit: { c: CommitInfo; entries: RawEntry[] }[] = [];
-  for (const c of unread.length ? [] : commits) {
+  for (const c of commits) {
     // A merge or a root prints nothing to diff-tree without -m or --root: read as nothing, it would pass. The branch
     // checks refuse both; this is the per-commit read's own guard.
     if (c.parents !== 1) {
@@ -275,13 +282,23 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
     if (entries.some((e) => e === null)) unread.push(`${c.hash.slice(0, 8)}: an entry the gate couldn't parse`);
     perCommit.push({ c, entries: entries.filter((e): e is RawEntry => e !== null) });
   }
-  const total = perCommit.reduce((n, x) => n + x.entries.length, 0);
-  if (total > MAX_PATHS) unread.push(`${total} changed paths across the commits, over the gate's ${MAX_PATHS}`);
-  // Each blob is read once, by its id, however many commits or paths name it; and no more of them once the branch's new
-  // content passes its cap, which bounds what the gate reads (CONTENT_CAP_FACTOR times the diff's size cap).
+  // Names that differ only in case: on a Mac's or Windows's filesystem they are one file, so a branch adding
+  // `readme.md` beside `README.md`, or `Check-consistency.ts` beside `check-consistency.ts`, overwrites the other on a
+  // checkout while GitHub shows a new file. Read against every name in the base and the head, and every commit's.
+  const byFold = new Map<string, Set<string>>();
+  const note = (n: string) => {
+    const k = n.toLowerCase();
+    if (!byFold.has(k)) byFold.set(k, new Set());
+    byFold.get(k)?.add(n);
+  };
+  for (const rev of [base, branch]) {
+    const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev]);
+    if (names.code !== 0) unread.push(`the names in ${shown(rev, 12)}: ${shown(names.stderr)}`);
+    else for (const n of names.stdout.split("\0")) if (n !== "") note(n);
+  }
+  for (const { entries } of perCommit) for (const e of entries) note(e.path);
+  // Each blob is read once, by its id, however many commits or paths name it.
   const blobs = new Map<string, { bytes: number; nul: boolean } | string>();
-  const contentCap = input.sizeCapBytes * CONTENT_CAP_FACTOR;
-  let content = 0;
   const readBlob = (id: string): { bytes: number; nul: boolean } | string => {
     const known = blobs.get(id);
     if (known !== undefined) return known;
@@ -289,16 +306,15 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
     const bytes = Number(size.stdout.trim());
     let got: { bytes: number; nul: boolean } | string;
     if (size.code !== 0 || size.stdout.trim() === "" || !Number.isFinite(bytes)) got = "its size couldn't be read";
-    else if (bytes > 1_000_000 || content + bytes > contentCap) got = { bytes, nul: false };
+    else if (bytes > 1_000_000) got = { bytes, nul: false };
     else {
       const blob = deps.git(["-C", input.bareRepo, "cat-file", "blob", id]);
       got = blob.code !== 0 ? "its content couldn't be read" : { bytes, nul: blob.stdout.includes("\0") };
     }
-    if (typeof got !== "string") content += got.bytes;
     blobs.set(id, got);
     return got;
   };
-  for (const { c, entries } of unread.length ? [] : perCommit) {
+  for (const { c, entries } of perCommit) {
     for (const e of entries) {
       const p = e.path;
       const where = shown(p, 120);
@@ -308,6 +324,8 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
       if (refused !== null) say("no refused path in the diff", `${where} (${refused})`, c.hash);
       if (RENDER_FILE.test(p)) say("no file GitHub reads to render the branch", where, c.hash);
       if (DEP_FILE.test(p)) say("no new dependency", where, c.hash);
+      const folded = [...(byFold.get(p.toLowerCase()) ?? [])].filter((n) => n !== p);
+      if (folded.length) say("no two names that differ only in case", `${where} (and ${shown(folded.join(", "), 120)})`, c.hash);
       if (e.status === "D") continue;
       if (REFUSED_EXT.test(p)) say("no refused file type", where, c.hash);
       if (e.dstMode === "120000") say("no symlink or submodule", `${where} (symlink)`, c.hash);
@@ -323,7 +341,6 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   }
   if (commits.length === 0) unread.push("no commits to read");
   checks.push(unread.length === 0 ? ok("each commit's changes read", `${commits.length} commit(s)`) : bad("each commit's changes read", unread.join("; ")));
-  checks.push(content <= contentCap ? ok("the branch's new content under its cap", `${content} ≤ ${contentCap} bytes`) : bad("the branch's new content under its cap", `the files the commits add or change hold over ${contentCap} bytes (${CONTENT_CAP_FACTOR} times the diff's size cap): a push carries every commit, not only the net diff`));
   const verdict = (name: string): Check => {
     const lines = [...found.entries()].filter(([k]) => k.startsWith(`${name}\0`)).map(([k, by]) => `${k.slice(name.length + 1)} [${[...by].join(", ")}]`);
     return lines.length === 0 ? ok(name) : bad(name, lines.join(", "));
@@ -331,6 +348,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   checks.push(verdict("no refused path in the diff"));
   checks.push(verdict("no path the gate can't read byte for byte"));
   checks.push(verdict("no file GitHub reads to render the branch"));
+  checks.push(verdict("no two names that differ only in case"));
   const renames = net.filter((e) => /^[RC]/.test(e.status));
   checks.push(renames.length === 0 ? ok("no rename or copy") : bad("no rename or copy", "the gate reads adds, edits and deletes; a rename is two"));
   checks.push(verdict("no new dependency"));
@@ -340,22 +358,14 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   // The textual diff for the size cap: --text so a file marked binary still shows, --no-ext-diff/--no-textconv so no
   // diff driver the runner's config names can run or rewrite the content (in a bare repo the branch's own .gitattributes
   // doesn't apply, so this guards the runner's config, not the branch).
-  // Past the gate's reach or the content cap, the text isn't taken at all: the bounds above are what keep this read small.
-  if (!withinReach(checks)) {
-    checks.push(bad("diff taken", "not taken: the branch is past the gate's reach or its content cap"));
-  } else {
-    const diff = deps.git(["-C", input.bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, branch]);
-    checks.push(diff.code === 0 ? ok("diff taken") : bad("diff taken", `git diff failed: ${shown(diff.stderr)}`));
-    const bytes = Buffer.byteLength(diff.stdout);
-    checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
-  }
+  const diff = deps.git(["-C", input.bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, branch]);
+  checks.push(diff.code === 0 ? ok("diff taken") : bad("diff taken", `git diff failed: ${shown(diff.stderr)}`));
+  const bytes = Buffer.byteLength(diff.stdout);
+  checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
   const ciCheckFiles = [...new Set(netPaths.filter((p) => CI_CHECK_FILE.test(p)))].sort();
   return { checks, ciCheckFiles };
 }
-
-/** Whether the per-commit read covered the branch and its content stayed under its cap: only then are its texts read whole. */
-const withinReach = (checks: Check[]): boolean => checks.every((c) => c.pass || (c.name !== "each commit's changes read" && c.name !== "the branch's new content under its cap"));
 
 /** The secret check: every commit's added text, every commit message, and the worker's report, each scanned with the session hook's scanner. */
 export function checkSecrets(input: GateInput, commits: CommitInfo[]): Check {
@@ -419,8 +429,7 @@ export function mentionsVerify(report: string, item: string): boolean {
 export function gate(input: GateInput): GateResult {
   const branch = checkBranch(input);
   const diff = checkDiff(input, branch.commits);
-  // A branch past the gate's reach isn't scanned: the scan reads each commit's whole diff, which the bounds keep small.
-  const secrets = withinReach(diff.checks) ? checkSecrets(input, branch.commits) : bad("no secret in the commits, messages or report", "not scanned: the branch is past the gate's reach or its content cap");
+  const secrets = checkSecrets(input, branch.commits);
   const work = checkWork(input);
   const checks = [...branch.checks, ...diff.checks, secrets, ...work];
   return { pass: checks.every((c) => c.pass), checks, ciCheckFiles: diff.ciCheckFiles };
