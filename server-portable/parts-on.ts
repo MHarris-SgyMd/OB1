@@ -71,20 +71,17 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
  * selected and carried into the value, where nothing but the suites read it).
  *
  * `words`: with the other thought's words and its head (fetch), or without them (a search or list page, whose reply
- * may carry no word of that thought). Without, the statement selects neither column, so the text never leaves the
+ * may carry no word of that thought). Without, the statement gives NULL for both, so the text never leaves the
  * database, as the relations label's page read leaves its heads there (review pass 1: every page part fetched both
- * and dropped them).
+ * and dropped them). One statement, the flag bound into it as that read binds its own (review pass 2: two stood
+ * here, their column lists kept alike by hand).
  */
 export async function partsOn(sql: SQL, ids: readonly string[], per: number, words: boolean): Promise<Record<string, PartsOn>> {
   const out: Record<string, PartsOn> = {};
   if (ids.length === 0) return out;
-  const rows = (words
-    ? await sql`
-    SELECT holder_id, id, statement, shown_by, word, word_group, other_is, other_id, other_created_at, other_trust, other_head,
-           accepted_at, holder_edited, shown_by_in_text, total
-      FROM settled_parts_on(${sql.array([...ids], "UUID")}::uuid[], ${per}::int)`
-    : await sql`
+  const rows = (await sql`
     SELECT holder_id, id, statement, word, word_group, other_is, other_id, other_created_at, other_trust,
+           CASE WHEN ${words}::boolean THEN shown_by END AS shown_by, CASE WHEN ${words}::boolean THEN other_head END AS other_head,
            accepted_at, holder_edited, shown_by_in_text, total
       FROM settled_parts_on(${sql.array([...ids], "UUID")}::uuid[], ${per}::int)`) as Record<string, unknown>[];
   for (const r of rows) {

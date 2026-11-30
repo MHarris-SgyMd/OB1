@@ -1584,7 +1584,8 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
     `…the other thought's time is that thought's own capture time: the older's part gives the newer's, and the newer's the older's (${row?.other.created_at} / ${got[newer.id]?.parts[0]?.other.created_at})`);
   // Review pass 1: asked for no words, as a page asks, the read gives the same parts in the same order and count, and
   // neither the other thought's words nor its head: the statement selects neither, so that text stays in Postgres.
-  const lean = await store.settledPartsAmong([older.id, newer.id, bare.id], 5, false);
+  // A read that throws here is the row's failure, not the suite's end (review pass 2).
+  const lean = await store.settledPartsAmong([older.id, newer.id, bare.id], 5, false).catch(() => ({}) as typeof got);
   const strip = (r: typeof got) => JSON.stringify(Object.fromEntries(Object.entries(r).map(([id, v]) => [id, { total: v.total, parts: v.parts.map((part) => ({ ...part, shownBy: null, other: { ...part.other, head: null } })) }])));
   assert(JSON.stringify(lean) === strip(got) && strip(got) !== JSON.stringify(got) && lean[older.id]?.parts.every((part) => part.shownBy === null && part.other.head === null && part.statement !== "") === true
          && !JSON.stringify(lean).includes("annually") && JSON.stringify(got).includes("annually"),

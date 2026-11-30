@@ -53,7 +53,7 @@ import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, partGroupOf, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
 /** A tool's reply: the text a model reads and the typed answer a program reads (SMD-1978's `structuredContent`, now every tool's). */
@@ -271,8 +271,6 @@ const relationsField = (relations: readonly RelationShown[] | null | undefined) 
   Array.isArray(relations) ? relations.map((r) => ({ id: r.id, relation: r.relation, otherIs: r.otherIs, other: { id: r.other.id, trust: r.other.trust, created_at: r.other.created_at, supersededBy: r.other.supersededBy }, confidence: r.confidence, judgedAt: r.judgedAt, stale: r.stale })) : null;
 const relationsFields = (h: { relations?: readonly RelationShown[] | null; relationsMore?: number }) =>
   ({ relations: relationsField(h.relations), relationsMore: h.relationsMore ?? 0 });
-/** A part's group where it is one this server knows (PART_GROUP_WORDS' own keys, review pass 1: two literals stood here), else null. */
-const knownGroup = (g: string | null): PartGroup | null => (g !== null && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 /**
  * A result's settled parts as a typed field (SMD-4446 PR 3c-2): each part's id, group and word, which of its pair the
  * thought that shows it is, that thought's id, trust, time and superseding thought, when the part was accepted and
@@ -281,7 +279,7 @@ const knownGroup = (g: string | null): PartGroup | null => (g !== null && Object
  * this MCP server.
  */
 const settledField = (settled: readonly SettledMark[] | null | undefined) =>
-  Array.isArray(settled) ? settled.map((p) => ({ id: p.id, group: knownGroup(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
+  Array.isArray(settled) ? settled.map((p) => ({ id: p.id, group: partGroupOf(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
     by: { id: p.by.id, trust: p.by.trust, created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince === true, shownByInText: p.shownByInText === true })) : null;
 const settledFields = (h: { settled?: readonly SettledMark[] | null; settledMore?: number }) =>
   ({ settled: settledField(h.settled), settledMore: h.settledMore ?? 0 });
@@ -573,6 +571,12 @@ export function stoodSide(p: { status: string; supersedingId: string | null; old
  */
 const ownMarks = (s: string): string => s.replace(/«/g, "‹").replace(/»/g, "›");
 /**
+ * A thought's words as a quote on a line: read as one line and cut to `max` (snipText), their own guillemets shown
+ * as single ones, then set between « and ». One owner for the three steps, for the listing's block and a page's
+ * settled line (PR 3c-2's review pass 2: the line retyped the block's expression, once before it had the swap).
+ */
+const inGuillemets = (text: string, max: number): string => `«${ownMarks(snipText(text, max))}»`;
+/**
  * How much of a part's quote a block prints: all of it. The store keeps a statement, and the words that show it, to
  * 2,000 characters each (migration 151), and the run the pass records holds the markup and the link targets inside
  * it, so it can be several times the quote a model typed (review pass 2: the block cut a quote at the 400 code points
@@ -597,7 +601,7 @@ const PART_QUOTE_MAX = 2000;
  * thought's own text, and one that read "no longer in its text: " printed the very line a gone quote prints.
  */
 export function partQuoteText(q: PartQuote): string {
-  const words = `«${ownMarks(snipText(q.text, PART_QUOTE_MAX))}»`;
+  const words = inGuillemets(q.text, PART_QUOTE_MAX);
   if (q.before === null || q.after === null) return q.inText ? `in other capitals or spacing than the part recorded: ${words}` : `no longer in its text: ${words}`;
   const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1)), after = ownMarks(oneLine(`x${q.after}`).slice(1));
   return `in its text: ${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
@@ -670,7 +674,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // The status on one line and cut, and the group's words by the words' own keys (review pass 2 of PR 3a-2, which
     // hands this block a value off the wire: a status holding a line break started a line of its own, and a group
     // named as a property every object has printed that property).
-    `${indent}${n}. [${snipText(String(p.status), 20)}${decided && p.reviewedAt ? ` ${day(p.reviewedAt)}` : ""}] ${Object.hasOwn(PART_GROUP_WORDS, p.group) ? PART_GROUP_WORDS[p.group] : snipText(String(p.group), 40)} (the writer's word: ${snipText(p.word, 40)})`,
+    `${indent}${n}. [${snipText(String(p.status), 20)}${decided && p.reviewedAt ? ` ${day(p.reviewedAt)}` : ""}] ${partGroupOf(p.group) ? PART_GROUP_WORDS[p.group] : snipText(String(p.group), 40)} (the writer's word: ${snipText(p.word, 40)})`,
     ...(reason ? [`${indent}   reason: ${reason}`] : []),
     ...side("older"),
     ...side("newer"),
@@ -1047,8 +1051,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     notes.push(...unreviewedNotes(marks));
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
-    if (data.some((t) => t.settled === null)) notes.push(SETTLED_UNREAD);
-    if (anySettledEdited(data)) notes.push(SETTLED_EDITED_KEY);
+    notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
@@ -1134,7 +1137,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${data.some((t) => t.settled === null) ? `\n${SETTLED_UNREAD}` : ""}${anySettledEdited(data) ? `\n${SETTLED_EDITED_KEY}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
@@ -1182,7 +1185,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${data.some((t) => t.settled === null) ? `\n${SETTLED_UNREAD}` : ""}${anySettledEdited(data) ? `\n${SETTLED_EDITED_KEY}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -1233,8 +1236,13 @@ const SETTLED_QUOTE = 160;
 const SETTLED_SAID: Record<PartGroup, string> = { no_longer_holds: "no longer holds", done_or_settled: "is done or settled" };
 /** What a part marked edited since judged means, once a reply that shows one, as the relations' key is said. */
 const SETTLED_EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
-/** Whether a page shows a part whose thought was edited since it was judged, which its reply keys once. */
-const anySettledEdited = (data: readonly { settled?: readonly SettledMark[] | null }[]) => data.some((t) => t.settled?.some((p) => p.editedSince));
+/**
+ * A page's two notes about settled parts, in the order every page says them: that some were not read, and what a
+ * part marked edited since judged means, each once a reply. One definition for the four pages (review pass 2: each
+ * typed both conditions, and plan_context's copy of the second was held by no row).
+ */
+const settledNotes = (data: readonly { settled?: readonly SettledMark[] | null }[]): string[] =>
+  [data.some((t) => t.settled === null) ? SETTLED_UNREAD : "", data.some((t) => Array.isArray(t.settled) && t.settled.some((p) => p.editedSince === true)) ? SETTLED_EDITED_KEY : ""].filter(Boolean);
 /**
  * A part's marks on a page's line, as a relation's are said (review pass 1: the line said neither of the first two,
  * which the core reads): the result's text edited since the part was judged; the thought that shows it superseded,
@@ -1243,7 +1251,7 @@ const anySettledEdited = (data: readonly { settled?: readonly SettledMark[] | nu
  */
 const settledMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, string>) =>
   [p.editedSince ? "edited since judged" : "",
-    p.by.supersededBy === null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
+    p.by.supersededBy == null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
     p.shownByInText ? "" : "its text no longer holds the words that showed it"].filter(Boolean).join("; ");
 /**
  * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
@@ -1257,10 +1265,12 @@ const settledMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, 
  * none, or when they were not read (the page's note says that).
  */
 function settledWords(settled: readonly SettledMark[] | null | undefined, more: number, self: string, onPage: ReadonlyMap<string, string>): string {
-  if (!settled || settled.length === 0) return "";
+  // An array of parts or nothing, as the value's half takes it (review pass 2: any other value threw here, and the
+  // whole reply became the tool's fault).
+  if (!Array.isArray(settled) || settled.length === 0) return "";
   const said = settled.map((p) => {
-    const group = knownGroup(p.group), marks = settledMarks(p, self, onPage);
-    return `«${ownMarks(snipText(p.statement, SETTLED_QUOTE))}» ${group ? SETTLED_SAID[group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
+    const group = partGroupOf(p.group), marks = settledMarks(p, self, onPage);
+    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${group ? SETTLED_SAID[group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
   });
   return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
 }
@@ -1508,7 +1518,7 @@ const safeParts: Safe<PartsResult> = (v) => ({
     // `older`, then read the raw one for each side's quote, so both sides took the showing words').
     const holder = p.holder === "newer" ? "newer" : "older";
     return {
-      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: Object.hasOwn(PART_GROUP_WORDS, p.group) ? p.group : null,
+      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: partGroupOf(p.group),
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, holder === "older" ? p.statement.inText : p.shownBy.inText), newer: side(p.newer, holder === "newer" ? p.statement.inText : p.shownBy.inText),
@@ -3320,8 +3330,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     if (k.hits.some((t) => t.claimed === null)) notes.push(CLAIMS_UNREAD);
     if (k.hits.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     if (k.hits.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
-    if (k.hits.some((t) => t.settled === null)) notes.push(SETTLED_UNREAD);
-    if (anySettledEdited(k.hits)) notes.push(SETTLED_EDITED_KEY);
+    notes.push(...settledNotes(k.hits));
     if (anyStale(k.hits)) notes.push(STALE_KEY);
     notes.push(...knowledgeMarkNotes);
     // A hit cut to its head says so under its text, and how to read the whole (SMD-4191).

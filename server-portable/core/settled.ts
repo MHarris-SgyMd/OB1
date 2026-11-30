@@ -23,7 +23,7 @@
 
 import { thoughtTitle } from "../thoughts.ts";
 import type { ThoughtStore } from "../store.ts";
-import { PART_GROUP_WORDS, type PartGroup } from "../part-listing.ts";
+import { partGroupOf, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE, type PartOn, type PartsOn } from "../parts-on.ts";
 import type { Trust } from "./filter.ts";
 import { trustWord } from "./relations.ts";
@@ -44,64 +44,88 @@ export type SettledShown = {
 /**
  * A part as a search or list page marks it: fetch's less every word of the other thought, neither `shownBy` nor a
  * title. By type, and by a read that leaves both in the database (review pass 1: one shape with the two optional
- * served both reads, told apart by a positional flag, and a page's read fetched the words to drop them).
+ * served both reads, told apart by a positional flag, and a page's read fetched the words to drop them). The type
+ * says what a mark lacks (review pass 2: it named only what a mark has, so a whole part was assignable to one).
  */
-export type SettledMark = Omit<SettledShown, "shownBy" | "by"> & { by: Omit<SettledBy, "title"> };
+export type SettledMark = Omit<SettledShown, "shownBy" | "by"> & { shownBy?: never; by: Omit<SettledBy, "title"> & { title?: never } };
 /** A thought's parts: the first shown, in the order its text says them, and how many more stand. */
-export type SettledHit<P = SettledShown> = { settled: P[]; settledMore: number };
-
-const groupWord = (g: string): PartGroup | null => (Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
+export type SettledHit<P> = { settled: P[]; settledMore: number };
 
 /** A part as a page marks it. */
 const mark = (p: PartOn, superseded: Record<string, string>): SettledMark => ({
-  id: p.id, group: groupWord(p.group), word: p.word, statement: p.statement, otherIs: p.otherIs,
+  id: p.id, group: partGroupOf(p.group), word: p.word, statement: p.statement, otherIs: p.otherIs,
   by: { id: p.other.id, trust: trustWord(p.other.trust), created_at: p.other.created_at, supersededBy: superseded[p.other.id] ?? null },
   acceptedAt: p.acceptedAt, editedSince: p.holderEdited, shownByInText: p.shownByInText,
 });
-/** A part as fetch shows it: the mark, with the other thought's words and its title. */
+/**
+ * A part as fetch shows it: the mark, with the other thought's words and its title, its fields written out in
+ * fetch's order. A read asked for the words that gave none is a failed read, said as one, and not a part whose
+ * words are "" under a title of its date alone (review pass 2).
+ */
 const whole = (p: PartOn, superseded: Record<string, string>): SettledShown => {
+  if (p.shownBy === null || p.other.head === null) throw new Error("the read gave a part without the other thought's words, which it was asked for");
   const m = mark(p, superseded);
   return {
-    id: m.id, group: m.group, word: m.word, statement: m.statement, shownBy: p.shownBy ?? "", otherIs: m.otherIs,
-    by: { id: m.by.id, title: thoughtTitle(p.other.head ?? "", p.other.created_at), trust: m.by.trust, created_at: m.by.created_at, supersededBy: m.by.supersededBy },
+    id: m.id, group: m.group, word: m.word, statement: m.statement, shownBy: p.shownBy, otherIs: m.otherIs,
+    by: { id: m.by.id, title: thoughtTitle(p.other.head, p.other.created_at), trust: m.by.trust, created_at: m.by.created_at, supersededBy: m.by.supersededBy },
     acceptedAt: m.acceptedAt, editedSince: m.editedSince, shownByInText: m.shownByInText,
   };
 };
+/**
+ * How a label reads: with the other thought's words and the shape that carries them, or without and the shape that
+ * cannot. One argument, so a flag and a shape of the other kind do not compile together (review pass 2: they were
+ * two positional arguments that nothing tied).
+ */
+type Shape<P> = (p: PartOn, superseded: Record<string, string>) => P;
+/**
+ * The reasons a read failed that the log has said, until a read succeeds: one line a reason, as the stated-status
+ * label says its own (store.ts's labelReadFailed). Every page read makes this read, so a brain before 157 or a role
+ * without the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
+ */
+const unreadSaid = new Set<string>();
+type Reading = { words: true; shape: Shape<SettledShown> } | { words: false; shape: Shape<SettledMark> };
+const WHOLE = { words: true, shape: whole } as const satisfies Reading;
+const MARKED = { words: false, shape: mark } as const satisfies Reading;
 
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 157, a role without settled_parts, or a parts read that
- * fails gives null: not read, which the reply says, and the log says why; a thought with none is absent. The
+ * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
+ * thought with none is absent. The
  * superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there
  * `supersededBy` reads null and nothing is said (PR 3c-1's review pass 2: this said every failed read gives null;
- * SMD-4639). A store whose read throws is taken as not read, as the parts' is.
+ * SMD-4639). A store whose read throws is taken as not read, as the parts' is, and so is a part the shape refuses.
  */
-async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[], per: number, words: boolean,
-  shape: (p: PartOn, superseded: Record<string, string>) => P): Promise<Record<string, SettledHit<P>> | null> {
+async function standing<R extends Reading>(store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[], per: number,
+  as: R): Promise<Record<string, SettledHit<ReturnType<R["shape"]>>> | null> {
   const ids = hits.map((h) => h.id);
-  const out: Record<string, SettledHit<P>> = {};
+  const out: Record<string, SettledHit<ReturnType<R["shape"]>>> = {};
   if (ids.length === 0) return out;
-  let read: Record<string, PartsOn>, superseded: Record<string, string>;
   try {
-    read = await store.settledPartsAmong(ids, per, words);
+    const read: Record<string, PartsOn> = await store.settledPartsAmong(ids, per, as.words);
     const others = [...new Set(Object.values(read).flatMap((r) => r.parts.map((p) => p.other.id)))];
-    superseded = others.length ? await store.supersededAmong(others) : {};
+    const superseded: Record<string, string> = others.length ? await store.supersededAmong(others) : {};
+    for (const [id, r] of Object.entries(read)) out[id] = { settled: r.parts.map((p) => as.shape(p, superseded) as ReturnType<R["shape"]>), settledMore: Math.max(0, r.total - r.parts.length) };
+    unreadSaid.clear();
   } catch (e) {
     const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    console.error(`settled: the settled parts read failed (${String(err.errno ?? err.code ?? "no code")}): ${String(err.message ?? e).slice(0, 200)}; results carry settled: null`);
+    const code = String(err.errno ?? err.code ?? "no code");
+    if (!unreadSaid.has(code)) {
+      unreadSaid.add(code);
+      console.error(`settled: the settled parts read failed (${code}): ${String(err.message ?? e).slice(0, 200)}; results carry settled: null`);
+    }
     return null;
   }
-  for (const [id, r] of Object.entries(read)) out[id] = { settled: r.parts.map((p) => shape(p, superseded)), settledMore: Math.max(0, r.total - r.parts.length) };
   return out;
 }
 
 /** fetch's label: the first PARTS_ON_FETCH parts of the one thought, each whole. It labels and never ranks. */
 export const settledOnFetch = (store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, thought: { id: string }) =>
-  standing(store, [thought], PARTS_ON_FETCH, true, whole);
+  standing(store, [thought], PARTS_ON_FETCH, WHOLE);
 /** A page's label: the first PARTS_ON_PAGE parts of each result, with no word of the other thought. It labels and never ranks. */
 export const settledOnPage = (store: Pick<ThoughtStore, "settledPartsAmong" | "supersededAmong">, hits: readonly { id: string }[]) =>
-  standing(store, hits, PARTS_ON_PAGE, false, mark);
+  standing(store, hits, PARTS_ON_PAGE, MARKED);
 
 /** A result's settled fields where every page read carries them: null when the read failed, else the parts and the rest's count. */
 export const settledLabel = (all: Record<string, SettledHit<SettledMark>> | null, id: string): { settled: SettledMark[] | null; settledMore: number } =>
