@@ -46,6 +46,7 @@ const {
   loadConfig, modelSummary, egressRefusalForModel, modelStatusLine, assistantExcerpt, endpointOf, shownUrl, gateFindings,
   loadBrains, useStateRoot, HOOK_VERSION, VERSION_RE,
 } = await import(SCRIPT);
+const { BIP39, mnemonicSpans } = await import(join(HERE, "lib", "secrets.mjs")); // SMD-4592's word list and mnemonic reader
 /** The version metadata.json gives the hook (SMD-4378): the hook's own (lib/hook.mjs, re-exported by the script) must equal it. */
 const META_VERSION = JSON.parse(readFileSync(join(HERE, "metadata.json"), "utf8")).version;
 /** The line --version prints and --check opens with; --dry-run opens with it after `--- `. */
@@ -948,10 +949,20 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["96- or 128-hex token (a raw key, or a digest out of its context)", "the key is " + "3f9a".repeat(24) + "  and then we moved on"],
     ["nostr secret key", NSEC],
     ["nostr secret key", NSEC.toUpperCase()],
+    ["nostr secret key", `_${NSEC}_`], // review pass 1: markdown's italics, and a name glued before it
+    ["nostr secret key", `key_${NSEC}`],
     ["bip-39 mnemonic", MN12.join(" ")],
     ["bip-39 mnemonic", MN24.join(" ")],
     ["bip-39 mnemonic", MN12.map((w, i) => `${i + 1}. ${w}`).join(" ")],
     ["bip-39 mnemonic", "Legal " + MN12.slice(1).join(" ")],
+    // Review pass 1: a JSON array, quoted words, each numbering a wallet shows, a table's row, as one line each.
+    ["bip-39 mnemonic", JSON.stringify(MN12)],
+    ["bip-39 mnemonic", MN12.map((w) => `"${w}"`).join(", ")],
+    ["bip-39 mnemonic", MN12.map((w, i) => `${i + 1}) ${w}`).join(" ")],
+    ["bip-39 mnemonic", MN12.map((w, i) => `(${i + 1}) ${w}`).join(" ")],
+    ["bip-39 mnemonic", MN12.map((w, i) => `${i + 1}: ${w}`).join("  ")],
+    ["bip-39 mnemonic", MN12.map((w, i) => `#${i + 1} ${w}`).join(" ")],
+    ["bip-39 mnemonic", "| " + MN12.join(" | ") + " |"],
   ];
   for (const [name, probe] of probes) {
     const f = scanForSecrets(`the summary says ${probe} and goes on`);
@@ -1006,13 +1017,51 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // character short, eleven list words, and the word list as the table holds it (joined by `|`) are clean.
   const h128 = "9f86".repeat(32), h96 = "9f86".repeat(24);
   const near4592 = ["sha512:" + h128, "SHA384=" + h96, "--sha512 " + h128, "sha-512: " + h128, "\n" + h128 + "  release.tar.gz", "\n" + h96 + "  release.tar.gz",
-    "\n" + h128 + "  a.tgz: OK\n" + h128 + "  b.tgz: OK", "9f86".repeat(25), "9f86".repeat(32) + "ab", "npub1" + NSEC.slice(5), NSEC.slice(0, -1), MN12.slice(1).join(" ")];
-  const bipSource = SECRET_PATTERNS.find(([n]) => n === "bip-39 mnemonic")[1].source;
-  const bipList = bipSource.slice(bipSource.indexOf("(?:") + 3, bipSource.indexOf(")")).split("|");
+    "\n" + h128 + "  a.tgz: OK\n" + h128 + "  b.tgz: OK", "9f86".repeat(25), "9f86".repeat(32) + "ab", "npub1" + NSEC.slice(5), NSEC.slice(0, -1), MN12.slice(1).join(" "),
+    // Review pass 1: a 59th bech32 character, and a character outside bech32 in the key.
+    NSEC + "q", NSEC.slice(0, 30) + "b" + NSEC.slice(31)];
+  const bipList = BIP39.split("|");
   const listHash = createHash("sha256").update(bipList.join("\n") + "\n").digest("hex");
   assert(near4592.every((t) => scanForSecrets(`seen ${t} ok`).length === 0) && scanForSecrets(bipList.join("|")).length === 0 && bipList.length === 2048
     && listHash === "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
     `a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or 130, a Nostr public key, a key one short and eleven list words are clean; the rule's word list is BIP-39's English list as published, 2,048 words, and clean as the table holds it (SMD-4592) (${JSON.stringify(near4592.map((t) => scanForSecrets(`seen ${t} ok`).map((f) => f.reason)))} ${bipList.length} ${listHash.slice(0, 8)})`);
+
+  // SMD-4592 review pass 1: the mnemonic is read by code (mnemonicSpans): a run of twelve to thirty-six list words, each
+  // gap no letter and sixteen characters at most, with a window of 12/15/18/21/24 that holds BIP-39's checksum and is
+  // half distinct. The samples are made, and the checksum judged, by this test's own code, not the hook's.
+  const holds = (words) => {
+    const cs = words.length / 3, bits = words.map((w) => bipList.indexOf(w).toString(2).padStart(11, "0")).join("");
+    const bytes = Buffer.from(bits.slice(0, bits.length - cs).match(/.{8}/g).map((b) => parseInt(b, 2)));
+    return createHash("sha256").update(bytes).digest()[0].toString(2).padStart(8, "0").slice(0, cs) === bits.slice(bits.length - cs);
+  };
+  const fromEntropy = (bytes) => {
+    const cs = createHash("sha256").update(bytes).digest()[0].toString(2).padStart(8, "0").slice(0, bytes.length / 4);
+    return ([...bytes].map((b) => b.toString(2).padStart(8, "0")).join("") + cs).match(/.{11}/g).map((b) => bipList[parseInt(b, 2)]);
+  };
+  const seeded = (label, n) => fromEntropy(createHash("sha256").update(label).digest().subarray(0, n));
+  // Each sample holds the checksum over its whole length and in no shorter window, so each window size is held alone.
+  const W12 = seeded("smd-4592 twelve", 16), W24 = seeded("smd-4592 twenty-four 2", 32);
+  const invalidOf = (w) => { for (const alt of bipList) { const v = [...w.slice(0, -1), alt]; if (!holds(v) && new Set(v).size === new Set(w).size) return v; } };
+  // A two-word run whose checksum holds (the half-distinct rule's own case), found by search.
+  const twoWord = (() => { for (let k = 0; k < 4096; k++) { const w = [...Array(12)].map((_, i) => ((k >> i) & 1 ? "true" : "false")); if (holds(w)) return w; } })();
+  const caught = (t) => scanForSecrets(`zz: ${t} ok`).some((f) => f.reason === "bip-39 mnemonic");
+  const W15 = seeded("smd-4592 fifteen", 20), W18 = seeded("smd-4592 eighteen 1", 24), W21 = seeded("smd-4592 twenty-one 1", 28);
+  const mnCaught = { w12: caught(W12.join(" ")), w15: caught(W15.join(" ")), w18: caught(W18.join(" ")), w21: caught(W21.join(" ")), w24: caught(W24.join(" ")), gap16: caught(W12.join(" ".repeat(16))), upper: caught(W12.join(" ").toUpperCase()),
+    run36: caught(W12.concat(W24).join(" ")), samples: [W12, W15, W18, W21, W24].every(holds) && !!twoWord };
+  const mnClean = { invalid: caught(invalidOf(W12).join(" ")), twoWord: caught(twoWord.join(" ")), gap17: caught(W12.join(" ".repeat(17))), run37: caught(W12.concat(W24, ["zoo"]).join(" ")),
+    glued: caught(W12.map((w) => `${w}x`).join(" ")), gluedBefore: caught(W12.map((w) => `x${w}`).join(" ")), eleven: caught(W12.slice(1).join(" ")),
+    prose: caught("you can also just run this test again then check what output you get"), spaced: caught(bipList.join(" ")), lined: caught(bipList.join("\n")) };
+  // …and the span is the whole run: the list words after the window are blanked with it (a reading of the first twelve
+  // alone left a longer phrase's tail), the text either side kept.
+  const tail = W24.slice(0, 6), whole = redactSecrets(`zz: ${W12.concat(tail).join(" ")} ok`).text;
+  const wholeOk = whole === "zz: [redacted:bip-39 mnemonic] ok";
+  // …and the budget: 4,096 checksums a text, past which a run still unread is a mnemonic. 4,096 runs whose checksum
+  // fails, then one more: that one is found, and only it.
+  const budgetRuns = [...Array(4097)].map((_, k) => invalidOf(seeded(`smd-4592 budget ${k}`, 16)).join(" "));
+  const budgetFound = scanForSecrets(budgetRuns.join(" qq "), { every: true }).filter((f) => f.reason === "bip-39 mnemonic");
+  const budgetOk = budgetFound.length === 1 && budgetFound[0].at === budgetRuns.slice(0, 4096).join(" qq ").length + 4;
+  assert(Object.values(mnCaught).every(Boolean) && Object.values(mnClean).every((v) => !v) && wholeOk && budgetOk && mnemonicSpans(W12.join(" ")).length === 1,
+    `a mnemonic is a run of list words, gaps of sixteen or fewer letter-free characters, with a half-distinct window whose checksum holds: each length from twelve to twenty-four, upper case and thirty-six words found; a failing checksum, a two-word run, a gap of seventeen, thirty-seven words, glued words, eleven words, prose and the word list itself clean; the whole run blanked; past the budget of 4,096 checksums a run is found (SMD-4592 review pass 1) (${JSON.stringify({ mnCaught, mnClean, whole, budget: budgetFound.length })})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
@@ -1568,13 +1617,15 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   const nsecKey = "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58);
   const leaks = (t) => [key128, key96, nsecKey, mn.slice(4, 8).join(" ")].some((s) => t.includes(s));
   const oneLine = [[`key:\n${key128}\nPlease rotate it.`, "96- or 128-hex token"], [`my key ${key96} rotate it`, "96- or 128-hex token"], [`nostr ${nsecKey} ok`, "nostr secret key"],
-    [`seed: ${mn.join(" ")} keep it`, "bip-39 mnemonic"], [`Seed:\t${mn.join("  ")}`, "bip-39 mnemonic"]].map(([text, reason]) => {
+    [`seed: ${mn.join(" ")} keep it`, "bip-39 mnemonic"], [`Seed:\t${mn.join("  ")}`, "bip-39 mnemonic"], [`seed: ${JSON.stringify(mn)} keep it`, "bip-39 mnemonic"]].map(([text, reason]) => {
     const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
     const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
     const sent = (c) => !leaks(c.text) && c.text.includes(`[redacted:${reason}`) && gateFindings(c, c.text).length === 0;
     return { prompt: sent(inPrompt), outcome: sent(inOutcome), withheld: (assistantExcerpt({ assistant: [text] }).withheld ?? "").includes(reason) };
   });
-  const overLines = [`seed:\n${mn.map((w, i) => `${i + 1}. ${w}`).join("\n")}\nkeep it`, `seed:\n\n${mn.join("\n\n")}\n\nkeep it`].map((text) => {
+  // Review pass 1: a markdown list and a wallet's grid of numbers and words, over lines, refuse too.
+  const overLines = [`seed:\n${mn.map((w, i) => `${i + 1}. ${w}`).join("\n")}\nkeep it`, `seed:\n\n${mn.join("\n\n")}\n\nkeep it`, `seed:\n${mn.map((w) => `- ${w}`).join("\n")}\nkeep it`,
+    `seed:\n${mn.map((w, i) => `${i + 1}\n${w}`).join("\n")}\nkeep it`].map((text) => {
     const inPrompt = cleanEpisode(segment([{ t: "prompt", text }, { t: "outcome", text: "ok" }]).episodes[0], "redact");
     const inOutcome = cleanEpisode(segment([{ t: "prompt", text: "x" }, { t: "outcome", text }]).episodes[0], "redact");
     return { prompt: gateFindings(inPrompt, inPrompt.text).length, outcome: gateFindings(inOutcome, inOutcome.text).length, withheld: !!assistantExcerpt({ assistant: [text] }).withheld };

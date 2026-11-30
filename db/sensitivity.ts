@@ -39,6 +39,7 @@
  */
 
 import type { SQL } from "bun";
+import { createHash } from "node:crypto";
 
 export const PATTERNS: { readonly restricted: readonly (readonly [string, string, string])[]; readonly personal: readonly (readonly [string, string, string])[] } = {
   restricted: [
@@ -71,10 +72,11 @@ export const PATTERNS: { readonly restricted: readonly (readonly [string, string
 };
 /**
  * The BIP-39 English word list (SMD-4592): its 2,048 words, as published (bitcoin/bips, bip-0039/english.txt, sha256
- * 2f5eed53… one word a line), joined by `|` for the mnemonic rule below. Joined so, with no white space between two
- * words, the list is never itself a run the rule reads: not in this file, a diff of it, or a thought quoting it.
+ * 2f5eed53… one word a line), joined by `|`, an index each by its place. Joined so, with no letter-free gap of white
+ * space or punctuation alone between two words, the list is never itself a run `mnemonicSpans` reads: not in this
+ * file, a diff of it, or a thought quoting it.
  */
-const BIP39 = `abandon|ability|able|about|above|absent|absorb|abstract|absurd|abuse|access|accident|account|accuse|
+export const BIP39 = `abandon|ability|able|about|above|absent|absorb|abstract|absurd|abuse|access|accident|account|accuse|
 achieve|acid|acoustic|acquire|across|act|action|actor|actress|actual|adapt|add|addict|address|adjust|admit|adult|
 advance|advice|aerobic|affair|afford|afraid|again|age|agent|agree|ahead|aim|air|airport|aisle|alarm|album|alcohol|
 alert|alien|all|alley|allow|almost|alone|alpha|already|also|alter|always|amateur|amazing|among|amount|amused|analyst|
@@ -195,8 +197,8 @@ youth|zebra|zero|zone|zoo`.replace(/\s+/g, "");
  * whole (2026-11-17, review pass 4): the provider keys, credential and
  * password assignments, URLs that carry a password or a `?key=`, bearer
  * tokens, private-key blocks, work-claim tokens, hex keys of 64, 96 or 128
- * digits, Nostr secret keys and BIP-39 mnemonics the brain's own session
- * capture refuses. Copied, not imported: the hook is pasted into a
+ * digits and Nostr secret keys the brain's own session capture refuses; a
+ * BIP-39 mnemonic is the hook's code, `mnemonicSpans`, copied below. Copied, not imported: the hook is pasted into a
  * user's own settings, and `db/` code ships without it. Each is restricted,
  * its name the label. Keep the two in step when either changes:
  * `db/test-live.ts` [51] compares this table with the hook's text. The
@@ -304,15 +306,67 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6 million
   // transcript lines, no 96- or 128-hex run was in a prompt or an answer, so nothing else is exempt. A run of 32, 40 or
   // 48 (a trace id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key here.
-  // A Nostr secret key: `nsec1` and 58 bech32 characters, in one case. The entropy rule's mixed-case test never passes it.
-  // A BIP-39 mnemonic, a wallet's whole secret: twelve or more words of the list in a row, white space between (a
-  // numbered list's `1.` or `2)` too). No checksum is read, so the brain's copy stays a regex: over those lines, no run of
-  // twelve list words was in a prompt or an answer (63 in tool output, each a repeat such as `true true …` or the list
-  // in its order, none passing the checksum).
+  // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
+  // it. No word boundary at either end (review pass 1: `_nsec1…_`, markdown's italics, and `key_nsec1…` were missed),
+  // only no 59th bech32 character after it.
+  // A BIP-39 mnemonic is read by code, below the table: `mnemonicSpans`.
   ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?<![A-Za-z0-9_-])(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
-  ["nostr secret key", /\bnsec1[02-9ac-hj-np-z]{58}\b/i],
-  ["bip-39 mnemonic", new RegExp(String.raw`\b(?:${BIP39})\b(?:\s+(?:\d{1,2}[.)]\s+)?(?:${BIP39})\b){11,}`, "i")],
+  ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}(?![02-9ac-hj-np-z])/i],
 ];
+const BIP39_INDEX: ReadonlyMap<string, number> = new Map(BIP39.split("|").map((w, i) => [w, i]));
+/**
+ * The spans of a text that are a BIP-39 mnemonic, a wallet's whole secret (SMD-4592 review pass 1). A RUN is twelve to
+ * thirty-six words of the list in a row, any case, each gap between two of them no letter and sixteen characters at
+ * most: white space, a numbered list's `1.`, `2)`, `(3)`, `4:` or `5 -`, a markdown list's `- `, a table's ` | `, a
+ * JSON array's `", "`. A run is a mnemonic when a WINDOW of it, twelve, fifteen, eighteen, twenty-one or twenty-four
+ * words in a row, holds BIP-39's checksum (the last n/3 bits of the words' 11-bit indices are the first bits of the
+ * SHA-256 of the rest) and at least half its words are distinct. Its span is the whole run.
+ * - The checksum: prose of twelve list words in a row (`you can also just run this test again then check what
+ *   output`) passes one window in sixteen, a list of identifiers as often; a real mnemonic always does.
+ * - Half distinct: a dump of one or two words (`True False …`, `word word …`) is no wallet's.
+ * - Thirty-six at most: a mnemonic is twenty-four words or fewer, a few prose words beside it, and a longer run is a
+ *   list (the word list itself, a column of names); its every window would be tried, and one in sixteen holds.
+ * - The budget: 4,096 checksums a text. Past it, a run still unread is taken as a mnemonic, so no input is slow and
+ *   none gets through by length.
+ * The hook's `mnemonicSpans`, copied (its text and these types): db/test-live.ts [51] reads both on one battery.
+ * Measured over 3.6 million transcript lines, as this reads them: no mnemonic in a prompt or an answer; 53 in tool
+ * output, which the hook does not scan, 40 of them this ticket's own test vectors and the rest lists of names.
+ */
+export function mnemonicSpans(text: string): { at: number; end: number }[] {
+  const GAP = 16, LEAST = 12, MOST = 36;
+  let budget = 4096;
+  const holds = (ids: number[]) => {
+    const csBits = ids.length / 3;
+    let bits = 0n;
+    for (const id of ids) bits = (bits << 11n) | BigInt(id);
+    const cs = Number(bits & ((1n << BigInt(csBits)) - 1n));
+    let entropy = bits >> BigInt(csBits);
+    const bytes = new Uint8Array((ids.length * 11 - csBits) / 8);
+    for (let k = bytes.length - 1; k >= 0; k--) { bytes[k] = Number(entropy & 255n); entropy >>= 8n; }
+    return createHash("sha256").update(bytes).digest()[0] >> (8 - csBits) === cs;
+  };
+  const isMnemonic = (run: { id: number; at: number; end: number }[]) => {
+    if (run.length > MOST) return false;
+    for (const n of [12, 15, 18, 21, 24]) {
+      for (let i = 0; i + n <= run.length; i++) {
+        const ids = run.slice(i, i + n).map((w) => w.id);
+        if (new Set(ids).size * 2 < n) continue;
+        if (--budget < 0 || holds(ids)) return true;
+      }
+    }
+    return false;
+  };
+  const spans: { at: number; end: number }[] = [];
+  let run: { id: number; at: number; end: number }[] = [];
+  const flush = () => { if (run.length >= LEAST && isMnemonic(run)) spans.push({ at: run[0].at, end: run[run.length - 1].end }); run = []; };
+  for (const m of text.matchAll(/[A-Za-z]+/g)) {
+    const id = BIP39_INDEX.get(m[0].toLowerCase());
+    if (id === undefined || (run.length && m.index! - run[run.length - 1].end > GAP)) flush();
+    if (id !== undefined) run.push({ id, at: m.index!, end: m.index! + m[0].length });
+  }
+  flush();
+  return spans;
+}
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */
 const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 const RESTRICTED = [
@@ -349,6 +403,7 @@ export function sensitivityOf(raw: string): { tier: Tier; labels: string[] } {
   for (const [re, label, urlBlind] of RESTRICTED) {
     if (re.test(urlBlind ? (blanked ??= blankUrls(text)) : text)) return { tier: "restricted", labels: [label] };
   }
+  if (mnemonicSpans(text).length) return { tier: "restricted", labels: ["bip-39 mnemonic"] }; // read by code, as the hook reads it (SMD-4592)
   const labels = PERSONAL.filter(([re]) => re.test(text)).map(([, label]) => label);
   return labels.length ? { tier: "personal", labels: [...new Set(labels)] } : { tier: "standard", labels: [] };
 }
