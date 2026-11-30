@@ -29855,6 +29855,14 @@ async function sleepScaffold(sql: SQL) {
     slowRetag: 0,
     /** Re-tag's calls, its shape check's note among them: answered 400, the request's shape refused. */
     retagBadRequest: false,
+    /**
+     * Probes of the scaffold's own model, the metadata model, counted apart ([38t], review pass 2 of SMD-2298 PR 4b-3),
+     * and the ones of them answered 404, the model not served: with a judge model of its own, extraction's and re-tag's
+     * probes alone count — the check's, extraction's then re-tag's, then each period's in that order — so one refusal
+     * reaches re-tag's start and nothing else's.
+     */
+    metaProbes: 0,
+    refuseMetaProbes: new Set<number>(),
   };
   const stub = Bun.serve({
     port: 0,
@@ -29907,6 +29915,9 @@ async function sleepScaffold(sql: SQL) {
       if (sw.unavailable) return new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503 });
       /** Until the request's client aborts it. */
       const untilAborted = () => req.signal.aborted ? Promise.resolve() : new Promise<void>((r) => req.signal.addEventListener("abort", () => r(), { once: true }));
+      if (body.messages?.[0]?.content === PROBE_PROMPT && body.model === MODEL && sw.refuseMetaProbes.has(++sw.metaProbes)) {
+        return new Response(JSON.stringify({ error: { message: `model "${body.model}" not found, try pulling it first` } }), { status: 404 });
+      }
       if (body.messages?.[0]?.content === PROBE_PROMPT) {
         if (sw.hung) {
           const answered = sw.hungProbeMs > 0 && await Promise.race([Bun.sleep(sw.hungProbeMs).then(() => true), untilAborted().then(() => false)]);
@@ -34135,10 +34146,12 @@ if (want("38t")) await (async () => {
     lines.length = 0;
     const acD = new AbortController();
     const runD = sleepRun({ retag: true, follow: true, minStampEveryS: 1, signal: acD.signal });
-    let heldRowD = false, jobRowD: unknown = null, liftedD = false, taggedD = 0;
+    let heldRowD = false, jobRowD: unknown = null, liftedD = false, taggedD = 0, idleD = false;
     try {
       heldRowD = await pollUntil(async () => (await beat())?.holds?.some((h) => h.pass === "retag" && h.why === "key") === true, 15_000);
       jobRowD = ((await beat()) as { retagJob?: string } | null)?.retagJob ?? null;
+      // Held, its backlog is no work: no period begun for it (review pass 2).
+      idleD = !lines.some((l) => /^ {2}working:/.test(l));
       await sql`UPDATE ob1_config SET value = ${RT} WHERE key = 'retag_key'`;
       liftedD = await pollUntil(async () => lines.some((l) => l === `  re-tag's hold (key) is lifted: ob1_config.retag_key is ${RT}, this stack's — the next period with work re-tags`), 15_000);
       await pollUntil(async () => (taggedD = await retaggedOf(heldIds, RT)) === heldIds.length, 30_000);
@@ -34146,8 +34159,8 @@ if (want("38t")) await (async () => {
       acD.abort();
     }
     const codeD = await bounded(runD, acD);
-    assert(heldRowD && jobRowD === RT && liftedD && taggedD === heldIds.length && codeD === 0,
-      `…under --follow the row holds re-tag (key) and carries its key; this stack's key recorded, the idle poll lifts the hold and a period re-tags them, no capture needed (held on the row ${heldRowD}; retagJob ${JSON.stringify(jobRowD)}; lifted ${liftedD}; ${taggedD} re-tagged; exit ${codeD}${heldRowD && liftedD ? "" : lastLines()})`);
+    assert(heldRowD && jobRowD === RT && idleD && liftedD && taggedD === heldIds.length && codeD === 0,
+      `…under --follow the row holds re-tag (key) and carries its key, its backlog beginning no period; this stack's key recorded, the idle poll lifts the hold and a period re-tags them, no capture needed (held on the row ${heldRowD}; retagJob ${JSON.stringify(jobRowD)}; no period while held ${idleD}; lifted ${liftedD}; ${taggedD} re-tagged; exit ${codeD}${heldRowD && liftedD ? "" : lastLines()})`);
 
     // A key recorded under a running re-tag (review pass 1): its run read the key at its start, so left running it
     // re-tagged the rest of its pass — twelve thoughts at 400 ms a call here, a corpus's first re-tag in a brain — under
@@ -34195,6 +34208,75 @@ if (want("38t")) await (async () => {
     assert(codeE === 1 && lines.some((l) => l.startsWith("  re-tag set down for this period (failed) — it ended by itself, its lines above saying why")) && lines.some((l) => l === "  exit 1: re-tag was set down (failed), its line above saying why")
         && lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)) && (exE.succeeded ?? 0) === 3 && !exE.pending,
       `re-tag stopped by the request's shape is set down for the period (failed), the others drain and the period ends, a one-shot run exiting 1 saying why (exit ${codeE}; extraction ${JSON.stringify(exE)}${codeE === 1 ? "" : lastLines()})`);
+
+    // A refusal at re-tag's own start (review pass 2), by a probe of the metadata model the stub refuses as unserved — a
+    // judge model of its own, so the probes of the metadata model are extraction's and re-tag's alone, in a known order.
+    // At the scheduler's check (the second such probe): set down (model), said, the others' checks through; the period
+    // its other work begins re-arms it at its start, and it re-tags. At a period's start (the fourth): set down for the
+    // period (model), on the row's holds, the period's outcome failed. With no other work, a later rescan re-arms it.
+    const judged = { ...env, OB1_JUDGE_MODEL: JUDGE };
+    const refuseProbe = (n: number) => {
+      sw.metaProbes = 0;
+      sw.refuseMetaProbes = new Set([n]);
+    };
+    sw.alsoServed = [JUDGE];
+    let codeK1 = -9, codeK2 = -9, codeK3 = -9, taggedK1 = 0, k2Said = false, taggedK3 = 0, k3Rescanned = false;
+    let k1Lines: string[] = [];
+    // Written in a callback, which control-flow analysis does not follow: the cast keeps the declared type.
+    let k2Row = null as { outcome: string | null; holds?: { pass: string; why: string }[] } | null;
+    const kIds: string[] = [];
+    try {
+      await reset();
+      for (let i = 0; i < 3; i++) kIds.push(await tagless(`A note re-tagged after its start is refused, number ${i}.`, 3 + i, 25 + i));
+      refuseProbe(2);
+      codeK1 = await oneShot({ env: judged });
+      k1Lines = [...lines];
+      taggedK1 = await retaggedOf(kIds, RT);
+
+      // At a period's start, under --follow: the row's word.
+      await reset();
+      for (let i = 0; i < 3; i++) await tagless(`A note whose re-tag start is refused mid-run, number ${i}.`, 3 + i, 25 + i);
+      refuseProbe(4);
+      const acK2 = new AbortController();
+      const runK2 = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, signal: acK2.signal, env: judged });
+      try {
+        k2Said = await pollUntil(async () => lines.some((l) => l.startsWith("  re-tag set down for this period (model) — its start is refused")), 20_000);
+        await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 20_000);
+        await pollUntil(async () => ((k2Row = (await beat()) as typeof k2Row)?.holds ?? []).some((h) => h.pass === "retag" && h.why === "model"), 10_000);
+      } finally {
+        acK2.abort();
+      }
+      codeK2 = await bounded(runK2, acK2);
+
+      // A rescan alone re-arms it: every thought extracted and judged, its tags marked stale — re-tag's work alone, which a
+      // set-down keeps from beginning a period until the rescan after the first whole read.
+      await reset();
+      for (let i = 0; i < 3; i++) await tagless(`A note re-tagged at a rescan, number ${i}.`, 3 + i, 25 + i);
+      refuseProbe(0);
+      const prep = await oneShot({ env: judged });
+      const ids3 = ((await sql`SELECT id::text FROM thoughts`) as { id: string }[]).map((r) => r.id);
+      await sql`UPDATE derivations SET stale_since = now() WHERE artifact_kind = 'metadata' AND produced_by = 'metadata' AND artifact_id = ANY(${sql.array(ids3, "TEXT")}::uuid[])`;
+      lines.length = 0;
+      refuseProbe(2);
+      const acK3 = new AbortController();
+      const runK3 = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, rescanMs: 3000, signal: acK3.signal, env: judged });
+      try {
+        await pollUntil(async () => (taggedK3 = await retaggedOf(ids3, RT)) === ids3.length && prep === 0, 20_000);
+        k3Rescanned = lines.some((l) => l.startsWith("  re-tag set down (model)"));
+      } finally {
+        acK3.abort();
+      }
+      codeK3 = await bounded(runK3, acK3);
+    } finally {
+      sw.refuseMetaProbes = new Set();
+      sw.alsoServed = [];
+    }
+    assert(codeK1 === 0 && k1Lines.some((l) => l.startsWith("  re-tag set down (model) — its start is refused")) && !k1Lines.some((l) => /re-tag set down for this period/.test(l)) && taggedK1 === kIds.length,
+      `re-tag refused at the scheduler's check is set down (model), said, the others through; the period other work begins re-arms it and it re-tags (exit ${codeK1}; ${taggedK1} re-tagged${codeK1 === 0 ? "" : `; ${k1Lines.slice(-10).map((l) => l.trim().slice(0, 140)).join(" | ")}`})`);
+    assert(k2Said && k2Row?.outcome === "failed" && (k2Row?.holds ?? []).some((h) => h.pass === "retag" && h.why === "model") && codeK2 === 0,
+      `…refused at a period's start, set down for that period by its kind (model), on the row's holds, the period's outcome failed (said ${k2Said}; ${JSON.stringify(k2Row?.holds)}; outcome ${k2Row?.outcome}; exit ${codeK2})`);
+    assert(k3Rescanned && taggedK3 === 3 && codeK3 === 0,
+      `…and with re-tag's work alone, a later rescan re-arms the set-down and a period re-tags (set down at the check ${k3Rescanned}; ${taggedK3} re-tagged; exit ${codeK3}${taggedK3 === 3 ? "" : lastLines()})`);
 
     // A re-tag follower by hand beside it: refused (2), named with its own remedy — unless --retag off, where the
     // follower is re-tag's runner, not one beside the scheduler, and the run goes on.
