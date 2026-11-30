@@ -184,7 +184,19 @@ How far it needs to read, on today's boards (read-only counts, stable and canary
 
 On the gate cases the agenda gives 3 of the 7 pairs, from 1: `same-level` reads B, C, A. SMD-3662's eval did not move (top-1 0.429, mean tau 0.525, before and after).
 
-Not built here, and still SMD-4594's: a blocked item at or above the first listed row's level named with its startable blockers (its second PR).
+**The blocked item, named (migration 157, the ticket's second PR).** A blocks link takes the blocked item off the default agenda, so the High or Critical a blocker now leads the list for was one of `left_out.blocked`, a count. The agenda answers `blocked_above`: the blocked items whose level is at or above the first listed row's, the first 10 named, the higher level first, each with its own blockers and `startable`, the first 5 rows of the same agenda at the end of its chains of blockers, with each row's place and how many links back it is. Over MCP they are lines under "Left out". No order, score or row moves. The ticket left the rule's edges to the build:
+
+| Point | Settled as | Why |
+| --- | --- | --- |
+| Which level is compared | The one the score counted: stated, an open item's, inherited, or the unknown weight | The question is where the item would stand were it startable, and the score answers that. The gated key reads stated levels alone, since it weighs statements; this names an item and weighs nothing. Each named item carries that level as `counted`, and whose it is when inherited, since its own `level` shows a stated one alone |
+| The first listed row | The first under the order asked | Under `due` the floor is the level of the row due soonest, so a dated Low at the head names more |
+| No row listed | No floor: every blocked item counts, the highest level first | A scope where nothing is startable should say what is held, not nothing |
+| How far back a startable ticket is looked for | To the end of every chain, with no depth and no cap | The ticket to start is the one nothing blocks, however far back; the longest chain on the boards is 29 links, and a walk stopped at the depth weight (3) would name nothing to start for an item whose free blocker is further back |
+| An end of a chain that is no row | Counted (`roots`), not named | It is claimed, started, waiting, out of the scope, another system's or a ticket the brain does not hold: nothing this list offers to start |
+| A ring with no way out | Named with nothing to start. `no_way_out` names each of the item's own blockers that no order of work finishes, on a ring or behind one, and the text says there is no way through it; so too where another chain does end in a ticket to start | Nothing else reports a ring, and "start X" beside a blocker that can never finish would promise what starting X does not give |
+| The limits | 10 items, 5 startable rows each, fixed | The ticket asked for a limit; a parameter would change the agenda's signature for a number nobody has asked to set |
+
+`ob1_blocked_roots` walks back from all the named items together, a link a pass, each (item, blocker) pair once, and reads a blocker's own blockers once a call. Then it finds what can be finished at all: an item nothing blocks, and pass by pass an item whose every blocker can be, each pass reading only the items blocked by one the pass before finished. On the scratch boards above, as built (2026-11-30, load average near 20): 59 ms for a hub with 1,000 startable tickets behind it, 165 ms for ten tickets on a ring of 50 with 1,000 behind it, 35 ms for ten of 30 that all block each other. The agenda around it stayed inside the spread between runs (first board 3.8 and 4.1 s against 4.2 s for 156's in the same run). With no depth, the cost that matters is a long chain's. One ticket at the end of a chain (load average near 13): 4 ms at 30 links, 12 ms at 100, 43 ms at 300, 0.26 s at 1,000; the same behind a ring. Review pass 2's first form of the second step, a pass over every item, took 5.4 s at 1,000. The walk itself still costs the square of a chain's length, which is where the 0.26 s goes. On a random board with rings the read equals a walk back from each ticket, and its dead blockers those a fixpoint leaves (test-schema [142]).
 
 ### What stands behind the key
 
@@ -237,7 +249,7 @@ The target was run on a scratch database before it was recorded, as a query over
 
 - **The lift is not yet guardable.** One asserted link to an Urgent item put a Medium at 4.0, above every High, and review after the fact was the only protection. A Low's own due time rode at the lifted level. Restating the gated item's level lifted a blocker over an operator's deliberate Low.
 - **A derived date inside the score stacked with the unblocks step, and one added link bought it.** The head of a chain to a dated item read 3.5 where a peer whose own due time was the next day read 3.4, and a ticket linked into a dated chain after the date was stated took the full +0.4 at once. These are the guards D12 needs. The same run showed a blocker of an item due the next day passing a blocker of an undated High, which was first written here as contradicting D2; it is the order the gold asks for, and D12 decides it.
-- **A blocks link takes the blocked item off the default agenda,** so a blocked High or Critical is only a count. The agenda has to name it.
+- **A blocks link takes the blocked item off the default agenda,** so a blocked High or Critical is only a count. The agenda has to name it. Built: migration 157's `blocked_above`, under "As built".
 - **The key does not see co-blockers.** 128 open tickets have two or more open blockers. An item whose gated tickets all stay held by another blocker can pass one that frees a ticket outright.
 - **The walk back from a goal has no rule for a cycle,** and nothing reports tickets that block each other in a ring.
 - **Size is gamed by splitting a ticket** until a piece is defined.
@@ -248,7 +260,7 @@ So two cautions this record already carried held when tested, and were kept on t
 
 Each stage reads only what is stated by then, and a key is empty while its input is absent.
 
-1. **SMD-4594**, the key in the agenda as D2, D5 and D6 fix it, read exactly and named on the row. Built (migration 156); naming a blocked High or Critical with its startable blockers is its second PR.
+1. **SMD-4594**, the key in the agenda as D2, D5 and D6 fix it, read exactly and named on the row. Built (migration 156), and a blocked item at or above the first row's level is named with the tickets to start (migration 157).
 2. **SMD-4595**, a finding where a blocker is stated below what it blocks, and an optional "not a gate" mark on a link.
 3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer; **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
 4. **SMD-4599**, a gated near date as urgency in the score, with its guards; the start-by time further back along a chain; and a goal's date from a parent, a project or a capability record (D8, D10, D12).

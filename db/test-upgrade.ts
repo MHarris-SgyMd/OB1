@@ -816,11 +816,13 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   // refusing by name without 016, 046, 061, 111, 113, 115, 130 or 153
   // ([20cr]); 156 adds ob1_gated_keys and replaces 137's ten-argument agenda,
   // ordering by what an item gates ahead of the unblocks step, refusing by
-  // name without 034, 068, 071, 115, 122, 123, 125, 128 or 137 ([20cs]) —
+  // name without 034, 068, 071, 115, 122, 123, 125, 128 or 137 ([20cs]); 157
+  // adds ob1_blocked_roots and carries 156's agenda with blocked_above,
+  // refusing by name without 123 or 156 ([20ct]) —
   // all recorded by the planted ledger with their prerequisites present, so
   // none becomes the plain-run failure point above).
   const last = MIGRATIONS.find((f) => f.startsWith("030_"))!;
-  assert(last !== undefined && MIGRATIONS.indexOf(last) >= MIGRATIONS.length - 127, `030 is among the last one hundred and twenty-seven migrations (${last}) — a migration landed past the window: extend the enumeration above and move this guard`);
+  assert(last !== undefined && MIGRATIONS.indexOf(last) >= MIGRATIONS.length - 128, `030 is among the last one hundred and twenty-eight migrations (${last}) — a migration landed past the window: extend the enumeration above and move this guard`);
   await sql`DELETE FROM schema_migrations WHERE name = ${last}`;
   const plainRun = await migrate();
   const plainOk = plainRun.code === 1 && /030_label_from_claims_excludes_accepted\.sql\s+FAILED: migration 030 needs 015 \(thought_work_claims\) and 021 \(thoughts\.embedding_model\); this schema lacks thoughts\.embedding_model/.test(plainRun.out) &&
@@ -8010,6 +8012,61 @@ console.log("\n[20cs] Migration 156: onto a populated brain at the file before i
     `applied: the High blocking a High comes before the High blocking three Mediums, which the count put first; the scores stand and each row names the item read and its score's place; a nine-argument call the same (${keys(before)} → ${keys(after)} | ${said(after)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the156 });
   assert(keys(await read(10)) === keys(after) && said(await read(10)) === said(after) && await made() === 1, "a re-apply is a no-op: the same read, one ob1_gated_keys");
+  await sql.close();
+}
+
+console.log("\n[20ct] Migration 157: onto a populated brain at the file before it — refused by name without 156's ob1_gated_keys or the ten-argument agenda, nothing made; then applied: a blocked Critical, which 156's agenda only counted, is named with the startable ticket behind it, and no row, total or count of the answer moves, under a nine-argument call too; a re-apply a no-op (SMD-4594)");
+{
+  const the157 = MIGRATIONS.find((f) => /^\d{3}_agenda_blocked_above\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the157.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the157 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
+  await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
+  const ticket = async (issue: string, level: number, blocks: string[] = []) => {
+    const content = `upgrade 157: ${issue}`;
+    const meta = { source: "linear", issue, status: "Backlog", status_type: "backlog", project: "Upgrade 157", linear_updated_at: "2027-03-01T00:00:00Z" };
+    const id = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify(meta)}::text)::jsonb) RETURNING id`)[0].id);
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    if (blocks.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(blocks.map((target) => ({ relation: "blocks", target })))}::text)::jsonb)`;
+    await sql`SELECT assert_priority('ticket', ${issue}, ${level}, NULL, NULL, NULL, NULL, NULL, false, (${JSON.stringify(W)}::text)::jsonb)`;
+  };
+  // A High with nothing behind it; a Medium blocking a Low, which blocks a Critical.
+  await ticket("SMD-9773", 5); await ticket("SMD-9772", 1, ["SMD-9773"]);
+  await ticket("SMD-9771", 2, ["SMD-9772"]); await ticket("SMD-9770", 3);
+  type N = { key: string; startable: { key: string; rank: number; hops: number }[]; startable_total: number; roots: number };
+  type A = { items: unknown[]; total: number; left_out: { blocked: number }; blocked_above?: { floor: number | null; total: number; items: N[] } | null };
+  const read = async (args: 9 | 10) => ((args === 9
+    ? await sql`SELECT agenda('{"project": "Upgrade 157"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false) AS a`
+    : await sql`SELECT agenda('{"project": "Upgrade 157"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false, 'priority') AS a`)[0] as { a: A }).a;
+  const rest = (a: A) => JSON.stringify({ ...a, blocked_above: undefined });
+  const said = (a: A) => a.blocked_above === undefined ? "-" : a.blocked_above === null ? "null"
+    : `${a.blocked_above.floor}|${a.blocked_above.total}|${a.blocked_above.items.map((n) => `${n.key}[${n.startable.map((s) => `${s.key}@${s.rank}/${s.hops}`).join(",")};${n.startable_total}/${n.roots}]`).join(" ")}`;
+  const body = async () => String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0]?.prosrc ?? "");
+  const made = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'ob1_blocked_roots'`)[0].c);
+  const before = await read(10), bodyBefore = await body();
+  const apply157 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 }).then(() => "applied", (e: Error) => e.message);
+  const refused = new RegExp(`^migration ${NUM} needs 123 and 156 \\(ob1_item_blockers, ob1_gated_keys, the ten-argument agenda\\); this schema lacks one`);
+
+  // Without 156's ob1_gated_keys, then without the ten-argument agenda: refused by name, nothing made or replaced.
+  await sql`ALTER FUNCTION ob1_gated_keys(text[], int, boolean) RENAME TO ob1_gated_keys_away`;
+  const noKeys = await apply157();
+  await sql`ALTER FUNCTION ob1_gated_keys_away(text[], int, boolean) RENAME TO ob1_gated_keys`;
+  await sql`ALTER FUNCTION agenda(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) RENAME TO agenda_away`;
+  const noAgenda = await apply157();
+  const tens = Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0].c);
+  await sql`ALTER FUNCTION agenda_away(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) RENAME TO agenda`;
+  assert(refused.test(noKeys) && refused.test(noAgenda) && tens === 0 && await made() === 0 && await body() === bodyBefore,
+    `without 156's ob1_gated_keys, or the ten-argument agenda, the file is refused by name, nothing made or replaced (${noKeys.slice(0, 80)} | ${noAgenda.slice(0, 40)} | ${tens}, ${await made()})`);
+
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 });
+  const after = await read(10), afterNine = await read(9);
+  assert(said(before) === "-" && before.left_out.blocked === 2 && said(after) === "3|1|SMD-9773[SMD-9771@2/2;1/1]" && said(afterNine) === said(after)
+      && rest(after) === rest(before) && await made() === 1 && /'blocked_above'/.test(await body()) && !/blocked_above/.test(bodyBefore),
+    `applied: the blocked Critical, one of two the answer only counted, is named with the startable Medium two links back and its place; the Low between them is below the floor; no row, total or count moved; a nine-argument call the same (${said(before)} → ${said(after)})`);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 });
+  assert(said(await read(10)) === said(after) && rest(await read(10)) === rest(before) && await made() === 1, "a re-apply is a no-op: the same read, one ob1_blocked_roots");
   await sql.close();
 }
 

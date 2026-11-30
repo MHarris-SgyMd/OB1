@@ -66,7 +66,7 @@ import { CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, consolidateKey, DEFAULT
 import { decideKey, DECIDE_KEY_TAIL_SQL, DECIDE_PROMPT, DECIDE_VERSION, isDecideKey, LINK_ANSWER, PARTS_HEAD, PARTS_RULES, partsStandingSql, waitingPartsSql } from "../server-portable/consolidate-decide.ts";
 import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, extractionKey } from "../server-portable/entities.ts";
 import { CHUNK_ESTIMATOR, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
-import { METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
+import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
 import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./config.mjs";
 import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement, type HnswGraph } from "./hnsw-graph.ts";
@@ -182,6 +182,9 @@ if (!URL_) {
  * beside [38c] at first, which took sleep's cell to 547 s on main's run for
  * 529f836e, the run's longest against sweep's 516. It runs in claims beside
  * [38b], the other scheduler section, claims 378 s on that run (SMD-4538).
+ * SMD-2298 PR 4b-3's [38t], re-tag under the scheduler, 75 s run alone
+ * on this laptop with the migrations' apply after its seven review passes,
+ * is the rest's.
  * Each shard's count is published to the wiki's Test-counts page on a push to
  * main (SMD-3614). An assertion outside every section would count in each
  * shard; [doc] fails a run that makes one (trackSections).
@@ -21423,7 +21426,7 @@ if (want("16")) {
           /** The sleep scheduler's own read of consolidation's pool, as its dry run prints it. */
           const sleepSees = async (e: Record<string, string | undefined> = denv, key = DKEY) => {
             const said: string[] = [];
-            await runSleep({ url: URL_!, subjects: false, env: e, dryRun: true, writer: { out: (l) => said.push(l), err: (l) => said.push(l) } });
+            await runSleep({ url: URL_!, subjects: false, retag: false, env: e, dryRun: true, writer: { out: (l) => said.push(l), err: (l) => said.push(l) } });
             return said.join("\n").split("\n").find((l) => l.includes(`consolidate (${key}):`))?.trim() ?? "no line for consolidation";
           };
           const sleepBefore = await sleepSees();
@@ -29754,11 +29757,18 @@ async function sleepScaffold(sql: SQL) {
   // it is written, where [38]'s dry run reads its pool unbuilt; another
   // model's would refuse every pass (SMD-3392 review pass 2).
   await sql`DELETE FROM ob1_config WHERE key = 'entity_extraction_key'`;
+  // No re-tag key either, and no re-tag pool (SMD-2298 PR 4b-3): one an earlier section recorded would hold re-tag
+  // (key) in a run that takes it, a one-shot run then exiting 1.
+  await sql`DELETE FROM ob1_config WHERE key = 'retag_key'`;
+  await sql`DELETE FROM thought_work_claims WHERE work_type LIKE 'retag:%'`;
   const MODEL = "stub-sleep";
   const EX = extractionKey(MODEL), CO = consolidateKey(MODEL);
   await sql`DELETE FROM thought_work_claims WHERE work_type IN (${EX}, ${CO})`;
-  /** Each model call, in order: an extraction, a judgement or the subject sweep's question ([38s]), when it arrived and, for an extraction once answered, when ([38y]). */
-  const modelCalls: { kind: "extract" | "judge" | "subject"; at: number; end?: number }[] = [];
+  /**
+   * Each model call, in order: an extraction, a judgement, the subject sweep's question ([38s]) or a re-tag's ([38t]),
+   * when it arrived, the model it asked ([38t]) and, for an extraction or a re-tag once answered, when ([38y]).
+   */
+  const modelCalls: { kind: "extract" | "judge" | "subject" | "retag"; at: number; end?: number; model?: string }[] = [];
   /** Each embedding's input but the probe's, in order (SMD-2679 PR 4b: re-embed first). */
   const embedCalls: { input: string; at: number }[] = [];
   /** What the stub reads at each request, which a case sets and puts back, and the counters it bumps (judgesHeld, probes, embedProbes). */
@@ -29842,6 +29852,18 @@ async function sleepScaffold(sql: SQL) {
     hungProbeMs: 0,
     /** Models the stub serves besides the scaffold's own: a judge model of its own ([38y], SMD-4495). */
     alsoServed: [] as string[],
+    /** Re-tag's calls ([38t], SMD-2298 PR 4b-3): each held this long, its hold ending with its client's abort. */
+    slowRetag: 0,
+    /** Re-tag's calls, its shape check's note among them: answered 400, the request's shape refused. */
+    retagBadRequest: false,
+    /**
+     * Probes of the scaffold's own model, the metadata model, counted apart ([38t], review pass 2 of SMD-2298 PR 4b-3),
+     * and the ones of them answered 404, the model not served: with a judge model of its own, extraction's and re-tag's
+     * probes alone count — the check's, extraction's then re-tag's, then each period's in that order — so one refusal
+     * reaches re-tag's start and nothing else's.
+     */
+    metaProbes: 0,
+    refuseMetaProbes: new Set<number>(),
   };
   const stub = Bun.serve({
     port: 0,
@@ -29894,6 +29916,9 @@ async function sleepScaffold(sql: SQL) {
       if (sw.unavailable) return new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503 });
       /** Until the request's client aborts it. */
       const untilAborted = () => req.signal.aborted ? Promise.resolve() : new Promise<void>((r) => req.signal.addEventListener("abort", () => r(), { once: true }));
+      if (body.messages?.[0]?.content === PROBE_PROMPT && body.model === MODEL && sw.refuseMetaProbes.has(++sw.metaProbes)) {
+        return new Response(JSON.stringify({ error: { message: `model "${body.model}" not found, try pulling it first` } }), { status: 404 });
+      }
       if (body.messages?.[0]?.content === PROBE_PROMPT) {
         if (sw.hung) {
           const answered = sw.hungProbeMs > 0 && await Promise.race([Bun.sleep(sw.hungProbeMs).then(() => true), untilAborted().then(() => false)]);
@@ -29904,10 +29929,19 @@ async function sleepScaffold(sql: SQL) {
         return Response.json({ choices: [{ message: { content: "OK" } }] });
       }
       const prompt = body.messages?.find((m) => m.role === "user")?.content ?? "";
+      // A re-tag's call ([38t], SMD-2298 PR 4b-3): the capture's tag prompt, answered with tags.
+      if (body.messages?.[0]?.content === METADATA_PROMPT) {
+        const call: (typeof modelCalls)[number] = { kind: "retag", at: Date.now(), model: body.model };
+        modelCalls.push(call);
+        if (sw.retagBadRequest) return Response.json({ error: { message: "stub: response_format is not supported" } }, { status: 400 });
+        if (sw.slowRetag) await Promise.race([Bun.sleep(sw.slowRetag), untilAborted()]);
+        call.end = Date.now();
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ people: [], action_items: [], dates_mentioned: [], topics: ["the sleep case"], type: "observation" }) } }], model: body.model });
+      }
       // The subject sweep's own question ([38s], SMD-3306 PR 6b-2), before the judge's, whose <thought_a> it shares: a
       // subject, or none (subjectNothing), held as slowJudge holds a judgement.
       if (prompt.startsWith("Each item is one stored thought.")) {
-        modelCalls.push({ kind: "subject", at: Date.now() });
+        modelCalls.push({ kind: "subject", at: Date.now(), model: body.model });
         if (sw.subjectDown !== null && prompt.includes(sw.subjectDown)) return Response.json({ error: { message: "stub: overloaded" } }, { status: 503 });
         if (sw.slowSubject) {
           sw.subjectsHeld++;
@@ -29920,7 +29954,7 @@ async function sleepScaffold(sql: SQL) {
       }
       const judging = /<thought_a>/.test(prompt);
       if (sw.badRequest && !judging) return new Response(JSON.stringify({ error: { message: "response_format is not supported by this model" } }), { status: 400 });
-      const call: { kind: "judge" | "extract"; at: number; end?: number } = { kind: judging ? "judge" : "extract", at: Date.now() };
+      const call: (typeof modelCalls)[number] = { kind: judging ? "judge" : "extract", at: Date.now(), model: body.model };
       modelCalls.push(call);
       if (sw.slow) await Bun.sleep(sw.slow);
       if (!judging && sw.onExtract) {
@@ -29950,6 +29984,8 @@ async function sleepScaffold(sql: SQL) {
           // SMD-1873 PR 2: the deploy note relates to both billing notes — a relation write in the period.
           : /deploy/.test(a + b) ? { verdict: "related", supersedes: "unknown", confidence: 0.9, reason: "the billing deploy" }
           : { verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "different subjects" };
+        // Its end kept too, for [38t]'s reading of re-tag beside a judgement in hand.
+        call.end = Date.now();
         return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }], model: body.model });
       }
       call.end = Date.now();
@@ -29994,7 +30030,7 @@ async function sleepScaffold(sql: SQL) {
   // sections' cases the other three passes' periods: [38s] runs it (SMD-3306
   // PR 6b-2), passing subjects back on.
   const sleepRun = (o: Partial<Parameters<typeof runSleep>[0]> = {}) =>
-    runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, passFollowS: 1, writer: { out: (l) => lines.push(l), err: (l) => lines.push(l) }, ...o });
+    runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, passFollowS: 1, writer: { out: (l) => lines.push(l), err: (l) => lines.push(l) }, ...o });
   /**
    * A run's exit code, or -1 when it has not returned in 20 s — then stopped
    * and awaited, so a regression that never returns fails its assertion
@@ -34009,6 +34045,404 @@ if (want("38y")) await (async () => {
   }
 })();
 
+if (want("38t")) await (async () => {
+  console.log("\n[38t] db/sleep.ts: re-tag as the scheduler's fifth pass (SMD-2298 PR 4b-3) — beside consolidation once extraction has drained, recording this stack's key where none is and re-tagging what is behind it, the period open until it has, its edits marked background; held (key) while ob1_config records another, lifted when it records this stack's; set down for the period by an end of its own, the others running on; its key on heartbeat:sleep; a re-tag follower by hand refused beside it, unless --retag off, which keeps re-tag out; where the judge's model is another on one local server, re-tag waits on the judge's calls too");
+  const sql = new SQL({ url: URL_, max: 4 });
+  const { EX, CO, modelCalls, sw, env, capture, claims, lines, beat, ONE_SHOT, sleepRun, bounded, done } = await sleepScaffold(sql);
+  const RT = retagKey("stub-sleep", METADATA_PROMPT_VERSION);
+  const OTHER = retagKey("stub-other", METADATA_PROMPT_VERSION);
+  const JUDGE = "stub-judge";
+  const CO2 = consolidateKey(JUDGE);
+  /** The brain emptied of this section's thoughts, claims, re-tag key and heartbeats, between cases. */
+  const reset = async () => {
+    await sql`DELETE FROM thoughts`;
+    await sql`DELETE FROM thought_work_claims WHERE work_type IN (${EX}, ${CO}, ${CO2}) OR work_type LIKE 'retag:%'`;
+    await sql`DELETE FROM ob1_config WHERE key = 'retag_key' OR key LIKE 'heartbeat:%'`;
+    lines.length = 0;
+  };
+  /** A thought tagged with no tags row, as one from before 061 is — re-tag's backlog ("missing") — `daysAgo` old, on `axis`, written through a sync key. */
+  const tagless = async (content: string, daysAgo: number, axis: number) => {
+    const id = ((await sql`SELECT upsert_thought(${content}, ${{ metadata: { source: "live", type: "observation", topics: ["old"] }, embedding_model: "stub-embed", actor: { name: "sync-sleep", via: "test-live" } }}::jsonb, ${unit(axis)}::vector) AS r`)[0].r as { id: string }).id;
+    await sql`UPDATE thoughts SET created_at = now() - make_interval(days => ${daysAgo}) WHERE id = ${id}::uuid`;
+    return id;
+  };
+  /** Of `ids`, those whose tags row stands under `key`'s recipe, unmarked: re-tagged under it. */
+  const retaggedOf = async (ids: string[], key: string) => Number((await sql`
+    SELECT count(*)::int AS c FROM thoughts t JOIN derivations d ON d.artifact_kind = 'metadata' AND d.artifact_id = t.id AND d.produced_by = 'metadata'
+     WHERE t.id = ANY(${sql.array(ids, "TEXT")}::uuid[]) AND d.stale_since IS NULL
+       AND ('retag:' || (d.recipe->>'model') || '@p' || (d.recipe->>'prompt_version')) = ${key}`)[0].c);
+  const recorded = async () => ((await sql`SELECT value FROM ob1_config WHERE key = 'retag_key'`)[0]?.value as string | undefined) ?? null;
+  const retagCalls = (from: number) => modelCalls.filter((c) => c.kind === "retag" && c.at >= from);
+  const lastLines = () => `; its last lines: ${lines.slice(-12).map((l) => l.trim().slice(0, 160)).join(" | ")}`;
+  /** A one-shot run with re-tag in (the scaffold's runs keep it out), bounded. */
+  const oneShot = async (o: Partial<Parameters<typeof sleepRun>[0]> = {}) => {
+    const ac = new AbortController();
+    return bounded(sleepRun({ retag: true, signal: ac.signal, ...ONE_SHOT, ...o }), ac);
+  };
+  try {
+    // The dry run: re-tag's pool as a period reads it, the first period's recording of the key said with its cost; the
+    // key hold alone under another key recorded; nothing of it under --retag off but that it is off.
+    await reset();
+    const old = [await tagless("A note tagged before lineage, number 0.", 3, 11), await tagless("A note tagged before lineage, number 1.", 4, 12), await tagless("A note tagged before lineage, number 2.", 5, 13)];
+    const dryOf = async (o: Partial<Parameters<typeof sleepRun>[0]>) => {
+      lines.length = 0;
+      await sleepRun({ dryRun: true, ...o });
+      return [...lines];
+    };
+    const dryFirst = await dryOf({ retag: true });
+    const dryOff = await dryOf({ retag: false });
+    await sql`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${OTHER})`;
+    const dryHeld = await dryOf({ retag: true });
+    await sql`DELETE FROM ob1_config WHERE key = 'retag_key'`;
+    const firstLine = new RegExp(`^ {2}retag \\(${RT}\\): 0 in flight, 0 pending, 3 behind their tags and not yet in the pool or due again, 0 failed — no re-tag key recorded yet: the first period records ${RT}, and re-tags these, one call to stub-sleep a thought$`);
+    assert(dryFirst.some((l) => firstLine.test(l)) && /a period would begin|paused: a period would begin/.test(dryFirst.join("\n"))
+        && dryOff.some((l) => /^ {2}retag: {2}off \(--retag off, OB1_SLEEP_RETAG=off\)/.test(l)) && !dryOff.some((l) => /^ {2}retag \(/.test(l))
+        && dryHeld.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}, and this stack tags under ${RT}`) && l.includes("cd db && OB1_METADATA_MODEL=stub-sleep bun retag.ts --url $DATABASE_URL --switch-key --limit 1")
+          && l.includes("to keep retag:stub-other@p1, set OB1_METADATA_MODEL back to stub-other in deploy/.env and recreate api and the coordinator (up -d api coordinator)")) && !dryHeld.some((l) => /^ {2}retag \(/.test(l)),
+      `the dry run: re-tag's pool and the first period's key with its cost; --retag off says so and reads no pool; another key recorded, the hold alone with its ways out (${[...dryFirst, ...dryOff, ...dryHeld].filter((l) => /retag|re-tag/.test(l)).map((l) => l.trim().slice(0, 150)).join(" | ")})`);
+
+    // The hold's ways out by the key recorded (review pass 1): a newer tree's key is that tree's, with no switch offered
+    // that would take the corpus back; a key no run makes gets the switch alone, nothing to keep.
+    const NEWER = retagKey("stub-sleep", METADATA_PROMPT_VERSION + 1);
+    await sql`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${NEWER})`;
+    const dryNewer = (await dryOf({ retag: true })).find((l) => l.startsWith("  re-tag held (key)")) ?? "";
+    await sql`UPDATE ob1_config SET value = 'hand-set' WHERE key = 'retag_key'`;
+    const dryHand = (await dryOf({ retag: true })).find((l) => l.startsWith("  re-tag held (key)")) ?? "";
+    await sql`DELETE FROM ob1_config WHERE key = 'retag_key'`;
+    assert(dryNewer.includes(`newer than this tree's: run this stack from that tree's release`) && !dryNewer.includes("bun retag.ts")
+        && dryHand.includes("OB1_METADATA_MODEL=stub-sleep bun retag.ts --url $DATABASE_URL --switch-key --limit 1") && dryHand.includes("is no key db/retag.ts makes") && !dryHand.includes("to keep"),
+      `the key hold's ways out: a newer tree's key left to it, no switch back; a hand-set key the switch alone (${dryNewer.slice(0, 260)} | ${dryHand.slice(-260)})`);
+
+    // A period re-tags (one-shot): extraction first, consolidation beside it at the drain, re-tag beside that — its first
+    // call after extraction's last ended — recording this stack's key, the period open until the three are re-tagged;
+    // its edits audited as background work, so they pause nothing.
+    await capture("A capture today, which the period extracts first.", "sync-sleep", 0, 21);
+    lines.length = 0;
+    const fromB = Date.now();
+    const codeB = await oneShot();
+    const exB = modelCalls.filter((c) => c.kind === "extract" && c.at >= fromB);
+    const rtB = retagCalls(fromB);
+    const lastExtractEnd = Math.max(...exB.map((c) => c.end ?? Infinity));
+    const audit = (await sql`SELECT count(*) FILTER (WHERE actor_context->>'background' = 'retag')::int AS bg, count(*)::int AS n FROM thought_audit
+                              WHERE thought_id = ANY(${sql.array(old, "TEXT")}::uuid[]) AND action = 'update' AND actor_name = 'retag'`)[0] as { bg: number; n: number };
+    const rtStarted = lines.some((l) => l === `  re-tag starts beside consolidation, under ${RT} — no key recorded yet: it records ${RT}, and re-tags what is behind it, one call to stub-sleep a thought`);
+    assert(codeB === 0 && rtStarted && (await recorded()) === RT && (await retaggedOf(old, RT)) === 3 && rtB.length === 3 && exB.length > 0 && rtB.every((c) => c.at >= lastExtractEnd)
+        && audit.n > 0 && audit.bg === audit.n && !lines.some((l) => /paused: a live write/.test(l)) && lines.some((l) => /— the pools drained — the period ends|^ {2}the pools drained — the period ends/.test(l)),
+      `a period re-tags beside consolidation once extraction has drained, recording this stack's key, the period open until the three are re-tagged, each edit background (exit ${codeB}; started ${rtStarted}; key ${await recorded()}; ${await retaggedOf(old, RT)} re-tagged in ${rtB.length} call(s), extraction's ${exB.length}, re-tag's first ${rtB.length ? rtB[0].at - lastExtractEnd : "-"} ms after extraction's last end; audit ${audit.bg} of ${audit.n} background${codeB === 0 && rtStarted ? "" : lastLines()})`);
+
+    // Held (key), one-shot: another key recorded — another model's — re-tag runs nothing, said, and the run exits 1 with
+    // why; the other passes run, extraction drained.
+    await reset();
+    const heldIds = [await tagless("A held note, number 0.", 3, 14), await tagless("A held note, number 1.", 4, 15)];
+    await sql`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${OTHER})`;
+    const fromC = Date.now();
+    const codeC = await oneShot();
+    const exC = await claims(EX);
+    assert(codeC === 1 && retagCalls(fromC).length === 0 && lines.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}`)) && lines.some((l) => l === "  exit 1: re-tag is held (key), its line above saying why")
+        && (exC.succeeded ?? 0) === heldIds.length && !exC.pending && (await recorded()) === OTHER,
+      `another key recorded holds re-tag (key), said, nothing re-tagged, the key left, the others run and a one-shot run exits 1 saying why (exit ${codeC}; ${retagCalls(fromC).length} re-tag call(s); extraction ${JSON.stringify(exC)}; key ${await recorded()}${codeC === 1 ? "" : lastLines()})`);
+
+    // …and under --follow: the row holds it (key) and carries this stack's key; once ob1_config records this stack's key
+    // the idle poll lifts the hold, said, and the next read whole begins a period that re-tags them, with no capture.
+    lines.length = 0;
+    const acD = new AbortController();
+    const runD = sleepRun({ retag: true, follow: true, minStampEveryS: 1, signal: acD.signal });
+    let heldRowD = false, jobRowD: unknown = null, liftedD = false, taggedD = 0, idleD = false;
+    try {
+      heldRowD = await pollUntil(async () => (await beat())?.holds?.some((h) => h.pass === "retag" && h.why === "key") === true, 15_000);
+      jobRowD = ((await beat()) as { retagJob?: string } | null)?.retagJob ?? null;
+      // Held, its backlog is no work: no period begun for it (review pass 2).
+      idleD = !lines.some((l) => /^ {2}working:/.test(l));
+      await sql`UPDATE ob1_config SET value = ${RT} WHERE key = 'retag_key'`;
+      liftedD = await pollUntil(async () => lines.some((l) => l === `  re-tag's hold (key) is lifted: ob1_config.retag_key is ${RT}, this stack's — the next period with work re-tags`), 15_000);
+      await pollUntil(async () => (taggedD = await retaggedOf(heldIds, RT)) === heldIds.length, 30_000);
+    } finally {
+      acD.abort();
+    }
+    const codeD = await bounded(runD, acD);
+    assert(heldRowD && jobRowD === RT && idleD && liftedD && taggedD === heldIds.length && codeD === 0,
+      `…under --follow the row holds re-tag (key) and carries its key, its backlog beginning no period; this stack's key recorded, the idle poll lifts the hold and a period re-tags them, no capture needed (held on the row ${heldRowD}; retagJob ${JSON.stringify(jobRowD)}; no period while held ${idleD}; lifted ${liftedD}; ${taggedD} re-tagged; exit ${codeD}${heldRowD && liftedD ? "" : lastLines()})`);
+
+    // A key recorded under a running re-tag (review pass 1): its run read the key at its start, so left running it
+    // re-tagged the rest of its pass — twelve thoughts at 400 ms a call here, a corpus's first re-tag in a brain — under
+    // the key it began with, each call wasted now that another is the target. The poll reads the hold while re-tag runs:
+    // held, said, re-tag stopped after the thought in hand, and the period ends once the others drain.
+    await reset();
+    const movedIds: string[] = [];
+    for (let i = 0; i < 12; i++) movedIds.push(await tagless(`A note re-tagged as the key moves, number ${i}.`, 3 + i, 40 + (i % 10)));
+    sw.slowRetag = 400;
+    const fromJ = Date.now();
+    const acJ = new AbortController();
+    const runJ = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, signal: acJ.signal });
+    let heldJ = false, endedJ = false, lateJ = -1, rowJ = false;
+    try {
+      // Its first re-tag answered, eleven left.
+      await pollUntil(async () => retagCalls(fromJ).some((c) => c.end !== undefined), 30_000);
+      await sql`UPDATE ob1_config SET value = ${OTHER} WHERE key = 'retag_key'`;
+      const movedAt = Date.now();
+      heldJ = await pollUntil(async () => lines.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}`)), 10_000);
+      endedJ = await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 20_000);
+      // A call begun 2.5 s after the move, past a poll, the thought in hand and the stop with room for a loaded runner
+      // (review pass 5): re-tag went on.
+      lateJ = retagCalls(movedAt + 2500).length;
+      rowJ = (await beat())?.holds?.some((h) => h.pass === "retag" && h.why === "key") === true;
+    } finally {
+      acJ.abort();
+      sw.slowRetag = 0;
+    }
+    const codeJ = await bounded(runJ, acJ);
+    assert(heldJ && endedJ && lateJ === 0 && rowJ && codeJ === 0,
+      `a key recorded under a running re-tag holds it, said, re-tag stopped after the thought in hand and the period ended, the row holding it (held ${heldJ}; period ended ${endedJ}; ${lateJ} re-tag call(s) begun 2.5 s or more after; row ${rowJ}; exit ${codeJ}${heldJ && endedJ ? "" : lastLines()})`);
+
+    /**
+     * One run of it: under --follow (the row's word, the lift said for this period) or one-shot (its exit: 0 once the hold
+     * lifted and re-tag drained — review pass 6: the lift left its pool marked left, exit 1, and the row kept the hold).
+     */
+    const keyBack = async (follow: boolean) => {
+      await reset();
+      const backIds: string[] = [];
+      for (let i = 0; i < 3; i++) backIds.push(await tagless(`An older note re-tagged as the key moves and moves back, number ${i}.`, 3 + i, 63));
+      for (let i = 0; i < 4; i++) await capture(`A capture on the ledger the judge weighs, number ${i}.`, "sync-sleep", 0, 63);
+      // 3 s a call (review pass 7: at 1.5 s the test's and the scheduler's four polls between the call's start and the
+      // lift left ~400 ms on a quiet laptop), so the stopped run is still finishing its thought when the lift is read.
+      sw.slowRetag = 3000;
+      sw.slowJudge = 500;
+      const from = Date.now();
+      const ac = new AbortController();
+      const run = sleepRun({ retag: true, pollMs: 250, signal: ac.signal, ...(follow ? { follow: true, minStampEveryS: 1 } : { captureMs: 300 }) });
+      const r = { lifted: false, inPeriod: false, tagged: 0, ended: false, rowClear: !follow, code: -9, n: backIds.length };
+      try {
+        await pollUntil(async () => retagCalls(from).length > 0 && (await recorded()) === RT, 30_000);
+        await sql`UPDATE ob1_config SET value = ${OTHER} WHERE key = 'retag_key'`;
+        await pollUntil(async () => lines.some((l) => l.startsWith(`  re-tag held (key): ob1_config.retag_key is ${OTHER}`)), 10_000);
+        await sql`UPDATE ob1_config SET value = ${RT} WHERE key = 'retag_key'`;
+        const LIFT = "  re-tag's hold (key) is lifted: ob1_config.retag_key is retag:stub-sleep@p1, this stack's — re-tag starts again in this period once its stopped run ends";
+        r.lifted = await pollUntil(async () => lines.some((l) => l === LIFT), 10_000);
+        // Lifted within the period: no period ended between the hold and the lift.
+        const heldAt = lines.findIndex((l) => l.startsWith("  re-tag held (key)"));
+        const liftAt = lines.findIndex((l) => l === LIFT);
+        r.inPeriod = heldAt >= 0 && liftAt > heldAt && !lines.slice(heldAt, liftAt).some((l) => /— the period ends/.test(l));
+        await pollUntil(async () => (r.tagged = await retaggedOf(backIds, RT)) === backIds.length, 30_000);
+        r.ended = await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 30_000);
+        // The row holds re-tag no more once the hold lifts (review pass 6), stamped by the period's end at the latest.
+        if (follow) r.rowClear = await pollUntil(async () => !((await beat())?.holds ?? []).some((h) => h.pass === "retag"), 5000);
+        if (!follow) r.code = await Promise.race([run, Bun.sleep(60_000).then(() => -1)]);
+      } finally {
+        sw.slowRetag = 0;
+        sw.slowJudge = 0;
+        if (follow || r.code === -9 || r.code === -1) ac.abort();
+      }
+      if (follow || r.code === -9 || r.code === -1) r.code = await bounded(run, ac);
+      return r;
+    };
+    // …and the key put back while that re-tag still finishes its thought in hand, 1.5 s a call, with consolidation still
+    // judging, 500 ms a pair, so the period stays open (review pass 5): the hold lifts before re-tag settles, and it starts
+    // again in the period, re-tagging the rest — where it was never restarted, and the claims its follower had pooled
+    // held the period open for good once consolidation drained. With nothing else at work the period ends at the hold,
+    // and the lift is the next period's (the probe that found this case's first cut passing either way).
+    const j2 = await keyBack(true);
+    assert(j2.lifted && j2.inPeriod && j2.tagged === j2.n && j2.ended && j2.rowClear && j2.code === 0,
+      `the key put back in the period while the stopped re-tag finishes its thought: lifted, said for this period, re-tag starts again and re-tags the rest, the period ends and the row holds it no more (lifted ${j2.lifted}, in the period ${j2.inPeriod}; ${j2.tagged} of ${j2.n} re-tagged; period ended ${j2.ended}; row clear ${j2.rowClear}; exit ${j2.code}${j2.ended && j2.inPeriod ? "" : lastLines()})`);
+    const j3 = await keyBack(false);
+    assert(j3.lifted && j3.inPeriod && j3.tagged === j3.n && j3.ended && j3.code === 0,
+      `…one-shot, the run exits 0: the hold lifted and re-tag drained, nothing left (lifted ${j3.lifted}, in the period ${j3.inPeriod}; ${j3.tagged} of ${j3.n} re-tagged; exit ${j3.code}${j3.code === 0 ? "" : lastLines()})`);
+
+    // Set down for the period by an end of its own: every re-tag call refused 400, its shape check's note too, so the
+    // follower stops on the request's shape (exit 2) — re-tag set down (failed), said; the period ends once the others
+    // drain, and a one-shot run exits 1 saying why.
+    await reset();
+    for (let i = 0; i < 3; i++) await tagless(`A note the provider refuses to tag, number ${i}.`, 3 + i, 16 + i);
+    sw.retagBadRequest = true;
+    let codeE = -9;
+    try {
+      codeE = await oneShot();
+    } finally {
+      sw.retagBadRequest = false;
+    }
+    const exE = await claims(EX);
+    assert(codeE === 1 && lines.some((l) => l.startsWith("  re-tag set down for this period (failed) — it ended by itself, its lines above saying why")) && lines.some((l) => l === "  exit 1: re-tag was set down (failed), its line above saying why")
+        && lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)) && (exE.succeeded ?? 0) === 3 && !exE.pending,
+      `re-tag stopped by the request's shape is set down for the period (failed), the others drain and the period ends, a one-shot run exiting 1 saying why (exit ${codeE}; extraction ${JSON.stringify(exE)}${codeE === 1 ? "" : lastLines()})`);
+
+    // A refusal at re-tag's own start (review pass 2), by a probe of the metadata model the stub refuses as unserved — a
+    // judge model of its own, so the probes of the metadata model are extraction's and re-tag's alone, in a known order.
+    // At the scheduler's check (the second such probe): set down (model), said, the others' checks through; the period
+    // its other work begins re-arms it at its start, and it re-tags. At a period's start (the fourth): set down for the
+    // period (model), on the row's holds, the period's outcome failed. With no other work, a later rescan re-arms it.
+    const judged = { ...env, OB1_JUDGE_MODEL: JUDGE };
+    const refuseProbe = (n: number) => {
+      sw.metaProbes = 0;
+      sw.refuseMetaProbes = new Set([n]);
+    };
+    sw.alsoServed = [JUDGE];
+    let codeK1 = -9, codeK2 = -9, codeK3 = -9, taggedK1 = 0, k2Said = false, taggedK3 = 0, k3Rescanned = false, k3PeriodAfter = -1;
+    let k1Lines: string[] = [];
+    // Written in a callback, which control-flow analysis does not follow: the cast keeps the declared type.
+    let k2Row = null as { outcome: string | null; holds?: { pass: string; why: string }[] } | null;
+    const kIds: string[] = [];
+    try {
+      await reset();
+      for (let i = 0; i < 3; i++) kIds.push(await tagless(`A note re-tagged after its start is refused, number ${i}.`, 3 + i, 25 + i));
+      refuseProbe(2);
+      codeK1 = await oneShot({ env: judged });
+      k1Lines = [...lines];
+      taggedK1 = await retaggedOf(kIds, RT);
+
+      // At a period's start, under --follow: the row's word.
+      await reset();
+      for (let i = 0; i < 3; i++) await tagless(`A note whose re-tag start is refused mid-run, number ${i}.`, 3 + i, 25 + i);
+      refuseProbe(4);
+      const acK2 = new AbortController();
+      const runK2 = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, signal: acK2.signal, env: judged });
+      try {
+        k2Said = await pollUntil(async () => lines.some((l) => l.startsWith("  re-tag set down for this period (model) — its start is refused")), 20_000);
+        await pollUntil(async () => lines.some((l) => /^ {2}the pools drained — the period ends/.test(l)), 20_000);
+        await pollUntil(async () => ((k2Row = (await beat()) as typeof k2Row)?.holds ?? []).some((h) => h.pass === "retag" && h.why === "model"), 10_000);
+      } finally {
+        acK2.abort();
+      }
+      codeK2 = await bounded(runK2, acK2);
+
+      // A rescan alone re-arms it: every thought extracted and judged, its tags marked stale — re-tag's work alone, which a
+      // set-down keeps from beginning a period until the rescan after the first whole read.
+      await reset();
+      for (let i = 0; i < 3; i++) await tagless(`A note re-tagged at a rescan, number ${i}.`, 3 + i, 25 + i);
+      refuseProbe(0);
+      const prep = await oneShot({ env: judged });
+      const ids3 = ((await sql`SELECT id::text FROM thoughts`) as { id: string }[]).map((r) => r.id);
+      await sql`UPDATE derivations SET stale_since = now() WHERE artifact_kind = 'metadata' AND produced_by = 'metadata' AND artifact_id = ANY(${sql.array(ids3, "TEXT")}::uuid[])`;
+      lines.length = 0;
+      refuseProbe(2);
+      const acK3 = new AbortController();
+      const fromK3 = Date.now();
+      const runK3 = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, rescanMs: 3000, signal: acK3.signal, env: judged });
+      try {
+        // The period begun only at the rescan, not the first whole read (review pass 5: re-armed at the baseline, it passed).
+        await pollUntil(async () => lines.some((l) => /^ {2}working:/.test(l)), 20_000);
+        k3PeriodAfter = Date.now() - fromK3;
+        await pollUntil(async () => (taggedK3 = await retaggedOf(ids3, RT)) === ids3.length && prep === 0, 20_000);
+        k3Rescanned = lines.some((l) => l.startsWith("  re-tag set down (model)"));
+      } finally {
+        acK3.abort();
+      }
+      codeK3 = await bounded(runK3, acK3);
+    } finally {
+      sw.refuseMetaProbes = new Set();
+      sw.alsoServed = [];
+    }
+    assert(codeK1 === 0 && k1Lines.some((l) => l.startsWith("  re-tag set down (model) — its start is refused")) && !k1Lines.some((l) => /re-tag set down for this period/.test(l)) && taggedK1 === kIds.length,
+      `re-tag refused at the scheduler's check is set down (model), said, the others through; the period other work begins re-arms it and it re-tags (exit ${codeK1}; ${taggedK1} re-tagged${codeK1 === 0 ? "" : `; ${k1Lines.slice(-10).map((l) => l.trim().slice(0, 140)).join(" | ")}`})`);
+    assert(k2Said && k2Row?.outcome === "failed" && (k2Row?.holds ?? []).some((h) => h.pass === "retag" && h.why === "model") && codeK2 === 0,
+      `…refused at a period's start, set down for that period by its kind (model), on the row's holds, the period's outcome failed (said ${k2Said}; ${JSON.stringify(k2Row?.holds)}; outcome ${k2Row?.outcome}; exit ${codeK2})`);
+    assert(k3Rescanned && k3PeriodAfter >= 2500 && taggedK3 === 3 && codeK3 === 0,
+      `…and with re-tag's work alone, a later rescan re-arms the set-down and a period re-tags, none begun before it (set down at the check ${k3Rescanned}; the period ${k3PeriodAfter} ms in, the rescan 3000; ${taggedK3} re-tagged; exit ${codeK3}${taggedK3 === 3 ? "" : lastLines()})`);
+
+    // A re-tag follower by hand beside it: refused (2), named with its own remedy — unless --retag off, where the
+    // follower is re-tag's runner, not one beside the scheduler, and the run goes on.
+    await reset();
+    await sql`INSERT INTO ob1_config (key, value) VALUES (${`heartbeat:${RT}`}, ${JSON.stringify({ v: 1, job: RT, every_s: 60, running: false, outcome: "ok" })})`;
+    const codeF = await oneShot();
+    const refusedF = lines.find((l) => /refused: a re-tag follower is running outside sleep/.test(l)) ?? "";
+    // Two, in the plural (review pass 5).
+    await sql`INSERT INTO ob1_config (key, value) VALUES (${`heartbeat:${OTHER}`}, ${JSON.stringify({ v: 1, job: OTHER, every_s: 60, running: false, outcome: "ok" })})`;
+    lines.length = 0;
+    const codeF2 = await oneShot();
+    const refusedF2 = lines.find((l) => /refused: re-tag followers are running outside sleep, and they do not yield/.test(l)) ?? "";
+    await sql`DELETE FROM ob1_config WHERE key = ${`heartbeat:${OTHER}`}`;
+    lines.length = 0;
+    const codeOff = await oneShot({ retag: false });
+    const offLines = [...lines];
+    // …nor under a metadata model's name no row carries, where the scheduler runs no re-tag either, said (review pass 1):
+    // the dry run names no follower outside.
+    lines.length = 0;
+    await sleepRun({ retag: true, dryRun: true, env: { ...env, OB1_METADATA_MODEL: "stub sleep" } });
+    const unfitLines = [...lines];
+    assert(unfitLines.some((l) => l.startsWith("  re-tag: OB1_METADATA_MODEL is no model name this scheduler's row can carry")) && !unfitLines.some((l) => /re-tag follower running outside sleep/.test(l)),
+      `under a metadata model's name no row carries, re-tag does not run in sleep, said, and a re-tag follower by hand is no follower beside it (${unfitLines.filter((l) => /re-tag|retag/.test(l)).map((l) => l.trim().slice(0, 140)).join(" | ")})`);
+    assert(codeF === 2 && refusedF.includes(`heartbeat:${RT}`) && refusedF.includes("a retag.ts --follow run by hand: stop it") && codeOff === 0 && !offLines.some((l) => /refused/.test(l))
+        && codeF2 === 2 && refusedF2.includes("retag.ts --follow runs by hand: stop them (Ctrl-C, or their containers) — each row ends as its run stops"),
+      `a re-tag follower by hand refuses the scheduler (2), named with its remedy; under --retag off it is no follower beside it, and the run goes on (exit ${codeF}: ${refusedF.trim().slice(0, 200)}; off, exit ${codeOff})`);
+
+    // Consolidation joined on the backlog alone, captures still coming (SMD-4468), the subject sweep out: re-tag waits as
+    // the sweep would, for extraction's whole pool, then starts — that wait no longer the sweep's alone, which with the
+    // sweep out left re-tag never started and the period open for good.
+    await reset();
+    const lateIds = [await tagless("A late note behind its tags, number 0.", 3, 22), await tagless("A late note behind its tags, number 1.", 4, 23), await tagless("A late note behind its tags, number 2.", 5, 24)];
+    sw.slowExtract = 400;
+    const acH = new AbortController();
+    const runH = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, signal: acH.signal });
+    let joinedH = false, taggedH = 0, orderH = false;
+    try {
+      await pollUntil(async () => lines.some((l) => /^ {2}working:/.test(l)), 15_000);
+      for (let i = 0; i < 12; i++) {
+        await capture(`A capture while the backlog is extracted, number ${i}.`, "sync-sleep", 0, 50 + (i % 8));
+        await Bun.sleep(300);
+      }
+      joinedH = lines.some((l) => l.startsWith("  extraction has done the thoughts captured before the period began — consolidating beside it"));
+      await pollUntil(async () => (taggedH = await retaggedOf(lateIds, RT)) === lateIds.length, 30_000);
+      const joinAt = lines.findIndex((l) => l.startsWith("  extraction has done the thoughts captured before the period began"));
+      const startAt = lines.findIndex((l) => l.startsWith("  re-tag starts beside consolidation"));
+      orderH = joinAt >= 0 && startAt > joinAt;
+    } finally {
+      acH.abort();
+      sw.slowExtract = 0;
+    }
+    const codeH = await bounded(runH, acH);
+    assert(joinedH && orderH && taggedH === lateIds.length && codeH === 0,
+      `consolidation joined on the backlog, captures still coming, the sweep out: re-tag starts once extraction's whole pool drains, and re-tags (joined on the backlog ${joinedH}; re-tag started after it ${orderH}; ${taggedH} re-tagged; exit ${codeH}${joinedH && orderH ? "" : lastLines()})`);
+
+    // A judge model of its own on one local server (the canary's shape): re-tag, on extraction's model, waits on the
+    // judge's calls too — said at the start — so no re-tag call goes out while a judgement is in hand: six older notes
+    // on one axis and six apart, each re-tag's, the six a neighbour of each of four captures today, judged 300 ms a
+    // pair (500 ms since review pass 5), re-tagged 400 ms a call, so the two passes' calls overlap unless re-tag waits;
+    // all re-tagged by the end.
+    // Without the wait, re-tag's calls went out beside judgements and the model changed at most turns (the record has
+    // the counts).
+    await reset();
+    sw.alsoServed = [JUDGE];
+    sw.slowJudge = 500;
+    sw.slowRetag = 400;
+    const neighbours: string[] = [];
+    for (let i = 0; i < 6; i++) neighbours.push(await tagless(`An older note on the ledger, number ${i}.`, 2 + i, 63));
+    for (let i = 0; i < 6; i++) neighbours.push(await tagless(`An older note elsewhere, number ${i}.`, 2 + i, 30 + i));
+    for (let i = 0; i < 4; i++) await capture(`A capture on the ledger today, number ${i}.`, "sync-sleep", 0, 63);
+    const fromG = Date.now();
+    lines.length = 0;
+    const acG = new AbortController();
+    const runG = sleepRun({ retag: true, follow: true, minStampEveryS: 1, pollMs: 250, yieldGraceMs: 200, signal: acG.signal, env: { ...env, OB1_JUDGE_MODEL: JUDGE } });
+    let taggedG = 0;
+    try {
+      await pollUntil(async () => (taggedG = await retaggedOf(neighbours, RT)) === neighbours.length, 60_000);
+    } finally {
+      acG.abort();
+      sw.slowJudge = 0;
+      sw.slowRetag = 0;
+      sw.alsoServed = [];
+    }
+    const codeG = await bounded(runG, acG);
+    const judges = modelCalls.filter((c) => c.kind === "judge" && c.at >= fromG);
+    const rtG = retagCalls(fromG);
+    /**
+     * Re-tag's calls that went out while a judgement had been in hand 200 ms or more: each passed its gate beside one. A
+     * call admitted just before a judgement was asked for reaches the stub within the margin, on a loaded runner too
+     * (review pass 5: 100 ms).
+     */
+    const besideG = rtG.filter((r) => judges.some((j) => r.at > j.at + 200 && r.at < (j.end ?? Infinity))).length;
+    const chat = modelCalls.filter((c) => c.at >= fromG && c.model !== undefined);
+    const swapsG = chat.filter((c, i) => i > 0 && c.model !== chat[i - 1].model).length;
+    const saidG = lines.some((l) => l.startsWith(`  retag:  the judge's model, ${JUDGE}, is not re-tag's, stub-sleep, on one local model server`));
+    assert(saidG && taggedG === neighbours.length && judges.length > 0 && rtG.length >= neighbours.length && besideG === 0 && codeG === 0,
+      `a judge model of its own on one local server: said at the start, and no re-tag call goes out while a judgement is in hand, all re-tagged (said ${saidG}; ${taggedG} of ${neighbours.length} re-tagged in ${rtG.length} call(s); ${judges.length} judgement(s); ${besideG} beside one; ${swapsG} model change(s) across ${chat.length} call(s); exit ${codeG}${saidG && besideG === 0 ? "" : lastLines()})`);
+  } finally {
+    sw.retagBadRequest = false;
+    sw.slowJudge = 0;
+    sw.slowRetag = 0;
+    sw.alsoServed = [];
+    await reset().catch(() => {});
+    await done();
+  }
+})();
+
 if (want("38b")) {
   console.log("\n[38b] db/sleep.ts: a thought longer than every run between pauses, the brain live 2.45 s into each working period, pausing it (SMD-3379 PR 1c-3b) — a long document advances by its windows and is finished, the pool behind it drains and consolidation joins; a single window longer than every run between pauses is joined past after three stalled stops and named on the row (SMD-2694); a capture made during a period goes ahead of the stalled thought, a restart taking it from hand, and the join follows in the same period; while consolidation waits for its judge, extraction takes the newer work and the stalled thought waits (SMD-3008); the scheduler's own cuts counted apart from the stops, which say the pauses' aborts and order the held word (SMD-3060)");
   const sql = new SQL({ url: URL_, max: 4 });
@@ -34150,7 +34584,7 @@ if (want("38b")) {
     // A 1 s stall floor for a stop, scaled: the stuck window is 8 s against pauses 3.5 s in, a pass's own start on a slow runner taking a second or more of that (review pass 4); the minute's floor is for the brain's real periods.
     wakeReads.length = 0;
     poolReads.length = 0;
-    const run = runSleep({ url: URL_!, subjects: false, sql: counting, env, pollMs: scaled(1000), captureMs: scaled(1000), abortAfterMs: scaled(1500), follow: true, minStampEveryS: 1, stallFloorMs: scaled(1000), signal: ac.signal, writer: { out: (l) => { lines.push(l); lineAt.push({ l, at: Date.now() }); }, err: (l) => { lines.push(l); lineAt.push({ l, at: Date.now() }); } } });
+    const run = runSleep({ url: URL_!, subjects: false, retag: false, sql: counting, env, pollMs: scaled(1000), captureMs: scaled(1000), abortAfterMs: scaled(1500), follow: true, minStampEveryS: 1, stallFloorMs: scaled(1000), signal: ac.signal, writer: { out: (l) => { lines.push(l); lineAt.push({ l, at: Date.now() }); }, err: (l) => { lines.push(l); lineAt.push({ l, at: Date.now() }); } } });
     let sleeps = 0, reached = false;
     const periods = () => lines.filter((l) => /working: a pass has work|resumed: no live write/.test(l)).length;
     const deadline = Date.now() + cap * 8000;
@@ -34245,7 +34679,7 @@ if (want("38b")) {
       // the drain the scheduler sees a poll after the judgement: on a starved
       // runner it read the note still pending (review pass 1 of SMD-3196 PR 3).
       await pollUntil(async () => parkedNote !== "" && (await status(parkedNote)) === "succeeded", 3000);
-      dryHeld = await runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => dryLines.push(l), err: (l) => dryLines.push(l) } });
+      dryHeld = await runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => dryLines.push(l), err: (l) => dryLines.push(l) } });
       return true;
     };
     // Then no more pauses: the thought finishes in this period, and the row stops
@@ -34394,7 +34828,7 @@ if (want("38b")) {
     const midLines: { l: string; at: number }[] = [];
     let stopMid: PassStop | null = null;
     wakeReads.length = 0;
-    const midRun = runSleep({ url: URL_!, subjects: false, sql: counting, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, onPass: (st) => { stopMid = st; }, writer: { out: (l) => midLines.push({ l, at: Date.now() }), err: (l) => midLines.push({ l, at: Date.now() }) } });
+    const midRun = runSleep({ url: URL_!, subjects: false, retag: false, sql: counting, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, onPass: (st) => { stopMid = st; }, writer: { out: (l) => midLines.push({ l, at: Date.now() }), err: (l) => midLines.push({ l, at: Date.now() }) } });
     let held3At: string | undefined;
     const midJoined = await pollUntil(async () => {
       if (judged.length === 0 || !midLines.some((x) => /consolidating first/.test(x.l))) return false;
@@ -34441,7 +34875,7 @@ if (want("38b")) {
     };
     let stopHand: PassStop | null = null;
     const handAc = new AbortController();
-    const handRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, signal: handAc.signal, onPass: (st) => { stopHand = st; }, writer: { out: () => {}, err: () => {} } });
+    const handRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, signal: handAc.signal, onPass: (st) => { stopHand = st; }, writer: { out: () => {}, err: () => {} } });
     const handInHand = await pollUntil(async () => stuckStarts.length > 0, 30_000);
     (stopHand as PassStop | null)?.();
     await (stopHand as PassStop | null)?.();
@@ -34454,7 +34888,7 @@ if (want("38b")) {
     // reason of its own, a cut and no stop.
     stuckStarts.length = 0;
     const outsideAc = new AbortController();
-    const outsideRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, signal: outsideAc.signal, writer: { out: () => {}, err: () => {} } });
+    const outsideRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, signal: outsideAc.signal, writer: { out: () => {}, err: () => {} } });
     const outsideInHand = await pollUntil(async () => stuckStarts.length > 0, 30_000);
     await sql`INSERT INTO ob1_config (key, value) VALUES ('heartbeat:extract:outside@p2', ${JSON.stringify({ v: 1, job: "extract:outside@p2", every_s: 60, running: false, outcome: "ok" })})`;
     const outsideCode = await Promise.race([outsideRun, Bun.sleep(15_000).then(() => "hung")]);
@@ -34467,7 +34901,7 @@ if (want("38b")) {
     // in hand: its stop of the passes on the way out is a cut (review pass 2).
     stuckStarts.length = 0;
     const throwAc = new AbortController();
-    const throwRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, signal: throwAc.signal, writer: { out: () => {}, err: () => {} } });
+    const throwRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, signal: throwAc.signal, writer: { out: () => {}, err: () => {} } });
     const throwInHand = await pollUntil(async () => stuckStarts.length > 0, 30_000);
     await sql`ALTER TABLE thought_audit RENAME TO thought_audit_away`;
     const thrown = await Promise.race([throwRun.then((c) => `code ${c}`, (e: Error) => `threw ${e.message}`), Bun.sleep(15_000).then(() => "hung")])
@@ -34498,7 +34932,7 @@ if (want("38b")) {
     const byItselfAc = new AbortController();
     // The passes poll for new work every second, not every 15 s: the note comes after extraction's pass has drained,
     // and waited out its poll, 15 s of this case's 16 (SMD-3196).
-    const byItselfRun = runSleep({ url: URL_!, subjects: false, env: { ...env, OB1_JUDGE_MODEL: JUDGE }, capture: 1, poll: 1, passFollowS: 1, follow: true, minStampEveryS: 60, signal: byItselfAc.signal, writer: { out: byItselfSay, err: byItselfSay } });
+    const byItselfRun = runSleep({ url: URL_!, subjects: false, retag: false, env: { ...env, OB1_JUDGE_MODEL: JUDGE }, capture: 1, poll: 1, passFollowS: 1, follow: true, minStampEveryS: 60, signal: byItselfAc.signal, writer: { out: byItselfSay, err: byItselfSay } });
     let byItselfRow: { stops: number; stalled: number; cuts: number } | undefined;
     try {
       const besideSeen = await pollUntil(async () => consolidatingBeside, 30_000);
@@ -34531,7 +34965,7 @@ if (want("38b")) {
     const retrySay = (l: string) => { retryLines.push(l); if (CONSOLIDATION_JOINED.test(l)) retryBeside = true; };
     const retryAc = new AbortController();
     const restoreRetryOutage = shortenOutage(1000, 2000);
-    const retryRun = runSleep({ url: URL_!, subjects: false, env: { ...env, OB1_JUDGE_MODEL: JUDGE }, capture: 1, poll: 1, passFollowS: 1, follow: true, minStampEveryS: 60, signal: retryAc.signal, writer: { out: retrySay, err: retrySay } });
+    const retryRun = runSleep({ url: URL_!, subjects: false, retag: false, env: { ...env, OB1_JUDGE_MODEL: JUDGE }, capture: 1, poll: 1, passFollowS: 1, follow: true, minStampEveryS: 60, signal: retryAc.signal, writer: { out: retrySay, err: retrySay } });
     let judgedAfterRetry = false;
     try {
       judgedAfterRetry = await pollUntil(async () => refusedOnce && (await sql`SELECT 1 FROM thought_work_claims WHERE work_type = ${consolidateKey(JUDGE)} AND thought_id = ${retryNote}::uuid AND status = 'succeeded'`).length === 1, 30_000);
@@ -34592,7 +35026,7 @@ if (want("38b")) {
       let stopJ: PassStop | null = null;
       // Mid-pass, let-outs two seconds apart, so a wait still read once the judge answers would let the second note out (review pass 1).
       // The passes poll for new work every second: mid-pass, consolidation waited out a 15 s poll after the judge answered (SMD-3196).
-      const runJ = runSleep({ url: URL_!, subjects: false, env: envJ, capture: 1, poll: 1, passFollowS: 1, follow: true, minStampEveryS: 60, restartEveryMs: mid ? 2000 : undefined, workers: mid ? 1 : 2, onPass: (st) => { stopJ = st; }, writer: { out: (l) => jl.push({ l, at: Date.now() }), err: (l) => jl.push({ l, at: Date.now() }) } });
+      const runJ = runSleep({ url: URL_!, subjects: false, retag: false, env: envJ, capture: 1, poll: 1, passFollowS: 1, follow: true, minStampEveryS: 60, restartEveryMs: mid ? 2000 : undefined, workers: mid ? 1 : 2, onPass: (st) => { stopJ = st; }, writer: { out: (l) => jl.push({ l, at: Date.now() }), err: (l) => jl.push({ l, at: Date.now() }) } });
       const seen = (re: RegExp) => jl.find((x) => re.test(x.l))?.at ?? Infinity;
       // The judge's wait begun, consolidation parked past the stalled thought: a sync writes a note.
       const waitLine = mid ? /\[consolidate\].*the provider is not answering/ : /consolidating first/;
@@ -34699,7 +35133,7 @@ if (want("38b")) {
     const coHeldSay = (l: string) => { coHeldLines.push(l); };
     const coHeldCount = (re: RegExp) => coHeldLines.filter((l) => re.test(l)).length;
     const coHeldAc = new AbortController();
-    const coHeldRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, passFollowS: 1, follow: true, statementTimeout: 1, minStampEveryS: 60, signal: coHeldAc.signal, writer: { out: coHeldSay, err: coHeldSay } });
+    const coHeldRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, passFollowS: 1, follow: true, statementTimeout: 1, minStampEveryS: 60, signal: coHeldAc.signal, writer: { out: coHeldSay, err: coHeldSay } });
     let heldThen = false, firstDone = false, secondDone = false, heldSecond = "";
     try {
       heldThen = await pollUntil(async () => coHeldCount(/consolidate held until a restart/) === 1, 30_000);
@@ -34726,7 +35160,7 @@ if (want("38b")) {
       await sql`INSERT INTO extraction_progress (thought_id, work_type, fingerprint, windowing, stops, stalled, gained) VALUES (${planted}::uuid, ${EX}, ${fingerprint}, ${windowing}, 3, 3, ${gained})
                 ON CONFLICT (thought_id, work_type) DO UPDATE SET fingerprint = EXCLUDED.fingerprint, windowing = EXCLUDED.windowing, gained = EXCLUDED.gained`;
       const out: string[] = [];
-      await runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => out.push(l), err: (l) => out.push(l) } });
+      await runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => out.push(l), err: (l) => out.push(l) } });
       return { joins: out.some((l) => /which consolidation would join past/.test(l)), named: out.some((l) => /held back across stops/.test(l)), text: out.join("\n") };
     };
     const current = await gate(fp, sig), edited = await gate("another text", sig), rewindowed = await gate(fp, "another windowing");
@@ -34774,7 +35208,7 @@ if (want("38b")) {
       },
     }) as unknown as SQL;
     const snapOut: string[] = [];
-    await runSleep({ url: URL_!, subjects: false, sql: between, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => snapOut.push(l), err: (l) => snapOut.push(l) } });
+    await runSleep({ url: URL_!, subjects: false, retag: false, sql: between, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => snapOut.push(l), err: (l) => snapOut.push(l) } });
     await sql`DELETE FROM thoughts WHERE id = ${racing}::uuid`;
     const snapLine = snapOut.find((l) => /^\s*extract \(/.test(l)) ?? "";
     assert(raced && /1 not yet in the pool/.test(snapLine), `a pool is read in one snapshot: a thought enqueued as its claims are read is counted once (${snapLine.trim()})`);
@@ -34817,7 +35251,7 @@ if (want("38b")) {
     // Stopped hard as soon as it is read: consolidation's pool here is empty, so
     // extraction resumes at once, and a soft stop would let it finish a planted one.
     let stopOrder: PassStop | null = null;
-    const orderRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, onPass: (s) => { stopOrder = s; }, writer: { out: (l) => orderLines.push(l), err: (l) => orderLines.push(l) } });
+    const orderRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, onPass: (s) => { stopOrder = s; }, writer: { out: (l) => orderLines.push(l), err: (l) => orderLines.push(l) } });
     await pollUntil(async () => orderLines.some((l) => /consolidating first/.test(l)), 15_000);
     const [order] = (await sql`
       SELECT array_agg(thought_id::text ORDER BY enqueued_at) AS ids, count(DISTINCT enqueued_at)::int AS n, bool_and(enqueued_at > now() - interval '1 minute') AS moved
@@ -34833,7 +35267,7 @@ if (want("38b")) {
     const retried = await capture("A note put back by --retry-partial after it finished.", 0, 23);
     await sql`UPDATE thought_work_claims SET enqueued_at = now() + interval '20 days' WHERE thought_id = ${retried}::uuid AND work_type = ${EX}`;
     let stopRetried: PassStop | null = null;
-    const retriedRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, onPass: (s) => { stopRetried = s; }, writer: { out: () => {}, err: () => {} } });
+    const retriedRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 60, onPass: (s) => { stopRetried = s; }, writer: { out: () => {}, err: () => {} } });
     const redated = await pollUntil(async () => ((await sql`SELECT enqueued_at <= now() AS ok FROM thought_work_claims WHERE thought_id = ${retried}::uuid AND work_type = ${EX}`)[0] as { ok: boolean } | undefined)?.ok === true, 15_000);
     (stopRetried as PassStop | null)?.();
     await (stopRetried as PassStop | null)?.();
@@ -34844,7 +35278,7 @@ if (want("38b")) {
     // The row case C's scheduler ended names its own stuck thought: gone first.
     await sql`DELETE FROM ob1_config WHERE key = 'heartbeat:sleep'`;
     const acHeld = new AbortController();
-    const heldRun = runSleep({ url: URL_!, subjects: false, env, capture: 300, poll: 1, follow: true, minStampEveryS: 1, signal: acHeld.signal, writer: { out: () => {}, err: () => {} } });
+    const heldRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 300, poll: 1, follow: true, minStampEveryS: 1, signal: acHeld.signal, writer: { out: () => {}, err: () => {} } });
     let startHeld = null as Awaited<ReturnType<typeof beat>>;
     await pollUntil(async () => (startHeld = await beat())?.held !== undefined, 10_000);
     // Idle, it reads them again at its stamps: one finished meanwhile (a hand run) leaves the row.
@@ -34859,7 +35293,7 @@ if (want("38b")) {
     await sql`DELETE FROM ob1_config WHERE key = 'heartbeat:sleep'`;
     // The row's end reads them again: one finished by hand while it ran is not left named (review pass 2).
     const acEnd = new AbortController();
-    const endRun = runSleep({ url: URL_!, subjects: false, env, capture: 300, poll: 1, follow: true, minStampEveryS: 60, signal: acEnd.signal, writer: { out: () => {}, err: () => {} } });
+    const endRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 300, poll: 1, follow: true, minStampEveryS: 60, signal: acEnd.signal, writer: { out: () => {}, err: () => {} } });
     await pollUntil(async () => (await beat())?.held !== undefined, 10_000);
     await sql`DELETE FROM extraction_progress WHERE thought_id = ${planted}::uuid`;
     acEnd.abort();
@@ -34874,7 +35308,7 @@ if (want("38b")) {
     // probed — its passes' checks print — and before the first stalled read.
     const goneLines: string[] = [];
     const acGone = new AbortController();
-    const goneRun = runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 1, signal: acGone.signal, writer: { out: (l) => goneLines.push(l), err: (l) => goneLines.push(l) } });
+    const goneRun = runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, follow: true, minStampEveryS: 1, signal: acGone.signal, writer: { out: (l) => goneLines.push(l), err: (l) => goneLines.push(l) } });
     await pollUntil(async () => goneLines.some((l) => /\[extract\]/.test(l)), 15_000);
     await sql`ALTER TABLE extraction_progress RENAME TO extraction_progress_away`;
     let goneCode = -2;
@@ -34894,7 +35328,7 @@ if (want("38b")) {
     // the start says so, and the dry run reads the pools as before.
     await sql`ALTER TABLE extraction_progress RENAME TO extraction_progress_away`;
     lines.length = 0;
-    const dry = await runSleep({ url: URL_!, subjects: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => lines.push(l), err: (l) => lines.push(l) } })
+    const dry = await runSleep({ url: URL_!, subjects: false, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => lines.push(l), err: (l) => lines.push(l) } })
       .finally(() => sql`ALTER TABLE extraction_progress_away RENAME TO extraction_progress`);
     assert(dry === 0 && lines.some((l) => /extraction_progress: no such table \(migration 093 not applied\) — consolidation joins only once the thoughts captured before the period began are extracted, never past a stalled one/.test(l)) && lines.some((l) => /extract \(.*\): .* pending/.test(l)) && !lines.some((l) => /held back/.test(l)),
       `without the table the start says consolidation joins only once the period's backlog is extracted, and the dry run reads the pools (exit ${dry})`);
@@ -34965,10 +35399,10 @@ if (want("38s")) {
     // Their subjects closed, so a period asks them again rather than finding them current.
     await sql`UPDATE thought_facets SET valid_until = now() WHERE kind = 'subject' AND valid_until IS NULL AND thought_id IN (${first}::uuid, ${second}::uuid)`;
     const dryLines: string[] = [];
-    const dryCode = await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => dryLines.push(l), err: (l) => dryLines.push(l) } });
+    const dryCode = await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => dryLines.push(l), err: (l) => dryLines.push(l) } });
     await sql`UPDATE thought_work_claims SET ttl_expires_at = now() + interval '1 hour' WHERE work_type = ${POOL} AND thought_id = ${second}::uuid`;
     const inHandLines: string[] = [];
-    await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => inHandLines.push(l), err: (l) => inHandLines.push(l) } });
+    await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => inHandLines.push(l), err: (l) => inHandLines.push(l) } });
     await sql`UPDATE thought_work_claims SET ttl_expires_at = now() - interval '1 minute' WHERE work_type = ${POOL} AND thought_id = ${second}::uuid`;
     const poolLine = (ls: string[]) => ls.find((l) => l.startsWith(`  subjects (${POOL}): `)) ?? "";
     assert(dryCode === 0 && poolLine(dryLines) === `  subjects (${POOL}): 0 in flight, 0 pending, 2 set back behind the rest (asked once in the next period other work begins, or at their date), 0 failed — drained`
@@ -35205,7 +35639,7 @@ if (want("38s")) {
     await sql`UPDATE thought_work_claims SET status = 'pending', finished_at = NULL, enqueued_at = now() - interval '1 second' WHERE work_type = ${POOL} AND thought_id = ${dueAgain}::uuid`;
     await sql`INSERT INTO ob1_config (key, value) VALUES (${JUDGE_WINDOW_KEY}, ${windowOf(["stub-sleep"])}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     const heldDry: string[] = [];
-    const heldDryCode = await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => heldDry.push(l), err: (l) => heldDry.push(l) } });
+    const heldDryCode = await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => heldDry.push(l), err: (l) => heldDry.push(l) } });
     await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
     lines.length = 0;
     const probesBefore = sw.probes;
@@ -35419,7 +35853,7 @@ if (want("38s")) {
     await sql`UPDATE thought_work_claims SET status = 'claimed', finished_at = NULL, worker_id = 'subjects-gone-3', attempt_count = ${MAX_ATTEMPTS}, claimed_at = now() - interval '1 hour',
                      ttl_expires_at = now() - interval '1 minute', enqueued_at = now() - interval '1 minute' WHERE work_type = ${POOL} AND thought_id = ${lapsed}::uuid`;
     const lapsedDry: string[] = [];
-    await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => lapsedDry.push(l), err: (l) => lapsedDry.push(l) } });
+    await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => lapsedDry.push(l), err: (l) => lapsedDry.push(l) } });
     lines.length = 0;
     const lastCode = await oneShot();
     const lastIdle = lines.some((l) => /^ {2}idle: no work — nothing to do/.test(l)) && !lines.some((l) => /^ {2}working:/.test(l));
@@ -35560,10 +35994,10 @@ if (want("38s")) {
     // alone (mutants: the judge model's pool read under the rules'; the stack's pool counted under a key hold).
     await capture("A synced note pooled under the rules' pool, for the dry run.", "sync-sleep", 0, 30);
     const rulesDry: string[] = [];
-    await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => rulesDry.push(l), err: (l) => rulesDry.push(l) } });
+    await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => rulesDry.push(l), err: (l) => rulesDry.push(l) } });
     await sql`UPDATE ob1_config SET value = ${OTHER} WHERE key = 'subject_pool_key'`;
     const keyDry: string[] = [];
-    await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => keyDry.push(l), err: (l) => keyDry.push(l) } });
+    await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => keyDry.push(l), err: (l) => keyDry.push(l) } });
     assert(rulesDry.some((l) => l.startsWith(`  subjects (${RULES}, the rules'): 0 in flight, 1 pending`)) && !keyDry.some((l) => l.startsWith("  subjects ("))
         && keyDry.some((l) => l.startsWith("  the subject sweep held (key): ")),
       `the dry run reads the rules' pool under it, and no pool's counts under a key hold (${rulesDry.find((l) => l.startsWith("  subjects (")) ?? "none"} | ${keyDry.find((l) => l.startsWith("  subjects (")) ?? "none"})`);
@@ -35993,10 +36427,10 @@ if (want("38s")) {
     await unpool();
     await capture("A synced note for the dry runs' words.", "sync-sleep", 0, 43);
     const wordsDry: string[] = [];
-    await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => wordsDry.push(l), err: (l) => wordsDry.push(l) } });
+    await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => wordsDry.push(l), err: (l) => wordsDry.push(l) } });
     await sql`INSERT INTO ob1_config (key, value) VALUES ('subject_pool_key', ${OTHER}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     const wordsKey: string[] = [];
-    await runSleep({ url: URL_!, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => wordsKey.push(l), err: (l) => wordsKey.push(l) } });
+    await runSleep({ url: URL_!, retag: false, env, capture: 1, poll: 1, dryRun: true, writer: { out: (l) => wordsKey.push(l), err: (l) => wordsKey.push(l) } });
     await unpool();
     const noPool = wordsDry.find((l) => l.startsWith(`  subjects (${POOL}): `)) ?? "";
     const keyWords = wordsKey.find((l) => l.startsWith("  the subject sweep held (key): ")) ?? "";

@@ -5252,6 +5252,29 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
     assert(countsBefore === 0 && countAsked === true && heldThree.length === 1 && heldThree[0].dataPointType === DataPointType.SUM && heldThree[0].isMonotonic === false && heldThree[0].descriptor.unit === "{stream}" && heldThree[0].dataPoints.length === 1 && threePoint?.value === 3 && Object.keys(threePoint.attributes).length === 0
       && heldOne.length === 1 && heldOne[0].dataPoints[0]?.value === 1,
       `the listen streams' count: none until it is asked for, then, answered as made (${countAsked}), ob1.mcp.listen_streams, a sum of streams that may fall, one point with no labels, the count as each export reads it (${countsBefore} before; ${JSON.stringify(heldThree.map((m) => [m.descriptor.unit, m.dataPoints]))}; then ${JSON.stringify(heldOne.map((m) => m.dataPoints.map((pt) => pt.value)))})`);
+    // How long the pass has had no answer (SMD-4493): no such series until a server asks for it; then a gauge in
+    // seconds, one point with no labels, what the server reads at each export; and a meter that throws loses it alone.
+    const passGauges = () => (metricsOut.getMetrics().at(-1)?.scopeMetrics ?? []).flatMap((sm) => sm.metrics).filter((m) => m.descriptor.name === "ob1.mcp.listen_pass.unanswered");
+    const passBefore = passGauges().length;
+    const { observeListenPass } = await import("./tracing.ts");
+    let unansweredS = 0;
+    const passAsked = observeListenPass(() => unansweredS);
+    await tracing.flush();
+    const passAtRest = passGauges();
+    unansweredS = 125.5;
+    await tracing.flush();
+    const passInAnOutage = passGauges();
+    let passThrew = "";
+    let passMade: boolean | undefined;
+    try {
+      passMade = observeListenPass(() => 1, { getMeter: () => { throw new Error("a meter that throws"); } } as never);
+    } catch (e) {
+      passThrew = (e as Error).message;
+    }
+    const restPoint = passAtRest[0]?.dataPoints[0] as { value: number; attributes: Record<string, unknown> } | undefined;
+    assert(passBefore === 0 && passAsked === true && passAtRest.length === 1 && passAtRest[0].dataPointType === DataPointType.GAUGE && passAtRest[0].descriptor.unit === "s" && passAtRest[0].dataPoints.length === 1 && restPoint?.value === 0 && Object.keys(restPoint.attributes).length === 0
+      && passInAnOutage.length === 1 && passInAnOutage[0].dataPoints[0]?.value === 125.5 && passMade === false && passThrew === "",
+      `how long the listen pass has had no answer: none until it is asked for, then ob1.mcp.listen_pass.unanswered, a gauge in s, one point with no labels, 0 at rest and the seconds as each export reads them; a meter that throws loses it, said by the answer, and nothing is thrown (${passBefore} before; ${JSON.stringify(passAtRest.map((m) => [m.descriptor.unit, m.dataPoints.map((pt) => pt.value)]))}; ${JSON.stringify(passInAnOutage.map((m) => m.dataPoints.map((pt) => pt.value)))}; made ${passMade}, threw ${JSON.stringify(passThrew)})`);
     // …and a key the registry did not clear (revoked) is refused at its key too (review pass 4).
     const { agents: mirrorRegistryOf } = await import("./root.ts");
     const mirrorRegistry = mirrorRegistryOf();
@@ -5973,6 +5996,33 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       && JSON.stringify(endRecords.slice(0, 6).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[6].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
+    // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the line
+    // that says a pass was answered again; its body the line as `message` and what it says as fields; under no
+    // span; no request's record more; and nothing thrown.
+    const { sayListenPass } = await import("./telemetry.ts");
+    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    let passSaidThrew = "";
+    const passSaidFrom = performance.timeOrigin + performance.now();
+    try {
+      // The first, inside a span of the suite's own: a pass is no request's, and its record is under none.
+      traceApi.getTracer("test-server").startActiveSpan("a span a pass's line is said within", (within) => {
+        sayListenPass(UNANSWERED, { state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1 });
+        within.end();
+      });
+      sayListenPass("listen pass: answered again, 125 s after it first had no answer", { state: "answered", after_s: 125 });
+      sayListenPass("listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for", { state: "unasked", streams: 2 });
+      sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
+    } catch (e) {
+      passSaidThrew = (e as Error).message;
+    }
+    const passSaidTo = performance.timeOrigin + performance.now();
+    const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
+    const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
+    assert(passSaidThrew === "" && passSaid.length === 4 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13"
+      && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
+      && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
+      && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore,
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
@@ -7910,6 +7960,66 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
            && note(6) === 'ahead because it blocks "SMD-91", urgent (4)'
            && note(7) === "" && note(8) === "" && note(9) === "" && lines.filter((l) => /^\d+\. /.test(l)).length === 9,
       `a row says what moved it: what it gates (its key quoted on one line, its level, due time and distance), its own due time, or both, with its score's place when it is ahead of that; a row its gate did not move never names the gate, and a row nothing moved says nothing (${[1, 3, 5, 6].map(note).join(" | ")})`);
+  }
+  // 157 (SMD-4594): the blocked items at or above the first row's level. The store's reader takes `blocked_above`,
+  // absent or null as null (include_blocked, or a brain before 157) and a malformed one as a fault; the text names
+  // each under the left-out line, with the rows to start, and says nothing when there is none.
+  {
+    const { normaliseAgenda } = await import("./store.ts");
+    // Two rows listed, so a startable ticket at place 2 is on the list and one at place 7 is past it.
+    const row = (rank: number, key: string) => ({
+      rank, kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", owner: null, effective: 3, level: 3, inherited_from: null, due_at: null, due_from: null,
+      urgency: 0, overdue: false, unblocks: 0, terms: [{ term: "level", value: 3, level: 3 }], winner: null, claimed: null, lapsed_claim: null, blockers: [] });
+    const answer = (blocked_above?: unknown) => ({ items: [row(1, "SMD-29"), row(2, "SMD-30")], total: 9, unknown: 0, left_out: { blocked: 4, claimed: 0, started: 0, waiting: 0 }, board_sync: null, claims_read: true, claims_live: 0,
+                                                   now: "2027-01-01T00:00:00Z", order: "priority", ...(blocked_above === undefined ? {} : { blocked_above }) });
+    const named = (key: string, more: Record<string, unknown> = {}) => ({
+      kind: "ticket", key, source: "linear", title: "T", project: "P", status: "Todo", status_type: "unstarted", effective: 5, level: 5, inherited_from: null, counted: 5, due_at: null, overdue: false,
+      claimed: null, blockers: ["SMD-30"], startable: [{ key: "SMD-30", rank: 2, hops: 1 }], startable_total: 1, roots: 1, no_way_out: [], ...more });
+    const above = { floor: 3, total: 12, items: [
+      named("SMD-10"),
+      // Two links back and past the list, more startable than named, an end that is no row, a due time, a blocker's key from another system, a live claim.
+      named("SMD-11", { level: 3, counted: 3, effective: 3.4, due_at: "2027-01-02T12:00:00Z", blockers: ["jira:X\n- injected", "SMD-31"], startable: [{ key: "SMD-40", rank: 7, hops: 2 }], startable_total: 3, roots: 4,
+                        claimed: [{ holder: "runner\n- injected", piece: null, label: null, expires_at: "2027-01-03T00:00:00Z" }] }),
+      // Nothing to start: its one end is held. It states no level and inherits the one it was compared at.
+      named("SMD-12", { level: null, counted: 3, inherited_from: { kind: "ticket", key: "SMD-90", level: 4, hops: 1 }, effective: 3, startable: [], startable_total: 0, roots: 1 }),
+      // A ring with no way out, at the unknown weight.
+      named("SMD-13", { level: null, counted: 3, effective: 3, startable: [], startable_total: 0, roots: 0, no_way_out: ["SMD-30"] }),
+      // A ticket to start, and a blocker of its own that nothing finishes (review pass 2).
+      named("SMD-14", { blockers: ["SMD-30", "SMD-50\n- injected"], no_way_out: ["SMD-50\n- injected"] }),
+    ] };
+    const read = normaliseAgenda(answer(above), "agenda");
+    const lines = text(say.renderAgenda({ ok: true, value: read } as never)).split("\n");
+    const at = lines.findIndex((l) => l.startsWith("Blocked"));
+    const bad = (v: unknown) => { try { normaliseAgenda(answer(v), "agenda"); return "read"; } catch (e) { return (e as Error).message; } };
+    const refused = [bad("SMD-1"), bad({ floor: 3, total: 1 }), bad({ floor: "x", total: 1, items: [] }), bad({ floor: 3, total: -1, items: [] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { key: 7 })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { blockers: "SMD-2" })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { startable: [{ key: "SMD-2", rank: 0, hops: 1 }] })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { startable: [{ key: "SMD-2", rank: 1 }] })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { roots: "many" })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { due_at: 5 })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { counted: null })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { no_way_out: "SMD-2" })] }),
+                     bad({ floor: 3, total: 1, items: [named("SMD-1", { inherited_from: "SMD-2" })] }), bad({ floor: 3, total: 1, items: [named("SMD-1", { inherited_from: { kind: "ticket", key: "SMD-2" } })] })];
+    const b = read.blockedAbove;
+    assert(b?.floor === 3 && b.total === 12 && b.items.length === 5 && JSON.stringify(b.items[4].noWayOut) === '["SMD-50\\n- injected"]' && b.items[0].noWayOut.length === 0
+           && JSON.stringify([b.items[1].key, b.items[1].level, b.items[1].dueAt, b.items[1].startable, b.items[1].startableTotal, b.items[1].roots, b.items[2].level, b.items[0].statusType])
+             === '["SMD-11",3,"2027-01-02T12:00:00.000Z",[{"key":"SMD-40","rank":7,"hops":2}],3,4,null,"unstarted"]'
+           && JSON.stringify([b.items[2].counted, b.items[2].inheritedFrom, b.items[0].counted, b.items[0].inheritedFrom, b.items[1].claimed.map((c) => c.holder), b.items[3].counted])
+             === '[3,{"kind":"ticket","key":"SMD-90","level":4,"hops":1},5,null,["runner\\n- injected"],3]'
+           && normaliseAgenda(answer(), "agenda").blockedAbove === null && normaliseAgenda(answer(null), "agenda").blockedAbove === null
+           && normaliseAgenda(answer({ floor: null, total: 0, items: [] }), "agenda").blockedAbove?.floor === null
+           && refused.every((m) => /^agenda answered /.test(m)) && !refused.join().includes("SMD-1"),
+      `the reader takes the blocked items named, with the level each was compared at, whose it is and its claims, absent or null as null, and refuses one that is no object, no items, a floor or a count that is no number, a key, blockers, a due time or roots of another type, a startable row with no place or no distance, no level compared, and an inherited level that is no object or names no level (${refused.map((m) => m.slice(0, 40)).join(" | ")})`);
+    assert(/^Left out: 4 blocked\.$/.test(lines[at - 1]) && lines[at] === "Blocked, at or above the first row's level (high (3)): 12, the first 5 named."
+           && lines[at + 1] === '- ticket "SMD-10" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2) [blocked by "SMD-30"]'
+           && /^- ticket "SMD-11" \("Todo"\) "T" — 3\.4, high \(3\), due \S+: start "SMD-40" \(place 7, 2 links back, past this list\) and 2 more; 1 more blocker behind it is not on this list \(claimed, started, not yet startable or out of scope\) \[blocked by "jira:X - injected", "SMD-31"; claimed by "runner - injected"\]$/.test(lines[at + 2])
+           && lines[at + 3] === '- ticket "SMD-12" ("Todo") "T" — 3, high (3) inherited from "SMD-90": nothing to start; 1 more blocker behind it is not on this list (claimed, started, not yet startable or out of scope) [blocked by "SMD-30"]'
+           && lines[at + 4] === '- ticket "SMD-13" ("Todo") "T" — 3, no priority stated (read as 3): nothing to start; no way through "SMD-30": blockers there block each other [blocked by "SMD-30"]'
+           && lines[at + 5] === '- ticket "SMD-14" ("Todo") "T" — 5, critical (5): start "SMD-30" (place 2); no way through "SMD-50 - injected": blockers there block each other [blocked by "SMD-30", "SMD-50 - injected"]'
+           && lines.filter((l) => l.startsWith("- ticket")).length === 5,
+      `under the left-out line the text names each blocked item at or above the first row's level: its score and level, the level it was compared at and whose it is, the rows to start with their places and distance and whether each is past the list, how many more, the ends that are no row, a ring, a blocker with no way through beside a row to start, and its own blockers and its holder quoted on one line (${lines.slice(at, at + 6).join(" || ").slice(0, 400)})`);
+    // No row listed: no floor, and the heading says so. None at or above the floor, or null: no line at all.
+    const none = (v: unknown) => text(say.renderAgenda({ ok: true, value: normaliseAgenda(answer(v), "agenda") } as never)).split("\n").filter((l) => l.startsWith("Blocked"));
+    assert(none({ floor: null, total: 1, items: [named("SMD-10")] })[0] === "Blocked, with nothing to start in this scope: 1."
+           && none({ floor: 2.5, total: 1, items: [named("SMD-10")] })[0] === "Blocked, at or above the first row's level (2.5): 1."
+           && none({ floor: 3, total: 0, items: [] }).length === 0 && none(null).length === 0 && none(undefined).length === 0,
+      `with no row listed the heading says there is nothing to start; a floor that is no whole level is said as its number; with none at or above the floor, or no answer, the text says nothing (${none({ floor: null, total: 1, items: [named("SMD-10")] })[0]})`);
   }
   // 129 (SMD-4192): the order. The store's reader takes an answer without one as priority (a brain before 129), reads
   // due, and refuses any other; the text says which order it lists in; a due read on a brain before 129 is told so.
