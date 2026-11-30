@@ -228,12 +228,15 @@ The runner runs the gate on the branch it imported, with tools from its own inst
 * **The branch:**
   * it descends from the run's base commit and holds only the session's commits, none of them a merge;
   * each commit's author and committer is the bot, and no commit is signed;
-  * each message passes commitlint, run from the runner's install with `origin/main`'s config, and its subject names the ticket.
-* **The diff:**
+  * each message is read as its object holds it (`git cat-file commit`), UTF-8, with no `encoding` header (`git log` would show re-encoded text, not the bytes pushed), a header of exactly one `tree`, `parent` ids, one `author` and one `committer` (fsck checks nothing after `committer`, and GitHub shows no other line; a signature header, `gpgsig`, `gpgsig-sha256` or `mergetag`, fails "no commit is signed", since the runner has no verifier and `git log` reads every signature as unsigned), no character that doesn't show (a carriage return, a bidi override), and no first line starting with `#` (commitlint reads it as a comment, GitHub as the subject); each passes commitlint, run from the runner's install with `origin/main`'s config, and its subject names the ticket.
+* **The diff,** read on every commit the branch holds, not only its net change: a push carries every commit, so a file one commit adds and the next removes reaches GitHub all the same (SMD-4573). Each commit's changes come from `git diff-tree -r -z --raw`, which gives each path's modes and blob ids as git holds them; the gate passes no path back to git, so no name (pathspec magic, a glob) can make a read miss it. Each per-commit finding names the commits that carried it.
   * none of the refused paths (layer 3), which are also what SMD-4086's criteria rule out;
-  * under a size cap, with no new dependency;
-  * no file over 1 MB, of a type CLAUDE.md refuses, or binary, no symlink or submodule, and no rename or copy (the gate reads adds, edits and deletes; a renamed file's old and new paths are both checked above);
-  * no secret, token or key pattern in any commit's added lines (each commit scanned, not just the net diff, since the PR carries the whole branch, not only its net change; taken with `--text`, no external diff or textconv), the commit messages or any model text bound for the PR. The scan is the session hook's own (`scanForSecrets`, in `lib/secrets.mjs` and exported by `session-capture.mjs`, `wc_` tokens among its patterns).
+  * no path git can't give back as it holds it, or that a filesystem reads as another: anything outside plain ASCII (APFS folds `ſ` to `s`, so a lookalike of a refused name lands as that name on a Mac checkout), a character that doesn't show, an empty, `.` or `..` part, a part ending in a dot or a space, a backslash, a colon or another character Windows refuses, a Windows device name (`CON`, `nul.txt`) or short name (`SCRIPT~1`);
+  * no two names that differ only in case, files or the directories above them, against the base, the head and every commit (on a Mac's or Windows's filesystem they are one, so the branch's would overwrite the other, or merge two directories, on a checkout while GitHub shows a new file);
+  * no file GitHub reads to show the branch and the runner doesn't: `.gitattributes` (it can collapse or hide a file in the PR's diff), `.gitmodules`, `.lfsconfig`;
+  * under a size cap (on the net diff), with no new dependency;
+  * no file over 1 MB, of a type CLAUDE.md refuses, or binary (a NUL anywhere in the blob, not only in git's first 8,000 bytes), and no symlink or submodule. Each commit is read with renames off, so a rename is its old path deleted and its new one added, each checked; it is no failure of its own (an extracted module is ordinary work). Deleting a file of a refused type passes, since none of it is pushed; deleting a refused, dependency or rendering file does not;
+  * no secret, token or key pattern in any commit's added lines or file names (taken with `--text`, no external diff or textconv), each commit's whole object (its header lines and message), or any model text bound for the PR. The scan is the session hook's own (`scanForSecrets`, in `lib/secrets.mjs` and exported by `session-capture.mjs`, `wc_` tokens among its patterns).
 
   A change to a file CI runs as a check is named at the top of the PR body, since CI runs the branch's copy: `scripts/check-*.ts`, `scripts/commitlint.config.ts` or `scripts/commit-grammar.ts`.
 * **The work:** each of the ticket's Verify items answered in the worker's report, and the review's findings fixed or listed.
@@ -289,7 +292,7 @@ Records are pruned after 90 days.
 
   The sandbox denies reading the whole home directory, these files included. `scripts/agent-runner/setup.ts` places and verifies each secret by its shape (0600, owner-only, never printing the value), and the runner's README says how each one rotates.
 * **The install:** `~/.local/share/open-brain/agent-runner/install/`, made and moved by `setup.ts checkout` (SMD-4491). It holds:
-  * a checkout of a commit of `main`, whole, since the runner imports from elsewhere in the repo (`db/linear-api.ts`, the one Linear client). It is a clone of the runner's bare repository on a detached HEAD;
+  * a checkout of a commit of `main`, whole, since the runner imports from elsewhere in the repo (`db/linear-api.ts`, the one Linear client). It holds `main` of the runner's bare repository alone, fetched into an empty repository, on a detached HEAD (SMD-4513);
   * the profile templates.
 
   The pinned Claude Code binary is beside it, at `~/.local/share/open-brain/agent-runner/claude/<version>`, copied by `setup.ts claude`: outside the checkout, so a move of the install leaves it alone, and outside Claude Code's own versions directory, which its updater prunes. The probe stamp records its checksum.
