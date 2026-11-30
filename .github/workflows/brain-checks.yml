@@ -348,6 +348,17 @@ jobs:
       # stack.
       - name: tier.sh's two halves against a stub runtime
         run: bun deploy/test-tier-sh.ts
+      # SMD-4605: deploy/canary-upgrade.sh against a stub runtime, with a
+      # stub git and then with the runner's own on a scratch repository: the
+      # refusals of its first three steps with nothing made, the stops after
+      # them with what was left, the tree's and the dump's modes under a
+      # caller's umask of 077 and of 022, the dump before the up, a failed
+      # up and the same command again, a signal, and the checks after the up.
+      # canary.sh's own `names` runs for real there, and in one case the real
+      # canary.sh is handed the arguments the script gives the target
+      # tree's, so a flag canary.sh drops fails here.
+      - name: canary-upgrade.sh against a stub runtime, a stub git and git
+        run: bun deploy/test-canary-upgrade.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone
       # are code=false, and anything else (a path off the list, another event,
       # an empty change, a name holding a newline) is code=true.
