@@ -475,7 +475,7 @@ export function retagKeyUnfit(model: string, promptVersion: number): "version" |
 }
 /** The sleep scheduler's own row, if it has one, fresh or not. */
 export const sleepBeatOf = (beats: readonly WorkerHeartbeat[]): WorkerHeartbeat | undefined => beats.find((b) => b.worker === "sleep");
-/** The fresh hand followers of a pass the scheduler runs, re-embed or re-tag (SMD-2298 PR 4b-2): it refuses beside any of them — re-tag's since it runs re-tag (PR 4b-3), unless --retag off. */
+/** The fresh hand followers of a pass the scheduler runs, re-embed or re-tag (SMD-2298 PR 4b-2): it refuses beside any of them — re-tag's where it runs re-tag (PR 4b-3), its row carrying retagJob. */
 export const handFollowersOf = (beats: readonly WorkerHeartbeat[], worker: "reembed" | "retag"): WorkerHeartbeat[] => beats.filter((b) => b.worker === worker && freshBeat(b));
 /**
  * A model switch the scheduler set aside, against the record as it stands:

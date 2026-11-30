@@ -6051,8 +6051,16 @@ if (configFailed) {
             // Only beside a scheduler that runs re-embed — its row carries the key: v1.9.0's
             // does not refuse beside one, which may be the only worker (review pass 7) —
             // or one kept out of it by its model name, which still refuses beside one (SMD-3486 review pass 1).
-            const handFollowers = h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats, "reembed") : [];
-            const handFix = `A re-embed follower run by hand runs here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside it: stop that reembed.ts --follow (Ctrl-C, or its container) — its row ends as it stops`;
+            // And a re-tag follower run by hand, beside a scheduler that runs re-tag — its row carries its key (SMD-2298 PR
+            // 4b-3, review pass 3: one refused it, and this read "ended on a failure: start it again", which refuses again).
+            const handFollowers = [
+              ...(h.reembedJob !== undefined || unfitName ? handFollowersOf(w.heartbeats, "reembed") : []),
+              ...(h.retagJob !== undefined ? handFollowersOf(w.heartbeats, "retag") : []),
+            ];
+            const retagHands = handFollowers.filter((b) => b.worker === "retag").length;
+            const handWho = retagHands === 0 ? "A re-embed follower run by hand runs" : retagHands === handFollowers.length ? "A re-tag follower run by hand runs" : "Re-embed and re-tag followers run by hand run";
+            const handScripts = retagHands === 0 ? "that reembed.ts --follow" : retagHands === handFollowers.length ? "that retag.ts --follow" : "those reembed.ts and retag.ts --follow runs";
+            const handFix = `${handWho} here (${handFollowers.map((b) => b.job ?? b.key).join(", ")}), and the scheduler will not run beside ${handFollowers.length > 1 ? "them" : "it"}: stop ${handScripts} (Ctrl-C, or its container) — its row ends as it stops`;
             // The subject sweep's hold but a statement's, which stmtHeld says: the alarm's trip (judge), another pool
             // named (key), or set down for a period by its kind (SMD-3306 PR 6b-2) — each with a fix of its own below,
             // which says why it failed a period.
