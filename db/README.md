@@ -2808,10 +2808,13 @@ ticket or another ticket, and any stamp a note. `set_work_claim_waiting` is the
 one writer; it answers `stamped`, `unchanged` (the stamp would say nothing new,
 so none is written) or a refusal, as 115's writers answer. A stamp is not a
 renewal: no lease moves and no renewal is counted. `ob1_work_claim_waiting(c,
-now)` reads a claim's state with where it came from: `stamp`; `lease`, an
-unstamped live claim under a week's lease, read as waiting on the maintainer
-with no time; or `unknown`. A park stands over the holder's stamps until it is
-lifted, so a session stamping at each turn cannot undo one. 115's functions are
+now)` reads a claim's state with where it came from: `stamp`; `lease`, a live
+claim under a week's lease with no holder stamp, or only a `work` stamp older
+than that lease, read as waiting on the maintainer with no time; or `unknown`.
+A park stands over the holder's stamps until it is lifted, so a session stamping
+at each turn cannot undo one; it is its claim's, and does not follow the work to
+a claim made after. A stamp of an ended claim is refused, so the table's history
+is not copied row by row with the trigger on. 115's functions are
 left as 152 made them, and nothing is written on the upgrade. The `claims` group
 gains `SELECT, INSERT` on the table, carried to the roles that hold the group
 already. Needs 046 and 115; a re-apply is a no-op. test-schema [143],

@@ -25119,7 +25119,7 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
   assert(above(await agenda(A)) === above(a) && above(await agenda(D)) === above(d) && above(await agenda(E, { order: "due" })) === above(ed), "a re-apply is a no-op: the same reads under both orders");
 }
 
-console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; 115's functions left as 152 made them; a re-apply keeping every stamp (SMD-4596)");
+console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease set after a work stamp read over it; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; 115's functions left as 152 made them; a re-apply keeping every stamp (SMD-4596)");
 {
   type Waiting = { state: string | null; source: string; since: string | null; by: string | null; by_kind: string | null; note: string | null; behind: { issue: string; piece: string | null } | null; under: { state: string; note: string | null } | null };
   type Claim = { id: string; expires_at: string; renewed_at: string | null; renewals: number | null; state: string };
@@ -25155,7 +25155,7 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const definers = ["claim_work", "renew_work_claim", "ob1_work_claim_json"].map(lastDefinerOf);
     assert(checks === "work_claim_waits_behind_issue,work_claim_waits_behind_piece,work_claim_waits_behind_state,work_claim_waits_by,work_claim_waits_by_kind,work_claim_waits_claim_id_fkey,work_claim_waits_note,work_claim_waits_operator,work_claim_waits_pkey,work_claim_waits_state"
         && /REFERENCES work_claims\(id\) ON DELETE CASCADE/.test(fk) && /\(claim_id, id DESC\)/.test(idx) && trg === "work_claim_waits_history,work_claim_waits_no_truncate"
-        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc) && definers.every((f) => f === renewalsFile) && lastDefinerOf("set_work_claim_waiting") === file,
+        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc) && definers.every((f) => f === renewalsFile) && lastDefinerOf("set_work_claim_waiting") === file && lastDefinerOf("ob1_work_claim_lease_waits") === file,
       `work_claim_waits has its checks, a cascading key to its claim, the newest-first index, both triggers and its comment, and 115's claim functions are as 152 left them, their jsonb carrying no state (${checks}; ${trg}; ${definers.join(", ")})`);
 
     // No stamp: a four-hour lease says nothing; a live week's lease reads as waiting on the maintainer, since unknown; lapsed or released, it says nothing.
@@ -25187,11 +25187,31 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const s6 = await stamp(week.claim!.id, "work", A, week.token);
     assert(said(s6.waiting) === "work/stamp", `a claim under a week's lease, stamped work, is in work: the stamp is read before the lease (${said(s6.waiting)})`);
 
+    // …until the week is set again after it: the lease is then read over the stale work stamp, kept beneath; work said again is written, not unchanged; a maintainer stamp is never read over.
+    // A pause before each renewal and the stamp after it: PGlite's clock repeats within a millisecond, and the rule compares the two times.
+    const later = (_id: string) => Bun.sleep(5);
+    await later("");
+    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [week.claim!.id, week.token, A]); await later(week.claim!.id);
+    const over = await waitingOf(week.claim!.id);
+    await db.query(`UPDATE work_claims SET expires_at = renewed_at + interval '1 day' WHERE id = $1::uuid`, [week.claim!.id]);
+    const dayLease = await waitingOf(week.claim!.id);
+    await db.query(`UPDATE work_claims SET expires_at = renewed_at + interval '7 days' WHERE id = $1::uuid`, [week.claim!.id]);
+    await later("");
+    const s7 = await stamp(week.claim!.id, "work", A, week.token), s7b = await stamp(week.claim!.id, "work", A, week.token);
+    const m1 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "kept" });
+    await later("");
+    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [short.claim!.id, short.token, A]); await later(short.claim!.id);
+    const m2 = await waitingOf(short.claim!.id), m3 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "kept" });
+    await stamp(short.claim!.id, "work", A, short.token);
+    assert(said(over) === "maintainer/lease over work" && over.since === null && over.by === null && said(dayLease) === "work/stamp" && s7.outcome === "stamped" && said(s7.waiting) === "work/stamp" && s7b.outcome === "unchanged"
+        && m1.outcome === "stamped" && said(m2) === `maintainer/stamp "kept"` && m3.outcome === "unchanged" && (await stamps(week.claim!.id)) === "work,work",
+      `a week's lease set after a work stamp is read over it, the stamp kept beneath and no time given; a day's lease is not; work said again is written and read, and then unchanged; a maintainer stamp is never read over (${said(over)} | ${said(dayLease)} | ${s7.outcome}, ${s7b.outcome} | ${said(m2)}, ${m3.outcome})`);
+
     // Only the holder says so: another key with the token, the key with another claim's token, and no token are refused, nothing written.
     const n1 = await stamp(week.claim!.id, "maintainer", B, week.token), n2 = await stamp(week.claim!.id, "maintainer", A, short.token), n3 = await stamp(week.claim!.id, "maintainer", A, null);
     const n4 = await stamp(week.claim!.id, "maintainer", OP, null), n5 = await stamp("00000000-0000-4000-8000-000000000000", "work", A, week.token), n6 = await stamp(null, "work", A, week.token);
     assert([n1, n2, n3, n4].every((n) => n.outcome === "refused" && n.code === "CLAIM_NOT_YOURS" && said(n.waiting) === "work/stamp") && !/\[143\] b/.test(n1.message ?? "")
-        && n5.code === "CLAIM_NOT_FOUND" && n6.code === "CLAIM_NOT_FOUND" && n5.waiting === null && (await stamps(week.claim!.id)) === "work",
+        && n5.code === "CLAIM_NOT_FOUND" && n6.code === "CLAIM_NOT_FOUND" && n5.waiting === null && (await stamps(week.claim!.id)) === "work,work",
       `another key with the token, the key with another claim's token, no token and an operator are each refused CLAIM_NOT_YOURS for a holder's state, a claim that is not there CLAIM_NOT_FOUND, and nothing is written (${[n1, n2, n3, n4, n5, n6].map((n) => n.code).join(", ")})`);
 
     // Behind: a piece alone is of the claim's own ticket; another ticket, whole or a piece; cleared by a stamp without one.
@@ -25203,6 +25223,17 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     assert([b1, b2, b3, b4].map((b) => `${b.outcome}: ${said(b.waiting)}`).join(" | ")
         === "stamped: maintainer/stamp behind SMD-8805 PR 1 | stamped: maintainer/stamp behind SMD-8801 | stamped: maintainer/stamp behind SMD-8801 PR 3a | stamped: maintainer/stamp",
       `a claim waits behind a piece of its own ticket, another ticket, or a piece of one, the key cleaned as a claim's is, and a stamp naming none waits behind nothing (${[b1, b2, b3, b4].map((b) => said(b.waiting)).join(" | ")})`);
+
+    // A caller who is not the holder is answered, not raised at, whatever it names as behind: the claim's own piece too.
+    const q1 = await stamp(p2.claim!.id, "maintainer", B, p2.token, { piece: "PR 2" }), q2 = await stamp(p2.claim!.id, "maintainer", A, null, { issue: "SMD-8805" });
+    assert(q1.code === "CLAIM_NOT_YOURS" && q2.code === "CLAIM_NOT_YOURS", `a caller who is not the holder, naming the claim's own work as behind, is refused CLAIM_NOT_YOURS, not raised at (${q1.code ?? q1.outcome}, ${q2.code ?? q2.outcome})`);
+
+    // A holder whose key was reclassified ingested after it claimed still stamps, its kind kept on the row.
+    await db.query(`UPDATE ob1_agents SET kind = 'ingested' WHERE canonical_agent_id = $1::uuid`, [AG_ID]);
+    const ing = await stamp(p2.claim!.id, "maintainer", A, p2.token, { note: "reclassified" });
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = $1::uuid`, [AG_ID]);
+    const ingBack = await stamp(p2.claim!.id, "maintainer", A, p2.token);
+    assert(ing.outcome === "stamped" && ing.waiting!.by_kind === "ingested" && ingBack.outcome === "stamped", `a holder whose key is now ingested stamps its claim, as it may renew it, the kind kept on the stamp (${ing.outcome}, ${ing.waiting?.by_kind})`);
 
     // What raises: a state outside the four, a behind on work, a claim behind its own work (its piece in another case, its whole ticket, any piece from a whole-ticket claim), a blank piece, a note too long, a malformed token.
     const whole = await claim("SMD-8806", A);
@@ -25217,7 +25248,7 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const want = [/^raised: not a state: 'done'/, /^raised: not a state: ''/, /^raised: only a claim waiting on the maintainer waits behind other work; the state given is work/, /the state given is parked/,
       /^raised: a claim cannot wait behind its own work: on SMD-8805/, /cannot wait behind its own work/, /cannot wait behind its own work: on SMD-8806/,
       /a piece to wait behind was given but is blank/, /^raised: not a ticket key/, /a note is at most 500 characters/, /^raised: not a claim token/];
-    assert(bad.length === want.length && bad.every((m, i) => want[i].test(m)) && (await stamps(p2.claim!.id)) === "maintainer,maintainer,maintainer,maintainer" && (await stamps(whole.claim!.id)) === "",
+    assert(bad.length === want.length && bad.every((m, i) => want[i].test(m)) && (await stamps(p2.claim!.id)) === "maintainer,maintainer,maintainer,maintainer,maintainer,maintainer" && (await stamps(whole.claim!.id)) === "",
       `a state outside the four, a behind on any state but maintainer, a claim behind its own work, a blank piece, a key that is none, a note past 500 and a malformed token each raise, and nothing is written (${bad.map((m, i) => want[i].test(m) ? "ok" : m.slice(0, 70)).join(", ")})`);
 
     // The operator parks: by its agent id alone. An agent, the holder and the operator's name alone are refused.
@@ -25233,14 +25264,14 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const lift = await stamp(p2.claim!.id, "lifted", OP, null), liftAgain = await stamp(p2.claim!.id, "lifted", OP, null, { note: "again" }), liftNone = await stamp(whole.claim!.id, "lifted", OP, null);
     assert(under.outcome === "stamped" && said(under.waiting) === `parked/stamp "after the release" over work` && again.outcome === "unchanged" && renote.outcome === "stamped"
         && lift.outcome === "stamped" && said(lift.waiting) === "work/stamp" && lift.waiting!.by === "[143] a" && liftAgain.outcome === "unchanged" && liftNone.outcome === "unchanged"
-        && said(liftNone.waiting) === "null/unknown" && (await stamps(whole.claim!.id)) === "" && (await stamps(p2.claim!.id)) === "maintainer,maintainer,maintainer,maintainer,parked,work,parked,lifted",
+        && said(liftNone.waiting) === "null/unknown" && (await stamps(whole.claim!.id)) === "" && (await stamps(p2.claim!.id)) === "maintainer,maintainer,maintainer,maintainer,maintainer,maintainer,parked,work,parked,lifted",
       `a holder's stamp under a park is kept beneath it, the claim still parked; lifted, the claim is in work by the holder's stamp; a park said again and a lift with no park standing write nothing (${said(under.waiting)} → ${said(lift.waiting)}; ${await stamps(p2.claim!.id)})`);
 
     // An ended claim takes no stamp, the holder's or the operator's; its stamps stay and are still read. A lapsed claim not yet released takes one, and stays lapsed.
     await db.query(`SELECT release_work_claim($1::uuid, $2, 'done', false, $3::jsonb)`, [p2.claim!.id, p2.token, A]);
-    const e1 = await stamp(p2.claim!.id, "maintainer", A, p2.token), e2 = await stamp(p2.claim!.id, "parked", OP, null);
+    const e1 = await stamp(p2.claim!.id, "maintainer", A, p2.token), e2 = await stamp(p2.claim!.id, "parked", OP, null), e3 = await stamp(p2.claim!.id, "maintainer", A, p2.token, { piece: "PR 2" });
     const l1 = await stamp(gone.claim!.id, "maintainer", A, gone.token);
-    assert(e1.code === "CLAIM_RELEASED" && e2.code === "CLAIM_RELEASED" && /an ended claim takes no stamp/.test(e1.message ?? "") && said(e1.waiting) === "work/stamp"
+    assert(e1.code === "CLAIM_RELEASED" && e2.code === "CLAIM_RELEASED" && e3.code === "CLAIM_RELEASED" && /an ended claim takes no stamp/.test(e1.message ?? "") && said(e1.waiting) === "work/stamp"
         && l1.outcome === "stamped" && l1.claim!.state === "lapsed" && said(l1.waiting) === "maintainer/stamp",
       `an ended claim takes no stamp and keeps the ones it has; a lapsed claim not yet released takes one and is not revived by it (${e1.code}, ${e2.code}; ${l1.outcome}, ${l1.claim?.state})`);
 
@@ -25253,7 +25284,7 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
       await raised(`TRUNCATE work_claim_waits`)];
     const wantDirect = [/has ended, or there is none/, /has ended, or there is none/, /is no key the registry classifies operator/, /stamped_by_agent_id \(none\) is no key the registry classifies operator/, /work_claim_waits_state/, /work_claim_waits_behind_state/,
       /work_claim_waits_behind_piece/, /work_claim_waits_behind_issue/, /work_claim_waits is history: UPDATE refused/, /work_claim_waits is history: DELETE refused/, /work_claim_waits is history: TRUNCATE refused/];
-    assert(direct.every((m, i) => wantDirect[i].test(m)) && (await stamps(short.claim!.id)) === "maintainer,maintainer,work" && (await stamps(whole.claim!.id)) === "",
+    assert(direct.every((m, i) => wantDirect[i].test(m)) && (await stamps(short.claim!.id)) === "maintainer,maintainer,work,maintainer,work" && (await stamps(whole.claim!.id)) === "",
       `a row written directly is refused on an ended or absent claim, an operator's state without an operator's id, and by each check; no stamp is changed, deleted or truncated (${direct.map((m, i) => wantDirect[i].test(m) ? "ok" : m.slice(0, 60)).join(", ")})`);
 
     // A re-apply keeps every stamp and every read.

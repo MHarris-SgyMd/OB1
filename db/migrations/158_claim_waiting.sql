@@ -56,8 +56,11 @@
 --      and token), NOT_OPERATOR (an operator's state from a key the registry
 --      does not classify operator by its agent id). A refusal is an answer, not
 --      an error, as 115's are. A malformed argument raises 22023: a state
---      outside the four, a behind on any state but `maintainer`, a behind that
---      is the claim's own work, a piece blank once cleaned, a malformed token.
+--      outside the four, a behind on any state but `maintainer`, a piece blank
+--      once cleaned, a malformed token; and, once the caller is known to be
+--      the claim's holder, a behind that is the claim's own work. That one is
+--      read against the claim, so it comes after the refusals: any other
+--      caller is answered CLAIM_NOT_YOURS or CLAIM_RELEASED, not raised at.
 --      A lapsed claim not yet released takes a stamp: the stamp revives
 --      nothing, and its holder may renew after.
 --   4. ob1_work_claim_waiting(c, p_now): a claim's state as every reader is to
@@ -65,14 +68,24 @@
 --      `source` says where the state came from, so no read shows a guess as a
 --      stamp:
 --      * `stamp`: a stamp says it. `since` is that stamp's time.
---      * `lease`: no stamp, and the claim is live under a lease of a week,
---        which a session sets when its pull request opens (CLAUDE.md, "Claim
---        your work", step 5). Read as `maintainer`. `since` is NULL: each
---        renewal sets the week again, so the claim does not say when the wait
---        began.
+--      * `lease`: the claim is live under a lease of a week, which a session
+--        sets when its pull request opens (CLAUDE.md, "Claim your work", step
+--        5), and it has no holder stamp, or only a `work` stamp older than
+--        that lease: the session opened its pull request and did not say so,
+--        and a stale `work` would otherwise keep the claim off the review list
+--        for good. Read as `maintainer`. `since` is NULL: each renewal sets
+--        the week again, so the claim does not say when the wait began. The
+--        cost: a session at work on an open pull request, which stamped `work`
+--        and then renewed, reads as waiting by the lease until it stamps
+--        again; a `work` stamp the lease is read over is written again, never
+--        `unchanged`. A `maintainer` stamp is never read over.
 --      * `unknown`: neither. `state` is NULL.
---      `under` is the holder's newest stamp beneath a standing park, NULL
---      otherwise.
+--      `under` is the holder's newest stamp beneath a standing park, or the
+--      `work` stamp beneath a lease reading; NULL otherwise.
+--   4a. A PARK IS ITS CLAIM'S. A claim released and its work claimed again, or
+--      a lapsed claim taken over, is a new claim with no stamp: the park does
+--      not follow the work, and the operator parks the new claim if it is
+--      still to wait.
 --   5. 115's functions are left as they stand: ob1_work_claim_json carries no
 --      state, so a claim, a renewal and a release read no new table and answer
 --      as before. A reader asks ob1_work_claim_waiting beside the claim.
@@ -89,8 +102,12 @@
 --
 -- SAFETY
 --   One new table with its key, a foreign key and an index, two triggers and
---   three functions. Nothing existing is changed or redefined, and no row is
+--   four functions. Nothing existing is changed or redefined, and no row is
 --   written: a brain's claims read `lease` or `unknown` until a client stamps.
+--   The guard refuses a stamp of an ended claim, so the table's history cannot
+--   be copied in row by row (a data-only restore, a table copy) with the
+--   trigger on, as 140's settings cannot; a whole dump restores, since it
+--   makes triggers after it loads rows.
 --   A stamp goes when its claim's row does (ON DELETE CASCADE): no role is
 --   granted DELETE on work_claims, so that is the owner's maintenance alone,
 --   and the trigger refuses any other delete. MINOR under MAINTAINING.md's
@@ -156,7 +173,8 @@ CREATE TABLE IF NOT EXISTS work_claim_waits (
   CONSTRAINT work_claim_waits_behind_state CHECK (behind_issue IS NULL OR state = 'maintainer'),
   CONSTRAINT work_claim_waits_note         CHECK (note IS NULL OR (note <> '' AND length(note) <= 500 AND note !~ '[[:cntrl:]]')),
   CONSTRAINT work_claim_waits_by           CHECK (stamped_by <> '' AND length(stamped_by) <= 200),
-  CONSTRAINT work_claim_waits_by_kind      CHECK (stamped_by_kind IS NULL OR stamped_by_kind IN ('operator', 'agent')),
+  -- `ingested` too: a key reclassified after it claimed still renews its claim (115), so it stamps it.
+  CONSTRAINT work_claim_waits_by_kind      CHECK (stamped_by_kind IS NULL OR stamped_by_kind IN ('operator', 'agent', 'ingested')),
   CONSTRAINT work_claim_waits_operator     CHECK (state NOT IN ('parked', 'lifted') OR stamped_by_agent_id IS NOT NULL)
 );
 
@@ -243,6 +261,24 @@ END
 $grant$;
 
 -- ---------------------------------------------------------------------------
+-- ob1_work_claim_lease_waits — whether a claim's lease says it waits
+-- ---------------------------------------------------------------------------
+-- The one place the lease reading is spelled: the claim is live at p_now, its
+-- lease is a week, and that lease was set after p_stamped_at (NULL: the claim
+-- has no stamp to weigh it against).
+CREATE OR REPLACE FUNCTION ob1_work_claim_lease_waits(c work_claims, p_stamped_at timestamptz, p_now timestamptz)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT COALESCE(c.released_at IS NULL AND c.expires_at > p_now
+                  AND c.expires_at - COALESCE(c.renewed_at, c.claimed_at) >= interval '604800 seconds'
+                  AND (p_stamped_at IS NULL OR COALESCE(c.renewed_at, c.claimed_at) > p_stamped_at), false)
+$$;
+COMMENT ON FUNCTION ob1_work_claim_lease_waits(work_claims, timestamptz, timestamptz) IS
+  'True when a claim''s lease says it waits on the maintainer: live at p_now, under a lease of a week (a session sets one when its pull request opens), set after p_stamped_at (NULL: no stamp to weigh it against). False otherwise, never NULL. ob1_work_claim_waiting reads it for a claim with no holder stamp and for one whose newest is work; set_work_claim_waiting, to write a work stamp again where the lease is read over the last. Migration 158 / SMD-4596.';
+
+-- ---------------------------------------------------------------------------
 -- ob1_work_claim_waiting — a claim's state, and where it came from
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ob1_work_claim_waiting(c work_claims, p_now timestamptz)
@@ -271,12 +307,17 @@ AS $$
       (SELECT jsonb_build_object('state', 'parked', 'source', 'stamp', 'since', o.stamped_at, 'by', o.stamped_by,
                                  'by_kind', o.stamped_by_kind, 'note', o.note, 'behind', NULL, 'under', held.j)
          FROM o, held)
+    -- A work stamp older than a week's lease: the session opened its pull
+    -- request and did not say so. The lease is read over the stamp, which is
+    -- kept beneath. A maintainer stamp is never read over.
+    WHEN (SELECT h.state FROM h) = 'work' AND ob1_work_claim_lease_waits(c, (SELECT h.stamped_at FROM h), p_now) THEN
+      (SELECT jsonb_build_object('state', 'maintainer', 'source', 'lease', 'since', NULL, 'by', NULL, 'by_kind', NULL,
+                                 'note', NULL, 'behind', NULL, 'under', held.j) FROM held)
     WHEN (SELECT held.j FROM held) IS NOT NULL THEN
       (SELECT jsonb_build_object('source', 'stamp', 'under', NULL) || held.j FROM held)
     -- No stamp. A live claim under a week's lease is read as waiting on the
     -- maintainer, and says the lease is why; since when, the claim does not say.
-    WHEN c.released_at IS NULL AND c.expires_at > p_now
-         AND c.expires_at - COALESCE(c.renewed_at, c.claimed_at) >= interval '604800 seconds' THEN
+    WHEN ob1_work_claim_lease_waits(c, NULL, p_now) THEN
       jsonb_build_object('state', 'maintainer', 'source', 'lease', 'since', NULL, 'by', NULL, 'by_kind', NULL,
                          'note', NULL, 'behind', NULL, 'under', NULL)
     ELSE
@@ -285,7 +326,7 @@ AS $$
   END
 $$;
 COMMENT ON FUNCTION ob1_work_claim_waiting(work_claims, timestamptz) IS
-  'Whose move a work claim is, as jsonb {state, source, since, by, by_kind, note, behind, under}. source stamp: a stamp says it — parked while the newest operator stamp is one (under: the holder''s newest stamp beneath it), otherwise the holder''s newest stamp (work or maintainer, with behind {issue, piece} when it waits behind other work). source lease: no stamp, and the claim is live at p_now under a lease of a week, read as maintainer with since NULL. source unknown: neither, state NULL. Migration 158 / SMD-4596.';
+  'Whose move a work claim is, as jsonb {state, source, since, by, by_kind, note, behind, under}. source stamp: a stamp says it — parked while the newest operator stamp is one (under: the holder''s newest stamp beneath it), otherwise the holder''s newest stamp (work or maintainer, with behind {issue, piece} when it waits behind other work). source lease: the claim is live at p_now under a lease of a week, and has no holder stamp or only a work stamp older than that lease (under: that stamp); read as maintainer with since NULL (ob1_work_claim_lease_waits). source unknown: neither, state NULL. Migration 158 / SMD-4596.';
 
 -- ---------------------------------------------------------------------------
 -- set_work_claim_waiting — the one writer
@@ -340,19 +381,6 @@ BEGIN
   v_now := clock_timestamp();
   SELECT * INTO v_row FROM work_claims WHERE id = p_claim;
 
-  -- A piece alone is a piece of the claim's own ticket.
-  IF v_bpiece IS NOT NULL AND v_bissue IS NULL THEN
-    v_bissue := v_row.issue;
-  END IF;
-  -- On one ticket, a whole-ticket claim and any piece are one work (115): the
-  -- claim and what it waits behind are two different pieces, or it waits
-  -- behind itself.
-  IF v_bissue = v_row.issue AND (v_bpiece IS NULL OR v_row.piece_key = '' OR lower(v_bpiece) = v_row.piece_key) THEN
-    RAISE EXCEPTION USING
-      MESSAGE = format('a claim cannot wait behind its own work: on %s, name another piece than its own (a whole ticket and its pieces are one work)', v_row.issue),
-      ERRCODE = 'invalid_parameter_value';
-  END IF;
-
   IF v_row.released_at IS NOT NULL THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_RELEASED',
       'message', format('claim %s ended at %s; an ended claim takes no stamp', p_claim,
@@ -375,13 +403,31 @@ BEGIN
       'claim', ob1_work_claim_json(v_row, v_now), 'waiting', ob1_work_claim_waiting(v_row, v_now), 'held_by', '[]'::jsonb, 'token', NULL);
   END IF;
 
+  -- Read against the claim only now, for its holder: a caller the refusals
+  -- above turn away is answered, never raised at, and learns nothing of the
+  -- claim from a raise (review pass 1).
+  -- A piece alone is a piece of the claim's own ticket.
+  IF v_bpiece IS NOT NULL AND v_bissue IS NULL THEN
+    v_bissue := v_row.issue;
+  END IF;
+  -- On one ticket, a whole-ticket claim and any piece are one work (115): the
+  -- claim and what it waits behind are two different pieces, or it waits
+  -- behind itself.
+  IF v_bissue = v_row.issue AND (v_bpiece IS NULL OR v_row.piece_key = '' OR lower(v_bpiece) = v_row.piece_key) THEN
+    RAISE EXCEPTION USING
+      MESSAGE = format('a claim cannot wait behind its own work: on %s, name another piece than its own (a whole ticket and its pieces are one work)', v_row.issue),
+      ERRCODE = 'invalid_parameter_value';
+  END IF;
+
   -- What the caller's kind of stamp says already. A stamp that would say the
-  -- same again is not written; neither is a lift with no park standing.
+  -- same again is not written; neither is a lift with no park standing. A
+  -- work stamp the lease is read over says something new: it is written.
   SELECT * INTO v_last FROM work_claim_waits w
    WHERE w.claim_id = p_claim AND (w.state IN ('parked', 'lifted')) = v_ops
    ORDER BY w.id DESC LIMIT 1;
   IF (v_last.id IS NULL AND v_state = 'lifted')
      OR (v_last.state = v_state
+         AND NOT (v_state = 'work' AND ob1_work_claim_lease_waits(v_row, v_last.stamped_at, v_now))
          AND (v_state = 'lifted'
               OR (v_last.behind_issue IS NOT DISTINCT FROM v_bissue
                   AND v_last.behind_piece IS NOT DISTINCT FROM v_bpiece

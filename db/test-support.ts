@@ -443,8 +443,9 @@ const FUNCTIONS = [
   "ob1_work_claim_holder_live_count(text, uuid, timestamp with time zone)",
   // 145 (SMD-3606): the operator's one-call release of every live claim a holder holds.
   "release_holder_claims(text, text, jsonb)",
-  // 158 (SMD-4596): whose move a claim is. The reader takes work_claims' row type and goes with its CASCADE; named anyway.
+  // 158 (SMD-4596): whose move a claim is. The two readers take work_claims' row type and go with its CASCADE; named anyway.
   "ob1_work_claim_waits_guard()",
+  "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
   "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
   "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
