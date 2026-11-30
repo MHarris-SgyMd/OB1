@@ -25,7 +25,6 @@ import { parseSince } from "./since.ts";
 import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
-import { PARTS_ON_FETCH } from "../parts-on.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";

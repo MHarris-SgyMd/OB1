@@ -16,7 +16,6 @@
 
 import { isoTimestamp } from "./store.ts";
 import { partGroupOf } from "./part-listing.ts";
-import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { SettledMark } from "./core/settled.ts";
 
 /** Validity's states, in precedence order, then unknown, outside it (the record's row 2). */
@@ -31,8 +30,13 @@ export const FRESHNESS_STATES = ["stale", "requested", "legacy", "current", "non
  * (review pass 1).
  */
 export const VALIDITY_CAP = 100;
-/** How many parts of one thought the mark lists: fetch's own count, as 158's c_parts is (test-schema [143] holds that one to 20 and test-server [39] this); `settledMore` counts the rest. */
-export const VALIDITY_PARTS = PARTS_ON_FETCH;
+/**
+ * How many parts of one thought the mark lists: three, a page's count, as 158's c_parts is. The number is the SQL's,
+ * so test-server [39] reads it from the read's last definer and holds this to it; `settledMore` counts the rest, and
+ * fetch shows a thought's first twenty with their words. Review pass 2: this was an alias of fetch's count, which a
+ * change made for fetch would have moved here and not in the database.
+ */
+export const VALIDITY_PARTS = 3;
 
 export type ValidityState = (typeof VALIDITY_STATES)[number];
 export type ReviewState = (typeof REVIEW_STATES)[number];
@@ -63,10 +67,13 @@ export type ValidityFound = {
   /**
    * `settled` is the partly settled mark: the accepted settled parts standing on the thought, the first
    * VALIDITY_PARTS in the order its text says them, and `settledMore` how many more stand. It sits beside the state
-   * and moves none: a partly settled thought stands. Null: the parts were not read, because the server's role may not
-   * read them (`unread` names `part`) or the brain's thought_validity is from before migration 158.
+   * and moves none: the state is as it reads, a superseded thought with a part superseded. Null: the read did not
+   * read the parts, because the server's role may not read them (`unread` names `part`) or because migration 157's
+   * read of them could not be run (`part` read). Absent: the answer carries no mark at all, from a thought_validity
+   * before migration 158 or a REST core older than this server (review pass 2: absent and null were one null, so a
+   * read without the mark under a role without the table named the role alone).
    */
-  validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled: ValidityPart[] | null; settledMore: number };
+  validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled?: ValidityPart[] | null; settledMore: number };
   review: { state: ReviewState; records: ValidityRecord[] };
   freshness: { state: FreshnessState; kinds: FreshnessKind[]; records: ValidityRecord[] };
   /** The record kinds the server's role could not read. */
@@ -116,12 +123,13 @@ function partOf(v: unknown, what: string): ValidityPart {
 }
 
 /**
- * 158's `validity.settled` as the mark's two fields. Absent (a thought_validity from before 158) or null (the role
- * may not read settled_parts): not read. Else {total, parts}, checked whole: a total below the parts listed is no
- * answer this server reads.
+ * 158's `validity.settled` as the mark's two fields. Absent (a thought_validity from before 158): no mark, and the
+ * key is left out. Null (the role may not read settled_parts, or 157's read could not be run): not read. Else
+ * {total, parts}, checked whole: a total below the parts listed is no answer this server reads.
  */
-function markOf(v: unknown, what: string): { settled: ValidityPart[] | null; settledMore: number } {
-  if (v == null) return { settled: null, settledMore: 0 };
+function markOf(v: unknown, what: string): { settled?: ValidityPart[] | null; settledMore: number } {
+  if (v === undefined) return { settledMore: 0 };
+  if (v === null) return { settled: null, settledMore: 0 };
   const o = obj(v);
   const total = count(o?.total);
   if (!o || total === undefined || !Array.isArray(o.parts) || total < o.parts.length) throw new Error(`${what} answered a partly settled mark this server cannot read`);

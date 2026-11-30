@@ -13,9 +13,10 @@ export type PartStatus = (typeof PART_STATUSES)[number];
 export const PART_GROUP_WORDS = { no_longer_holds: "no longer holds", done_or_settled: "done or settled" } as const;
 export type PartGroup = keyof typeof PART_GROUP_WORDS;
 /**
- * A part's group where it is one this server knows (PART_GROUP_WORDS' own keys), else null: a brain migrated ahead
- * may name another. The one guard every read of a group makes (SMD-4446 PR 3c-3, review pass 1: the pages' read, the
- * validity read and the renderer each kept one of their own, and the renderer's line for the validity mark none).
+ * A group as one this server knows, by PART_GROUP_WORDS' own keys, else null: a word of a later brain is no group
+ * here, and neither is the name of a property every object has. The one guard every read of a group makes: the
+ * listing, the pages, fetch and the validity read (PR 3c-2's review pass 2 and PR 3c-3's review pass 1, each of
+ * which found copies: four below this cut, and three with the validity read's).
  */
 export const partGroupOf = (g: unknown): PartGroup | null => (typeof g === "string" && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 
@@ -40,8 +41,9 @@ export type PartQuote = { text: string; inText: boolean; before: string | null; 
 /**
  * One thought of a part's pair as it is now: `head` its first 200 characters, `edited` whether its text has moved
  * since the part was judged, `trust` the word its text was written under (`ingested`: outside text, which a listing
- * marks before it prints the text, SMD-1724; null where none is recorded), and `supersededBy` the first thought that
- * supersedes it, by capture time, as the proposals' listing names one (094); null when none does.
+ * marks before it prints the text, SMD-1724; null where none is recorded), and `supersededBy` the thought that
+ * supersedes it now: its newest successor by capture time, as every read of a thought names one (068's rule; review
+ * pass 2: the listing named the first, as the proposals' listing does, 094); null when none does.
  */
 export type PartSide = { id: string; created_at: string | null; head: string; edited: boolean; trust: string | null; supersededBy: string | null };
 

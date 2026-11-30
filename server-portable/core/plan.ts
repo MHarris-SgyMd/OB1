@@ -46,7 +46,10 @@ export const BOARD_LIMIT = 100;
  * answer's shape at the default 8 hits, 17,200 with claims and every hit's topics; every list capped by count and every
  * item by length, so a reply is bounded — the largest shape tested, 20 hits and every list full of items at their
  * longest, comes to about 55,500. Every cap here is applied in
- * the core, so REST and MCP still give one record, and each cut is counted in the `trimmed` gap.
+ * the core, so REST and MCP still give one record. What is left out is counted in the `trimmed` gap, and so is a
+ * text or a title cut short; a metadata item or a settled statement cut short ends in an ellipsis and is counted
+ * nowhere (SMD-4446 PR 3c-2's review pass 2: this said each cut is counted). A hit's `moved`, `demoted` and
+ * `matchedNeedles` are not among the lists capped, so "every list" above is every list named below: SMD-4647.
  * - HIT_TEXT_BUDGET: the knowledge's text, shared across the hits, each at least HIT_TEXT_MIN, cut to its head;
  * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own,
  *   its settled parts among them, each statement to HIT_STATEMENT;
@@ -60,9 +63,10 @@ export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3, settled: 1 } 
  * A settled part's statement on a knowledge hit, in characters (SMD-4446 PR 3c-2, review pass 1). A hit's parts rode
  * the budget uncut and uncounted: three a hit, each statement up to 2,000 characters in REST's value and 160 on the
  * text's line. One part a hit now, the rest counted in `settledMore` and in the `trimmed` gap's labels, its
- * statement to this many characters. Measured on the shapes test-server holds: three long parts on each of the
- * default 8 hits add about 2,000 characters to the reply (17,700 against 15,650), and on each of 20, in the largest
- * shape, about 5,000 (60,800 against 55,800).
+ * statement to this many characters. Measured on the shapes test-server holds, each part with every mark a part
+ * prints (review pass 2: the first figures were of parts that print none): three long parts on each of the default
+ * 8 hits add about 3,300 characters to the reply (18,970 against 15,650), and on each of 20, in the largest shape
+ * tested, about 8,000 (63,800 against 55,800).
  */
 export const HIT_STATEMENT = 80;
 /**
@@ -99,6 +103,16 @@ export function headOf(s: string, n: number): string {
 
 const shortTitle = (t: string): { title: string; cut: boolean } =>
   t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
+/**
+ * A kept part with its statement held to HIT_STATEMENT. A longer one is read as its line reads it, runs of white
+ * space folded, and only then cut: its cut shows as the ellipsis (review pass 2: the cut was of the raw characters,
+ * so a statement wrapped over indented lines lost words its line had room for).
+ */
+const shortStatement = <P extends { statement: string }>(part: P): P => {
+  if (part.statement.length <= HIT_STATEMENT) return part;
+  const said = part.statement.replace(/\s+/g, " ").trim();
+  return { ...part, statement: said.length <= HIT_STATEMENT ? said : `${headOf(said, HIT_STATEMENT - 1)}…` };
+};
 
 /** A list cut to its first `n`, the rest added to its count of more. */
 function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | null; more: number; cut: number } {
@@ -141,7 +155,7 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     return {
       ...rest, metadata, content: headOf(h.content, share), contentChars,
       claimed: claimed.list, claimedMore: claimed.more, relations: relations.list, relationsMore: relations.more, priority: priority.list, priorityMore: priority.more,
-      ...(settled ? { settled: settled.list === null ? null : settled.list.map((part) => (part.statement.length > HIT_STATEMENT ? { ...part, statement: `${headOf(part.statement, HIT_STATEMENT - 1)}…` } : part)), settledMore: settled.more } : {}),
+      ...(settled ? { settled: settled.list === null ? null : settled.list.map(shortStatement), settledMore: settled.more } : {}),
       ...(unchecked.length ? { unreviewedUnchecked: unchecked } : {}),
     };
   });

@@ -50,7 +50,12 @@ export const READ_LOCK_TIMEOUT_MS = 1_000;
 export const COUNTED_TABLES = ["thoughts", "thought_audit", "thought_chunks", "ob1_entities"] as const;
 export type CountedTable = (typeof COUNTED_TABLES)[number];
 
-/** The tables the read asks after: the counted ones, the config, the ledger, where consolidation's findings stand (SMD-2680) and what became of those posted to the board (SMD-2682). */
+/**
+ * The tables the read asks after: the counted ones, the config, the ledger, where consolidation's findings stand
+ * (SMD-2680), what became of those posted to the board (SMD-2682), and each setting's and queue's table since. The
+ * catalog statement names them twice by hand, as the keys of what resolves and in the list of what stands anywhere.
+ * Exported for test-server's row that holds those two lists to this one, each name once.
+ */
 export const KNOWN_TABLES = ["ob1_config", "schema_migrations", ...COUNTED_TABLES, "supersession_proposals", "thought_facets", "board_findings_posted", "priority_weight_settings", "work_claim_cap_settings", "subject_repo_settings", "priority_findings", "settled_parts"] as const;
 type KnownTable = (typeof KNOWN_TABLES)[number];
 
@@ -1195,8 +1200,11 @@ const PROPOSALS_SQL = (sql: SqlTag) => sql`
 
 /**
  * The settled parts' queue (SMD-4446 PR 3a-3): the pending and the stale rows of 151's table, as the proposals' read
- * counts its own. The decided ones are history and are not counted: the table grows while these do not, and 156's
- * listing index leads with the status.
+ * counts its own. The decided ones are history and are not counted. That bounds nothing yet (review pass 2: this
+ * said the table grows while these do not): no surface decides a part before PR 3b, so every part a decide-mode pass
+ * records is undecided and the read counts the whole table, on every keyed /health, brain_info and preflight start.
+ * 156's listing index leads with the status and serves it from 156 on; a brain at 151 to 155 has no such index. The
+ * proposals' read above has the same shape. SMD-4634 bounds both.
  */
 const SETTLED_PARTS_SQL = (sql: SqlTag) => sql`
   SELECT count(*) FILTER (WHERE s.status = 'pending')::int AS pending,
@@ -1420,8 +1428,9 @@ export function settledPartsValue(row: { pending?: unknown; stale?: unknown; old
   const pending = countOf("settled parts", row.pending);
   const age = row.oldest_s == null ? null : Number(row.oldest_s);
   if (age !== null && !Number.isFinite(age)) throw new Error("the settled parts read answered an age that is not a number");
-  // judged_at defaults to now(), the database's clock, which the read asks too: a clock moved back between the two
-  // can leave it ahead of the read's, held at 0.
+  // Held at 0 where the age is negative, which needs no clock fault (review pass 2: this said a clock moved back).
+  // The read's now() is when its own transaction began, and judged_at when the part's write began: a part whose
+  // write began after the read's transaction and committed before this statement ran is seen, with a negative age.
   return { pending, stale: countOf("settled parts", row.stale), oldestPendingS: pending === 0 || age === null ? null : Math.max(0, Math.round(age)) };
 }
 
@@ -1498,7 +1507,7 @@ const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the
 export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
-    return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout: "A migration or a long transaction may hold settled_parts, or the count outran the statement cap; run preflight again once it has finished.", reads: "settled_parts" });
+    return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout: "A migration or a long transaction may hold settled_parts: run preflight again once it has finished. With nothing holding it, the count outran the statement cap: it reads every undecided part, through migration 156's index where the brain has it (cd db && bun migrate.ts --url <the owner's connection string> applies it where the ledger stops short).", reads: "settled_parts" });
   }
   if (f.pending === 0 && f.stale === 0) return { status: "ok", detail: "none pending" };
   const LIST = "cd db && bun consolidate.ts --url $DATABASE_URL --parts";
@@ -3001,12 +3010,13 @@ export function brainInfoRows(info: BrainInfo): [label: string, value: string][]
   lines.push(row("Proposals", proposalsLine(db)));
   // A record from a REST core built before this row carries no such fact (a GUI or an MCP server from this tree over
   // an older core): the row is left out, as Provider's is. Read as a fact, the absent key threw for the whole table
-  // (review pass 1).
+  // (review pass 1). The subject repository's row below is left out the same way (review pass 2): the last released
+  // core, v2.2.0, sends neither fact, so with this row alone guarded the table still threw there, four lines on.
   if (db.settledParts !== undefined) lines.push(row("Settled parts", settledPartsLine(db)));
   lines.push(row("Threads", threadsLine(db)));
   lines.push(row("Priority weights", priorityWeightsLine(db)));
   lines.push(row("Work-claim cap", workClaimCapLine(db)));
-  lines.push(row("Subject repository", subjectRepoLine(db)));
+  if (db.subjectRepo !== undefined) lines.push(row("Subject repository", subjectRepoLine(db)));
   lines.push(row("Priority findings", priorityFindingsLine(db)));
   if (counts) lines.push(row("Findings", findingsLine(db)));
   lines.push(row("Workers", workersLine(db)));

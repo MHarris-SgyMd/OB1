@@ -884,7 +884,7 @@ itself settled as the pass's. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
 `status` and `judge_key` (the GUI's page filters by status alone), with a cursor
-of its own. Nothing decides a part yet.
+of its own. Nothing decides a part through a surface yet.
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
@@ -1146,14 +1146,16 @@ search gives the same results, in the same order, with the same scores.
     **`shownByInText`** says whether the other thought still holds the words that show it.
 - **A part stands on its thought** while the text still says the statement as whole words, with no letter or digit
   on either side of it, both read as the part's identity reads a statement: case and white space folded. A statement
-  edited out of its thought, or left by an edit inside a longer word or number, is on no read. A pending, stale or
-  rejected part never is.
+  edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
+  continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
+  (SMD-4638). A pending, stale or rejected part never is.
   - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
     settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
     migration 151's open question, for the surface that decides a part.
   - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
-    letter (`_max is 3` from `x_max is 3`) is found by no read, though its thought never moved, and the listing says
-    it gone. SMD-4529 replaces the search that stores it.
+    letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
+    (PR 3a-1's review pass 2). Two runs the pass can take are found by no read, though their thought never moved
+    (SMD-4623). SMD-4529 replaces the search that stores them.
   - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
 - **The title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A part is one
   pair's judgement: a statement that several thoughts each show settled counts once for each. The text is the
@@ -1161,8 +1163,9 @@ search gives the same results, in the same order, with the same scores.
 - **`settled: null`** says the parts couldn't be read. The title then starts `[settled parts not read]`, a
   `settledNote` says so, the log says why, and the fetch goes on.
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
-  - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type, and by
-    a read that leaves both in the database (review pass 1). `statement` is the result's own text. The thought that
+  - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
+    mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
+    database (review pass 1). `statement` is the result's own text. The thought that
     shows it is named by id. A label must not carry outside text into a read filtered to keep it out, as the
     relations label was decided.
   - **MCP prints one line a result:** `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result 3; «the
@@ -1179,7 +1182,9 @@ search gives the same results, in the same order, with the same scores.
       own text.
   - **MCP's structured value** carries each part's id, group, word and flags and the other thought's id, trust, time
     and superseding thought. It carries no statement.
-  - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on.
+  - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on. The log
+    says why once a reason, until a read succeeds: every page read asks, so a line a read would be a line a search
+    (review pass 2).
 - **`plan_context`'s knowledge hits** are `search_thoughts`' hits: they print the same line, held to the reply's
   budget (one part a hit, its statement to 80 characters, the rest counted), and its lean value counts the parts on
   each (`settled`, null when not read).
@@ -1669,7 +1674,7 @@ it, each over REST and MCP alike:
 | `item_history` | `GET /v1/items/{id}` | read | `{item, events, proposals}` |
 | `list_items` | `GET /v1/items` | read | `{items, truncated}`, each item with `overdue` and `pendingProposals` |
 | `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, boardSync, claimsRead, claimsLive, keyed, order, weights, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124), a tie by the sooner due time, then the more open items it unblocks (migration 137, SMD-4264), then kind and key, each with its terms, claims and blockers, a ticket with its `status` and `statusType`; a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`) |
-| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,500 to 17,200 characters at the default 8 hits and about 55,500 for the largest shape tested (about 2,000 and 5,000 more with settled parts on every hit): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers and one holder of each kind kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; each cut counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap. A query_log row of its own kind (126), saying why a board was not read |
+| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,500 to 17,200 characters at the default 8 hits and about 55,500 for the largest shape tested (about 3,300 and 8,000 more with settled parts on every hit, each with its marks): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers and one holder of each kind kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; each cut counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap. A query_log row of its own kind (126), saying why a board was not read |
 
 - **Capture proposes items** (SMD-3665 PR 3a). A capture that writes a thought opens a
   `proposed` item for each distinct non-blank action item the extractor reads from it, at
@@ -1812,8 +1817,8 @@ REST and MCP alike:
 - **It labels only.** No rank moves and no other read changes.
 - **The partly settled mark** (SMD-4446 PR 3c-3, migration 158) rides beside the validity
   state: `validity.settled`, the accepted settled parts standing on the thought ("Settled
-  parts on a thought", above), the first 20 in the order its text says them, and
-  `validity.settledMore` for the rest; `[]` with none.
+  parts on a thought", above), the first 3 in the order its text says them, a page's
+  count, and `validity.settledMore` for the rest; `[]` with none.
   - **Each part** is `{id, group, word, otherIs, by: {id}, acceptedAt, editedSince,
     shownByInText}`: a search page's part less its statement, and with less of `by`, the
     thought that shows it. Here `by` is that thought's id alone; a page also gives its
@@ -1822,17 +1827,21 @@ REST and MCP alike:
     it. `fetch` gives the statement and those words, for a thought's first 20 parts.
   - **It counts parts**, each one pair's judgement: a statement that two thoughts each
     show settled counts twice.
-  - **It changes no state.** A partly settled thought stands: a superseded one reads
-    superseded, an unchallenged one unchallenged.
-  - **`settled: null`** says the parts weren't read. Either the server's role holds no
-    SELECT on `settled_parts` (`unread` names `part`), or the brain's `thought_validity`
-    is from before 158: the file isn't applied, or an earlier file's read was applied by
-    hand over it. Applying 158 mends both of those.
+  - **It changes no state.** The state is the one the read gives: a superseded thought
+    with a part reads superseded, an unchallenged one unchallenged.
+  - **`settled: null`** says the read didn't read the parts. Either the server's role
+    holds no SELECT on `settled_parts` (`unread` names `part`), or migration 157's read of
+    them couldn't be run (`part` read): the function, or the one under it, is away or
+    closed to the role.
+  - **No `settled` key** says the answer carries no mark. Either the brain's
+    `thought_validity` is from before 158, or the REST core is older than the MCP server.
+    Where 158 isn't applied a plain `migrate.ts` run applies it. Where an earlier file's
+    read was applied by hand over it, `migrate.ts --reapply` runs every file again: a
+    plain run skips a recorded file.
   - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
-    each of the first three parts, says how many of the rest the value lists, and says
-    once what the mark means. Parts that weren't read get a note that names which cause
-    it was; behind a REST core older than the MCP server the mark is absent, and the note
-    says that too.
+    each of the first three parts with its marks in the pages' words, counts the rest,
+    keys a part edited since it was judged once a reply, as the pages do, and says once
+    what the mark means. Parts that weren't read get a note for each cause that holds.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

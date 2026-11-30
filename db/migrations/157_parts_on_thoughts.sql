@@ -25,7 +25,11 @@
 --      take 33 ms, and one, as fetch asks, 0.4 ms. (With the word-edge rule
 --      of PR 3a-1's review pass 1, and before this file's own review pass
 --      reshaped the read, the last two points of item 2: the plain substring
---      it replaced read 1.6 ms, 28 ms and 0.33 ms on the same run.)
+--      it replaced read 1.6 ms, 28 ms and 0.33 ms on the same run.) While
+--      the table's statistics predate its first accepted rows, a plan can
+--      read 156's listing index on the status and filter on the holder
+--      instead: the second code review saw it, on PostgreSQL 17 alone, and
+--      autoanalyze ends it.
 --   2. settled_parts_on(p_ids, p_per) returns, for each thought of p_ids that
 --      holds one, the accepted parts that STAND on it, the first p_per of each
 --      thought (3 by default, 1 to 50) with how many stand on it in all.
@@ -35,9 +39,13 @@
 --        identity reads a statement: case, runs of white space and white
 --        space at either end folded (016's fold, which 151's one-statement
 --        index applies, as 156's listing reads a quote). A statement edited
---        out of its thought is on no read, and so is one an edit left inside
---        a longer word or number: the thought no longer says it. The part's
---        row stays, and the listing shows it with its text marked as moved.
+--        out of its thought is on no read, and so is one an edit ran on into
+--        a letter or digit ("The count is 5" in "the count is 52"): the
+--        thought no longer says it. The part's row stays, and the listing
+--        shows it with its text marked as moved. A mark is a boundary: a
+--        number or word an edit continued past one ("$5" in "$5.50", "open"
+--        in "open-ended") is still said, and the part still shown, with
+--        holder_edited true (review pass 2; SMD-4638 is the rule for those).
 --      * Standing is read from the words at each read: nothing acts on an
 --        accepted part when its text moves. A statement that left the text
 --        and is in it again (a ticket's row back at the status it had, or
@@ -48,11 +56,14 @@
 --        statement that several later thoughts each show settled is a row
 --        for each, in `total` and among the first p_per alike.
 --      * What is looked for is the run the pass stored. The pass takes an
---        emphasis mark at a run's edge in with the run (ownWords), so a run
---        cut at an underscore inside a name (`_max is 3` from `x_max is 3`)
---        stands against a letter: no read finds it, though its thought
---        never moved, and the listing says it gone. SMD-4529 replaces that
---        search.
+--        emphasis mark or a link's bracket at a run's edge in with the run
+--        (ownWords), so a run can begin or end on a mark that stands against
+--        a letter (`_max is 3` from `x_max is 3`). 156's helper does not ask
+--        what stands beside such an end (PR 3a-1's review pass 2), so the
+--        part is found. Two runs the pass can take are found by no read,
+--        though their thought never moved: one cut where the pass stops
+--        reading, at 6,000 characters, and one beside a letter outside the
+--        Basic Multilingual Plane (SMD-4623). SMD-4529 replaces that search.
 --      * Each row is the part's own words (the statement, the words that show
 --        it, the writer's word and its group), the OTHER thought of the pair,
 --        which holds those words (its id, which of the pair it is, capture
@@ -71,13 +82,18 @@
 --        before the statement the text says first.)
 --      * `total` is how many accepted parts stand on that thought, so a
 --        reader shown p_per knows how many more there are.
---      * A holder's text is folded and fingerprinted once a read, however
---        many parts it holds, and the other thought's text is read for the
---        rows returned alone (the same review pass: both were done for each
---        part, before the cut). Measured in turn with the body it replaced,
---        on the same machine and hour: a page of ten took 0.8 times as long
---        and two hundred 0.7 times, one thought and a page that holds none
---        the same.
+--      * A holder's text is folded for the places and fingerprinted once a
+--        read, however many parts it holds, and the other thought's text is
+--        read for the rows returned alone (the same review pass: both were
+--        done for each part, before the cut). Measured in turn with the body
+--        it replaced, on the same machine and hour: a page of ten took 0.8
+--        times as long and two hundred 0.7 times, one thought and a page
+--        that holds none the same. What the cut does not bound (review pass
+--        2, SMD-4643): the fingerprint is 016's function, which folds the
+--        holder's text once more; every accepted part of a holder is placed
+--        before the first p_per are kept; and an other thought whose text no
+--        longer holds the words as written is folded for each row returned,
+--        rows that quote one thought sharing nothing.
 --      * The function sets plan_cache_mode to force_generic_plan for itself:
 --        its statement is planned once a connection. Left to the session, a
 --        connection whose first calls ask one thought, as fetch does, plans
@@ -235,9 +251,10 @@ BEGIN
   -- quote: no letter or digit on either side), both read as 016's fold reads
   -- them, the fold of the part's identity (settled_parts_one_statement) and of
   -- 156's listing. A statement edited out is on no read, and so is one an edit
-  -- left inside a longer word or number ("The count is 5" in "the count is
-  -- 52": PR 3a-1's review pass 1, which found the substring read here and in
-  -- the listing); one whose capitals or spacing alone changed still is.
+  -- ran on into a letter or digit ("The count is 5" in "the count is 52": PR
+  -- 3a-1's review pass 1, which found the substring read here and in the
+  -- listing); one whose capitals or spacing alone changed still is, and so is
+  -- one an edit continued past a mark ("$5" in "$5.50": SMD-4638).
   -- `place` is its place in the FOLDED text for every part, found as written
   -- or not: one scale, so the order among a thought's parts is its text's
   -- (PR 3c-1's review pass 1). MATERIALIZED: the place is read three times
@@ -276,4 +293,4 @@ END
 $$;
 
 COMMENT ON FUNCTION settled_parts_on(uuid[], int) IS
-  'The accepted settled parts that stand on each thought of p_ids, the first p_per of each (3 by default, 1 to 50) in the order its text says them (157, SMD-4446). A part stands on its holder, the thought that holds the statement, while that text still holds the statement as whole words (ob1_quote_place: no letter or digit on either side), read as a part''s identity reads one (case, runs of white space and white space at either end folded); a statement edited out of its thought, or left by an edit inside a longer word or number, is on no read, one that is in the text again is shown again, and a pending, stale or rejected part never is. Each row: the holder, the part''s id, the statement, the words that show it, the writer''s word and its group; the other thought of the pair, which holds those words (other_is older or newer, its id, capture time, metadata trust and first 500 characters); when the part was judged and when accepted; holder_edited, whether the holder''s text has moved since the part was judged; shown_by_in_text, whether the other thought''s text still holds the words that show it, read the same way; place, where the holder''s folded text first says the folded statement, from 1 (one scale for every part of a thought: an order, not an offset into the text as written); and total, how many accepted parts stand on that thought, a part being one pair''s judgement, so a statement several thoughts show settled counts once for each. Thoughts with none return no row. It ranks, demotes and supersedes nothing. SECURITY INVOKER: it reads settled_parts and thoughts as the caller. Reads only. Migration 157 / SMD-4446.';
+  'The accepted settled parts that stand on each thought of p_ids, the first p_per of each (3 by default, 1 to 50) in the order its text says them (157, SMD-4446). A part stands on its holder, the thought that holds the statement, while that text still holds the statement as whole words (ob1_quote_place: no letter or digit on either side), read as a part''s identity reads one (case, runs of white space and white space at either end folded); a statement edited out of its thought, or that an edit ran on into a letter or digit, is on no read (one continued past a punctuation mark still stands), one that is in the text again is shown again, and a pending, stale or rejected part never is. Each row: the holder, the part''s id, the statement, the words that show it, the writer''s word and its group; the other thought of the pair, which holds those words (other_is older or newer, its id, capture time, metadata trust and first 500 characters); when the part was judged and when accepted; holder_edited, whether the holder''s text has moved since the part was judged; shown_by_in_text, whether the other thought''s text still holds the words that show it, read the same way; place, where the holder''s folded text first says the folded statement, from 1 (one scale for every part of a thought: an order, not an offset into the text as written); and total, how many accepted parts stand on that thought, a part being one pair''s judgement, so a statement several thoughts show settled counts once for each. Thoughts with none return no row. It ranks, demotes and supersedes nothing. SECURITY INVOKER: it reads settled_parts and thoughts as the caller. Reads only. Migration 157 / SMD-4446.';
