@@ -1955,8 +1955,10 @@ stripped (`X-Forwarded-Prefix`).
   `OB1_AGENT_CACHE_TTL_MS` later. The exceptions are a lookup of that key
   already in flight, which caches its earlier answer again, and a registry that
   cannot be reached at that next request, which serves the key by name. The
-  route is what the MCP server will ask of the callers whose listen streams it
-  holds (`docs/mcp-listen-streams.md`); nothing asks it yet.
+  route is what the MCP server asks, once a minute, of the callers whose listen
+  streams it holds (`docs/mcp-listen-streams.md`, SMD-4493); a server that
+  holds none asks nothing, except while a pass of its has had no answer, when
+  it asks of no caller; and no server holds one yet.
 - **Authorization** is the key's: `x-brain-key`, `x-access-key` or `Authorization:
   Bearer` — never `?key=`, which only URL-only MCP connectors need. No key or a
   wrong one is a 401 `UNAUTHORIZED`, a revoked one a 401 `REVOKED`, a busy registry
