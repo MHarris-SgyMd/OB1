@@ -1431,8 +1431,9 @@ services:
   #   (029, 084, 102); start a backlog's extraction alone first
   #   (deploy/README.md).
   # - `sleep`, the sleep scheduler (SMD-1794, SMD-2678): `sleep.ts --follow`,
-  #   the re-derive sweep, re-embed, extraction, consolidation and the subject
-  #   sweep (SMD-3306) while the brain is quiet, its OB1_SLEEP_* settings as
+  #   the re-derive sweep, re-embed, extraction, consolidation, the subject
+  #   sweep (SMD-3306) and re-tag (SMD-2298; OB1_SLEEP_RETAG=off keeps it out)
+  #   while the brain is quiet, its OB1_SLEEP_* settings as
   #   deploy/.env.example says.
   #   An alternative to `workers`: named together, sleep runs and the log says
   #   so. OB1_SLEEP_DUMP_DIR=/var/lib/ob1/sleep-dumps writes its verdict dumps
@@ -1510,6 +1511,7 @@ services:
       OB1_SLEEP_WORK_MEM: ${OB1_SLEEP_WORK_MEM:-}
       OB1_SLEEP_MAINTENANCE_WORK_MEM: ${OB1_SLEEP_MAINTENANCE_WORK_MEM:-}
       OB1_SLEEP_DUMP_DIR: ${OB1_SLEEP_DUMP_DIR:-}
+      OB1_SLEEP_RETAG: ${OB1_SLEEP_RETAG:-}
       # The host's slot broker (SMD-3379 PR 3b-1, deploy/federated/): its
       # WebSocket URL, e.g. ws://host.containers.internal:8095/v1/slots
       # (host.docker.internal under Docker Engine on Linux), and
