@@ -36,7 +36,6 @@ export type PartOn = {
   group: PartGroup;
   otherIs: "older" | "newer";
   other: PartOther;
-  judgedAt: string | null;
   acceptedAt: string | null;
   holderEdited: boolean;
   shownByInText: boolean;
@@ -57,7 +56,6 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
     group: String(r.word_group) as PartGroup,
     otherIs: r.other_is === "older" ? "older" : "newer",
     other: { id: String(r.other_id), created_at: isoTimestampOrNull(r.other_created_at), trust: text(r.other_trust), head: text(r.other_head) },
-    judgedAt: isoTimestampOrNull(r.judged_at),
     acceptedAt: isoTimestampOrNull(r.accepted_at),
     holderEdited: r.holder_edited === true,
     shownByInText: r.shown_by_in_text === true,
@@ -68,7 +66,9 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
  * The accepted parts standing on each of `ids`, at most `per` of each in the order its text says them: migration
  * 157's read, its two arguments always given and its columns by name, never `*` (SMD-3302: a later file that adds a
  * column leaves this statement's result type as it was). A thought with none is absent. The rows come grouped by
- * thought and in order, as the function returns them.
+ * thought and in order, as the function returns them. The function's row also gives when a part was judged and its
+ * place in the text. No surface shows either, so neither is read here (PR 3c-1's review pass 2: the first was
+ * selected and carried into the value, where nothing but the suites read it).
  *
  * `words`: with the other thought's words and its head (fetch), or without them (a search or list page, whose reply
  * may carry no word of that thought). Without, the statement selects neither column, so the text never leaves the
@@ -81,11 +81,11 @@ export async function partsOn(sql: SQL, ids: readonly string[], per: number, wor
   const rows = (words
     ? await sql`
     SELECT holder_id, id, statement, shown_by, word, word_group, other_is, other_id, other_created_at, other_trust, other_head,
-           judged_at, accepted_at, holder_edited, shown_by_in_text, total
+           accepted_at, holder_edited, shown_by_in_text, total
       FROM settled_parts_on(${sql.array([...ids], "UUID")}::uuid[], ${per}::int)`
     : await sql`
     SELECT holder_id, id, statement, word, word_group, other_is, other_id, other_created_at, other_trust,
-           judged_at, accepted_at, holder_edited, shown_by_in_text, total
+           accepted_at, holder_edited, shown_by_in_text, total
       FROM settled_parts_on(${sql.array([...ids], "UUID")}::uuid[], ${per}::int)`) as Record<string, unknown>[];
   for (const r of rows) {
     const holder = String(r.holder_id);

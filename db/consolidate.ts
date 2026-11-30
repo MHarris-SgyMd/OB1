@@ -271,7 +271,7 @@ import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/p
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
-import { ingestedNotice, lapsesLine, partBlock, PARTS_ARE, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, partBlock, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, reportLost, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
@@ -388,8 +388,8 @@ const consolidateRequestFault = (e: unknown): boolean => requestShapeRefused(e, 
  * its next write — the agent's registration, a --retry-failed statement, the
  * pool — and run() returns 130 (a statement already committed stays so); a
  * decision (--accept, --reject) stops the same way, before the key resolves
- * and before the decision is written, saying so. --status, --dry-run, --list
- * and --stale only read, and do not read it.
+ * and before the decision is written, saying so. --status, --dry-run, --list,
+ * --parts and --stale only read, and do not read it.
  * `onPass` is called once, as a run's pass begins (a decision has none) — where the CLI installs its
  * signal handlers (stopOnSignals) — with the pass's stop (db/lease.ts's
  * PassStop). Its hard stop returns the leases at once, aborts the judge's
@@ -701,7 +701,10 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
   const heard: ConsolidateOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
   try {
     const code = await consolidateWith(sql, heard, settled, writes, out, err, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
+    // Not a run that takes the pass's place (review pass 2): a listing, a decision or --stale beside `follow` is no
+    // follower, and its refusal ended the follower's row all the same, a live follower's among them. The one rule
+    // (takesThePassPlace) is asked here too.
+    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun && !reviewing) {
       const job = consolidatePassKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv));
       await endOnRefusal({ sql, worker: "consolidate", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("consolidate", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
     }
@@ -942,7 +945,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /**
    * extract-entities.ts's decision, verbatim in intent: the key must be in
    * MCP_ACCESS_KEYS and its record's own name and scope are what get registered.
-   * Resolution writes, so --status, --dry-run, --list and --stale do not resolve;
+   * Resolution writes, so --status, --dry-run, --list, --parts and --stale do not resolve;
    * a review (--accept/--reject) does, since it is audited under this name.
    */
   let agentId: string | null = null;
@@ -1231,6 +1234,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       return;
     }
     out(`  ${page.parts.length} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first${page.remaining > 0 ? ` — the first ${page.parts.length} of ${page.parts.length + page.remaining}` : ""}. ${PARTS_ARE}:\n`);
+    // What WAITS means, once a page that shows a waiting part, as the tool's reply says it.
+    if (page.parts.some(partWaits)) out(`  ${PARTS_WAIT_KEY}`);
     page.parts.forEach((p, i) => out(`${partBlock(p, i + 1, { indent: "  ", day })}\n`));
     if (nextPage) out(nextPage);
   }
