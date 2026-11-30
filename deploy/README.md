@@ -1824,11 +1824,17 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   file, and where the bridge is up and does not forward it sets forwarding
   back to 1. It never touches the file or the forwarding of a bridge an
   internal network names. It writes as root inside the machine, which every
-  stack on it shares, then reads again and exits 1 if anything is left.
+  stack on it shares, then reads again and exits 1 if anything is left. A
+  dry run is exit 0 whatever it names.
 - **What it reads** is the machine's own: the networks, the files and each
   bridge's forwarding in one step inside it, whatever connection the host's
   podman is set to. A network list it cannot place is refused (exit 2), and
-  nothing is written.
+  nothing is written. The machine is podman's default one, or the one
+  `--machine NAME` names.
+- **Between its read and its write** another session can make a network.
+  It is judged by what was read; the read after the write then names a
+  bridge an internal network took meanwhile, and where forwarding was set
+  on one, sets it back to 0 and exits 1.
 - **When:** `clean` before an `up` that makes a network (a first `up`, an
   upgrade that adds one, any `up` after a `down`), and `check` after it.
   Where the check fails after an `up`, `clean` and check again. Setting the
@@ -1838,10 +1844,11 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   network held.
 
 Both exit 0, saying why, where there is nothing for them to read: podman is
-not installed, podman is run as root (which has no machine), no machine is
-running, or the machine is rootless, where netavark writes no such file.
-Podman or the machine failing is exit 2, never a pass. Docker Engine on
-Linux has not shown the fault.
+not installed, podman is run as root (which has no machine), the machine is
+not running, or its login is not root and it holds no netavark file
+(netavark writes none for a rootless engine). Podman or the machine
+failing is exit 2 at any point of a run, never a pass; so is a machine that
+stops after the write. Docker Engine on Linux has not shown the fault.
 
 ## Using smoke.sh against a real deployment
 
