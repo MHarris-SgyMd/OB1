@@ -180,7 +180,7 @@ function landedAt(name: string): number | null {
 function orderedFragments(fragments: FragmentChange[], arrival: (name: string) => number | null = landedAt) {
   const at = new Map(fragments.map((f) => [f.name, arrival(f.name)])); // one child process per fragment, not per comparison
   const key = (f: FragmentChange) => at.get(f.name) ?? Number.MAX_SAFE_INTEGER;
-  // Fragments that landed in one merge: by ticket number, then a ticket's pieces in their own order (SMD-4630).
+  // Fragments that landed in one merge go by name, as fragmentOrder has it (SMD-4630).
   return [...fragments].sort((a, b) => (key(a) - key(b)) || fragmentOrder(a, b)).map((f) => ({ ...f, landed: at.get(f.name) }));
 }
 
@@ -216,14 +216,21 @@ function buildPlan() {
     return { name, landed, ...parsed, fork: fragmentRecord(parsed.body)! }; // fragmentProblems refused a fragment without a record section
   });
   // A previous --write that stopped after writing the numbered files (before the
-  // overwrites) leaves them beside the fragments they came from; a second run
-  // would number those again. The signature is the NUMBER: releases.json records
-  // each cut's range of change files and is written after them, so a numbered
-  // file past the last release's range is one a cut wrote and did not record —
-  // whatever its title, and whatever was edited since.
-  const recorded = releases[releases.length - 1]?.changes?.[1];
-  const unrecorded = recorded === undefined ? [] : existing.filter((e) => e.n > recorded);
-  if (unrecorded.length) throw new Error(`${CHANGES_REL}/${unrecorded[0].name}${unrecorded.length > 1 ? ` and ${unrecorded.length - 1} after it are` : " is"} numbered past ${recorded}, the last change releases.json records — a previous --write stopped half-way; delete the numbered files it wrote, restore changes/README.md, CHANGELOG.md and releases.json from version control, and run again`);
+  // overwrites) leaves their record beside the fragments it came from; a second
+  // run would number it again. The signature is the TITLE: an existing file's
+  // heading, number off, equal to a pending fragment's title — which survives a
+  // typo fixed in the body afterwards, and which a legitimate second change for
+  // the same ticket (SMD-1805's steps) never shares. Check 15 refuses such a title on
+  // every pull request (SMD-4630), so one met here is a cut that stopped, or a
+  // released record's own fragment that a merge brought back.
+  for (const f of fragments) {
+    const planned = renderChangeFile(0, f.fork).title;
+    for (const e of existing) {
+      if ((e.heading?.title ?? "") === planned) {
+        throw new Error(`${CHANGES_REL}/${e.name} already carries ${f.name}'s record (same title) — a previous --write stopped half-way; delete the numbered files it wrote, restore changes/README.md, CHANGELOG.md and releases.json from version control, and run again (if that file is a released record instead, and this fragment is its own come back by a merge or a copy, delete the fragment)`);
+      }
+    }
+  }
   // Merge order comes from each fragment's add commit; a shallow clone has one
   // commit and would order by ticket number, silently. Refuse it.
   if (isShallow()) throw new Error("this checkout is shallow, so the fragments' merge order cannot be read — fetch the full history (actions/checkout: fetch-depth: 0) and run again");

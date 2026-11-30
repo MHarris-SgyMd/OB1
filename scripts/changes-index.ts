@@ -41,8 +41,8 @@ export const NUMBERED = /^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
  * for one pull request of a ticket that lands as several (SMD-4630). A piece is
  * lower-case ASCII words joined by dashes, as a numbered file's slug is (`pr-3c-2`),
  * and opens with a letter: `smd-1301-1302.md`, a name for two tickets, is no fragment's.
- * No number in the name has a leading zero (`smd-09.md`, `smd-9-pr-02.md`), so one
- * ticket and piece has one spelling and the directory holds one file for it.
+ * No number in the name has a leading zero (`smd-09.md`, `smd-9-pr-02.md`), so a
+ * number has one spelling and no two names differ by a zero alone.
  * Every reader of a fragment's name is built on this one pattern: the index, the
  * fragment check, the release step and the landing check. Its group is the
  * ticket's number.
@@ -164,6 +164,7 @@ export function classifyChanges(entries: ChangeEntry[]): ClassifiedChanges {
  * ticket number, a ticket's `smd-NNNN.md` before its pieces (a name sorts before
  * a longer one it opens), `pr-2` before `pr-10`, `pr-3b-2` before `pr-3c-1`.
  * No two names tie: a number has one spelling (FRAGMENT_NAME).
+ * The order is English's whatever the machine's locale.
  */
 export function fragmentOrder(a: FragmentChange, b: FragmentChange): number {
   return a.name.slice(0, -3).localeCompare(b.name.slice(0, -3), "en", { numeric: true });

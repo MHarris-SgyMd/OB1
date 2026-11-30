@@ -87,7 +87,8 @@ like any other:
 - its own front matter: the type, the bump and the migrations of that pull
   request;
 - a changelog line that says what that pull request ships;
-- its own title, which no other record has;
+- its own title, which no other record has. The index shows the part before
+  the dash, so that part tells the records apart;
 - an opening line that names the piece ("PR 3c-2 of SMD-2435."), which the
   numbered file's name will not;
 - the 150-line cap to itself;
@@ -96,8 +97,9 @@ like any other:
   `smd-NNNN.md`, then `pr-2` before `pr-10`.
 
 A ticket that lands whole uses the plain `smd-NNNN.md`, and so may a ticket's
-first pull request. A later pull request may add to that file while its
-section fits under the 150 lines.
+first pull request. A later pull request may add its section to that file
+while it fits under the 150 lines, and brings the file's title and changelog
+line up to date.
 
 **A pull request whose section does not fit ships a fragment of its own.** It
 leaves the ticket's merged text as it is, the title and the changelog line
@@ -113,7 +115,8 @@ at that later merge, after the records that merged before it; and a split
 rewrites merged text. SMD-2435's record was split once, when this rule was
 made.
 
-Check 15 holds the name, the title and the cap; the rest is held by review.
+Check 15 holds the name, the title and the cap, and check 16 that the name's
+ticket is one the front matter lists; the rest is held by review.
 
 ## The shape of the record
 

@@ -57,7 +57,8 @@ export function landingProblem(changes: readonly Change[]): string | null {
   if (!asking.length) return null;
   if (shippedFragments(changes).length) return null;
   if (isReleaseCut(changes)) return null;
-  return `touches ${asking.join(", ")} and ships no fragment (under changes/: ${FRAGMENT_NAME_RULE}) — every PR that changes ${FRAGMENT_DIRS.join(", ")} beyond tests and docs records itself (CONTRIBUTING.md, "Changelog & versioning"; SMD-1857), a release cut in ${RELEASE_MANIFEST} (SMD-1860)`;
+  const misnamed = changes.filter(([s, f]) => (s === "A" || s === "M") && f.startsWith("changes/smd-") && !FRAGMENT_FILE.test(f)).map(([, f]) => f);
+  return `touches ${asking.join(", ")} and ships no fragment (under changes/: ${FRAGMENT_NAME_RULE})${misnamed.length ? `; ${misnamed.join(", ")} ${misnamed.length > 1 ? "are" : "is"} not so named` : ""} — every PR that changes ${FRAGMENT_DIRS.join(", ")} beyond tests and docs records itself (CONTRIBUTING.md, "Changelog & versioning"; SMD-1857), a release cut in ${RELEASE_MANIFEST} (SMD-1860)`;
 }
 /** The fragments a landing ships: added or modified, not deleted. */
 export function shippedFragments(changes: readonly Change[]) {
@@ -91,7 +92,8 @@ export const LANDING_PROBES: [why: string, changes: Change[], says: string | nul
   ["a server change with a fragment of its own piece — a ticket landing as several pull requests (SMD-4630)", [["M", "server-portable/store.ts"], ["A", "changes/smd-1806-pr-2.md"]], null],
   ["a migration beside files that only start like a piece's fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/smd-1806-PR2.md"], ["A", "changes/smd-1806-.md"], ["A", "changes/smd-1806-pr-2.md.bak"]], "ships no"],
   ["a migration beside a fragment's name outside changes/", [["A", "db/migrations/048_x.sql"], ["A", "docs/changes/smd-1806-pr-2.md"], ["A", "smd-1806-pr-2.md"], ["A", "changes/drafts/smd-1806.md"]], "ships no"],
-  ["a server change beside a record whose piece opens with a digit or has a zero-led number: the refusal says what a name must be", [["M", "server-portable/store.ts"], ["A", "changes/smd-1806-4.md"], ["A", "changes/smd-1806-pr-04.md"], ["A", "changes/smd-01806.md"]], "a letter first, as pr-3c-2; no number with a leading zero"],
+  ["a server change beside a record whose piece opens with a digit or has a zero-led number: the refusal says what a name must be", [["M", "server-portable/store.ts"], ["A", "changes/smd-1806-4.md"], ["A", "changes/smd-1806-pr-04.md"], ["D", "changes/smd-01806.md"]], "a letter first, as pr-3c-2; no number with a leading zero); changes/smd-1806-4.md, changes/smd-1806-pr-04.md are not so named — every PR"],
+  ["a server change with no record at all: the refusal names no file", [["M", "server-portable/store.ts"], ["M", "changes/README.md"]], "no number with a leading zero) — every PR"],
   ["a migration beside a DELETED fragment", [["A", "db/migrations/048_x.sql"], ["D", "changes/smd-1490.md"]], "ships no"],
   ["a migration with a numbered change file, which is not a fragment", [["A", "db/migrations/048_x.sql"], ["A", "changes/018-long-captures-stay-searchable.md"]], "ships no"],
   ["a fragment for a change outside the directories", [["A", "changes/smd-1857.md"], ["M", "scripts/x.ts"]], null],
