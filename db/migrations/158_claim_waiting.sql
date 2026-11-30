@@ -70,23 +70,25 @@
 --      * `stamp`: a stamp says it. `since` is that stamp's time.
 --      * `lease`: the claim is live under a lease of a week, which a session
 --        sets when its pull request opens (CLAUDE.md, "Claim your work", step
---        5), and it has no holder stamp, or only a `work` stamp older than
---        that lease: the session opened its pull request and did not say so,
---        and a stale `work` would otherwise keep the claim off the review list
---        for good. Read as `maintainer`. `since` is NULL: each renewal sets
---        the week again, so the claim does not say when the wait began. The
---        cost: a session at work on an open pull request, which stamped `work`
---        and then renewed, reads as waiting by the lease until it stamps
---        again; a `work` stamp the lease is read over is written again, never
---        `unchanged`. A `maintainer` stamp is never read over.
+--        5), and it has no holder stamp, or only a `work` stamp more than a
+--        day old: a session that opened its pull request and did not say so
+--        would otherwise read "in work" for good, and stay off the review
+--        list. Read as `maintainer`. `since` is NULL: each renewal sets the
+--        week again, so the claim does not say when the wait began. A day,
+--        because a session at work stamps at each turn and no turn runs that
+--        long; the stamp's age alone is read, never the lease's, since the
+--        hook renews a week's lease hourly and the agent at each commit, so
+--        "a lease set after the stamp" is true of every claim in work (review
+--        pass 2). A `work` stamp the lease is read over is written again,
+--        never `unchanged`. A `maintainer` stamp is never read over.
 --      * `unknown`: neither. `state` is NULL.
 --      `under` is the holder's newest stamp beneath a standing park, or the
 --      `work` stamp beneath a lease reading; NULL otherwise.
---   4a. A PARK IS ITS CLAIM'S. A claim released and its work claimed again, or
+--   5. A PARK IS ITS CLAIM'S. A claim released and its work claimed again, or
 --      a lapsed claim taken over, is a new claim with no stamp: the park does
 --      not follow the work, and the operator parks the new claim if it is
 --      still to wait.
---   5. 115's functions are left as they stand: ob1_work_claim_json carries no
+--   6. 115's functions are left as they stand: ob1_work_claim_json carries no
 --      state, so a claim, a renewal and a release read no new table and answer
 --      as before. A reader asks ob1_work_claim_waiting beside the claim.
 --
@@ -264,8 +266,8 @@ $grant$;
 -- ob1_work_claim_lease_waits — whether a claim's lease says it waits
 -- ---------------------------------------------------------------------------
 -- The one place the lease reading is spelled: the claim is live at p_now, its
--- lease is a week, and that lease was set after p_stamped_at (NULL: the claim
--- has no stamp to weigh it against).
+-- lease is a week, and p_stamped_at, its newest work stamp's time, is more
+-- than a day before p_now (NULL: the claim has no holder stamp).
 CREATE OR REPLACE FUNCTION ob1_work_claim_lease_waits(c work_claims, p_stamped_at timestamptz, p_now timestamptz)
 RETURNS boolean
 LANGUAGE sql
@@ -273,10 +275,10 @@ IMMUTABLE
 AS $$
   SELECT COALESCE(c.released_at IS NULL AND c.expires_at > p_now
                   AND c.expires_at - COALESCE(c.renewed_at, c.claimed_at) >= interval '604800 seconds'
-                  AND (p_stamped_at IS NULL OR COALESCE(c.renewed_at, c.claimed_at) > p_stamped_at), false)
+                  AND (p_stamped_at IS NULL OR p_stamped_at < p_now - interval '1 day'), false)
 $$;
 COMMENT ON FUNCTION ob1_work_claim_lease_waits(work_claims, timestamptz, timestamptz) IS
-  'True when a claim''s lease says it waits on the maintainer: live at p_now, under a lease of a week (a session sets one when its pull request opens), set after p_stamped_at (NULL: no stamp to weigh it against). False otherwise, never NULL. ob1_work_claim_waiting reads it for a claim with no holder stamp and for one whose newest is work; set_work_claim_waiting, to write a work stamp again where the lease is read over the last. Migration 158 / SMD-4596.';
+  'True when a claim''s lease says it waits on the maintainer: live at p_now, under a lease of a week (a session sets one when its pull request opens), with p_stamped_at more than a day before p_now (NULL: no holder stamp). False otherwise, never NULL. ob1_work_claim_waiting reads it for a claim with no holder stamp and for one whose newest is work; set_work_claim_waiting, to write a work stamp again where the lease is read over the last. Migration 158 / SMD-4596.';
 
 -- ---------------------------------------------------------------------------
 -- ob1_work_claim_waiting — a claim's state, and where it came from
@@ -307,9 +309,9 @@ AS $$
       (SELECT jsonb_build_object('state', 'parked', 'source', 'stamp', 'since', o.stamped_at, 'by', o.stamped_by,
                                  'by_kind', o.stamped_by_kind, 'note', o.note, 'behind', NULL, 'under', held.j)
          FROM o, held)
-    -- A work stamp older than a week's lease: the session opened its pull
-    -- request and did not say so. The lease is read over the stamp, which is
-    -- kept beneath. A maintainer stamp is never read over.
+    -- A work stamp more than a day old under a week's lease: the session
+    -- opened its pull request and did not say so. The lease is read over the
+    -- stamp, which is kept beneath. A maintainer stamp is never read over.
     WHEN (SELECT h.state FROM h) = 'work' AND ob1_work_claim_lease_waits(c, (SELECT h.stamped_at FROM h), p_now) THEN
       (SELECT jsonb_build_object('state', 'maintainer', 'source', 'lease', 'since', NULL, 'by', NULL, 'by_kind', NULL,
                                  'note', NULL, 'behind', NULL, 'under', held.j) FROM held)
@@ -326,7 +328,7 @@ AS $$
   END
 $$;
 COMMENT ON FUNCTION ob1_work_claim_waiting(work_claims, timestamptz) IS
-  'Whose move a work claim is, as jsonb {state, source, since, by, by_kind, note, behind, under}. source stamp: a stamp says it — parked while the newest operator stamp is one (under: the holder''s newest stamp beneath it), otherwise the holder''s newest stamp (work or maintainer, with behind {issue, piece} when it waits behind other work). source lease: the claim is live at p_now under a lease of a week, and has no holder stamp or only a work stamp older than that lease (under: that stamp); read as maintainer with since NULL (ob1_work_claim_lease_waits). source unknown: neither, state NULL. Migration 158 / SMD-4596.';
+  'Whose move a work claim is, as jsonb {state, source, since, by, by_kind, note, behind, under}. source stamp: a stamp says it — parked while the newest operator stamp is one (under: the holder''s newest stamp beneath it), otherwise the holder''s newest stamp (work or maintainer, with behind {issue, piece} when it waits behind other work). source lease: the claim is live at p_now under a lease of a week, and has no holder stamp or only a work stamp more than a day old (under: that stamp); read as maintainer with since NULL (ob1_work_claim_lease_waits). source unknown: neither, state NULL. Migration 158 / SMD-4596.';
 
 -- ---------------------------------------------------------------------------
 -- set_work_claim_waiting — the one writer

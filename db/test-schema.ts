@@ -25119,7 +25119,7 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
   assert(above(await agenda(A)) === above(a) && above(await agenda(D)) === above(d) && above(await agenda(E, { order: "due" })) === above(ed), "a re-apply is a no-op: the same reads under both orders");
 }
 
-console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease set after a work stamp read over it; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; 115's functions left as 152 made them; a re-apply keeping every stamp (SMD-4596)");
+console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease read over a work stamp more than a day old; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; 115's functions left as 152 made them; a re-apply keeping every stamp (SMD-4596)");
 {
   type Waiting = { state: string | null; source: string; since: string | null; by: string | null; by_kind: string | null; note: string | null; behind: { issue: string; piece: string | null } | null; under: { state: string; note: string | null } | null };
   type Claim = { id: string; expires_at: string; renewed_at: string | null; renewals: number | null; state: string };
@@ -25187,25 +25187,31 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const s6 = await stamp(week.claim!.id, "work", A, week.token);
     assert(said(s6.waiting) === "work/stamp", `a claim under a week's lease, stamped work, is in work: the stamp is read before the lease (${said(s6.waiting)})`);
 
-    // …until the week is set again after it: the lease is then read over the stale work stamp, kept beneath; work said again is written, not unchanged; a maintainer stamp is never read over.
-    // A pause before each renewal and the stamp after it: PGlite's clock repeats within a millisecond, and the rule compares the two times.
-    const later = (_id: string) => Bun.sleep(5);
-    await later("");
-    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [week.claim!.id, week.token, A]); await later(week.claim!.id);
-    const over = await waitingOf(week.claim!.id);
+    // …for a day. Past it the lease is read over the stale work stamp, kept beneath, however lately the week was set; work said again is written, not unchanged; a maintainer stamp is never read over.
+    // A stamp cannot be moved, so the read is asked at a later time, and for the writer the stamps are aged with the guard off, as the owner alone can.
+    const at = async (id: string, ahead: string) => (await db.query<{ w: Waiting }>(`SELECT ob1_work_claim_waiting(c, clock_timestamp() + $2::interval) AS w FROM work_claims c WHERE c.id = $1::uuid`, [id, ahead])).rows[0].w;
+    const age = async (id: string) => {
+      await db.exec(`ALTER TABLE work_claim_waits DISABLE TRIGGER work_claim_waits_history`);
+      await db.query(`UPDATE work_claim_waits SET stamped_at = stamped_at - interval '2 days' WHERE claim_id = $1::uuid`, [id]);
+      await db.exec(`ALTER TABLE work_claim_waits ENABLE TRIGGER work_claim_waits_history`);
+    };
+    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [week.claim!.id, week.token, A]);
+    const fresh = await waitingOf(week.claim!.id), nearDay = await at(week.claim!.id, "23 hours"), over = await at(week.claim!.id, "25 hours");
+    await age(week.claim!.id);
+    const aged = await waitingOf(week.claim!.id);
     await db.query(`UPDATE work_claims SET expires_at = renewed_at + interval '1 day' WHERE id = $1::uuid`, [week.claim!.id]);
     const dayLease = await waitingOf(week.claim!.id);
     await db.query(`UPDATE work_claims SET expires_at = renewed_at + interval '7 days' WHERE id = $1::uuid`, [week.claim!.id]);
-    await later("");
     const s7 = await stamp(week.claim!.id, "work", A, week.token), s7b = await stamp(week.claim!.id, "work", A, week.token);
     const m1 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "kept" });
-    await later("");
-    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [short.claim!.id, short.token, A]); await later(short.claim!.id);
+    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [short.claim!.id, short.token, A]);
+    await age(short.claim!.id);
     const m2 = await waitingOf(short.claim!.id), m3 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "kept" });
     await stamp(short.claim!.id, "work", A, short.token);
-    assert(said(over) === "maintainer/lease over work" && over.since === null && over.by === null && said(dayLease) === "work/stamp" && s7.outcome === "stamped" && said(s7.waiting) === "work/stamp" && s7b.outcome === "unchanged"
+    assert(said(fresh) === "work/stamp" && said(nearDay) === "work/stamp" && said(over) === "maintainer/lease over work" && over.since === null && over.by === null && said(aged) === "maintainer/lease over work"
+        && said(dayLease) === "work/stamp" && s7.outcome === "stamped" && said(s7.waiting) === "work/stamp" && s7b.outcome === "unchanged"
         && m1.outcome === "stamped" && said(m2) === `maintainer/stamp "kept"` && m3.outcome === "unchanged" && (await stamps(week.claim!.id)) === "work,work",
-      `a week's lease set after a work stamp is read over it, the stamp kept beneath and no time given; a day's lease is not; work said again is written and read, and then unchanged; a maintainer stamp is never read over (${said(over)} | ${said(dayLease)} | ${s7.outcome}, ${s7b.outcome} | ${said(m2)}, ${m3.outcome})`);
+      `a work stamp stands over a week's lease set after it, for a day; past the day the lease is read over it, the stamp kept beneath and no time given; a day's lease is not; work said again is written and read, and then unchanged; a maintainer stamp two days old is never read over (${said(fresh)}, ${said(nearDay)}, ${said(over)}, ${said(aged)} | ${said(dayLease)} | ${s7.outcome}, ${s7b.outcome} | ${said(m2)}, ${m3.outcome})`);
 
     // Only the holder says so: another key with the token, the key with another claim's token, and no token are refused, nothing written.
     const n1 = await stamp(week.claim!.id, "maintainer", B, week.token), n2 = await stamp(week.claim!.id, "maintainer", A, short.token), n3 = await stamp(week.claim!.id, "maintainer", A, null);

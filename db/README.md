@@ -2809,8 +2809,8 @@ one writer; it answers `stamped`, `unchanged` (the stamp would say nothing new,
 so none is written) or a refusal, as 115's writers answer. A stamp is not a
 renewal: no lease moves and no renewal is counted. `ob1_work_claim_waiting(c,
 now)` reads a claim's state with where it came from: `stamp`; `lease`, a live
-claim under a week's lease with no holder stamp, or only a `work` stamp older
-than that lease, read as waiting on the maintainer with no time; or `unknown`.
+claim under a week's lease with no holder stamp, or only a `work` stamp more
+than a day old, read as waiting on the maintainer with no time; or `unknown`.
 A park stands over the holder's stamps until it is lifted, so a session stamping
 at each turn cannot undo one; it is its claim's, and does not follow the work to
 a claim made after. A stamp of an ended claim is refused, so the table's history
