@@ -12,6 +12,7 @@
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readNoFollow, writeNoFollow } from "./session.ts";
+import type { Bound } from "./size.ts";
 
 /** The steps a run passes through, in order. Cut 2b reaches `gate`; the claim, publish and end are cuts 2c and 3. */
 export const STEPS = ["lock", "gates", "select", "claim", "prepare", "work", "review", "gate", "publish", "end"] as const;
@@ -68,6 +69,12 @@ export type RunRecord = {
   sessions: SessionCost[];
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
+  /**
+   * The bound the worker's branch was over, when that ended the run before its review (size.ts, SMD-4635): a key of
+   * BOUND_WORDS, which the hand-back comment names, with no text of the worker's. A record written before has none: read
+   * it as null.
+   */
+  bound?: Bound | null;
   /** A short free-text note per step, for the record's reader; never model text (that goes only to the PR body). */
   notes: string[];
 };
@@ -125,6 +132,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     endedAt: null,
     sessions: [],
     gate: null,
+    bound: null,
     notes: [],
   };
   writeRecord(dir, record);

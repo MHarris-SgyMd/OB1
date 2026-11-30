@@ -81,9 +81,11 @@ export const LOCAL_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "
 export function gitRunner(home: string): GitRun {
   const env = gitEnv(home);
   return (args: string[], opts?: { maxBytes?: number }) => {
+    // A bound below a byte is none to Bun (a maxBuffer of 0 reads all), so it is refused, git never started.
+    if (opts?.maxBytes !== undefined && !(opts.maxBytes >= 1)) return { code: -1, stdout: "", stderr: `a bound of ${opts.maxBytes} bytes is no bound`, overflow: true, stdoutBytes: 0 };
     // maxBuffer: Bun stops git once an output passes it (SIGTERM), holding at most a pipe's read past it.
     const r = Bun.spawnSync(["/usr/bin/git", ...LOCAL_GIT, ...args], { env, stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
-    return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true };
+    return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length };
   };
 }
 

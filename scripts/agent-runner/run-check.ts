@@ -21,7 +21,7 @@ import { buildResumeBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, readRecord, reviewCheckout } from "./record.ts";
 import { parseFindings, resolveHead, resumeDecision, run, sessionEnding, type RunDeps, type RunLimits, type RunSession } from "./run.ts";
-import { COMMITS_CAP, COMMIT_OBJECT_CAP, FILE_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
+import { COMMITS_CAP, COMMIT_OBJECT_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -74,7 +74,7 @@ export async function selfCheck(): Promise<number> {
     // As the runner's gitRunner does: `maxBytes` stops git past that much output (Bun's maxBuffer), and `overflow` says so.
     const git = (args: string[], opts?: { maxBytes?: number; stdin?: string }) => {
       const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: opts?.stdin === undefined ? undefined : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
-      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true };
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length };
     };
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
 
@@ -518,12 +518,12 @@ export async function selfCheck(): Promise<number> {
     await section("a branch over the runner's bounds is a work failure before any diff is taken, written or reviewed (SMD-4635)", async () => {
       const bigCalls: { args: string[]; maxBytes?: number }[] = [];
       const big = await runScenario({ worker: { first: { act: commitFileAndBundle("big.txt", "a".repeat(FILE_CAP + 1)), report: WORKED } }, review: { report: "unused" }, wrapGit: spying(bigCalls) });
-      ok(refusedBeforeDiff(big) && note(big.record, "over the runner's bounds") && note(big.record, `adds or changes a file over ${FILE_CAP} bytes: big.txt (${FILE_CAP + 1} bytes)`), "a commit adding a file over the gate's 1 MB is refused: no review session, no diff kept, no gate");
+      ok(refusedBeforeDiff(big) && big.record.bound === "file" && note(big.record, "over the runner's bounds") && note(big.record, `adds or changes a file over ${FILE_CAP} bytes: big.txt (${FILE_CAP + 1} bytes)`), "a commit adding a file over the gate's 1 MB is refused: no review session, no diff kept, no gate, the bound recorded as `file`");
       ok(!bigCalls.some((c) => c.args.includes("diff") || c.args.includes("show")), "and git is never asked for a diff or a patch of it");
       const overCalls: { args: string[]; maxBytes?: number }[] = [];
       const half = "b\n".repeat(300_000);
       const over = await runScenario({ worker: { first: { act: commitsAndBundle([{ "one.txt": half, "two.txt": half }]), report: WORKED } }, review: { report: "unused" }, wrapGit: spying(overCalls) });
-      ok(refusedBeforeDiff(over) && note(over.record, "the diff is over the size cap of 1000000 bytes"), "a branch whose files are each under 1 MB but whose diff is over the size cap is refused: no review session, no diff kept, no gate");
+      ok(refusedBeforeDiff(over) && over.record.bound === "diff" && note(over.record, "the diff is over the size cap of 1000000 bytes"), "a branch whose files are each under 1 MB but whose diff is over the size cap is refused: no review session, no diff kept, no gate");
       const diffCall = overCalls.find((c) => c.args.includes("diff") && c.args.includes("--text"));
       ok(diffCall?.maxBytes === 1_000_000, `and its diff was read up to the cap alone (asked with maxBytes ${diffCall?.maxBytes})`);
     });
@@ -541,15 +541,15 @@ export async function selfCheck(): Promise<number> {
 
     await section("what a commit in the middle of the branch holds is bounded too: the gate reads every commit (SMD-4573, SMD-4635)", async () => {
       const middle = await runScenario({ worker: { first: { act: commitsAndBundle([{ "big.txt": "c".repeat(2 * FILE_CAP) }, { "big.txt": null, "f.txt": "the thing changed\n" }]), report: WORKED } }, review: { report: "unused" } });
-      ok(refusedBeforeDiff(middle) && note(middle.record, "big.txt (2000000 bytes)"), "a file over 1 MB that one commit adds and the next removes is refused, though the net diff is small");
+      ok(refusedBeforeDiff(middle) && middle.record.bound === "file" && note(middle.record, "big.txt (2000000 bytes)"), "a file over 1 MB that one commit adds and the next removes is refused, though the net diff is small");
       const many = await runScenario({ worker: { first: { act: commitsAndBundle(Array.from({ length: COMMITS_CAP + 1 }, (_, i) => ({ "f.txt": `v${i}\n` }))), report: WORKED } }, review: { report: "unused" } });
-      ok(refusedBeforeDiff(many) && note(many.record, `more than ${COMMITS_CAP} commits`), `a branch of ${COMMITS_CAP + 1} commits is refused`);
+      ok(refusedBeforeDiff(many) && many.record.bound === "commits" && note(many.record, `more than ${COMMITS_CAP} commits`), `a branch of ${COMMITS_CAP + 1} commits is refused`);
       const longMsg = await runScenario({ worker: { first: { act: commitsAndBundle([{ "f.txt": "the thing changed\n" }], `[core] work (SMD-9)\n\n${"m".repeat(COMMIT_OBJECT_CAP)}`), report: WORKED } }, review: { report: "unused" } });
-      ok(refusedBeforeDiff(longMsg) && note(longMsg.record, `over ${COMMIT_OBJECT_CAP}`), "a commit object over 64 KiB (its message) is refused");
+      ok(refusedBeforeDiff(longMsg) && longMsg.record.bound === "object" && note(longMsg.record, `over ${COMMIT_OBJECT_CAP}`), "a commit object over 64 KiB (its message) is refused");
       // 34 commits each adding or removing a 900 KB file: each file under 1 MB, the net diff empty, the patches 30 MB.
       const churn = Array.from({ length: 34 }, (_, i) => ({ "churn.txt": i % 2 === 0 ? `${"d".repeat(899)}\n`.repeat(1000) : null }));
       const churned = await runScenario({ worker: { first: { act: commitsAndBundle([...churn, { "f.txt": "the thing changed\n" }]), report: WORKED } }, review: { report: "unused" } });
-      ok(refusedBeforeDiff(churned) && note(churned.record, `patches come to more than ${PATCH_CAP} bytes`), "commits whose own patches come to more than 16 MiB are refused, though each file is under 1 MB and the net diff small");
+      ok(refusedBeforeDiff(churned) && churned.record.bound === "patches" && note(churned.record, `patches come to more than ${PATCH_CAP} bytes`), "commits whose own patches come to more than 16 MiB are refused, though each file is under 1 MB and the net diff small");
       const merged = await runScenario({
         worker: {
           first: {
@@ -570,7 +570,7 @@ export async function selfCheck(): Promise<number> {
         },
         review: { report: "unused" },
       });
-      ok(refusedBeforeDiff(merged) && note(merged.record, "2 parents, not one"), "a merge commit is refused before its patch is read (the gate refuses one too)");
+      ok(refusedBeforeDiff(merged) && merged.record.bound === "parents" && note(merged.record, "2 parents, not one"), "a merge commit is refused before its patch is read (the gate refuses one too)");
     });
 
     await section("a branch within the bounds passes them: a base's own big file, untouched, is no file the branch changes (SMD-4635)", async () => {
@@ -590,7 +590,7 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(/^[0-9a-f]{40}$/.test(preResume) && record.head === preResume && result.publishable?.head === preResume, "the pre-resume commit is the one gated and handed on");
-      ok(note(record, "resume's bundle was unusable") && note(record, "over the runner's bounds"), "a note says the resume was over the bounds");
+      ok(note(record, "resume's branch is over the runner's bounds (a file over") && note(record, `big.txt (${FILE_CAP + 1} bytes)`) && !note(record, "unusable"), "a note says the resume's branch was over the bounds, which bound and which file, in full, and not that its bundle was unusable");
       ok(!readFileSync(diffFile(dir), "utf8").includes("big.txt") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]), "the kept diff is the reviewed commit's, and its findings stay open");
       // Each file under 1 MB, the diff over the size cap: the pre-check passes it, and the bounded diff refuses it.
       let reviewed = "";
@@ -603,7 +603,7 @@ export async function selfCheck(): Promise<number> {
         },
         review: { report: "Finding: do X." },
       });
-      ok(over.record.head === reviewed && note(over.record, "resume's bundle was unusable") && note(over.record, "the diff is over the size cap") && !readFileSync(diffFile(over.dir), "utf8").includes("one.txt"), "a resume whose diff is over the size cap is not taken either: the reviewed commit is gated, its diff kept");
+      ok(over.record.head === reviewed && note(over.record, "resume's branch is over the runner's bounds (its diff over the size cap: the diff is over the size cap of 1000000 bytes)") && note(over.record, "the diff is over the size cap") && !readFileSync(diffFile(over.dir), "utf8").includes("one.txt"), "a resume whose diff is over the size cap is not taken either: the reviewed commit is gated, its diff kept");
     });
 
     await section("sizeProblem and boundedDiff on their own (SMD-4635)", async () => {
@@ -626,15 +626,64 @@ export async function selfCheck(): Promise<number> {
       git(["-C", work, "push", "-q", "origin", `${newMain}:refs/heads/main`]);
       const ahead = git(["-C", bare, "rev-list", `${newMain}..${small}`]).stdout.trim();
       ok(ahead === small && sizeProblem(git, bare, newMain, small) === null, "a branch started before main changed its big file is read against its own parent, not the new base: within the bounds");
-      ok(/adds or changes a file over/.test(sizeProblem(git, bare, base, newMain) ?? ""), "a commit that changes the big file is refused");
+      const changed = sizeProblem(git, bare, base, newMain);
+      ok(changed?.bound === "file" && /adds or changes a file over/.test(changed.problem), "a commit that changes the big file is refused");
       const exact = boundedDiff(git, bare, base, small, Buffer.byteLength(git(["-C", bare, "diff", "--text", "--no-ext-diff", "--no-textconv", base, small]).stdout));
       ok(exact.ok && exact.text.includes("s.txt"), "a diff of exactly the cap is taken whole");
       const under = boundedDiff(git, bare, base, small, 10);
       ok(!under.ok && under.problem.includes("over the size cap of 10 bytes"), "a diff past the cap is refused");
       const failing: RunDeps["git"] = (args, opts) => (args.includes("cat-file") ? { code: 128, stdout: "", stderr: "fatal: the test" } : git(args, opts));
-      ok(/size couldn't be read: fatal: the test/.test(sizeProblem(failing, bare, base, small) ?? ""), "a commit whose size can't be read is a problem, not a pass");
-      const unlisted: RunDeps["git"] = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "", stderr: "", overflow: true } : git(args, opts));
-      ok(/lists more than/.test(sizeProblem(unlisted, bare, base, small) ?? ""), "a tree listing past its cap is a problem, not a pass");
+      ok(/size couldn't be read: fatal: the test/.test(sizeProblem(failing, bare, base, small)?.problem ?? ""), "a commit whose size can't be read is a problem, not a pass");
+      const unlisted: RunDeps["git"] = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "", stderr: "", overflow: true, stdoutBytes: LISTING_CAP + 1 } : git(args, opts));
+      ok(/lists more than/.test(sizeProblem(unlisted, bare, base, small)?.problem ?? ""), "a tree listing past its cap is a problem, not a pass");
+      // Bun stops git when either output passes the bound: a stderr past it is said as git's messages, not as the answer's size.
+      const noisy: RunDeps["git"] = (args, opts) => (args.includes("show") ? { code: 0, stdout: "", stderr: "warning: …", overflow: true, stdoutBytes: 0 } : git(args, opts));
+      const loud = sizeProblem(noisy, bare, base, small);
+      ok(loud?.bound === "unread" && /git's messages ran past/.test(loud.problem), "git's messages past the bound are said as such, not as patches over the cap");
+      // A cap below a byte is no bound to Bun: refused, and git never asked.
+      let asked = 0;
+      const counting: RunDeps["git"] = (args, opts) => { asked++; return git(args, opts); };
+      const zero = boundedDiff(counting, bare, base, small, 0);
+      ok(!zero.ok && zero.bound === "diff" && asked === 0, "a size cap of 0 is refused, git never asked (Bun reads a maxBuffer of 0 as no bound)");
+      // Patches counted as git wrote them: invalid UTF-8 decodes to U+FFFD, three bytes each, which would use up the cap.
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      const ffs: Record<string, string> = {};
+      for (let i = 0; i < 17; i++) ffs[`ff${i}.bin`] = "";
+      for (const name of Object.keys(ffs)) writeFileSync(join(work, name), Buffer.alloc(900_000, 0xff));
+      git(["-C", work, "add", "-A"]);
+      git(["-C", work, "commit", "-q", "-m", "ff"]);
+      const ff = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      const after = commit({ "after.txt": "after\n" });
+      git(["-C", work, "push", "-q", "origin", `${after}:refs/heads/b2`]);
+      ok(Buffer.byteLength(git(["-C", bare, "show", "--text", "--format=", ff]).stdout) > PATCH_CAP && sizeProblem(git, bare, base, after) === null, "17 files of 900 KB of 0xFF bytes: 15 MB as git writes them, 46 MB decoded, within the bounds, and the next commit's patch still read under the cap");
+      // The cap used up exactly: the next patch is refused unread, never asked of git with a bound of nothing.
+      const bounds: number[] = [];
+      let shows = 0;
+      const exactly: RunDeps["git"] = (args, opts) => {
+        if (args.includes("show")) {
+          shows++;
+          bounds.push(opts?.maxBytes ?? -1);
+          if (shows === 1) return { code: 0, stdout: "", stderr: "", stdoutBytes: PATCH_CAP };
+        }
+        return git(args, opts);
+      };
+      const used = sizeProblem(exactly, bare, base, after);
+      ok(used?.bound === "patches" && /reach 16777216 bytes before commit/.test(used.problem) && bounds.length === 1 && bounds.every((b) => b >= 1), "with the cap used up, the next commit's patch is refused, and no patch is asked with a bound below a byte");
+      // The gate's measure: a diff under the cap as git writes it but over it decoded (0xFF bytes, three each).
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      const wide = commit({ "wide.bin": "" });
+      writeFileSync(join(work, "wide.bin"), Buffer.alloc(400_000, 0xff));
+      const wider = commit({});
+      git(["-C", work, "push", "-q", "origin", `${wider}:refs/heads/b3`]);
+      const measured = boundedDiff(git, bare, wide, wider, 1_000_000);
+      ok(!measured.ok && measured.bound === "diff" && /as the gate measures it/.test(measured.problem), "a diff of 400 KB as git writes it, 1.2 MB as the gate measures it, is refused as the gate would");
+      // A file name the worker chose is shown printable in the note: no escape sequence, no bidi override.
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      const evil = "\u001b]0;pwned\u0007\u202eevil.txt";
+      const named = commit({ [evil]: "z".repeat(FILE_CAP + 1) });
+      git(["-C", work, "push", "-q", "origin", `${named}:refs/heads/b4`]);
+      const shownName = sizeProblem(git, bare, base, named)?.problem ?? "";
+      ok(shownName.includes("evil.txt") && !/[\u001b\u0007\u202e]/.test(shownName), "a file name with an escape sequence and a bidi override is shown printable");
     });
 
     await section("a clone that cannot be placed at the base is an environment failure", async () => {

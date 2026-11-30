@@ -28,7 +28,7 @@ import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, run
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
-import { boundedDiff, sizeProblem } from "./size.ts";
+import { BOUND_WORDS, boundedDiff, sizeProblem } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -312,10 +312,13 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
     // Before anything of it is read whole, as the first run's: a resume over the bounds is not taken, and the gate
     // never reads it.
+    // Said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short: the
+    // problem's own length is bounded (size.ts: at most five paths, each shown printable).
+    const over = (problem: string): ResumeTake => ({ taken: false, why: `the resume's branch is over the runner's bounds (${problem})`, report: false });
     const big = sizeProblem(git, bareRepo, base, resumed);
-    if (big) return unusable(`its branch is over the runner's bounds: ${big}`);
+    if (big) return over(`${BOUND_WORDS[big.bound]}: ${big.problem}`);
     const diff = boundedDiff(git, bareRepo, base, resumed, sizeCapBytes);
-    if (!diff.ok) return unusable(`its diff couldn't be taken: ${diff.problem}`);
+    if (!diff.ok) return over(`${BOUND_WORDS[diff.bound]}: ${diff.problem}`);
     try {
       renameSync(staged, kept);
     } catch (e) {
@@ -424,10 +427,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
   // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
   // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole (SMD-4635).
+  // The bound is recorded by its key, which the hand-back names in the runner's words; the note has the problem in full.
   const big = sizeProblem(git, bareRepo, base, head);
-  if (big) return finish("review", "work-failure", `the worker's branch is over the runner's bounds: ${big}`, false);
-  const diff1 = boundedDiff(git, bareRepo, base, head, sizeCapBytes);
-  if (!diff1.ok) return finish("review", "work-failure", `the diff couldn't be taken: ${diff1.problem}`, false);
+  const diff1 = big === null ? boundedDiff(git, bareRepo, base, head, sizeCapBytes) : { ok: false as const, ...big };
+  if (!diff1.ok) {
+    const bound = diff1.bound;
+    updateRecord(dir, (r) => { r.bound = bound; });
+    return finish("review", "work-failure", `the worker's branch is over the runner's bounds (${BOUND_WORDS[bound]}): ${diff1.problem}`, false);
+  }
   writeDiff(dir, diff1.text);
 
   const review = reviewCheckout(dir);

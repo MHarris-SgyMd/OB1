@@ -23,6 +23,7 @@ import type { Gql } from "../../db/linear-api.ts";
 import { existsSync } from "node:fs";
 import { unreviewedLine } from "./publish.ts";
 import { bundleFile, diffFile, type Outcome } from "./record.ts";
+import { BOUND_WORDS } from "./size.ts";
 import type { RunInput, RunResult } from "./run.ts";
 import { maskTokens } from "./text.ts";
 
@@ -95,6 +96,8 @@ export function handbackComment(result: RunResult): string {
   const head = result.outcome === null ? "passed the gate" : result.outcome === "env-failure" ? "an environment failure" : "a work failure";
   const lines = [`**Agent runner — ${head}.**`, "", `Run \`${r.run}\`, ended at step \`${r.step}\`.`];
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
+  // Before its review: the bound in the runner's own words, never the note's file names (SMD-4635).
+  if (r.bound) lines.push(`Bounds: the worker's branch was over the runner's bounds — ${Object.hasOwn(BOUND_WORDS, r.bound) ? BOUND_WORDS[r.bound] : "see the record"}.`);
   const sessions = r.sessions
     .map((s) => `${s.role} ${s.turns ?? "?"} turns${s.costUsd !== null ? ` $${s.costUsd.toFixed(2)}` : ""}${s.ended !== "result" ? ` (ended ${s.ended})` : ""}`)
     .join("; ");

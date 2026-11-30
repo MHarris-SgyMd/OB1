@@ -104,8 +104,26 @@ export async function selfCheck(): Promise<number> {
     const over = gitRunner(tmpdir())(["version"], { maxBytes: 5 });
     const under = gitRunner(tmpdir())(["version"], { maxBytes: 1000 });
     const free = gitRunner(tmpdir())(["version"]);
-    return over.overflow === true && under.overflow === false && under.code === 0 && free.overflow === false && free.stdout.startsWith("git version");
-  }, "gitRunner says an answer passed its maxBytes (overflow), even one git finished; under the bound, or with none, it doesn't");
+    return over.overflow === true && under.overflow === false && under.code === 0 && free.overflow === false && free.stdout.startsWith("git version") && under.stdoutBytes === Buffer.byteLength(under.stdout);
+  }, "gitRunner says an answer passed its maxBytes (overflow), even one git finished; under the bound, or with none, it doesn't; it counts stdout's bytes as read");
+  await ok(() => {
+    const none = gitRunner(tmpdir())(["version"], { maxBytes: 0 });
+    return none.overflow === true && none.code !== 0 && none.stdout === "";
+  }, "a bound below a byte is refused, git never started: Bun would read a maxBuffer of 0 as none");
+  await ok(() => {
+    // Ten 0xFF bytes in a blob: git writes ten; decoded, each is U+FFFD, three bytes in UTF-8.
+    const repo = mkdtempSync(join(tmpdir(), "obr-bytes-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", repo]);
+      writeFileSync(join(repo, "ff.bin"), Buffer.alloc(10, 0xff));
+      const id = g(["-C", repo, "hash-object", "-w", "ff.bin"]).stdout.trim();
+      const blob = g(["-C", repo, "cat-file", "blob", id]);
+      return blob.stdoutBytes === 10 && Buffer.byteLength(blob.stdout) === 30;
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
 
   console.log("the bare-repo provisioning");
   const tmp = mkdtempSync(join(tmpdir(), "obr-live-run-"));
