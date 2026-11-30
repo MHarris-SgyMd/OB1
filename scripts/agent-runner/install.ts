@@ -107,8 +107,10 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * the move made, and says why in `tidyProblem`; the next make or move finishes it.
  * `changed` names each probed file that differs between the commit it was on and the one it is on now: any there
  * means the probe sweep must run again from it; `changedProblem` says, the move made, when that couldn't be read.
- * `from` is null for a checkout just made. An install that is not its own repository's top is refused before anything
- * is written: git looks upward, so one whose `.git` is gone or broken would be read as the repository it sits in.
+ * `from` is null for a checkout just made. An install that is not its own repository's top, with its git directory at
+ * its own `.git`, is refused before anything is written: git looks upward, so one whose `.git` is gone or broken would
+ * be read as the repository it sits in; and one whose `.git` is a file (a linked worktree, a `--separate-git-dir`
+ * clone) shares refs or objects kept elsewhere, which the tidy would delete and prune.
  */
 export function makeInstall(git: GitRun, state: string, source: string, commit: string): InstallResult {
   if (!/^[0-9a-f]{40}$/.test(commit)) return { ok: false, problem: `${shownText(commit, 60)} is not a full commit id` };
@@ -117,9 +119,11 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   let from: string | null = null;
   let work = path;
   if (existsSync(path)) {
-    // A home directory under git, say: the move, the tidy's ref deletions and its prune would land there.
-    const top = git(["-C", path, "rev-parse", "--show-toplevel"]);
-    if (top.code !== 0 || realOf(top.stdout.trim()) !== realOf(path)) return fail(`${path} is there and is not a repository of its own${top.code === 0 ? ` (git finds ${shownText(top.stdout.trim())})` : ""}: look at it, remove it, and run \`setup.ts checkout\` again`, top.stderr);
+    // A home directory under git, say, or the bare repository a linked worktree shares: the move, the tidy's ref
+    // deletions and its prune would land there.
+    const where = git(["-C", path, "rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+    const [top = "", gitDir = ""] = where.stdout.trim().split("\n");
+    if (where.code !== 0 || realOf(top) !== realOf(path) || realOf(gitDir) !== realOf(join(path, ".git"))) return fail(`${path} is there and is not a repository of its own, its git directory its own .git${where.code === 0 ? ` (git finds ${shownText(top)}, its git directory ${shownText(gitDir)})` : ""}: look at it, remove it, and run \`setup.ts checkout\` again`, where.stderr);
     const head = git(["-C", path, "rev-parse", "HEAD"]);
     // Not removed here: it may be anything. A clone stopped partway before SMD-4513 left one with no commit.
     if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) return fail(`${path} is there and is not a checkout at a commit (a make stopped partway before SMD-4513 leaves one so): look at it, remove it, and run \`setup.ts checkout\` again`, head.stderr);

@@ -696,6 +696,24 @@ export function selfCheck(): number {
       mkdirSync(join(nested, INSTALL_DIR), { recursive: true });
       const refusedNested = makeInstall(git, nested, src, c1);
       ok(!refusedNested.ok && refusedNested.problem.includes("not a repository of its own") && refusedNested.problem.includes("git finds") && refsIn(outer) === outerRefs && outerRefs.includes("refs/heads/keep-me") && readFileSync(join(outer, "kept.txt"), "utf8") === "kept\n", "an install whose own .git is gone, inside another repository, is refused before anything is written there");
+      // An install that is a linked worktree of the source: its .git a file, its refs the source's own.
+      const linkedState = join(root, "state-linked");
+      mkdirSync(linkedState, { mode: 0o700 });
+      const linked = join(linkedState, INSTALL_DIR);
+      git(["-C", src, "worktree", "add", "--quiet", "--detach", linked, c1]);
+      const srcRefs = refsIn(src);
+      const refusedLinked = makeInstall(git, linkedState, src, c2);
+      ok(!refusedLinked.ok && refusedLinked.problem.includes("its git directory") && refsIn(src) === srcRefs && srcRefs.includes("refs/heads/agent/side") && git(["-C", linked, "rev-parse", "HEAD"]).stdout.trim() === c1, "an install that is a linked worktree, its .git a file and its refs the source's, is refused before anything is written: the source keeps its other branch");
+      git(["-C", src, "worktree", "remove", "--force", linked]);
+      // An install whose own .git sets core.worktree elsewhere: its checkout would write that directory's files.
+      const elsewhereState = join(root, "state-worktree-elsewhere");
+      const elsewhereMade = makeInstall(git, elsewhereState, src, c1);
+      const elsewhereDir = join(root, "worktree-elsewhere");
+      mkdirSync(elsewhereDir);
+      writeFileSync(join(elsewhereDir, "theirs.txt"), "theirs\n");
+      git(["-C", join(elsewhereState, INSTALL_DIR), "config", "core.worktree", elsewhereDir]);
+      const refusedElsewhere = makeInstall(git, elsewhereState, src, c2);
+      ok(elsewhereMade.ok && !refusedElsewhere.ok && refusedElsewhere.problem.includes("not a repository of its own") && readdirSync(elsewhereDir).join(" ") === "theirs.txt", "an install whose .git sets core.worktree elsewhere is refused before anything is written there");
       const short = makeInstall(git, join(root, "state-short"), src, c1.slice(0, 12));
       ok(!short.ok && short.problem.includes("full commit id") && !existsSync(join(root, "state-short")), "a commit id that isn't whole is refused before anything is made");
       // A first make whose commit the source doesn't have: the install it made is removed, so the next try is a first make again.
