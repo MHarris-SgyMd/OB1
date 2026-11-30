@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { page } from '$app/state';
+	import { firstPageOf, readParts } from '$lib/parts';
 	import { HOME } from '$lib/paths';
 	import { readSearch, searchAddress } from '$lib/search';
 
@@ -15,7 +16,13 @@
 		[`${base}/query-log`]: 'The most recent searches',
 		[`${base}/parts`]: 'The settled parts from their first page',
 	};
-	const restart = $derived(refused && Object.hasOwn(RESTARTS, page.url.pathname) ? { href: page.url.pathname, label: RESTARTS[page.url.pathname] } : null);
+	// The settled parts' way back keeps the list's status and size, as that page's own First page does (review pass 2:
+	// the bare path opened the pending list at 25 whatever list was refused). The two older views' is their bare path.
+	const restart = $derived.by(() => {
+		const path = page.url.pathname;
+		if (!refused || !Object.hasOwn(RESTARTS, path)) return null;
+		return { href: path === `${base}/parts` ? firstPageOf(readParts(page.url.searchParams), path) : path, label: RESTARTS[path] };
+	});
 	// A search by meaning the embedding provider kept past the GUI's deadline (rest.ts's 504): the same query by exact
 	// text, which needs no provider, one click away (review pass 3) — as the search read it, trimmed and at its size,
 	// through search.ts's own address (review pass 4: the size was dropped and the spaces it trimmed kept).

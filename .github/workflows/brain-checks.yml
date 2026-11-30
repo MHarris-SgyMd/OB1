@@ -479,6 +479,19 @@ jobs:
         working-directory: dashboard
         run: bun test-oauth.ts
 
+      # SMD-4446 PR 3d-1, review pass 2: the settled parts page's markup,
+      # rendered on the server for each state a part can be in, offline:
+      # src/routes/parts/+page.svelte compiled by the GUI's own Svelte, with
+      # the page's data as its library makes it from the listing's row.
+      # test-server [40] holds that library by value, and the full-stack
+      # job's smoke drives the page for two planted parts, one pending and
+      # one stale. This holds what the markup prints: each side under its
+      # own label with its own quote and link, a decided part, a quote that
+      # is not in place, and the page around the list.
+      - name: The operator GUI's settled parts page, rendered offline
+        working-directory: dashboard
+        run: bun test-parts-page.ts
+
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
       # drive an MCP server run each through it, with the REST core behind it

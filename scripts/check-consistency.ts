@@ -11333,7 +11333,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release-steps.yml": reads("the release's steps read the records through release-artifacts; release.yml alone calls them, and the aggregate's rules refuse a gated job calling a reusable workflow"),
     "dashboard/smoke.ts": names("\"changes\" is the change feed's page name"),
     "dashboard/src/routes/changes/+page.server.ts": names("\"changes\" is the change feed route's name"),
-    "dashboard/src/routes/+error.svelte": names("a route check, pathname.endsWith('changes')"),
+    "dashboard/src/routes/+error.svelte": names("the change feed's path, a key of its restart links"),
     "dashboard/src/routes/+layout.svelte": names("the change feed's nav entry"),
     "dashboard/src/routes/changes/+page.svelte": names("PageData['changes'] and a test id, the page's data key"),
     "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),

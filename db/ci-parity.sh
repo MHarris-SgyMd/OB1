@@ -326,6 +326,7 @@ free_rows() {
   nodb .                 scripts/check-consistency.ts
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
   nodb dashboard          test-oauth.ts
+  nodb dashboard          test-parts-page.ts
   nodb .                 deploy/forwarder.ts --self-check
   nodb .                 deploy/instance.ts --self-check
   nodb .                 deploy/edge/edge.ts --self-check

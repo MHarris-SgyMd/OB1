@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
-	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_THEN, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX } from '$lib/parts';
+	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import type { PageData } from './$types';
 
-	// The page is markup alone: every word it prints for a part, and its empty page's, is $lib/parts's (review pass 1).
+	// The page is markup and its labels. Every text a thought, a judge or a reviewer wrote, every sentence about a
+	// part's state and the empty page's words are $lib/parts's (review pass 1), and test-parts-page.ts renders this file
+	// for each state and holds what it prints (review pass 2).
 	let { data }: { data: PageData } = $props();
 	const apply = (e: Event) => (e.currentTarget as HTMLSelectElement).form?.requestSubmit();
 	const tidyForm = tidy(PARTS_FORM_DEFAULTS);
@@ -35,6 +37,11 @@
 		{#if data.empty !== null}
 			<p class="text-sm text-text-muted" data-testid="empty">{data.empty}</p>
 		{:else}
+			<!-- What the pass does with a part that waits, once a page that shows one, as the listing says it once a reply
+			     (review pass 2: it stood under every waiting part). -->
+			{#if data.parts.some((p) => p.waits !== null)}
+				<p class="text-xs text-amber-300 [overflow-wrap:anywhere]" data-testid="waits-key">{PART_WAITS_KEY}</p>
+			{/if}
 			<!-- As the other lists': no preload (a thought's page is a logged `fetch`), and a full load. -->
 			<ol class="space-y-4" data-testid="parts" data-sveltekit-preload-data="off" data-sveltekit-reload>
 				{#each data.parts as p (p.id)}
@@ -47,13 +54,15 @@
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]" data-testid="side" data-holds={s.holds}>
 								<div class="text-text-muted">{s.label} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''} · {s.holds ? 'holds the statement' : 'shows it'}</div>
 								<!-- Outside text is said before it is shown (SMD-1724), as the listing's reply says it. -->
-								{#if s.ingested}<div class="text-xs text-amber-300" data-testid="ingested">{PART_INGESTED}</div>{/if}
+								{#if s.ingested}<div class="text-xs text-amber-300" role="note" data-testid="ingested">{PART_INGESTED}</div>{/if}
 								<!-- The quote in its thought's text as the text stands: the thought's own words either side, the quote
-								     marked. Each piece is its own run for the text's direction (bdi), so one piece's letters cannot
-								     turn its neighbours (review pass 1). -->
+								     marked. The three pieces are one run for the text's direction (bdi): they are consecutive words of
+								     one thought, laid out by its own letters and apart from the page's. Review pass 2: each piece was a
+								     run of its own, so a right-to-left text's pieces stood in reverse order; no piece holds a direction
+								     control, which the library drops (review pass 1). -->
 								<div data-testid="quote" data-state={s.quote.state}>
 									{#if s.quote.said === null}
-										<bdi class="text-text-muted">{s.quote.lead}</bdi><mark class="bg-transparent text-inherit font-semibold"><bdi>«{s.quote.words}»</bdi></mark><bdi class="text-text-muted">{s.quote.trail}</bdi>
+										<bdi><span class="text-text-muted">{s.quote.lead}</span><mark class="bg-transparent text-inherit font-semibold">«{s.quote.words}»</mark><span class="text-text-muted">{s.quote.trail}</span></bdi>
 									{:else}
 										<span class="text-amber-300">{s.quote.said}</span> <bdi>«{s.quote.words}»</bdi>
 									{/if}
@@ -70,16 +79,18 @@
 						</div>
 						{#if p.decidedBy !== null}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {p.decidedBy}</div>{/if}
 						{#if p.waits !== null}
-							<div class="text-xs text-amber-300 [overflow-wrap:anywhere]" data-testid="waits">Waits: {p.waits} — {PART_WAITS_THEN}.</div>
+							<div class="text-xs text-amber-300 [overflow-wrap:anywhere]" data-testid="waits">Waits: {p.waits}.</div>
 						{/if}
 						{#if p.movedSince}
 							<div class="text-xs text-amber-300 [overflow-wrap:anywhere]" data-testid="moved">Moved: {PART_MOVED}.</div>
 						{/if}
 						{#if p.whole}
 							<!-- By its id, as the listing names it: the proposals page reads the most confident 200 and follows no
-							     cursor, so its row may not be on that page (review pass 1). -->
+							     cursor, so its row may not be on that page (review pass 1). The link asks for the proposal's own
+							     status, where the page knows it: those 200 hold it whenever the 200 of every status do (review
+							     pass 2). -->
 							<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="whole">
-								This pair also holds a whole-thought proposal, {p.whole.said}: proposal <span class="font-mono" data-testid="whole-id">{p.whole.id}</span>. The <a href="{base}/proposals?status=all&limit=200#proposal-{p.whole.id}" class="hover:text-primary-light underline" data-testid="whole-link">proposals page</a> lists the 200 most confident, and has this one if it is among them.
+								This pair also holds a whole-thought proposal, {p.whole.said}: proposal <span class="font-mono" data-testid="whole-id">{p.whole.id}</span>. The <a href="{base}/proposals?status={p.whole.listedUnder}&limit=200#proposal-{p.whole.id}" class="hover:text-primary-light underline" data-testid="whole-link">proposals page</a> lists the 200 most confident {p.whole.listedUnder === 'all' ? '' : `${p.whole.listedUnder} `}proposals, and has this one if it is among them.
 							</div>
 						{/if}
 					</li>

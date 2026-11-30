@@ -108,3 +108,25 @@ export function quietPort(): number {
   }
   throw new Error("no free port between 20000 and 30000 in 100 tries");
 }
+
+/**
+ * A row of migration 156's listing as the store's reader takes it (normalisePart), and the four ids such rows name:
+ * a pending part whose older thought holds the statement, each context reaching its text's edge. One fixture for
+ * test-server [38], which holds its columns to the listing's own, for [40], the operator GUI's reader of the same
+ * row, and for dashboard/test-parts-page.ts, which renders that page (SMD-4446 PR 3d-1 review pass 2: [40] carried
+ * a copy, character for character, that nothing held to the columns).
+ */
+export const PART_ROW_IDS = { O: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", N: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", P: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", W: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" } as const;
+export const partListingRow = (over: Record<string, unknown> = {}): Record<string, unknown> => {
+  const { O, N, P } = PART_ROW_IDS;
+  return {
+    id: P, status: "pending", holder: "older", statement: "We ship the exporter by Friday", shown_by: "the exporter shipped on Thursday", word: "implements", word_group: "done_or_settled",
+    reason: "the plan was carried out", judge_key: "consolidate:h2o+writer@p4d6", judged_at: "2026-11-27T07:30:00.000Z", reviewed_at: null, review_note: null,
+    reviewed_by: null, reviewed_by_agent: false, reviewed_by_kind: null, reviewed_by_kind_now: null,
+    older_id: O, older_created_at: "2026-11-20T10:00:00.000Z", older_head: "Plan for the exporter. We ship the exporter by Friday.", older_edited: false, older_trust: null, older_superseded_by: null,
+    newer_id: N, newer_created_at: "2026-11-24T10:00:00.000Z", newer_head: "Status on Monday: the exporter shipped on Thursday, a day early.", newer_edited: false, newer_trust: "operator", newer_superseded_by: null,
+    statement_in_text: true, statement_before: "Plan for the exporter. ", statement_after: ".", statement_more_before: false, statement_more_after: false,
+    shown_by_in_text: true, shown_by_before: "Status on Monday: ", shown_by_after: ", a day early.", shown_by_more_before: false, shown_by_more_after: false,
+    whole_id: null, whole_status: null, whole_verdict: null, whole_superseding_id: null, whole_by_pass: null, page_key: "[]", remaining: 1, ...over,
+  };
+};
