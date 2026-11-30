@@ -10273,13 +10273,20 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const { normalisePartOn, PARTS_ON_FETCH } = await import("./parts-on.ts");
   const { settledOf, settledResult } = await import("./core/settled.ts");
   const { renderFetch } = await import("./render.ts");
+  // Review pass 3: a label that throws, a reply that does not parse and a row that reads past what a value holds
+  // are each that row's failure, and not the suite's end with no tally (the third code review made settledOf drop a
+  // part of unknown trust, and this suite stopped at a TypeError 1,852 rows in). The label is awaited through
+  // `label`, the reply parsed inside `reply`, and a row that reads into a value goes through `reads` (PR 3a-2's).
+  const label = async (...a: Parameters<typeof settledOf>) => { try { return await settledOf(...a); } catch { return null; } };
+  // The file's number, by its name: renumbered when main takes it, and the note below with it.
+  const onFile = readdirSync(MIGRATIONS_DIR).find((f) => f.endsWith("_parts_on_thoughts.sql")) ?? "no _parts_on_thoughts.sql";
   const onRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     holder_id: O, id: P, statement: "We ship the exporter by Friday", shown_by: "the exporter shipped on Thursday", word: "implements", word_group: "done_or_settled",
     other_is: "newer", other_id: N, other_created_at: "2026-11-24T10:00:00.000Z", other_trust: "operator", other_head: "Status on Monday: the exporter shipped on Thursday, a day early.",
     judged_at: "2026-11-27T07:30:00.000Z", accepted_at: "2026-11-28T09:00:00.000Z", holder_edited: false, shown_by_in_text: true, place: 24, total: 5, ...over,
   });
   const on = normalisePartOn(onRow()), turnedOn = normalisePartOn(onRow({ other_is: "older", other_trust: null, other_created_at: null, judged_at: null, accepted_at: null, holder_edited: true, shown_by_in_text: false, other_head: null }));
-  assert(JSON.stringify(on) === JSON.stringify({ id: P, statement: "We ship the exporter by Friday", shownBy: "the exporter shipped on Thursday", word: "implements", group: "done_or_settled", otherIs: "newer",
+  reads(() => JSON.stringify(on) === JSON.stringify({ id: P, statement: "We ship the exporter by Friday", shownBy: "the exporter shipped on Thursday", word: "implements", group: "done_or_settled", otherIs: "newer",
         other: { id: N, created_at: "2026-11-24T10:00:00.000Z", trust: "operator", head: "Status on Monday: the exporter shipped on Thursday, a day early." },
         acceptedAt: "2026-11-28T09:00:00.000Z", holderEdited: false, shownByInText: true })
       // Review pass 2: when a part was judged is the function's column and no surface's, so the value has none.
@@ -10294,25 +10301,25 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     supersededAmong: async (ids: string[]) => { supersededAsked.push(ids); if (superseded instanceof Error) throw superseded; return superseded; },
   });
   const second = normalisePartOn(onRow({ id: W, statement: "the count stands at 40", word: "a word of a later brain", word_group: "another_group", other_trust: "ingested" }));
-  const labelled = await settledOf(partsStore({ [O]: { total: 5, parts: [on, second] } }, { [N]: W }), [{ id: O }, { id: N }]);
+  const labelled = await label(partsStore({ [O]: { total: 5, parts: [on, second] } }, { [N]: W }), [{ id: O }, { id: N }]);
   const hit = labelled?.[O];
   const nothingAsked = asked.length;
-  const noHits = await settledOf(partsStore({}), []);
-  assert(labelled !== null && Object.keys(labelled).join() === O && hit !== undefined && hit.settled.length === 2 && hit.settledMore === 3
+  const noHits = await label(partsStore({}), []);
+  reads(() => labelled !== null && Object.keys(labelled).join() === O && hit !== undefined && hit.settled.length === 2 && hit.settledMore === 3
       && asked.length === 1 && asked[0].ids.join() === [O, N].join() && asked[0].per === PARTS_ON_FETCH && PARTS_ON_FETCH === 20 && supersededAsked.length === 1 && supersededAsked[0].join() === N
       && JSON.stringify(hit.settled[0]) === JSON.stringify({ id: P, group: "done_or_settled", word: "implements", statement: "We ship the exporter by Friday", shownBy: "the exporter shipped on Thursday", otherIs: "newer",
         by: { id: N, title: `${new Date("2026-11-24T10:00:00.000Z").toLocaleDateString()} - Status on Monday: the exporter shipped on Thursday, a day early.`, trust: "operator", created_at: "2026-11-24T10:00:00.000Z", supersededBy: W },
         acceptedAt: "2026-11-28T09:00:00.000Z", editedSince: false, shownByInText: true })
       && hit.settled[1].group === null && hit.settled[1].word === "a word of a later brain" && hit.settled[1].by.trust === "ingested"
       && noHits !== null && Object.keys(noHits).length === 0 && asked.length === nothingAsked,
-    `the label: one read for the thoughts asked for, twenty of each at most, and one for the thoughts superseding those that show a part, each asked once; a thought's parts as fetch shows them, with how many more stand; a thought with none absent; a group this server does not know not given, and the word kept as data; no hit, no read (${hit?.settled.length} + ${hit?.settledMore}; ${asked.length}/${supersededAsked.length})`);
+    `the label: one read for the thoughts asked for, twenty of each at most, and one for the thoughts superseding those that show a part, each asked once; a thought's parts as fetch shows them, with how many more stand; a thought with none absent; a group this server does not know not given, and the word kept as data; no hit, no read (${hit?.settled?.length} + ${hit?.settledMore}; ${asked.length}/${supersededAsked.length})`);
   // A thought whose parts name no other thought to look up: the superseding read is not made.
   const before = supersededAsked.length;
-  const bareLabel = await settledOf(partsStore({}), [{ id: O }]);
+  const bareLabel = await label(partsStore({}), [{ id: O }]);
   assert(bareLabel !== null && Object.keys(bareLabel).length === 0 && supersededAsked.length === before, "a page that holds no part asks nothing about superseding thoughts");
   // A trust this server does not know is not given, as a relation's other thought's is not.
-  const oddTrust = await settledOf(partsStore({ [O]: { total: 1, parts: [normalisePartOn(onRow({ other_trust: "of a later brain" }))] } }), [{ id: O }]);
-  assert(oddTrust?.[O]?.settled[0].by.trust === null && oddTrust[O].settledMore === 0, "the trust of the thought that shows a part is one of the brain's words, or none: a word this server does not know is not given");
+  const oddTrust = await label(partsStore({ [O]: { total: 1, parts: [normalisePartOn(onRow({ other_trust: "of a later brain" }))] } }), [{ id: O }]);
+  reads(() => oddTrust?.[O]?.settled[0].by.trust === null && oddTrust[O].settledMore === 0, "the trust of the thought that shows a part is one of the brain's words, or none: a word this server does not know is not given");
   // Best-effort: a parts read that fails is not read, said once in the log. So is a superseding read that throws:
   // a fake's, here. The shipped store's never throws: it answers none on any failure, so a failure there reads as
   // "not superseded" with no word (review pass 2: this row's label said a role without a table gives null; SMD-4639).
@@ -10329,23 +10336,67 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts"),
     `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws; the log says why once a read (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
   // fetch's fields: only where the thought holds a part, the count of the rest only where there is one, and null when not read.
-  assert(JSON.stringify(settledResult(null, O)) === '{"settled":null}' && JSON.stringify(settledResult(labelled, N)) === "{}" && JSON.stringify(settledResult({}, O)) === "{}"
+  reads(() => JSON.stringify(settledResult(null, O)) === '{"settled":null}' && JSON.stringify(settledResult(labelled, N)) === "{}" && JSON.stringify(settledResult({}, O)) === "{}"
       && settledResult(labelled, O).settled?.length === 2 && settledResult(labelled, O).settledMore === 3 && !("settledMore" in settledResult({ [O]: { settled: hit!.settled, settledMore: 0 } }, O)),
     "fetch's fields: the parts and the count of the rest where the thought holds some, no count where none is left out, nothing where it holds none, and null where they were not read");
+  // Review pass 3. fetch itself asks for its thought's first twenty parts and passes on how many more stand. The
+  // rows above ask the label, whose default the operation can override with every one of them passing: the third
+  // code review ran `settledOf(store, [thought], 3)` and a dropped `settledMore` through this suite, 1,857 of 1,857.
+  // So the core's own fetch, over a store that holds a thought with twenty-three parts and nothing else. The labels
+  // it cannot read there say so in the log, which is kept off this run's output.
+  const { createCore: coreOf } = await import("./core/index.ts");
+  const fetchAsked: { ids: string[]; per: number }[] = [];
+  const manyStore = {
+    getThought: async (id: string) => (id === O ? { id: O, content: "A thought of many items.", metadata: {}, created_at: "2026-11-20T10:00:00.000Z", updated_at: "2026-11-20T10:00:00.000Z" } : null),
+    settledPartsAmong: async (ids: string[], per: number) => {
+      fetchAsked.push({ ids, per });
+      return { [O]: { total: 23, parts: Array.from({ length: Math.min(per, 23) }, (_, i) => normalisePartOn(onRow({ id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, statement: `item ${i + 1} stands` }))) } };
+    },
+    supersededAmong: async () => ({}),
+  };
+  type Many = { ok?: boolean; value?: Record<string, any> } | null;
+  let many = null as Many, manyTitle = "";
+  console.error = () => {};
+  try {
+    many = await coreOf({ env: () => ({}) as never, store: async () => manyStore as never, door: "test" }).fetch({ name: "reader", scope: "read" } as never, { id: O }) as unknown as Many;
+    manyTitle = String((JSON.parse(renderFetch(many as never).content[0].text) as { title?: unknown }).title);
+  } catch { /* said by the row below */ } finally { console.error = realError; }
+  reads(() => many?.ok === true && fetchAsked.length === 1 && fetchAsked[0].ids.join() === O && fetchAsked[0].per === PARTS_ON_FETCH && many.value?.settled.length === 20
+      && many.value.settled[0].statement === "item 1 stands" && many.value.settled[19].statement === "item 20 stands" && many.value.settledMore === 3 && manyTitle.includes("[settled in part: 23] "),
+    `fetch asks for its thought's first twenty parts and passes on how many more stand: of twenty-three, twenty shown in the read's order, three counted, and the title's count the whole (asked ${fetchAsked.map((a) => a.per).join()}; ${many?.value?.settled?.length} + ${many?.value?.settledMore}; ${manyTitle.slice(0, 50)})`);
+  // Review pass 3: fetch's description is held to the 4,096 characters a client keeps for a tool it loads upfront,
+  // which review pass 2 cut it to (4,105 before). Nothing read a description's length, and this cut's sentences are
+  // its tail, the first to go. By characters and by bytes: which of them a client counts is not known. The other
+  // tools' descriptions, two of them past the bound today, are SMD-4642's.
+  const fetchDescription = String((await import("./core/schemas.ts")).SPECS.fetch.description);
+  const fetchBytes = new TextEncoder().encode(fetchDescription).length;
+  assert(fetchDescription.length > 1000 && fetchDescription.length <= 4096 && fetchBytes <= 4096,
+    `fetch's description fits the 4,096 characters a client keeps for a tool it loads upfront, by characters and by bytes (${fetchDescription.length} characters, ${fetchBytes} bytes)`);
   // The reply's marks: how many parts stand before the title, after the others' marks; the thought that shows a part
   // marked where it is outside text; a read that failed said in the title and a note; a thought with none as it was.
   const fetchedBase = { id: O, title: "A title", text: "The text.", url: "https://example.test/t", metadata: {} };
-  const reply = (v: Record<string, unknown>) => JSON.parse(renderFetch({ ok: true, value: { ...fetchedBase, ...v } } as never).content[0].text) as { title: string; text: string; settled?: { shownBy: string; statement: string; by: { title: string } }[] | null; settledNote?: string };
+  type Replied = { title: string; text: string; settled?: { shownBy: string; statement: string; by: { title: string } }[] | null; settledNote?: string };
+  const reply = (v: Record<string, unknown>): Replied => {
+    try { return JSON.parse(renderFetch({ ok: true, value: { ...fetchedBase, ...v } } as never).content[0].text) as Replied; } catch (e) { return { title: `the reply threw: ${String(e).slice(0, 80)}`, text: "" }; }
+  };
   const fetchedMarked = reply({ ...settledResult(labelled, O) }), plainFetch = reply({}), unread = reply({ settled: null }), fetchedOutside = reply({ metadata: { trust: "ingested" }, ...settledResult(labelled, O) });
-  assert(fetchedMarked.title === "[settled in part: 5] A title" && fetchedMarked.text === "The text." && fetchedMarked.settled?.length === 2 && !fetchedMarked.settled[0].by.title.startsWith("[ingested]") && fetchedMarked.settled[1].by.title.startsWith("[ingested] ")
+  reads(() => fetchedMarked.title === "[settled in part: 5] A title" && fetchedMarked.text === "The text." && fetchedMarked.settled?.length === 2 && !fetchedMarked.settled[0].by.title.startsWith("[ingested]") && fetchedMarked.settled[1].by.title.startsWith("[ingested] ")
       // Review pass 1: the words of a thought of outside text carry the notice before them, as that thought's own text
       // does at fetch; an operator's thought's words, and the fetched thought's own statement, come as they are.
       && fetchedMarked.settled[0].shownBy === "the exporter shipped on Thursday" && fetchedMarked.settled[1].shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday`
       && fetchedMarked.settled[1].statement === "the count stands at 40" && JSON.stringify(fetchedMarked).split(INGESTED_NOTICE).length === 2 && hit!.settled[1].shownBy === "the exporter shipped on Thursday"
       && !("settledNote" in fetchedMarked) && plainFetch.title === "A title" && !("settled" in plainFetch) && !("settledNote" in plainFetch)
-      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === "Whether a statement of this thought is settled could not be read (for instance, a brain before migration 157, or a server role without SELECT on settled_parts): it may hold one."
+      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read (for instance, a brain before migration ${onFile.slice(0, 3)}, or a server role without SELECT on settled_parts): it may hold one.`
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
     `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
+  // Review pass 3: the title's mark is one helper's, for a related thought and for the thought that shows a part.
+  // A related thought of outside text has its title marked, and an operator's or one of no trust has not. No row of
+  // this suite rendered a fetch with relations: a helper that marked every title passed all of it, the marked one
+  // being held on Postgres alone (test-rest-sql), and the rows above reaching the helper only for outside text.
+  const related = (trust: string | null, title: string) => ({ id: W, relation: "related", otherIs: "newer", other: { id: N, title, trust, created_at: null, supersededBy: null }, confidence: 0.9, judgedAt: null, stale: false });
+  const withRelations = reply({ relations: [related("ingested", "An outside title"), related("operator", "An operator's title"), related(null, "A title of no trust")] }) as Replied & { relations?: { other: { title?: string } }[] };
+  reads(() => withRelations.relations?.map((r) => r.other.title).join(" | ") === "[ingested] An outside title | An operator's title | A title of no trust",
+    `fetch's reply marks a related thought's title where it is outside text, and no other's (${withRelations.relations?.map((r) => r.other?.title).join(" | ")})`);
   // Review pass 2. The settled mark is the last of the title's marks: after who holds a ticket the thought names and
   // after what matters among the items it names, each read or not. No fixture carried the other two, so the mark
   // could stand ahead of both with every row passing.

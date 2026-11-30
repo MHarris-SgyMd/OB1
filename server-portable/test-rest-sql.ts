@@ -481,6 +481,9 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
           && out.content[0].text === fm.text && same(out.structuredContent, fm.sc) && String((fm.sc as { title?: string } | undefined)?.title).startsWith("[settled in part: 1] ")
           && bare.status === 200 && !("settled" in bare.body),
         `fetch on a thought an accepted part stands on: REST's value gives the part whole, its statement, the words that show it and the thought they are from; the tool's reply is that value with its title marked, the same rendered here from REST's answer; a thought with no part carries no such field (${fr.status}; ${JSON.stringify(settled?.[0])?.slice(0, 150)}; ${String((fm.sc as { title?: string } | undefined)?.title).slice(0, 40)})`);
+    } catch (e) {
+      // Review pass 3: a throw here is this row's failure, not the suite's end (the try had a finally and no catch).
+      assert(false, `fetch on a thought an accepted part stands on ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
     } finally {
       await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;
     }

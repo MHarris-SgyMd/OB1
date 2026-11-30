@@ -25224,7 +25224,7 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought �
     const COLS = "holder_id,id,statement,shown_by,word,word_group,other_is,other_id,other_created_at,other_trust,other_head,judged_at,accepted_at,holder_edited,shown_by_in_text,place,total";
     const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_accepted_holder_idx'`))?.d ?? "";
     assert((await functionsNamed("settled_parts_on")) === 1 && lastDefinerOf("settled_parts_on") === file && meta.d === false && meta.v === "s" && meta.cols === COLS
-        && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && /ob1:parts-on-a-thought/.test(body) && /ob1:a-part-shows-while-its-thought-says-it/.test(body)
+        && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && comment.includes(`(${NUM}, SMD-4446)`) && /ob1:parts-on-a-thought/.test(body) && /ob1:a-part-shows-while-its-thought-says-it/.test(body)
         && /ON (public\.)?settled_parts USING btree \(holder_id\) WHERE \(status = 'accepted'(::text)?\)$/.test(index)
         // The read asks the index's own terms: the status and the holder, and nothing that would read the rest of the table.
         && /WHERE s\.status = 'accepted' AND s\.holder_id = ANY\(p_ids\)/.test(body)
@@ -25234,9 +25234,13 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought �
         // whole, one call of each (016's fingerprint folds the text once more inside it: SMD-4643), as the one that
         // carries the place is; the other thought's head is the reads' 500 characters; and the statement is planned
         // once a connection, the function's own setting. (Review pass 2: two pins on names of an earlier draft are out.)
-        && body.split("ob1_quote_place(").length === 4 && !/position\(/.test(body) && /holders AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body)
-        && /ob1:a-holder-is-read-once/.test(body) && body.split("content_fingerprint_of(").length === 2 && body.split("regexp_replace(h.content").length === 2
-        && /ob1_quote_place\(h\.folded, lower\(btrim\(regexp_replace\(m\.statement/.test(body) && /left\(x\.content, 500\)/.test(body) && meta.cfg === "plan_cache_mode=force_generic_plan"
+        // Review pass 3: a part's quote is placed by 156's ob1_part_quote_place, which does not judge again a text the
+        // part was judged at: once a part for the holder's folded text, and once for the other thought's fold, where
+        // its text as written does not say the words whole (that one arm asks the plain helper first, and takes the
+        // other thought's fingerprint, the function's second call of 016's, only when it is reached).
+        && body.split("ob1_part_quote_place(").length === 3 && body.split("ob1_quote_place(").length === 2 && !/position\(/.test(body) && /holders AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body)
+        && /ob1:a-holder-is-read-once/.test(body) && body.split("content_fingerprint_of(").length === 3 && body.split("regexp_replace(h.content").length === 2
+        && /ob1_part_quote_place\(h\.folded, lower\(btrim\(regexp_replace\(m\.statement/.test(body) && /left\(x\.content, 500\)/.test(body) && meta.cfg === "plan_cache_mode=force_generic_plan"
         // …and gives its rows in one order: by thought, then where its text says each, then the part's id.
         && /ORDER BY g\.holder_id, g\.place, g\.id;\s*END\s*$/.test(body),
       `one settled_parts_on, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the three sentinels, a holder's text folded for the places and fingerprinted by one call of each, every place on the folded scale, its own plan-cache setting, the index on the holder for accepted rows, the read asking by that index's terms, and its rows in one order (${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
@@ -25464,6 +25468,140 @@ console.log("\n[142] Migration 157: the settled parts that stand on a thought �
     assert(marked?.id === pMark && Number(marked.place) === "[142] marks: we set retry".length + 1 && marked.holder_edited === false
         && markedFolded?.id === pMark && Number(markedFolded.place) === Number(marked.place) && markedFolded.holder_edited === false,
       `a part whose stored run begins with a mark the pass took in beside a letter shows on its thought, as written and through the fold (${marked?.place}, ${markedFolded?.place})`);
+
+    // Review pass 3. A text the part was judged at is not judged again (156's ob1_part_quote_place; PR 3a-1's third
+    // review found the listing saying "no longer in its text" of texts nobody had edited). The pass records a
+    // statement by its own rule, which is not the database's at every character: a Thai statement that follows a
+    // vowel sign, which this database reads as standing inside a word. Accepted, such a part stands on its unmoved
+    // thought. Then by cases no class decides. A statement and showing words that each stand inside a longer number
+    // in their own unmoved text are on the read. Each text is asked for whole words once it has moved, by its own
+    // flag: an edit of the other thought says its words are gone and leaves the part standing, and an edit of the
+    // holder takes the part off the read. For an older holder and for a newer one, whose two flags are the other way.
+    const VO = await cap("[142] ระบบนี้ดีมากแล้ว ใช้งานได้", 106), VN = await cap("[142] the system was switched off in May", 107);
+    const pThai = await part(VO, VN, "older", "มากแล้ว", "switched off in May", "updates");
+    await decide(pThai, "accept");
+    const [thaiOn] = await on([VO], 5);
+    const helperOnThai = (await one<{ at: number }>(`SELECT ob1_quote_place(lower($1::text), lower($2::text)) AS at`, ["[142] ระบบนี้ดีมากแล้ว ใช้งานได้", "มากแล้ว"])).at;
+    const NO = await cap("[142] seam: the count is 52 in the ledger", 108), NN = await cap("[142] seam: the count rose to 60 by June", 109);
+    const pInside = await part(NO, NN, "older", "the count is 5", "the count rose to 6", "updates");
+    await decide(pInside, "accept");
+    const [insideOn] = await on([NO], 5);
+    await edit(NN, "[142] seam: the count rose to 60 by June (checked)");
+    const [otherMoved] = await on([NO], 5);
+    await edit(NO, "[142] seam: the count is 52 in the ledger (checked)");
+    const holderMoved = await on([NO], 5);
+    const QO = await cap("[142] seam: the tally is 70 in the ledger", 110), QN = await cap("[142] seam: the tally fell to 31 by June", 111);
+    const pInsideN = await part(QO, QN, "newer", "the tally fell to 3", "the tally is 7", "corrects");
+    await decide(pInsideN, "accept");
+    const [newerOn] = await on([QN], 5);
+    await edit(QO, "[142] seam: the tally is 70 in the ledger (checked)");
+    const [newerOtherMoved] = await on([QN], 5);
+    await edit(QN, "[142] seam: the tally fell to 31 by June (checked)");
+    const newerHolderMoved = await on([QN], 5);
+    assert(thaiOn?.id === pThai && thaiOn.holder_edited === false && thaiOn.shown_by_in_text === true && Number(thaiOn.place) === "[142] ระบบนี้ดี".length + 1
+        && insideOn?.id === pInside && insideOn.holder_edited === false && insideOn.shown_by_in_text === true && Number(insideOn.place) === "[142] seam: ".length + 1
+        && otherMoved?.id === pInside && otherMoved.holder_edited === false && otherMoved.shown_by_in_text === false && holderMoved.length === 0
+        && newerOn?.id === pInsideN && newerOn.other_is === "older" && newerOn.holder_edited === false && newerOn.shown_by_in_text === true && Number(newerOn.place) === "[142] seam: ".length + 1
+        && newerOtherMoved?.id === pInsideN && newerOtherMoved.holder_edited === false && newerOtherMoved.shown_by_in_text === false && newerHolderMoved.length === 0,
+      `a text the part was judged at is not judged again: an accepted part whose statement the pass took after a vowel sign stands on its unmoved thought (the helper alone says ${helperOnThai} of it here), and so does one whose statement and showing words each stand inside a longer number; each text is asked for whole words once it has moved, the other thought's saying its words are gone and the holder's taking the part off the read, for an older holder and a newer (${[thaiOn?.place, insideOn?.shown_by_in_text, otherMoved?.shown_by_in_text, holderMoved.length, newerOn?.shown_by_in_text, newerOtherMoved?.shown_by_in_text, newerHolderMoved.length].join(", ")})`);
+
+    // The third code review, on the read's own terms: seven that no row held, each mutant passing the section.
+    // The folds first. Every text above is one line of single spaces. Here a statement and its showing words are
+    // stored over line breaks, and a second pair with white space at either end, on thoughts nobody edited: both
+    // parts stand, at their places in the folded text, their words in the other thought. Then both thoughts are
+    // wrapped again, a tab, line breaks and runs of spaces where single spaces and line breaks stood. 016 reads
+    // neither as moved, and the read is the same. So the holder's fold, the statement's at every run and not the
+    // first alone, the other thought's and the showing words' own each read a tab or a line break as a space, and
+    // white space at either end of a stored run as nothing.
+    const FO_TEXT = "[142] fold: The exporter ships\non Friday\nat noon, they said. The lamp is lit.";
+    const FN_TEXT = "[142] fold: it went out\non Thursday\nat ten; the lamp was put out";
+    const FO = await cap(FO_TEXT, 112), FN = await cap(FN_TEXT, 113);
+    const pFold = await part(FO, FN, "older", "The exporter ships\non Friday\nat noon", "went out\non Thursday\nat ten", "updates");
+    const pTrim = await part(FO, FN, "older", "\n The lamp is lit\t", "\tthe lamp was put out \n", "updates");
+    await decide(pFold, "accept"); await decide(pTrim, "accept");
+    const foldShape = (rows: Row[]) => rows.map((r) => `${r.id === pFold ? "fold" : r.id === pTrim ? "trim" : "another"}@${r.place}:${r.holder_edited}/${r.shown_by_in_text}/${r.total}`).join(" ");
+    const foldA = foldShape(await on([FO], 5));
+    const FO_WRAPPED = "[142] fold: The exporter\tships on\nFriday at\n\n noon, they said. The   lamp\nis lit.";
+    const FN_WRAPPED = "[142] fold: it went out on\nThursday at\tten; the lamp\nwas put   out";
+    await edit(FO, FO_WRAPPED); await edit(FN, FN_WRAPPED);
+    const wrapped = await q<{ id: string; content: string }>(`SELECT id::text AS id, content FROM thoughts WHERE id IN ($1::uuid, $2::uuid)`, [FO, FN]);
+    const foldB = foldShape(await on([FO], 5));
+    const FOLD_HELD = `fold@${"[142] fold: ".length + 1}:false/true/2 trim@${"[142] fold: the exporter ships on friday at noon, they said. ".length + 1}:false/true/2`;
+    assert(foldA === FOLD_HELD && foldB === FOLD_HELD && wrapped.find((t) => t.id === FO)?.content === FO_WRAPPED && wrapped.find((t) => t.id === FN)?.content === FN_WRAPPED,
+      `a statement and showing words stored over line breaks, and a pair stored with white space at either end, stand on thoughts nobody edited, and still do once both thoughts are wrapped again with a tab, line breaks and runs of spaces: each fold reads any white space, at every run, and none at a stored run's ends (${foldA} | ${foldB})`);
+
+    // The cut's tie. Three later thoughts each show one statement settled: three parts at one place, a part being
+    // one pair's judgement. Which of them the first `per` keeps is by the part's id, the order's last key, and not
+    // by the order the rows were written in, which here is largest id first.
+    const KO = await cap("[142] tie: the door is open, as the plan says", 114);
+    const KN = [await cap("[142] tie: the door was closed on Monday", 115), await cap("[142] tie: the door stayed closed on Tuesday", 116), await cap("[142] tie: the door is closed for good", 117)];
+    const TIE = ["00000000-0000-4000-8000-0000000142c3", "00000000-0000-4000-8000-0000000142c2", "00000000-0000-4000-8000-0000000142c1"];
+    for (const [i, id] of TIE.entries()) {
+      await db.query(`INSERT INTO settled_parts (id, older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+                      VALUES ($1::uuid, $2::uuid, $3::uuid, 'older', 'the door is open', 'closed', 'updates', '[142] a tie', 'fp-o', 'fp-n', $4::text, timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00')`, [id, KO, KN[i], JUDGE]);
+    }
+    const tieOne = await on([KO], 1), tieTwo = await on([KO], 2), tieAll = await on([KO], 5);
+    assert(tieOne.length === 1 && tieOne[0].id === TIE[2] && Number(tieOne[0].total) === 3 && tieTwo.map((r) => r.id).join() === [TIE[2], TIE[1]].join()
+        && tieAll.map((r) => r.id).join() === [TIE[2], TIE[1], TIE[0]].join() && new Set(tieAll.map((r) => Number(r.place))).size === 1,
+      `parts at one place are cut by their ids: of three written largest id first, a read of one keeps the smallest and a read of two the two smallest (${tieOne[0]?.id.slice(-2)}; ${tieTwo.map((r) => r.id.slice(-2)).join()}; place ${tieAll[0]?.place})`);
+
+    // Which words the other thought is asked for: the words that show the part, never the statement. The other
+    // thought here says the holder's statement itself, and once edited no longer says the showing words. And both
+    // texts are read whole: a statement far into its thought stands, and showing words far into the other thought
+    // are found there, past the 500 characters the row carries of it and past the 6,000 the pass reads.
+    const GO = await cap("[142] quote: the gate is shut.", 118), GN = await cap("[142] quote: the gate is shut no longer; it was opened in May", 119);
+    const pQuote = await part(GO, GN, "older", "the gate is shut", "it was opened in May", "updates");
+    await decide(pQuote, "accept");
+    const [quoteHeld] = await on([GO], 5);
+    await edit(GN, "[142] quote: the gate is shut no longer; it stood open by June");
+    const [quoteGone] = await on([GO], 5);
+    const FAR = "word ".repeat(1300);
+    const LO = await cap(`[142] far: ${FAR}the valve is open.`, 120), LN = await cap(`[142] far: ${FAR}the valve was shut in May`, 121);
+    const pFar = await part(LO, LN, "older", "the valve is open", "the valve was shut in May", "updates");
+    await decide(pFar, "accept");
+    const [far] = await on([LO], 5);
+    assert(quoteHeld?.id === pQuote && quoteHeld.shown_by_in_text === true && quoteGone?.id === pQuote && quoteGone.shown_by_in_text === false && quoteGone.holder_edited === false
+        && far?.id === pFar && Number(far.place) === `[142] far: ${FAR}`.length + 1 && far.shown_by_in_text === true && far.other_head.length === 500 && !far.other_head.includes("valve"),
+      `the other thought is asked for the words that show the part, not for the statement: one that says the statement and no longer those words reads as not holding them; and both texts are read whole, a statement ${FAR.length} characters into its thought standing and showing words as far into the other found (${quoteHeld?.shown_by_in_text} -> ${quoteGone?.shown_by_in_text}; place ${far?.place}, ${far?.shown_by_in_text})`);
+
+    // The read's cost, held by counting calls, as [141] holds the listing's. (The shape row above counts names in
+    // the source: three bodies that undo review pass 1's cost fixes keep every count and every row. They read the
+    // other thought before the cut, take the fingerprint once a part, or fold every thought of the brain.) Both
+    // functions are replaced by copies that count their calls and answer as the shipped ones do, declared as those
+    // are. A thought with twelve parts, three asked for: the helper once a part for the places and once a row
+    // returned for the other thought's words, and one fingerprint, the holder's. A thought with none: neither. A
+    // part whose words the other thought no longer says: the helper once more, in the arm that reads the fold, and
+    // one more fingerprint, the other thought's, taken in that arm alone.
+    const CO = await cap(`[142] cost: ${Array.from({ length: 12 }, (_, i) => `entry ${String(i + 1).padStart(2, "0")} holds;`).join(" ")}`, 122);
+    const CN = await cap("[142] cost, later: every entry was closed", 123);
+    await db.query(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+                    SELECT $1::uuid, $2::uuid, 'older', 'entry ' || lpad(g::text, 2, '0') || ' holds', 'every entry was closed', 'resolves', '[142] cost', 'fp-o', 'fp-n', $3::text,
+                           timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00'
+                      FROM generate_series(1, 12) g`, [CO, CN, JUDGE]);
+    const counts: string[] = [];
+    await db.exec(`CREATE SEQUENCE calls_142_place; CREATE SEQUENCE calls_142_print;
+      ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_shipped;
+      CREATE FUNCTION ob1_quote_place(p_text text, p_quote text) RETURNS int LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $f$ BEGIN PERFORM nextval('calls_142_place'); RETURN ob1_quote_place_shipped(p_text, p_quote); END $f$;
+      ALTER FUNCTION content_fingerprint_of(text) RENAME TO content_fingerprint_of_shipped;
+      CREATE FUNCTION content_fingerprint_of(p_content text) RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $f$ BEGIN PERFORM nextval('calls_142_print'); RETURN content_fingerprint_of_shipped(p_content); END $f$`);
+    try {
+      const counted = async (ids: string[], per: number) => {
+        await db.exec(`ALTER SEQUENCE calls_142_place RESTART; ALTER SEQUENCE calls_142_print RESTART`);
+        const rows = await on(ids, per);
+        const n = await one<{ place: string; print: string }>(`SELECT (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM calls_142_place)::text AS place, (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM calls_142_print)::text AS print`);
+        return `${rows.length} rows, ${n.place} places, ${n.print} fingerprints`;
+      };
+      counts.push(await counted([CO], 3));
+      counts.push(await counted([BARE], 3));
+      counts.push(await counted([GO], 5));
+    } catch (e) { counts.push(`threw: ${(e as Error).message.slice(0, 120)}`); } finally {
+      await db.exec(`DROP FUNCTION ob1_quote_place(text, text); ALTER FUNCTION ob1_quote_place_shipped(text, text) RENAME TO ob1_quote_place;
+        DROP FUNCTION content_fingerprint_of(text); ALTER FUNCTION content_fingerprint_of_shipped(text) RENAME TO content_fingerprint_of;
+        DROP SEQUENCE calls_142_place; DROP SEQUENCE calls_142_print`);
+    }
+    assert(counts.join(" | ") === "3 rows, 15 places, 1 fingerprints | 0 rows, 0 places, 0 fingerprints | 1 rows, 3 places, 2 fingerprints"
+        && (await functionsNamed("ob1_quote_place")) === 1 && (await functionsNamed("content_fingerprint_of")) === 1 && (await on([CO], 3)).length === 3,
+      `the read asks where a quote stands once a part of the thoughts asked for and once a row returned, and takes one fingerprint a holder: twelve parts and three rows, a thought with none, and a part whose words the other thought no longer says, which the fold's arm asks once more with that thought's fingerprint; the shipped functions are back (${counts.join(" | ")})`);
 
     // A re-apply is a no-op: one function, the index as it was, the read the same.
     const was = JSON.stringify(await on([O1, N1], 50));

@@ -22,8 +22,8 @@ export type PartOther = { id: string; created_at: string | null; trust: string |
  * other thought's, each as the part's row keeps them. `group` is what anything that acts on a part reads (151's
  * word_group), `word` the writer's label, kept as data. `otherIs`: which of the pair the other thought is, by capture
  * order. `holderEdited`: the thought's text has moved since the part was judged, the statement still in it.
- * `shownByInText`: the other thought's text still says the words that show it as whole words, as written or as the
- * fold reads them.
+ * `shownByInText`: the other thought's text says the words that show it, as written or as the fold reads them. A text
+ * unmoved since the part was judged is not judged again; one that has moved is asked for whole words.
  */
 export type PartOn = {
   id: string;

@@ -1545,7 +1545,9 @@ console.log("\n[10b] listSettledParts reads migration 156's listing through the 
 }
 
 console.log("\n[10c] settledPartsAmong reads migration 157's read through the one read every surface makes (SMD-4446 PR 3c)");
-{
+// Review pass 3: the section is a try, so a read that throws where none is expected is a failed row and not the
+// suite's end with no tally (three reads were awaited bare). Its body is the block it was.
+try {
   // The pass writes the rows and a reviewer accepts them (both calls made directly here); the store reads back, for
   // the thoughts asked for, the parts that stand on each.
   const older = await store.captureThought({ content: "on: we bill monthly; the cap is 40 seats; the pilot is open", payload: { metadata: {} }, embedding: unit(8) });
@@ -1611,6 +1613,8 @@ console.log("\n[10c] settledPartsAmong reads migration 157's read through the on
     `the other thought's first words are cut at THREAD_HEAD_CHARS, the length the relation and thread reads title a thought from (${head?.length} of ${LONG.length}; ${THREAD_HEAD_CHARS})`);
   await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid, ${bare.id}::uuid, ${gate.id}::uuid, ${long.id}::uuid)`;
   await admin6.close();
+} catch (e) {
+  assert(false, `[10c] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
 }
 
 console.log("\n[11] logActions: the one writer of action rows — a batch in one statement, an absent agent as SQL NULL, a malformed agent or target refused loudly by column (migration 034, SMD-1719)");

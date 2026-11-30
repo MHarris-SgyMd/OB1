@@ -1,30 +1,33 @@
 // Settled parts, read (SMD-4446 PR 3c): the accepted parts that stand on a thought, as fetch carries them.
 //
 // A settled part (151) is a statement of one thought that the other thought of a pair shows no longer holds, or is
-// done. A reviewer's accept makes it stand: the thought is not superseded and not demoted, and a read of it says
+// done. A reviewer's accept makes it stand: the accept supersedes and demotes nothing, and a read of the thought says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
 // PR 3). One rule for every read, migration 157's: an accepted part stands on its thought while the thought's text
-// still says the statement as whole words, both read as the part's identity reads a statement, so a statement edited
+// says the statement, both read as the part's identity reads a statement. A text unmoved since the part was judged is
+// not judged again (review pass 3), and one that has moved is asked for whole words, so a statement edited
 // out, or that an edit ran on into a letter or digit, is on no read, and a pending, stale or rejected part never is.
 // One an edit continued past a punctuation mark ("$5" to "$5.50") still stands, with `editedSince` true (SMD-4638).
 // Standing is read from the words each time: a statement that is in the text again is shown again. The parts of
 // a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
 //
 // fetch gives each part whole: the statement (the thought's own words), the words that show it and the thought they
-// are from, its title marked by its trust where it is outside text, as a relation's other thought is; the reply puts
-// the ingested notice before such a thought's words (render.ts). It labels and never ranks: nothing here is read by
-// a search's order. The thought and its parts are two reads: an edit of the thought between them shows in that one
-// reply, as a relation's `stale` can (review pass 1 measured it; not taken, one request wide).
+// are from, with its trust. MCP's reply marks that thought's title where it is outside text, as a relation's other
+// thought's is, and puts the ingested notice before its words (render.ts); REST's value carries neither mark. It
+// labels and never ranks: nothing here is read by a search's order. The thought and its parts are two reads: an edit
+// of the thought between them shows in that one reply, as a relation's `stale` can (review pass 1 measured it; not
+// taken, one request wide).
 
-import { thoughtTitle } from "../thoughts.ts";
 import type { ThoughtStore } from "../store.ts";
 import { PART_GROUP_WORDS, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, type PartOn, type PartsOn } from "../parts-on.ts";
-import type { Trust } from "./filter.ts";
-import { trustWord } from "./relations.ts";
+import { otherThought, type RelatedThought } from "./relations.ts";
 
-/** The thought that shows a part: its id, title, time, trust (`ingested` for outside text) and the thought superseding it. */
-export type SettledBy = { id: string; title: string; trust: Trust | null; created_at: string | null; supersededBy: string | null };
+/**
+ * The thought that shows a part: a relation's other thought, always with its title. Its id, title, trust (`ingested`
+ * for outside text), time and the thought superseding it, built where a relation's is (review pass 3).
+ */
+export type SettledBy = RelatedThought & { title: string };
 /**
  * A part as fetch shows it: its id; the group anything that acts on it reads, null for one this server does not
  * know (a brain migrated ahead); the writer's word, kept as data; the statement, the thought's own words; the words
@@ -43,7 +46,7 @@ const groupWord = (g: string): PartGroup | null => (Object.hasOwn(PART_GROUP_WOR
 
 const shown = (p: PartOn, superseded: Record<string, string>): SettledShown => ({
   id: p.id, group: groupWord(p.group), word: p.word, statement: p.statement, shownBy: p.shownBy, otherIs: p.otherIs,
-  by: { id: p.other.id, title: thoughtTitle(p.other.head, p.other.created_at), trust: trustWord(p.other.trust), created_at: p.other.created_at, supersededBy: superseded[p.other.id] ?? null },
+  by: otherThought(p.other, superseded[p.other.id], p.other.head),
   acceptedAt: p.acceptedAt, editedSince: p.holderEdited, shownByInText: p.shownByInText,
 });
 

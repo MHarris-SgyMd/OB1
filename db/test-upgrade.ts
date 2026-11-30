@@ -8094,6 +8094,9 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
 {
   const the157 = MIGRATIONS.find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the157.slice(0, 3);
+  // Review pass 3: the refusal names the listing's file too, and that number was text here. Read from the tree, a
+  // renumber that renames the files and misses the migration's message fails the row below.
+  const NEEDS = `migration ${NUM} needs 016, 151 and ${MIGRATIONS.find((f) => /^\d{3}_parts_listing\.sql$/.test(f))!.slice(0, 3)}`;
   await dropSchema(URL_);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f < the157 });
   const sql = new SQL({ url: URL_, max: 1 });
@@ -8129,9 +8132,15 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   const withoutPlace = await apply157();
   const madeWithoutPlace = await made();
   await sql`ALTER FUNCTION ob1_quote_place_away(text, text) RENAME TO ob1_quote_place`;
-  assert(without === `migration ${NUM} needs 016, 151 and 156; this schema lacks settled_parts, settled_parts.holder, settled_parts.holder_id, settled_parts.word_group, settled_parts.older_fingerprint, settled_parts.newer_fingerprint, settled_parts.judged_at, settled_parts.reviewed_at`
-         && madeWithout === "false/false" && withoutPlace === `migration ${NUM} needs 016, 151 and 156; this schema lacks ob1_quote_place(text, text)` && madeWithoutPlace === "false/false",
-    `without 151's settled_parts the file is refused by name, the table and its seven columns, and without 156's ob1_quote_place by that one; neither makes the read or its index (${without}; ${withoutPlace}; ${madeWithout}, ${madeWithoutPlace})`);
+  // …and without 156's ob1_part_quote_place, which places a part's quote since review pass 3, by that name.
+  await sql`ALTER FUNCTION ob1_part_quote_place(text, text, boolean) RENAME TO ob1_part_quote_place_away`;
+  const withoutPartPlace = await apply157();
+  const madeWithoutPartPlace = await made();
+  await sql`ALTER FUNCTION ob1_part_quote_place_away(text, text, boolean) RENAME TO ob1_part_quote_place`;
+  assert(without === `${NEEDS}; this schema lacks settled_parts, settled_parts.holder, settled_parts.holder_id, settled_parts.word_group, settled_parts.older_fingerprint, settled_parts.newer_fingerprint, settled_parts.judged_at, settled_parts.reviewed_at`
+         && madeWithout === "false/false" && withoutPlace === `${NEEDS}; this schema lacks ob1_quote_place(text, text)` && madeWithoutPlace === "false/false"
+         && withoutPartPlace === `${NEEDS}; this schema lacks ob1_part_quote_place(text, text, boolean)` && madeWithoutPartPlace === "false/false",
+    `without 151's settled_parts the file is refused by name, the table and its seven columns, and without either of 156's two helpers by that one's name; none makes the read or its index (${without}; ${withoutPlace}; ${withoutPartPlace}; ${madeWithout}, ${madeWithoutPlace}, ${madeWithoutPartPlace})`);
 
   const applied = await apply157();
   type On = { holder_id: string; id: string; statement: string; other_is: string; other_id: string; other_head: string; holder_edited: boolean; shown_by_in_text: boolean; place: number; total: number };
@@ -8165,6 +8174,25 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   const again = await apply157();
   assert(again === "applied" && (await parts()) === before && (await made()) === "true/true" && JSON.stringify(await on([O, N])) === JSON.stringify(mine),
     `applied again is a no-op: the parts, the index and the read as they were (${again})`);
+
+  // Review pass 3. A text the part was judged at is not judged again. On this database a vowel sign is a letter,
+  // which it is not to the pass: the helper does not find the run the pass records after one in the text it came
+  // from (what it says is in the message, and no part of the row: the classes are the locale's). Accepted, the
+  // part stands on its unmoved thought all the same, and is asked again, by the helper, once the text is edited.
+  const { evidenceIn, ownWords } = await import("../server-portable/consolidate.ts");
+  const THAI = "upgrade 157: ระบบนี้ดีมากแล้ว ใช้งานได้", TYPED = "มากแล้ว";
+  const run = evidenceIn(TYPED, THAI) ? ownWords(TYPED, THAI) : null;
+  const TO = await thought(THAI), TN = await thought("upgrade 157: the system was switched off in May");
+  const seamPart = await part(TO, TN, run ?? TYPED, "switched off in May");
+  await sql`SELECT review_settled_part(${seamPart}::uuid, 'accept')`;
+  const helper = Number((await sql`SELECT ob1_quote_place(lower(${THAI}::text), lower(${run ?? TYPED}::text)) AS at`)[0].at);
+  const seamOn = (await on([TO])).find((r) => r.id === seamPart);
+  await sql`UPDATE thoughts SET content = content || ' (checked)' WHERE id = ${TO}::uuid`;
+  const seamAfter = (await on([TO])).find((r) => r.id === seamPart);
+  const ctype157 = String((await sql`SELECT datctype FROM pg_database WHERE datname = current_database()`)[0].datctype);
+  assert(run === TYPED && seamOn !== undefined && seamOn.holder_edited === false && Number(seamOn.place) === [...THAI.slice(0, THAI.indexOf(TYPED))].length + 1
+         && (seamAfter !== undefined) === (helper > 0) && (seamAfter === undefined || seamAfter.holder_edited === true),
+    `a text the part was judged at is not judged again on this database (${ctype157}): an accepted part whose statement the pass took after a vowel sign stands on its unmoved thought, where the helper alone says ${helper}; once the text is edited the helper is asked, and the part ${seamAfter === undefined ? "is on no read" : "still stands"} (place ${seamOn?.place})`);
 
   await sql.close();
 }

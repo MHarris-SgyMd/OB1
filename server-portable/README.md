@@ -1127,37 +1127,42 @@ gives `relations: null` on the reads, and faults the `relations` operation, the 
 A settled part is a statement in one thought that the other thought of a pair shows no longer holds, or is done
 (migration 151; `list_settled_parts` lists them). Once a reviewer accepts one, **`fetch` shows it on the thought that
 holds the statement** (PR 3c-1), through migration 157's `settled_parts_on` and the one read every surface makes
-(`parts-on.ts`). The thought is not superseded and not demoted, and nothing ranks by a part.
+(`parts-on.ts`). The accept supersedes and demotes nothing, and nothing ranks by a part. A thought that another
+supersedes whole shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
 
 - **`settled`** rides only where the thought holds one: the first 20 parts in the order its text says them, with
-  `settledMore` for the rest.
+  `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
   - **Each part** carries its id; its `group` (`no_longer_holds` or `done_or_settled`; null for a group this server
     doesn't know) and the writer's `word`; `statement`, the thought's own words; `shownBy`, the words that show it;
-    and `by`, the thought they are from: its id, title, `trust`, time and `supersededBy`. An outside text's title is
-    marked `[ingested]`, and in the tool's reply its words stand under the ingested notice, as its own text does when
-    it is fetched (review pass 1). REST's answer gives the words as they are, with `by.trust`.
+    and `by`, the thought they are from: its id, title, `trust`, time and `supersededBy`. Over MCP an outside text's
+    title is marked `[ingested]` and its words stand under the ingested notice, as its own text does when it is
+    fetched (review pass 1). REST's answer gives the title and the words as they are, with `by.trust`.
   - **`otherIs`** says whether that thought is the older or the newer of the pair. **`acceptedAt`** is when a
     reviewer accepted the part.
   - **`editedSince`** says the thought's text has moved since the part was judged, with the statement still in it.
     **`shownByInText`** says whether the other thought still holds the words that show it.
-- **A part stands on its thought** while the text still says the statement as whole words, with no letter or digit
-  on either side of it, both read as the part's identity reads a statement: case and white space folded. A statement
+- **A part stands on its thought** while the text says the statement, both read as the part's identity reads a
+  statement: case and white space folded. A text unmoved since the part was judged is not judged again; one that has
+  moved is asked for whole words, with no letter or digit on either side of the statement. A statement
   edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
   continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
   (SMD-4638). A pending, stale or rejected part never is.
   - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
     settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
-    migration 151's open question, for the surface that decides a part.
+    migration 151's open question, for the surface that decides a part. Nor is a part read against another: one
+    whose showing words a later accept settled in their own thought still shows, every flag clean, a second case
+    of that question.
   - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
     letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
-    (PR 3a-1's review pass 2). Two runs the pass can take are found by no read, though their thought never moved
-    (SMD-4623). SMD-4529 replaces the search that stores them.
+    (PR 3a-1's review pass 2). Two runs the pass can take were found by no read, though their thought never moved
+    (SMD-4623), and a third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged
+    is not judged again now, so each is found there. SMD-4529 replaces the search that stores them.
   - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
-- **The title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A part is one
-  pair's judgement: a statement that several thoughts each show settled counts once for each. The text is the
-  thought's own.
-- **`settled: null`** says the parts couldn't be read. The title then starts `[settled parts not read]`, a
-  `settledNote` says so, the log says why, and the fetch goes on.
+- **Over MCP the title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A
+  part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
+  is the thought's own. REST's title is unmarked: `settled` and `settledMore` say it there.
+- **`settled: null`** says the parts couldn't be read: the log says why, and the fetch goes on. Over MCP the title
+  then starts `[settled parts not read]` and a `settledNote` says so; REST's answer carries `settled: null` alone.
 - **The pages carry none yet.** `search_thoughts`, `search_thoughts_keyword` and `list_thoughts` follow (PR 3c-2).
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without

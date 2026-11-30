@@ -3291,7 +3291,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
-| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 156's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` reads the accepted parts standing on its thought through 157's function, which runs as the caller too (SMD-4446 PR 3c-1); the validity read takes a part's lineage row by its part (154); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", `fetch` still answers its thought, with `settled: null`, a title and a note that say the parts were not read and a line in the log at each fetch, the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
+| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 156's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` reads the accepted parts standing on its thought through 157's function, which runs as the caller too (SMD-4446 PR 3c-1); the validity read takes a part's lineage row by its part (154); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", `fetch` still answers its thought, with `settled: null` (over MCP a title and a note also say the parts were not read) and a line in the log at each fetch, the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
 | | `board_findings_posted` (087) | `SELECT` — `brain_info`'s `Findings` row reads what became of the findings board-sync posted to the board (SMD-2682); without it that row says the table is not readable by this role, and nothing else changes. A role granted before SMD-2682 needs `--grant` again |
 | | `forget_thought(uuid, jsonb, boolean)` (144) | `EXECUTE` — `forget_thought`, which runs as its owner since 144 (SMD-1723) and is not PUBLIC's: the one privilege forgetting needs, the stores it reaches staying the owner's. Without it the forget tool alone fails, naming the function, and preflight's `forget definer` row says so. 144 carries a grant 139's function held to the wrapper; a role granted before 144 needs `--grant` again |
 | | `ob1_forget_leftovers()` (144) | `EXECUTE` — preflight's `forgotten` row, which reads every store `forget_thought` reaches as the function's owner; without it the row says it could not verify |
@@ -5812,12 +5812,17 @@ PR 3c): what a read of a thought shows of its accepted parts.
 
 - **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
   that holds one, the accepted parts that stand on it: the first `per` of each
-  (3 by default, 1 to 50), with `total`, how many stand in all.
-  - **A part stands on its holder** while the holder's text still says the
-    statement as whole words (156's `ob1_quote_place`, the rule the pass's
-    check applies to a quote: no letter or digit on either side), both read as
-    the part's identity reads a statement: case and white space folded, as
-    the listing reads a quote. A statement edited out of its thought, or that
+  (3 by default, 1 to 50), with `total`, how many stand in all. Nothing lists
+  the rest of one thought's parts yet (SMD-4685).
+  - **A part stands on its holder** while the holder's text says the
+    statement (156's `ob1_part_quote_place`), both read as the part's
+    identity reads a statement: case and white space folded, as the listing
+    reads a quote. A text that has not moved since the part was judged is
+    not judged again: the pass found the statement there. One that has moved
+    is asked for whole words, no letter or digit on either side (review pass
+    3: every holder was asked, by the database's classes, and an accepted
+    part did not show on a thought nobody had edited where those are not
+    the pass's). A statement edited out of its thought, or that
     an edit ran on into a letter or digit ("The count is 5" in "the count is
     52"), is on no read; its row stays, and the listing shows it with its
     quote said gone. A mark is a boundary: a number or word an edit continued
@@ -5827,7 +5832,9 @@ PR 3c): what a read of a thought shows of its accepted parts.
   - **Standing is read from the words at each read.** Nothing acts on an
     accepted part when its text moves, so a statement that left the text and
     is in it again is shown settled again, by the judgement made before it
-    left. What an edit does to a decided part is 151's open question.
+    left. What an edit does to a decided part is 151's open question. No part
+    is read against another: one whose showing words a later accept settled
+    in their own thought still shows, every flag clean, a second case of it.
   - **The read counts parts.** A part is one pair's judgement: a statement
     that several later thoughts each show settled is a row for each, in
     `total` and among the first `per` alike.
@@ -5836,10 +5843,12 @@ PR 3c): what a read of a thought shows of its accepted parts.
     run can begin or end on a mark that stands against a letter (`_max is 3`
     from `x_max is 3`). `ob1_quote_place` does not ask what stands beside
     such an end (PR 3a-1's review pass 2), so the part is found. Two runs the
-    pass can take are found by no read, though their thought never moved: one
+    pass can take were found by no read, though their thought never moved: one
     cut where the pass stops reading, at 6,000 characters, and one beside a
-    letter outside the Basic Multilingual Plane (SMD-4623). SMD-4529 replaces
-    that search.
+    letter outside the Basic Multilingual Plane (SMD-4623). Both are found on
+    an unmoved thought now, which is not judged again (review pass 3). On a
+    thought that has moved the database's rule still differs from the pass's
+    there. SMD-4529 replaces that search.
   - **Each row** is the part's own words (the statement, the words that show
     it, the writer's word and its group) and the other thought of the pair,
     which holds those words: which of the pair it is, its id, capture time,
@@ -5880,7 +5889,12 @@ PR 3c): what a read of a thought shows of its accepted parts.
   2.6 ms. (Measured with the word-edge rule of PR 3a-1's review pass 1, which
   costs a page of ten about 0.2 ms: the plain substring it replaced read
   1.6 ms on the same run. And before PR 3c-1's own review pass reshaped the
-  read, above.)
+  read, above.) While the table's statistics predate its accepted rows, the
+  read goes through 156's listing index and reads every accepted row at each
+  call: on PostgreSQL 16, with 2,900 of the 30,000 parts accepted since the
+  last ANALYZE, 511 buffers for one thought against 4 through this index.
+  Autoanalyze ends it once 50 rows and a tenth of the table have changed, and
+  `ANALYZE settled_parts` at once (review pass 3; SMD-4643).
 - **`fetch` carries them** (PR 3c-1; `server-portable/README.md`), through the
   one read the server's store makes (`server-portable/parts-on.ts`). The
   search and list pages follow (PR 3c-2), and the validity read's mark (PR
