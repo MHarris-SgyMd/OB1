@@ -40,7 +40,7 @@ export type SessionRequest = {
   maxBudgetUsd: number;
   /** The session's time limit, in milliseconds. */
   timeLimitMs: number;
-  /** The worker session id to resume (the resume alone), else undefined. */
+  /** The session id to resume — the worker's for its resume, the review's for its second read (SMD-4573) — else undefined. */
   resume?: string;
 };
 
@@ -122,8 +122,8 @@ export type Publishable = {
   openFindings: string[];
   /**
    * The review's findings the second review read as addressed by a taken resume (SMD-4573): the review session itself,
-   * resumed, read the resume's changes against them. The PR body lists them as the review read them, beside the
-   * resume's report.
+   * resumed, read the resume's changes against them. Cut 3b-2b's PR body is to list them as the review read them,
+   * beside the resume's report (publish.ts takes no such field yet).
    */
   addressed: string[];
 };
@@ -195,30 +195,43 @@ export function secondReviewRoom(firstReadCostUsd: number | null, firstReadMs: n
   return { ok, budgetUsd, timeMs, why: `the review has $${budgetUsd.toFixed(2)} and ${secs(timeMs)} left, and its second read needs $${limits.secondReviewMinUsd.toFixed(2)} and ${secs(limits.secondReviewMinMs)}` };
 }
 
-/** One answer of the second review: a finding by its number, then `addressed` or `open`, then (for open) why. */
-const SECOND_VERDICT = /^\s*(\d{1,4})\s*[:.)]\s*(addressed|open)\b(.*)$/i;
-/** What may follow `addressed` on its line and still be the bare answer: a full stop, at most. */
-const BARE_ANSWER = /^\s*\.?\s*$/;
+/** Where a report's lines end: a newline, a carriage return or both, and the Unicode line and paragraph separators. */
+const LINE_END = new RegExp(`\r\n|[\n\r${String.fromCharCode(0x2028, 0x2029)}]`);
+/** Markdown a model may wrap a line in: list markers (a numbered one too), a quote, a heading, backticks, bold. Taken off before reading. */
+const WRAP_LEAD = /^\s*(?:[-*+>#]+\s+|\d{1,4}[.)]\s+|`+|\*\*|__)*/;
+const WRAP_TRAIL = /(?:`+|\*\*|__)\s*$/;
+/**
+ * One answer of the second review: a finding by its label (`F` and its number, brief.ts, so it can't be taken for the
+ * review's own numbering inside a finding), then `addressed` or `open`, then (for open) why.
+ */
+const SECOND_VERDICT = /^F(\d{1,4})\s*[:.)]\s*(addressed|open)\b(.*)$/i;
+/** What may follow `addressed` on its line and still be the bare answer: a full stop or an exclamation mark, at most. */
+const BARE_ANSWER = /^[\s.!]*$/;
 /** What leads a reason after `open`: spaces, dashes (hyphen, en and em), a colon, a comma or a full stop. */
 const REASON_LEAD = /^[\s\-–—:,.]+/;
-/** A new problem the second review found in the resume's changes. */
-const SECOND_NEW = /^\s*new\s*:\s*(.*\S)\s*$/i;
+/** A reason must hold a letter or a digit; punctuation alone ("!") says nothing. */
+const SAYS_SOMETHING = /[\p{L}\p{N}]/u;
+/** A new problem the second review found in the resume's changes; an empty one lists nothing. */
+const SECOND_NEW = /^new\s*:\s*(.*)$/i;
 /** A whole line saying there is nothing new, which lists nothing. */
-const NOTHING_NEW = /^\s*(no new (findings|issues|problems|concerns)( found)?|nothing new|none)\.?\s*$/i;
+const NOTHING_NEW = /^(no new (findings|issues|problems|concerns)( found)?|nothing new|none)\.?$/i;
 
 /**
- * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body. A finding counts as
- * addressed only on a line that says `<n>: addressed` and nothing more, with no `<n>: open` line beside it; any other
- * answer leaves it open, with the reason after `open` when one is given. `new:` lines are new findings, and so is any
- * other non-blank line, so nothing the review says is dropped, but for a whole line saying there is nothing new.
+ * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body, each line with any
+ * markdown around it taken off. A finding is answered by a line starting with its label, `F<n>`. It counts as addressed
+ * only on a line that says `F<n>: addressed` and nothing more, and no line answering it open; any other answer leaves it
+ * open, with every reason given after `open`. `answered` says which findings had any answer at all: the run takes the
+ * resume only when every finding has one. `new:` lines are new findings, and so is any other non-blank line, so
+ * nothing the review says is dropped, but for an empty `new:` line or a whole line saying there is nothing new.
  */
-export function parseSecondReview(report: string, count: number): { addressed: boolean[]; reasons: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number): { addressed: boolean[]; answered: boolean[]; reasons: string[]; added: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
-  const reasons: string[] = Array.from({ length: count }, () => "");
+  const reasons: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
-  for (const line of report.split("\n")) {
-    if (line.trim() === "" || NOTHING_NEW.test(line)) continue;
+  for (const raw of report.split(LINE_END)) {
+    const line = raw.replace(WRAP_LEAD, "").replace(WRAP_TRAIL, "").trim();
+    if (line === "" || NOTHING_NEW.test(line)) continue;
     const v = SECOND_VERDICT.exec(line);
     const n = v ? Number(v[1]) : 0;
     if (v && n >= 1 && n <= count) {
@@ -227,14 +240,21 @@ export function parseSecondReview(report: string, count: number): { addressed: b
       else {
         no.add(n);
         const why = rest.replace(REASON_LEAD, "").trim();
-        if (why && !reasons[n - 1]) reasons[n - 1] = why;
+        if (SAYS_SOMETHING.test(why)) reasons[n - 1]!.push(why);
       }
       continue;
     }
     const m = SECOND_NEW.exec(line);
-    added.push(m ? m[1]! : line.trim());
+    if (m === null) added.push(line);
+    else if (m[1]!.trim() !== "") added.push(m[1]!.trim());
   }
-  return { addressed: Array.from({ length: count }, (_, i) => yes.has(i + 1) && !no.has(i + 1)), reasons, added };
+  const numbers = Array.from({ length: count }, (_, i) => i + 1);
+  return {
+    addressed: numbers.map((n) => yes.has(n) && !no.has(n)),
+    answered: numbers.map((n) => yes.has(n) || no.has(n)),
+    reasons: reasons.map((r) => r.join("; ")),
+    added,
+  };
 }
 
 /**
@@ -287,7 +307,7 @@ function cleanup(dir: string): void {
   rmSync(reviewCheckout(dir), { recursive: true, force: true });
 }
 
-/** Record a session's cost and turns. A resumed worker reports its cost cumulatively since its first run (docs, "Limits"), so `priorCostUsd` is subtracted to record only this session's own increment. */
+/** Record a session's cost and turns. A resumed session (the worker's resume, the review's second read) reports its cost cumulatively since its first run (docs, "Limits"), so `priorCostUsd` is subtracted to record only this session's own increment. */
 function recordSession(dir: string, role: "worker" | "review", out: SessionOutcome, priorCostUsd: number | null): Ending {
   const raw = typeof out.result?.totalCostUsd === "number" ? out.result.totalCostUsd : null;
   const costUsd = raw === null ? null : priorCostUsd === null ? raw : Math.max(0, raw - priorCostUsd);
@@ -523,7 +543,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
   // changes against its findings (SMD-4573): only the findings it reads as addressed count as fixed for the gate and
   // are handed on as addressed; the rest, and any it finds new, are listed open, in the gate now and the PR body later.
-  // A resume no second read finished reading is not taken.
+  // A resume is not taken unless its second read finished and answered every finding.
   let workerReport = w.report;
   let addressed: boolean[] = findings.map(() => false);
   let reasons: string[] = findings.map(() => "");
@@ -545,17 +565,22 @@ export async function run(input: RunInput): Promise<RunResult> {
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { taken: false, why: `the resumed worker ${r2End.why}`, report: false };
     if (take.taken) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
-      // over the reviewed one, against its findings. A resume that read doesn't finish is not taken: its staged bundle
-      // is discarded, and the reviewed commit and its bundle stay.
+      // over the reviewed one, against its findings. A resume that read doesn't finish, or that leaves a finding without
+      // an answer (an empty report, the way out, answers the run can't read), is not taken: its staged bundle is
+      // discarded, and the reviewed commit and its bundle stay.
       const own = takeDiff(git, bareRepo, head, take.head);
       let refused: string | null = own.ok ? null : `the resume's changes couldn't be diffed for the review's second read (${own.problem})`;
-      let secondReport = "";
+      let second: ReturnType<typeof parseSecondReview> | null = null;
       if (refused === null) {
         updateRecord(dir, (r) => { r.notes.push(`the resume made ${take.head}; resuming the review to read its changes ($${room.budgetUsd.toFixed(2)} left)`); });
         const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.text }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
         const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
-        if (rev2End.kind === "finished") secondReport = rev2.report;
-        else refused = `the review's second read did not finish (the review session ${rev2End.why})`;
+        if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;
+        else {
+          second = parseSecondReview(rev2.report, findings.length);
+          const answered = second.answered.filter(Boolean).length;
+          if (answered < findings.length) refused = `the review's second read answered ${answered} of ${findings.length} finding(s), so it is taken as not having read the resume's changes`;
+        }
       }
       if (refused === null) {
         const keep = keepResumeBundle(dir, take.staged);
@@ -563,10 +588,10 @@ export async function run(input: RunInput): Promise<RunResult> {
       } else {
         discard(take.staged);
       }
-      if (refused === null) {
+      if (refused === null && second !== null) {
         head = take.head;
         workerReport = r2.report || w.report;
-        ({ addressed, reasons, added } = parseSecondReview(secondReport, findings.length));
+        ({ addressed, reasons, added } = second);
         const diff2 = takeDiff(git, bareRepo, base, head);
         if (diff2.ok) writeDiff(dir, diff2.text);
         const taken = head;
