@@ -28,7 +28,7 @@ import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, run
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
-import { BOUND_WORDS, boundedDiff, sizeProblem, type Bound } from "./size.ts";
+import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -310,16 +310,16 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     if (resumed === null) return unusable("its ref doesn't resolve to a commit");
     if (resumed === head) return { taken: false, why: "the resumed worker made no new commit", report: true };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
-    // Before anything of it is read whole, as the first run's: a resume over the bounds is not taken, and the gate
-    // never reads it.
-    // Said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short: the
-    // problem's own length is bounded (size.ts: at most five paths, each shown printable). A read that failed is the
-    // runner's, not a bound the branch is over.
-    const notTaken = (r: { bound: Bound; problem: string }): ResumeTake => ({
+    // A refusal said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short:
+    // the problem's own length is bounded (size.ts: at most five paths, each shown printable). A read that failed is
+    // the runner's, not a bound the branch is over.
+    const notTaken = (r: SizeRefusal): ResumeTake => ({
       taken: false,
       why: r.bound === "unread" ? `the resume's branch couldn't be read (${r.problem})` : `the resume's branch is over the runner's bounds (${BOUND_WORDS[r.bound]}: ${r.problem})`,
       report: false,
     });
+    // Before anything of it is read whole, as the first run's: a resume over the bounds is not taken, and the gate
+    // never reads it.
     const big = sizeProblem(git, bareRepo, base, resumed);
     if (big) return notTaken(big);
     const diff = boundedDiff(git, bareRepo, base, resumed, sizeCapBytes);
@@ -431,8 +431,9 @@ export async function run(input: RunInput): Promise<RunResult> {
   let head = resolveHead(git, bareRepo, branch);
   if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
   // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
-  // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole (SMD-4635).
-  // The bound is recorded by its key, which the hand-back names in the runner's words; the note has the problem in full.
+  // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole
+  // (SMD-4635). The bound is recorded by its key, which the hand-back names in the runner's words; the note has the
+  // problem in full.
   const big = sizeProblem(git, bareRepo, base, head);
   const diff1 = big === null ? boundedDiff(git, bareRepo, base, head, sizeCapBytes) : { ok: false as const, ...big };
   if (!diff1.ok) {

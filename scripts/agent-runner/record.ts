@@ -71,8 +71,8 @@ export type RunRecord = {
   gate: GateSummary | null;
   /**
    * The bound the worker's branch was over, when that ended the run before its review (size.ts, SMD-4635): a key of
-   * BOUND_WORDS, which the hand-back comment names, with no text of the worker's. A record written before has none: read
-   * it as null.
+   * BOUND_WORDS, which the hand-back comment names, with no text of the worker's. Never `unread`: a read that failed
+   * records none (run.ts). A record written before has none: read it as null.
    */
   bound?: Bound | null;
   /**

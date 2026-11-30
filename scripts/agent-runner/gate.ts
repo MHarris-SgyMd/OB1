@@ -28,7 +28,7 @@ import { refusedPart, shownText } from "./guard.ts";
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
  * and environment; a test stands in for it. With `maxBytes`, git is stopped once either output passes that many bytes,
- * and `overflow` says so: no more of an answer than that is held (size.ts, SMD-4635). `stdoutBytes` is how many bytes
+ * and `overflow` says so: the answer held stops near that bound (size.ts, SMD-4635). `stdoutBytes` is how many bytes
  * git wrote to stdout, as read, before they were decoded; `boundBytes` is the bound the answer was read under, which a
  * bounded read checks is the one it asked for.
  */
