@@ -27,8 +27,16 @@ export const COMMITS_CAP = 100;
 export const COMMIT_OBJECT_CAP = 64 * 1024;
 /** The most bytes of patch all the branch's commits may print, summed: the gate's secret scan reads each commit's. */
 export const PATCH_CAP = 16 * 1024 * 1024;
-/** The most bytes a listing (the commits, a commit's tree) may print. */
-export const LISTING_CAP = 16 * 1024 * 1024;
+/**
+ * The most bytes a listing (the commits, a commit's tree) may print. A tree is held, parsed, while its child is read: at
+ * most two at once (sizeProblem).
+ */
+export const LISTING_CAP = 4 * 1024 * 1024;
+/**
+ * The most bytes the distinct blobs the branch's commits add or change (regular files, a mode change included) may come
+ * to: the gate reads each of those whole, once by its id, for a NUL (gate.ts checkDiff), however small its patch.
+ */
+export const BLOBS_CAP = 64 * 1024 * 1024;
 
 /**
  * Which bound a branch is over, in the runner's own words: the hand-back comment names it (live.ts), and holds no text
@@ -40,6 +48,7 @@ export const BOUND_WORDS = {
   object: `a commit object over ${COMMIT_OBJECT_CAP} bytes`,
   file: `a file over ${FILE_CAP} bytes in a commit`,
   patches: `its commits' patches over ${PATCH_CAP} bytes in all`,
+  blobs: `the files its commits add or change over ${BLOBS_CAP} bytes in all`,
   diff: "its diff over the size cap",
   unread: "a read of it that failed or ran past its bound",
 } as const;
@@ -89,17 +98,14 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
   if (listOver || list.code !== 0) return no("unread", `its commits couldn't be listed: ${listOver ? `git's ${listOver === "stdout" ? "listing" : "messages"} ran past ${LISTING_CAP} bytes` : shown(list.stderr)}`);
   const commits = list.stdout.split("\n").filter((l) => l !== "").map((l) => l.split(" "));
   if (commits.length > COMMITS_CAP) return no("commits", `it holds more than ${COMMITS_CAP} commits over the base`);
-  // Each commit's tree, kept for its child: a commit is read against its own parent's tree, which for the first is
-  // the commit the branch started from, not necessarily the base.
-  const trees = new Map<string, Map<string, { mode: string; id: string; size: number }>>();
-  const treeAt = (rev: string) => {
-    const known = trees.get(rev);
-    if (known) return known;
-    const t = treeOf(git, bareRepo, rev);
-    if (typeof t !== "string") trees.set(rev, t);
-    return t;
-  };
+  // A commit is read against its own parent's tree, which for the first is the commit the branch started from, not
+  // necessarily the base. The last commit's tree is kept for its child, and no other: two parsed trees at most at once.
+  let last: { rev: string; tree: Map<string, { mode: string; id: string; size: number }> } | null = null;
+  const treeAt = (rev: string) => (last?.rev === rev ? last.tree : treeOf(git, bareRepo, rev));
   let patch = 0;
+  // The blobs the gate reads whole (gate.ts checkDiff readBlob), each once by its id: their sizes, summed.
+  const read = new Set<string>();
+  let blobs = 0;
   for (const [commit, ...parents] of commits) {
     const short = commit.slice(0, 12);
     // The gate refuses a merge and a root (checkBranch); the patch of either is no single parent's diff, so it is refused here first.
@@ -114,10 +120,20 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
     if (typeof tree === "string") return no("unread", tree);
     const big: string[] = [];
     for (const [path, entry] of tree) {
-      // A blob this commit adds or changes: not the same object at the same path in its parent.
-      if (entry.size > FILE_CAP && parentTree.get(path)?.id !== entry.id) big.push(`${shown(path, 120)} (${entry.size} bytes)`);
+      // A blob this commit adds or changes, as the gate's diff-tree lists it: not the same object with the same mode at
+      // the same path in its parent (a mode change alone is listed, and its blob read).
+      const was = parentTree.get(path);
+      if (was?.id === entry.id && was.mode === entry.mode) continue;
+      if (entry.size > FILE_CAP) big.push(`${shown(path, 120)} (${entry.size} bytes)`);
+      // A symlink's or a submodule's is never read whole by the gate; any other blob is.
+      else if (entry.mode !== "120000" && entry.mode !== "160000" && !read.has(entry.id)) {
+        read.add(entry.id);
+        blobs += entry.size;
+      }
     }
     if (big.length) return no("file", `commit ${short} adds or changes a file over ${FILE_CAP} bytes: ${big.slice(0, 5).join(", ")}${big.length > 5 ? ", …" : ""}`);
+    if (blobs > BLOBS_CAP) return no("blobs", `the files its commits add or change come to more than ${BLOBS_CAP} bytes (by commit ${short})`);
+    last = { rev: commit, tree };
     // The patch the gate's secret scan reads (gate.ts checkSecrets), with its flags, bounded by what is left of the cap.
     // A bound of nothing is no bound to Bun (a maxBuffer of 0 reads all): with the cap used up, the next patch is refused unread.
     const room = PATCH_CAP - patch;

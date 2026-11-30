@@ -28,7 +28,7 @@ import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, run
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
-import { BOUND_WORDS, boundedDiff, sizeProblem } from "./size.ts";
+import { BOUND_WORDS, boundedDiff, sizeProblem, type Bound } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -313,12 +313,17 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     // Before anything of it is read whole, as the first run's: a resume over the bounds is not taken, and the gate
     // never reads it.
     // Said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short: the
-    // problem's own length is bounded (size.ts: at most five paths, each shown printable).
-    const over = (problem: string): ResumeTake => ({ taken: false, why: `the resume's branch is over the runner's bounds (${problem})`, report: false });
+    // problem's own length is bounded (size.ts: at most five paths, each shown printable). A read that failed is the
+    // runner's, not a bound the branch is over.
+    const notTaken = (r: { bound: Bound; problem: string }): ResumeTake => ({
+      taken: false,
+      why: r.bound === "unread" ? `the resume's branch couldn't be read (${r.problem})` : `the resume's branch is over the runner's bounds (${BOUND_WORDS[r.bound]}: ${r.problem})`,
+      report: false,
+    });
     const big = sizeProblem(git, bareRepo, base, resumed);
-    if (big) return over(`${BOUND_WORDS[big.bound]}: ${big.problem}`);
+    if (big) return notTaken(big);
     const diff = boundedDiff(git, bareRepo, base, resumed, sizeCapBytes);
-    if (!diff.ok) return over(`${BOUND_WORDS[diff.bound]}: ${diff.problem}`);
+    if (!diff.ok) return notTaken(diff);
     try {
       renameSync(staged, kept);
     } catch (e) {
@@ -432,6 +437,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   const diff1 = big === null ? boundedDiff(git, bareRepo, base, head, sizeCapBytes) : { ok: false as const, ...big };
   if (!diff1.ok) {
     const bound = diff1.bound;
+    // A read that failed is the runner's, not a bound the branch is over: said as such, and no bound recorded.
+    if (bound === "unread") return finish("review", "work-failure", `the worker's branch couldn't be read: ${diff1.problem}`, false);
     updateRecord(dir, (r) => { r.bound = bound; });
     return finish("review", "work-failure", `the worker's branch is over the runner's bounds (${BOUND_WORDS[bound]}): ${diff1.problem}`, false);
   }

@@ -177,8 +177,9 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
    * Check the imported branch against the runner's bounds before any diff of it is taken (SMD-4635). A bundle is compressed, so its size says little about what it expands to.
      * At most 100 commits over the base, none a merge.
      * Each commit object at most 64 KiB.
-     * No blob any commit adds or changes over 1 MB, the gate's own rule, in an intermediate commit too.
+     * No blob any commit adds or changes over 1 MB, the gate's own rule, in an intermediate commit too. A mode change alone counts as a change, as the gate reads it.
      * The commits' own patches at most 16 MiB in all: the gate's secret scan reads each.
+     * The distinct blobs the commits add or change at most 64 MiB in all: the gate reads each whole, however small its patch.
 
      A branch over a bound is a work failure there, before any review.
    * Take the diff with the runner's own git config: `--text`, no external diff, no textconv, and attributes from the base commit. It is read up to the size cap and no further, and a diff over the cap is a work failure there.

@@ -21,7 +21,7 @@ import { buildResumeBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, readRecord, reviewCheckout } from "./record.ts";
 import { parseFindings, resolveHead, resumeDecision, run, sessionEnding, type RunDeps, type RunLimits, type RunSession } from "./run.ts";
-import { COMMITS_CAP, COMMIT_OBJECT_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
+import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -579,6 +579,24 @@ export async function selfCheck(): Promise<number> {
       ok(r.result.gatePassed === true && existsSync(diffFile(r.dir)), `a branch beside a 3 MB file in the base, which it doesn't touch, passes the bounds and the gate${r.result.gatePassed ? "" : `: ${r.record.notes.join(" | ")} ${r.record.gate?.failed.join(", ") ?? ""}`}`);
     });
 
+    await section("a read that fails is said as one, not as a bound the branch is over (SMD-4635)", async () => {
+      const failing = (inner: RunDeps["git"]): RunDeps["git"] => (args, opts) => (args.includes("cat-file") && args.includes("-s") ? { code: 128, stdout: "", stderr: "fatal: the test" } : inner(args, opts));
+      const r = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED } }, review: { report: "unused" }, wrapGit: failing });
+      ok(refusedBeforeDiff(r) && (r.record.bound ?? null) === null && note(r.record, "the worker's branch couldn't be read: commit") && !note(r.record, "over the runner's bounds"), "a size that can't be read ends the run as a read failure, with no bound recorded for the hand-back to name");
+      // The resume's own size read fails (the second `cat-file -s` of the run): it is not taken, said as a read failure.
+      let sizes = 0;
+      const failSecond = (inner: RunDeps["git"]): RunDeps["git"] => (args, opts) => {
+        if (args.includes("cat-file") && args.includes("-s") && ++sizes === 2) return { code: 128, stdout: "", stderr: "fatal: the test" };
+        return inner(args, opts);
+      };
+      const resumed = await runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: "addressed", cost: 3 } },
+        review: { report: "Finding: do X." },
+        wrapGit: failSecond,
+      });
+      ok(note(resumed.record, "the resume's branch couldn't be read (commit") && !note(resumed.record, "resume's branch is over the runner's bounds"), "a resume whose size can't be read is not taken, said as a read failure, not as over the bounds");
+    });
+
     await section("a resume over the bounds is not taken: the reviewed commit is gated, its diff kept (SMD-4635)", async () => {
       let preResume = "";
       const firstAct = commitAndBundle("v1\n");
@@ -684,6 +702,38 @@ export async function selfCheck(): Promise<number> {
       git(["-C", work, "push", "-q", "origin", `${named}:refs/heads/b4`]);
       const shownName = sizeProblem(git, bare, base, named)?.problem ?? "";
       ok(shownName.includes("evil.txt") && !/[\u001b\u0007\u202e]/.test(shownName), "a file name with an escape sequence and a bidi override is shown printable");
+      // A mode change alone: the gate's diff-tree lists it and reads its blob, so a base file over 1 MB made executable is refused.
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      git(["-C", work, "update-index", "--chmod=+x", "large.txt"]);
+      git(["-C", work, "commit", "-q", "-m", "mode"]);
+      const moded = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", work, "push", "-q", "origin", `${moded}:refs/heads/b5`]);
+      const modeOnly = sizeProblem(git, bare, base, moded);
+      ok(modeOnly?.bound === "file" && /large\.txt \(2000000 bytes\)/.test(modeOnly.problem), "a base file over 1 MB whose mode alone changes is refused, as the gate would refuse it");
+      // Each tree is listed once: the parent's is the last commit's, kept for it, and no older one is held.
+      let listings = 0;
+      const listing: RunDeps["git"] = (args, opts) => { if (args.includes("ls-tree")) listings++; return git(args, opts); };
+      ok(sizeProblem(listing, bare, base, after) === null && listings === 3, `a branch of two commits lists three trees, its base's and each commit's once (${listings})`);
+    });
+
+    await section("the blobs the gate reads whole are bounded too: small patches over many big files (SMD-4635)", async () => {
+      // 15 files of about 1 MB, then edits of one line in each, commit after commit: each edit is a new blob the gate
+      // reads whole (gate.ts readBlob), though its patch is a few lines.
+      const { bare, base } = freshRepo();
+      const work = join(fixture, `blobs-${seq++}`);
+      git(["clone", "-q", bare, work]);
+      const line = `${"b".repeat(989)}\n`;
+      const names = Array.from({ length: 15 }, (_, i) => `big${i}.txt`);
+      let tip = "";
+      for (let round = 0; round * 15 * 990_000 <= BLOBS_CAP; round++) {
+        for (const name of names) writeFileSync(join(work, name), `${round} ${name}\n${line.repeat(989)}`);
+        git(["-C", work, "add", "-A"]);
+        git(["-C", work, "commit", "-q", "-m", `round ${round}`]);
+        tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      }
+      git(["-C", work, "push", "-q", "origin", `${tip}:refs/heads/blobs`]);
+      const many = sizeProblem(git, bare, base, tip);
+      ok(many?.bound === "blobs" && /come to more than 67108864 bytes/.test(many.problem), "commits whose patches are small but whose new blobs pass 64 MiB in all are refused");
     });
 
     await section("a clone that cannot be placed at the base is an environment failure", async () => {
