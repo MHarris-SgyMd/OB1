@@ -1813,28 +1813,31 @@ bun scripts/podman-forwarding.ts clean --dry-run              # what clean would
 bun scripts/podman-forwarding.ts clean                        # writes inside the machine
 ```
 
-- **`check`** lists each outward network (of that compose project, or every
-  one), its bridge and whether it forwards. It exits 1 naming a network whose
-  bridge does not, and one not yet up whose bridge name carries a
-  no-forwarding file. An internal network is not listed: 0 is right for it.
+- **`check`** lists each outward bridge network (of that compose project, or
+  every one), its bridge and whether it forwards. It exits 1 naming a
+  network whose bridge does not, and one not yet up whose bridge name
+  carries a no-forwarding file. An internal network is not listed: 0 is right for it.
   A project name no network carries is exit 1 too, with the projects there
   are (a canary's is `<stable's>-canary`), so a misspelt name is no pass.
 - **`clean`** removes the netavark files of bridge names no network holds.
   On a bridge that outward networks alone name it removes a no-forwarding
   file, and where the bridge is up and does not forward it sets forwarding
-  back to 1. It never touches the file or the forwarding of a bridge an
-  internal network names. It writes as root inside the machine, which every
-  stack on it shares, then reads again and exits 1 if anything is left. A
-  dry run is exit 0 whatever it names.
+  back to 1. By what it read, it touches neither the file nor the forwarding
+  of a bridge an internal network names. It writes as root inside the
+  machine, which every stack on it shares, then reads again and exits 1 if
+  anything is left: what it meant to do, or a leaked file another stack's
+  `down` left meanwhile (run it again). A dry run is exit 0 whatever it
+  names. Run it as yourself, not under `sudo`: root has no podman machine.
 - **What it reads** is the machine's own: the networks, the files and each
   bridge's forwarding in one step inside it, whatever connection the host's
-  podman is set to. A network list it cannot place is refused (exit 2), and
-  nothing is written. The machine is podman's default one, or the one
-  `--machine NAME` names.
+  podman is set to. A network list it cannot place is refused (exit 2)
+  before anything is written. The machine is podman's default one, or the
+  one `--machine NAME` names (naming one needs podman 5.5 or later: before
+  it a named machine is entered as its ordinary user).
 - **Between its read and its write** another session can make a network.
   It is judged by what was read; the read after the write then names a
   bridge an internal network took meanwhile, and where forwarding was set
-  on one, sets it back to 0 and exits 1.
+  to 1 on one, a second write sets it back to 0: exit 1.
 - **When:** `clean` before an `up` that makes a network (a first `up`, an
   upgrade that adds one, any `up` after a `down`), and `check` after it.
   Where the check fails after an `up`, `clean` and check again. Setting the
@@ -1845,10 +1848,13 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
 
 Both exit 0, saying why, where there is nothing for them to read: podman is
 not installed, podman is run as root (which has no machine), the machine is
-not running, or its login is not root and it holds no netavark file
-(netavark writes none for a rootless engine). Podman or the machine
-failing is exit 2 at any point of a run, never a pass; so is a machine that
-stops after the write. Docker Engine on Linux has not shown the fault.
+neither running nor starting, or its login is not root and it holds no
+netavark file (netavark writes none for a rootless engine). Podman or the
+machine failing is exit 2 at any point of a run, never a pass: a call that
+fails or gets no answer in two minutes, either write's included; a machine
+that stops after the write; a machine podman calls starting that is not up
+yet; the default machine stopped while another runs (name the one to
+read). Docker Engine on Linux has not shown the fault.
 
 ## Using smoke.sh against a real deployment
 

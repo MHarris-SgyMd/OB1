@@ -284,7 +284,7 @@ async function up(): Promise<void> {
   await waitFor("the brain's /health", brainHealthy);
   const reported = await fetch("http://127.0.0.1:8012/health", { headers: { "x-brain-key": env.ORCH_BRAIN_READ_KEY } }).then((h) => h.json()).then((j: any) => String(j.commit), () => "unreadable");
   if (reported === "unreadable") {
-    throw new Error("the brain's keyed /health gave no readable answer: on a podman machine the project's egress network has likely lost the host (SMD-2929, netavark#1497; evals/README.md, \"On a podman machine\") — --down, `bun scripts/podman-forwarding.ts clean`, --up again");
+    throw new Error("the brain's keyed /health gave no readable answer: on a podman machine the project's egress network has likely lost the host (SMD-2929, netavark#1497; evals/README.md, \"On a podman machine\") — --down, `bun ../scripts/podman-forwarding.ts clean`, --up again");
   }
   if (reported !== stamp) {
     // What the engine holds under the project's names, so the likely stale copy can be seen rather than guessed at.
