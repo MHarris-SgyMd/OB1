@@ -1012,6 +1012,31 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     NSEC.slice(0, 30) + "b" + NSEC.slice(31)];
   assert(near4592.every((t) => scanForSecrets(`seen ${t} ok`).length === 0),
     `a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or 130, a Nostr public key, a key one short and one with a character outside bech32 are clean (SMD-4592) (${JSON.stringify(near4592.map((t) => scanForSecrets(`seen ${t} ok`).map((f) => f.reason)))})`);
+  // SMD-4663: 384,000 characters of words joined by `.`, `-`, `+` or `_`, then a secret. Each rule was tried at every word
+  // of the run and read to its end: the URL rule took 5 to 10 s, and the assignment rule passed JSC's backtracking limit
+  // and found nothing.
+  const run4663 = (sep) => Array.from({ length: 80_000 }, (_, i) => ["alpha", "beta", "io", "x9", "README"][i % 5]).join(sep);
+  const long4663 = [[".", " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18], ["-", " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18],
+    ["+", " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18], ["_", " API_KEY=abcd1234efgh5678ijkl", "credential assignment", 20, 0]].map(([sep, tail, reason, from, to]) => {
+    const t = run4663(sep) + tail, t0 = performance.now(), f = scanForSecrets(t), ms = Math.round(performance.now() - t0);
+    return { sep, ms, ok: f.some((x) => x.reason === reason && x.at === t.length - from && x.end === t.length - to) };
+  });
+  assert(long4663.every((x) => x.ok && x.ms < 2000), `a secret after 384,000 characters of words joined by . - + or _ is found, each text read in under 2 s (SMD-4663) (${JSON.stringify(long4663)})`);
+  // Read back, the scheme and the name start where they did: a scheme is a letter, then letters, digits, `+`, `.` or `-`,
+  // with no word character before it; a name begins a word or follows `_`.
+  const has4663 = (t, r) => scanForSecrets(`seen ${t} ok`).some((x) => x.reason === r);
+  const starts4663 = {
+    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
+    noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
+    name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`].map((t) => has4663(t, "credential assignment")),
+    noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
+  };
+  assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
+    `a scheme read back from its \`://\` and a name from its \`=\` start where they did: \`git+ssh\`, \`web+3d\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, one glued after a letter or digit not (SMD-4663) (${JSON.stringify(starts4663)})`);
+  // The assignment rule reads a name back from its `=`, so a name glued to the end of an earlier value starts a value of
+  // its own: the second value was sent before.
+  assert(redactSecrets("api_key=abcd1234abcd1234x_api_key = 9999999999999999 end").text === "api_key=[redacted:credential assignment] = [redacted:credential assignment] end",
+    `a value that ends in a name, then \` = \` and a value: both blanked (SMD-4663) (${redactSecrets("api_key=abcd1234abcd1234x_api_key = 9999999999999999 end").text})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
