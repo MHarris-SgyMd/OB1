@@ -5252,6 +5252,29 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
     assert(countsBefore === 0 && countAsked === true && heldThree.length === 1 && heldThree[0].dataPointType === DataPointType.SUM && heldThree[0].isMonotonic === false && heldThree[0].descriptor.unit === "{stream}" && heldThree[0].dataPoints.length === 1 && threePoint?.value === 3 && Object.keys(threePoint.attributes).length === 0
       && heldOne.length === 1 && heldOne[0].dataPoints[0]?.value === 1,
       `the listen streams' count: none until it is asked for, then, answered as made (${countAsked}), ob1.mcp.listen_streams, a sum of streams that may fall, one point with no labels, the count as each export reads it (${countsBefore} before; ${JSON.stringify(heldThree.map((m) => [m.descriptor.unit, m.dataPoints]))}; then ${JSON.stringify(heldOne.map((m) => m.dataPoints.map((pt) => pt.value)))})`);
+    // How long the pass has had no answer (SMD-4493): no such series until a server asks for it; then a gauge in
+    // seconds, one point with no labels, what the server reads at each export; and a meter that throws loses it alone.
+    const passGauges = () => (metricsOut.getMetrics().at(-1)?.scopeMetrics ?? []).flatMap((sm) => sm.metrics).filter((m) => m.descriptor.name === "ob1.mcp.listen_pass.unanswered");
+    const passBefore = passGauges().length;
+    const { observeListenPass } = await import("./tracing.ts");
+    let unansweredS = 0;
+    const passAsked = observeListenPass(() => unansweredS);
+    await tracing.flush();
+    const passAtRest = passGauges();
+    unansweredS = 125.5;
+    await tracing.flush();
+    const passInAnOutage = passGauges();
+    let passThrew = "";
+    let passMade: boolean | undefined;
+    try {
+      passMade = observeListenPass(() => 1, { getMeter: () => { throw new Error("a meter that throws"); } } as never);
+    } catch (e) {
+      passThrew = (e as Error).message;
+    }
+    const restPoint = passAtRest[0]?.dataPoints[0] as { value: number; attributes: Record<string, unknown> } | undefined;
+    assert(passBefore === 0 && passAsked === true && passAtRest.length === 1 && passAtRest[0].dataPointType === DataPointType.GAUGE && passAtRest[0].descriptor.unit === "s" && passAtRest[0].dataPoints.length === 1 && restPoint?.value === 0 && Object.keys(restPoint.attributes).length === 0
+      && passInAnOutage.length === 1 && passInAnOutage[0].dataPoints[0]?.value === 125.5 && passMade === false && passThrew === "",
+      `how long the listen pass has had no answer: none until it is asked for, then ob1.mcp.listen_pass.unanswered, a gauge in s, one point with no labels, 0 at rest and the seconds as each export reads them; a meter that throws loses it, said by the answer, and nothing is thrown (${passBefore} before; ${JSON.stringify(passAtRest.map((m) => [m.descriptor.unit, m.dataPoints.map((pt) => pt.value)]))}; ${JSON.stringify(passInAnOutage.map((m) => m.dataPoints.map((pt) => pt.value)))}; made ${passMade}, threw ${JSON.stringify(passThrew)})`);
     // …and a key the registry did not clear (revoked) is refused at its key too (review pass 4).
     const { agents: mirrorRegistryOf } = await import("./root.ts");
     const mirrorRegistry = mirrorRegistryOf();
@@ -5973,6 +5996,33 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       && JSON.stringify(endRecords.slice(0, 6).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[6].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
+    // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the line
+    // that says a pass was answered again; its body the line as `message` and what it says as fields; under no
+    // span; no request's record more; and nothing thrown.
+    const { sayListenPass } = await import("./telemetry.ts");
+    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    let passSaidThrew = "";
+    const passSaidFrom = performance.timeOrigin + performance.now();
+    try {
+      // The first, inside a span of the suite's own: a pass is no request's, and its record is under none.
+      traceApi.getTracer("test-server").startActiveSpan("a span a pass's line is said within", (within) => {
+        sayListenPass(UNANSWERED, { state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1 });
+        within.end();
+      });
+      sayListenPass("listen pass: answered again, 125 s after it first had no answer", { state: "answered", after_s: 125 });
+      sayListenPass("listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for", { state: "unasked", streams: 2 });
+      sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
+    } catch (e) {
+      passSaidThrew = (e as Error).message;
+    }
+    const passSaidTo = performance.timeOrigin + performance.now();
+    const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
+    const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
+    assert(passSaidThrew === "" && passSaid.length === 4 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13"
+      && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
+      && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
+      && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore,
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
