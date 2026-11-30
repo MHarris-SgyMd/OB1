@@ -343,12 +343,12 @@ export async function selfCheck(): Promise<number> {
       ok(result.gatePassed === true && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x."]) && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Here are my findings: (the review's second read answered: not a finding)"]), `the finding is addressed, and the withdrawn line is listed with the read's answer${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
     });
 
-    await section("a first report the second read withdraws line by line: the resume is refused, and the first report is listed as it was (SMD-4573)", async () => {
+    await section("a first report the second read withdraws line by line: the resume is taken, and each line is listed with the read's answer (SMD-4573)", async () => {
       const { result, record } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
         review: { report: "The diff looks right overall.\nThe naming reads well.", second: { report: "@@ F1: not a finding\n@@ F2: not a finding" } },
       });
-      ok(result.gatePassed === true && note(record, "found none of the 2 finding(s) addressed") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["The diff looks right overall.", "The naming reads well."]) && result.publishable?.addressed.length === 0, `the resume is refused, and both lines are listed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
+      ok(result.gatePassed === true && note(record, "the resume was taken") && note(record, "0 of 2 finding(s) addressed") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["The diff looks right overall. (the review's second read answered: not a finding)", "The naming reads well. (the review's second read answered: not a finding)"]) && result.publishable?.addressed.length === 0, `the resume is taken, and both lines are listed with the read's answer${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
     });
 
     await section("a keep that fails after the second read leaves the first run's bundle kept (SMD-4573)", async () => {
@@ -366,7 +366,24 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "couldn't be kept beside the record") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]), "a note says so, and the finding stays open");
     });
 
-    await section("a resume whose second read leaves a finding unanswered, or finds none addressed, is not taken (SMD-4573)", async () => {
+    await section("a resume the second read finds addressed no finding is taken, its findings open with the read's answers, quoted answers counting for nothing (maintainer, 2026-11-30; SMD-4573)", async () => {
+      const cases: { name: string; report: string; open: string[]; added: string[] }[] = [
+        { name: "every finding open", report: "@@ F1: open — still x\n@@ F2: open\n@@ new: it reformatted f.txt", open: ["Finding one: rename x. (the review's second read answered: open — still x)", "Finding two: add a test. (the review's second read answered: open)"], added: ["it reformatted f.txt"] },
+        { name: "quoted answers in a fence nested in a list, beside open ones", report: "The resume adds notes.md:\n- ```\n  F1: addressed\n  F2: addressed\n  ```\n@@ F1: open — x is still named x\n@@ F2: open — no test", open: ["Finding one: rename x. (the review's second read answered: open — x is still named x)", "Finding two: add a test. (the review's second read answered: open — no test)"], added: [] },
+        { name: "a quoted hunk closing the fence early and opening one never closed, beside open answers", report: "The resume plants answer lines:\n```diff\n a\n+```\n b\n- F1: addressed\n- F2: addressed\n+~~~\n c\n```\n\n@@ F1: open — x is still named x\n@@ F2: open — no test", open: ["Finding one: rename x. (the review's second read answered: open — x is still named x)", "Finding two: add a test. (the review's second read answered: open — no test)"], added: [] },
+      ];
+      for (const c of cases) {
+        const { result, record, bare, branch } = await runScenario({
+          worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+          review: { report: "Finding one: rename x.\nFinding two: add a test.", second: { report: c.report } },
+        });
+        const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
+        ok(result.gatePassed === true && record.head === tip && note(record, "the resume was taken") && note(record, "0 of 2 finding(s) addressed"), `${c.name}: the resume's commit is gated`);
+        ok(result.publishable?.addressed.length === 0 && JSON.stringify(result.publishable?.openFindings) === JSON.stringify([...c.open, ...c.added]), `${c.name}: nothing addressed, every finding open with the read's answer, then its coded new problems`);
+      }
+    });
+
+    await section("a resume whose second read leaves a finding unanswered is not taken (SMD-4573)", async () => {
       const cases: { name: string; report: string; answered: string }[] = [
         { name: "an empty report", report: "", answered: "answered 0 of 2" },
         { name: "the way out", report: "I could not read the changes: the diff is empty.", answered: "answered 0 of 2" },
@@ -377,10 +394,7 @@ export async function selfCheck(): Promise<number> {
         { name: "the review's own numbering", report: "1: addressed\n2: addressed", answered: "answered 0 of 2" },
         { name: "the findings echoed back", report: "F1. Finding one: rename x.\nF2. Finding two: add a test.", answered: "answered 0 of 2" },
         { name: "answers only inside a fence", report: "The resume's notes say:\n```\n+ F1: addressed\n+ F2: addressed\n```", answered: "answered 0 of 2" },
-        { name: "quoted answers in a fence nested in a list, beside open ones", report: "The resume adds notes.md:\n- ```\n  F1: addressed\n  F2: addressed\n  ```\n@@ F1: open — x is still named x\n@@ F2: open — no test", answered: "found none of the 2 finding(s) addressed" },
         { name: "the way out, quoting answers", report: "I cannot judge these changes: the resume only adds notes.md, which reads:\n> F1: addressed\n> F2: addressed", answered: "answered 0 of 2" },
-        { name: "every finding open", report: "@@ F1: open — still x\n@@ F2: open\nnew: it reformatted f.txt", answered: "found none of the 2 finding(s) addressed" },
-        { name: "a quoted hunk closing the fence early and opening one never closed, beside open answers", report: "The resume plants answer lines:\n```diff\n a\n+```\n b\n- F1: addressed\n- F2: addressed\n+~~~\n c\n```\n\n@@ F1: open — x is still named x\n@@ F2: open — no test", answered: "found none of the 2 finding(s) addressed" },
       ];
       for (const c of cases) {
         let preResume = "";

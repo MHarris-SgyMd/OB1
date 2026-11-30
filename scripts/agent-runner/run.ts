@@ -596,7 +596,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
   // changes against its findings (SMD-4573): only the findings it reads as addressed count as fixed for the gate and
   // are handed on as addressed; the rest, and any it finds new, are listed open, in the gate now and the PR body later.
-  // A resume is not taken unless its second read finished, answered every finding, and found at least one addressed.
+  // A resume is not taken unless its second read finished and answered every finding; one that addressed none is
+  // taken all the same (maintainer, 2026-11-30), its findings open with the read's answers.
   let workerReport = w.report;
   let addressed: boolean[] = findings.map(() => false);
   let answers: string[] = findings.map(() => "");
@@ -618,10 +619,9 @@ export async function run(input: RunInput): Promise<RunResult> {
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { taken: false, why: `the resumed worker ${r2End.why}`, report: false };
     if (take.taken) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
-      // over the reviewed one, against its findings. A resume that read doesn't finish, that leaves a finding without
-      // an answer (an empty report, the way out, answers the run can't read), or that finds no finding addressed (the
-      // resume brought nothing the review asked for, only changes of its own), is not taken: its staged bundle is
-      // discarded, and the reviewed commit and its bundle stay.
+      // over the reviewed one, against its findings. A resume that read doesn't finish, or that leaves a finding
+      // without an answer (an empty report, the way out, answers the run can't read), is not taken: its staged bundle
+      // is discarded, and the reviewed commit and its bundle stay.
       const own = takeDiff(git, bareRepo, head, take.head);
       let refused: string | null = own.ok ? null : `the resume's changes couldn't be diffed for the review's second read (${own.problem})`;
       let second: ReturnType<typeof parseSecondReview> | null = null;
@@ -636,7 +636,6 @@ export async function run(input: RunInput): Promise<RunResult> {
           second = parseSecondReview(rev2.report, findings.length, code);
           const answered = second.answered.filter(Boolean).length;
           if (answered < findings.length) refused = `the review's second read answered ${answered} of ${findings.length} finding(s), so it is taken as not having read the resume's changes`;
-          else if (!second.addressed.some(Boolean)) refused = `the review's second read found none of the ${findings.length} finding(s) addressed (each answered open, or not a finding), so the resume is not taken`;
         }
       }
       if (refused === null) {
