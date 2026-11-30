@@ -24,7 +24,7 @@ import { PART_WORDS } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
-import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
+import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThreadCursor, type FindingSelection, type PartSelection, type ProposalSelection } from "./core/list-cursor.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
@@ -52,6 +52,7 @@ import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/mark
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
 /** A tool's reply: the text a model reads and the typed answer a program reads (SMD-1978's `structuredContent`, now every tool's). */
@@ -1317,7 +1318,9 @@ export function renderThread(o: Outcome<ThreadResult>): Reply {
  * What the two listings' replies share, each defined once (SMD-4446 PR 3a-2, review pass 2: list_settled_parts' reply
  * typed each again). The line that lists the next page of a keyset listing; the refusal of a cursor that is not the
  * tool's; and what a value says of who decided a row: whether an agent was recorded, and the kinds. The key's name is
- * in the text.
+ * in the text. Three sentences the two replies word alike are not among them, and stand in each renderer: the
+ * refusal of a cursor made under other filters, the walk's end, and a key that selected nothing. Each names its own
+ * listing's selection (review pass 3: this comment read as if nothing shared were typed twice).
  */
 const nextPageLine = (cursor: string | null, remaining: number): string =>
   (cursor ? `\n\n${remaining} more follow${remaining === 1 ? "s" : ""} — pass after: ${cursor} (with the same filters) for the next page.` : "");
@@ -1434,15 +1437,14 @@ export const PARTS_ARE = "Each is a statement in one thought that the other thou
 // A part's word is one of the eight the pass's writer may give (PART_WORDS, consolidate-decide.ts: 151's CHECK), and
 // its group one the listing words (PART_GROUP_WORDS): the reply's value gives no word or group outside them, read
 // from those lists and not from a copy (review pass 1: a ninth word added there would have printed in the text and
-// come out null in the value). A whole-thought proposal's statuses are its own, the same four words as a part's.
-const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
-const WHOLE_VERDICTS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
+// come out null in the value). A whole-thought proposal's statuses and verdicts are its own, read from the store's
+// lists (PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS: review pass 3, which found them typed again here).
 
 /**
  * list_settled_parts: per part its ids, status, holder, word and group, dates and the pass that judged it, whether
  * each thought's text has moved and still holds its quote, each side's trust and the thought that supersedes it, the
  * whole-thought proposal on its pair with whether the pass itself settled it, and who decided it.
- * The quotes, the reason, the note and the thoughts' first words are in the text.
+ * The quotes, the reason, the note, a settle's note and the thoughts' first words are in the text.
  */
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
@@ -1458,7 +1460,7 @@ const safeParts: Safe<PartsResult> = (v) => ({
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, holder === "older" ? p.statement.inText : p.shownBy.inText), newer: side(p.newer, holder === "newer" ? p.statement.inText : p.shownBy.inText),
-      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(WHOLE_VERDICTS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
+      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(PROPOSAL_VERDICT_WORDS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
       // Who decided: whether an agent was recorded, and the kinds; the key's name is in the text (the proposals' rule).
       reviewer: reviewerField(p.reviewer),
     };
@@ -1497,17 +1499,22 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
  * fourth table, ob1_agents, which the listing reads for the kind of the agent that decided a part, had no hint, and
  * a table's name was matched with nothing after it, so a longer name that begins the same would have taken its hint.
  * The denial is matched in Postgres's English words, which the shipped image gives. REST answers a fault as it was
- * thrown, with no hint, as it does for every operation.
+ * thrown, with no hint, as it does for every operation. Review pass 3: the denial's table is read by brain-info.ts's
+ * deniedObject, the one reader of that message, where three patterns were typed here, and the grant's command is
+ * worded once.
  */
-export const partsHint = (msg: string): string =>
-  PARTS_LISTING_MISSING.test(msg) ? ` — ${PARTS_LISTING_HINT}`
-    : /permission denied for (table|relation) (settled_parts|supersession_proposals)\b/.test(msg)
-      ? " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
-    : /permission denied for (table|relation) thoughts\b/.test(msg)
-      ? " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups capture)"
-    : /permission denied for (table|relation) ob1_agents\b/.test(msg)
-      ? " — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on it, as the capture group does"
-    : "";
+const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups ${group})`;
+const PARTS_DENIED: Record<string, string> = {
+  settled_parts: ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`,
+  thoughts: ` — this server's database role may not read thoughts, where the listing reads each part's two texts: ${grantGroup("capture")}`,
+  ob1_agents: ` — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: ${grantGroup("server")}, which holds SELECT on it, as the capture group does`,
+};
+PARTS_DENIED.supersession_proposals = PARTS_DENIED.settled_parts;
+export const partsHint = (msg: string): string => {
+  if (PARTS_LISTING_MISSING.test(msg)) return ` — ${PARTS_LISTING_HINT}`;
+  const denied = deniedObject(msg);
+  return denied?.kind === "table" && Object.hasOwn(PARTS_DENIED, denied.name) ? PARTS_DENIED[denied.name] : "";
+};
 
 /**
  * The hint a listing error carries. 070 (SMD-2313), 109 (SMD-3248), then 110

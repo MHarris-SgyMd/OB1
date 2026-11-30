@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 import { mcpUnderTest, servedByMcpServer, SUITE_CARRIER } from "./test-support.ts";
 import { createCore, newMendState } from "./core/index.ts";
 import { createStore, type ThoughtStore } from "./store.ts";
-import { parseListCursor, parsePartsCursor as partsCursorOf } from "./core/list-cursor.ts";
+import { parseListCursor, parsePartsCursor as readPartsCursor, parseProposalCursor as readProposalCursor, parseRelationsCursor as readRelationsCursor, parseThreadCursor as readThreadCursor } from "./core/list-cursor.ts";
 
 const URL_ = process.env.DATABASE_URL;
 if (!URL_) {
@@ -1182,11 +1182,12 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
       && movedLines.filter((l) => l === "   WAITS: a text has moved since this part was judged").length === 2
       && moved.text.split("A part marked WAITS is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting").length === 2
       && movedLines.filter((l) => l === `   WHOLE: this pair also holds a whole-thought proposal, pending (the newer thought supersedes the older) — proposal ${whole}`).length === 2
-      && moved.sc?.parts?.[1].newer.edited === true && moved.sc.parts[1].newer.quoteInText === false && moved.sc.parts[0].newer.quoteInText === true && moved.sc.parts[1].older.edited === false
-      && moved.sc.parts[0].whole?.id === whole && moved.sc.parts[0].whole.status === "pending" && moved.sc.parts[0].whole.verdict === "newer_supersedes_older"
+      // (Review pass 3: these reads went into parts[1] and parts[0] unguarded, and a value of another shape threw.)
+      && moved.sc?.parts?.[1]?.newer?.edited === true && moved.sc?.parts?.[1]?.newer?.quoteInText === false && moved.sc?.parts?.[0]?.newer?.quoteInText === true && moved.sc?.parts?.[1]?.older?.edited === false
+      && moved.sc?.parts?.[0]?.whole?.id === whole && moved.sc?.parts?.[0]?.whole?.status === "pending" && moved.sc?.parts?.[0]?.whole?.verdict === "newer_supersedes_older"
       // Review pass 1: what the listing says of a side and of a whole reaches the tool's value from the store: no reviewer's
       // decision here is the pass's settle, and nothing supersedes either thought.
-      && moved.sc.parts[0].whole.byPass === false && moved.sc.parts[0].older.supersededBy === null && moved.sc.parts[0].newer.supersededBy === null,
+      && moved.sc?.parts?.[0]?.whole?.byPass === false && moved.sc?.parts?.[0]?.older?.supersededBy === null && moved.sc?.parts?.[0]?.newer?.supersededBy === null,
     "after an edit of the newer text each part says that side was edited and that it waits for the pass, the quote that left is said gone and the one still there is shown; the whole-thought proposal on the pair is named under each, in the text and the value");
 
   // A decision made in the store: the part leaves the pending listing and is listed under its status with who decided it.
@@ -3273,7 +3274,9 @@ const wordless = (v: unknown, at = ""): string[] => {
   // list_thoughts' cursor (SMD-2995) is a token by construction: what it decodes to is a sort word, a time and a uuid, read by the core's own rule.
   // …and so is the settled parts' listing's (SMD-4446 PR 3a-2, review pass 2: the rule knew list_thoughts' alone, and
   // the row for that listing passed because its page carried no cursor): a selection, a time and a uuid.
-  if (typeof v === "string" && at === "cursor" && (parseListCursor(v) || partsCursorOf(v))) return [];
+  // Review pass 3: and the three other cursors the reply's guard passes (the proposals', the relations' and a
+  // thread's). The rule knew two of the five, so a correct proposals page that carried a cursor would have failed its row.
+  if (typeof v === "string" && at === "cursor" && [parseListCursor, readPartsCursor, readProposalCursor, readRelationsCursor, readThreadCursor].some((read) => read(v) !== null)) return [];
   // A proposal's pass (SMD-3248) is one token by pass-key.ts's rule — 1–200 letters, digits and . _ : / @ + -, the first a
   // letter or digit, no space — spelled here apart from the guard's, so a guard widened past it fails this rule.
   if (typeof v === "string" && /(?:^|\.)judgeKey$/.test(at) && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(v)) return [];
@@ -3347,14 +3350,16 @@ console.log("\n[15] Every read tool answers its typed result beside the text, an
       await sql`SELECT review_settled_part(${(rec as { id: string }).id}::uuid, 'reject', ${"a note of several words, not a token"}, ${JSON.stringify({ name: "a reviewer of several words" })}::text::jsonb)`;
       const parts1 = await result("list_settled_parts", { status: "all" });
       const part1 = parts1.sc?.parts?.find((x: { id: string }) => x.id === (rec as { id: string }).id);
-      assert(part1?.status === "rejected" && part1.holder === "newer" && part1.newer.id === newer && parts1.sc?.status === "all" && parts1.text.includes("note: a note of several words, not a token") && !parts1.text.includes("\x1b"),
+      // (Review pass 3: the row said the reason is in the text, and no clause read it: a reply with no reason line passed.)
+      assert(part1?.status === "rejected" && part1.holder === "newer" && part1.newer?.id === newer && parts1.sc?.status === "all" && parts1.text.includes("note: a note of several words, not a token") && !parts1.text.includes("\x1b")
+          && parts1.text.split("\n").some((l: string) => l.startsWith("   reason: a reason of several words ") && l.endsWith("red")),
         `list_settled_parts: the part's ids, status and holder in the value, under the status asked; its note and its reason, cleaned, in the text`);
       holds("list_settled_parts", parts1);
       // …and a page that carries a cursor (review pass 2): a second part on the pair, then one part a page.
       await sql`SELECT record_settled_part(${id}::uuid, ${newer}::uuid, 'newer', ${"another sentence of the newer thought"}, ${"other words of the other thought"}, 'updates', ${"a second reason of several words"}, 'consolidate:stub+writer@p4d6',
           (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer}::uuid), '{"deterministic": false}'::jsonb)`;
       const partsPaged = await result("list_settled_parts", { status: "all", limit: 1 });
-      assert(partsPaged.sc?.parts?.length === 1 && typeof partsPaged.sc.cursor === "string" && partsCursorOf(partsPaged.sc.cursor) !== null && partsPaged.sc.remaining >= 1,
+      assert(partsPaged.sc?.parts?.length === 1 && typeof partsPaged.sc.cursor === "string" && readPartsCursor(partsPaged.sc.cursor) !== null && partsPaged.sc.remaining >= 1,
         `list_settled_parts: a page of one with more to follow carries a cursor of this listing's own (${String(partsPaged.sc?.cursor).slice(0, 24)}…, ${String(partsPaged.sc?.remaining)} follow)`);
       holds("list_settled_parts, a page with a cursor", partsPaged);
     } finally {

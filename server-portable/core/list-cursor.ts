@@ -7,7 +7,7 @@
 
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { PART_STATUSES } from "../part-listing.ts";
-import { RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
+import { PROPOSAL_STATUS_WORDS, RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
 import { isFindingKind, isFindingStatus, type FindingKind, type FindingStatus } from "../priority-kinds.ts";
 
 /**
@@ -121,10 +121,14 @@ function pgStamp(at: unknown): at is string {
  * What a list_supersession_proposals page selected (SMD-3249): its status word (`all` for every state), its lineage
  * filter (null: every pair) and its judge key (null: every pass) — the tool's inputs and the CLI's --list/--key alike.
  */
-export type ProposalSelection = { status: (typeof PROPOSAL_STATUSES)[number]; lineage: boolean | null; judgeKey: string | null; list?: undefined };
+export type ProposalSelection = { status: (typeof PROPOSAL_SELECTION_WORDS)[number]; lineage: boolean | null; judgeKey: string | null; list?: undefined };
 
-const PROPOSAL_STATUSES = ["pending", "accepted", "rejected", "stale", "all"] as const;
-const isProposalStatus = (v: unknown): v is ProposalSelection["status"] => (PROPOSAL_STATUSES as readonly unknown[]).includes(v);
+/**
+ * The words a proposals selection takes: a proposal's four statuses (store.ts's list) and `all`. The tool's input
+ * reads them from here (SMD-4446 PR 3a-2, review pass 3: typed here and there, beside the row's own type).
+ */
+export const PROPOSAL_SELECTION_WORDS = [...PROPOSAL_STATUS_WORDS, "all"] as const;
+const isProposalStatus = (v: unknown): v is ProposalSelection["status"] => (PROPOSAL_SELECTION_WORDS as readonly unknown[]).includes(v);
 
 /**
  * list_supersession_proposals' cursor (SMD-3249): the selection the page was
