@@ -333,7 +333,7 @@ export async function selfCheck(): Promise<number> {
       ok(!bad.ok && bad.final === true && bad.detail.includes("full commit id"), "a commit that isn't a full id (a ref name) is refused");
     });
 
-    await section("LOCAL_GIT: a hook planted in the bare repository doesn't run at the runner's fetch", () => {
+    await section("LOCAL_GIT: a hook planted in the bare repository doesn't run at the runner's fetch, and no auto gc or maintenance is set to", () => {
       const hooked = join(root, "hooked.git");
       sh(["clone", "-q", "--bare", source, hooked]);
       const ran = join(root, "hook-ran");
@@ -344,6 +344,11 @@ export async function selfCheck(): Promise<number> {
       }
       const r = gitRunner(home)(["-C", hooked, "fetch", "--quiet", work, `+refs/heads/main:refs/heads/main`]);
       ok(LOCAL_GIT.join(" ").includes("core.hooksPath=/dev/null") && LOCAL_GIT.join(" ").includes("core.fsmonitor=false") && r.code === 0 && !existsSync(ran), "the fetch ran, and no hook of the repository's did");
+      // No background gc or maintenance after a fetch, whatever the repository's own config says (SMD-4513 review pass 2).
+      sh(["-C", hooked, "config", "maintenance.auto", "true"]);
+      sh(["-C", hooked, "config", "gc.auto", "1"]);
+      const auto = ["gc.auto", "maintenance.auto"].map((k) => gitRunner(home)(["-C", hooked, "config", "--get", k]).stdout.trim()).join(" ");
+      ok(auto === "0 false", `the runner's git reads gc.auto 0 and maintenance.auto false over the repository's own (read ${JSON.stringify(auto)})`);
       Bun.spawnSync([git, "-C", hooked, "update-ref", "refs/heads/x", sh(["rev-parse", "main"], hooked)], { env: { PATH: "/usr/bin:/bin", HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
       ok(existsSync(ran), "the same hooks run for git without it (the control)");
     });
