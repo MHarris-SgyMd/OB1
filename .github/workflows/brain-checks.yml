@@ -328,6 +328,14 @@ jobs:
       # no network.
       - name: The agent runner's GitHub App client
         run: bun scripts/agent-runner/github-check.ts --self-check
+      # SMD-4087 cut 3b-2a: the reads before a publish (precheck.ts) — the ticket
+      # still where the runner left it, labelled, unassigned, unblocked and with
+      # the brief's text, and nobody's work but the run's own (its claim, its
+      # branch at the gated commit, the App's PR from it) — on a stubbed Linear
+      # client, git and fetch. Claims that can't be read throw, so the publish is
+      # left owed. No key, no network.
+      - name: The agent runner's reads before a publish
+        run: bun scripts/agent-runner/precheck-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -653,6 +661,14 @@ jobs:
       - name: Priority eval rules
         working-directory: evals
         run: bun eval-priority.ts --self-check
+
+      # The gate cases' rules (SMD-4589): the four cases against their
+      # registration, the score on hand-known orders, the recorded order
+      # against the cases. No database, no model; the seeded run is the
+      # data-layer job's.
+      - name: Priority gate cases, rules
+        working-directory: evals
+        run: bun eval-priority-gates.ts --self-check
 
       # The inferred-priority measurement's rules (SMD-3670 PR 2): the
       # registration against its pinned hash (the bar, the conventions, the
@@ -1662,6 +1678,19 @@ jobs:
       - name: Priority eval, seeded
         working-directory: evals
         run: bun eval-priority.ts --seeded
+        env:
+          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
+          OB1_FIXTURE_RESET: "1"
+
+      # The gate cases, seeded (SMD-4589): four small boards whose gold order
+      # turns on what a ticket blocks, planted as board-sync would, and the
+      # agenda read once. Fails when a ticket a gold orders cannot be started,
+      # a statement did not take, or a case's order differs from the recorded
+      # one, so a change to the agenda's order is recorded and never passed.
+      # Keyless. It DROPS the schema, as the check above does.
+      - name: Priority gate cases, seeded
+        working-directory: evals
+        run: bun eval-priority-gates.ts --seeded
         env:
           DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
           OB1_FIXTURE_RESET: "1"

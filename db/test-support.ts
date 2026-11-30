@@ -560,6 +560,8 @@ const FUNCTIONS = [
   "ob1_thread_relink_subject()",
   // 123 (SMD-3669): the agenda and the blockers it names.
   "ob1_item_blockers(text, text)",
+  // 156 (SMD-4594): what each ticket gates, read by the agenda.
+  "ob1_gated_keys(text[], integer, boolean)",
   "agenda(jsonb, jsonb, integer, boolean, boolean, boolean, jsonb, timestamp with time zone)",
   // 124 (SMD-4162): the agenda again, under a ninth argument (123's eight-argument one above, dropped by 124, kept for a
   // schema reset at 123).
