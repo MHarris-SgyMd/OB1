@@ -71,17 +71,17 @@
 --      * `lease`: the claim is live under a lease of a week, which a session
 --        sets when its pull request opens (CLAUDE.md, "Claim your work", step
 --        5), and it has no holder stamp, or only a `work` stamp more than a
---        day old: a session that opened its pull request and did not say so
---        would otherwise read "in work" for good, and stay off the review
---        list. Read as `maintainer`. `since` is NULL: each renewal sets the
---        week again, so the claim does not say when the wait began. A day
---        (24 hours, in every time zone),
---        because a session at work stamps at each turn and no turn runs that
---        long; the stamp's age alone is read, never the lease's, since the
---        hook renews a week's lease hourly and the agent at each commit, so
---        "a lease set after the stamp" is true of every claim in work (review
---        pass 2). A `work` stamp the lease is read over is written again,
---        never `unchanged`. A `maintainer` stamp is never read over.
+--        day old. Read as `maintainer`. `since` is NULL: each renewal sets the
+--        week again, so the claim does not say when the wait began.
+--        Why a stale `work` yields: a session that opened its pull request
+--        and did not say so would otherwise read "in work" for good, and stay
+--        off the review list. Why a day (24 hours, in every time zone): a
+--        session at work stamps at each turn, and no turn runs that long. Why
+--        the stamp's age and never the lease's: the hook renews a week's lease
+--        hourly and the agent at each commit, so "a lease set after the stamp"
+--        is true of every claim in work (review pass 2). A `work` stamp the
+--        lease is read over is written again, never `unchanged`. A
+--        `maintainer` stamp is never read over.
 --      * `unknown`: neither. `state` is NULL.
 --      `under` is the holder's newest stamp beneath a standing park, or the
 --      `work` stamp beneath a lease reading; NULL otherwise.
@@ -103,23 +103,23 @@
 --   claims, renews and releases, and is refused a stamp and a read of the
 --   state by a permission error (42501) naming work_claim_waits, until
 --   `migrate.ts --grant` runs; the preflight row that says so comes with the
---   operations, the server's first caller. A role holding the group can insert a row
---   directly; the trigger holds what a row may be — its claim standing and
---   unreleased, an operator's state named by an operator key's agent id — and
---   set_work_claim_waiting who may stamp a holder's state.
+--   operations, the server's first caller. A role holding the group can
+--   insert a row directly; the trigger holds what a row may be — its claim
+--   standing and unreleased, an operator's state named by an operator key's
+--   agent id — and set_work_claim_waiting who may stamp a holder's state.
 --
 -- SAFETY
 --   One new table with its key, a foreign key and an index, two triggers and
 --   four functions. Nothing existing is changed or redefined, and no row is
 --   written: a brain's claims read `lease` or `unknown` until a client stamps.
---   The guard refuses a stamp of an ended claim, so the table's history cannot
---   be copied in row by row (a data-only restore, a table copy) with the
---   trigger on, as 140's settings cannot; a whole dump restores, since it
---   makes triggers after it loads rows.
 --   A stamp goes when its claim's row does (ON DELETE CASCADE): no role is
 --   granted DELETE on work_claims, so that is the owner's maintenance alone,
---   and the trigger refuses any other delete. MINOR under MAINTAINING.md's
---   versioning. test-schema [143], test-upgrade [20cu].
+--   and the trigger refuses any other delete. The guard also refuses a stamp
+--   of an ended claim, so the table's history cannot be copied in row by row
+--   (a data-only restore, a table copy) with the trigger on, as 140's
+--   settings cannot; a whole dump restores, since it makes triggers after it
+--   loads rows. MINOR under MAINTAINING.md's versioning. test-schema [143],
+--   test-upgrade [20cu].
 --
 -- Prerequisites
 --   046 (ob1_registry_kind) and 115 (work_claims and its helpers). Applied by
@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS work_claim_waits (
   CONSTRAINT work_claim_waits_by           CHECK (stamped_by <> '' AND length(stamped_by) <= 200),
   -- `ingested` too: a key reclassified after it claimed still renews its claim (115), so it stamps it.
   CONSTRAINT work_claim_waits_by_kind      CHECK (stamped_by_kind IS NULL OR stamped_by_kind IN ('operator', 'agent', 'ingested')),
+  -- Beneath the guard, which reads the registry: with the trigger off, an operator's state still names an agent id.
   CONSTRAINT work_claim_waits_operator     CHECK (state NOT IN ('parked', 'lifted') OR stamped_by_agent_id IS NOT NULL)
 );
 
@@ -414,9 +415,9 @@ BEGIN
       'claim', ob1_work_claim_json(v_row, v_now), 'waiting', ob1_work_claim_waiting(v_row, v_now), 'held_by', '[]'::jsonb, 'token', NULL);
   END IF;
 
-  -- Read against the claim only now, for its holder: a caller the refusals
-  -- above turn away is answered, never raised at, and learns nothing of the
-  -- claim from a raise (review pass 1).
+  -- What the claim waits behind is read against the claim only now, for its
+  -- holder: a caller the refusals above turn away is answered, never raised
+  -- at, and learns nothing of the claim from a raise (review pass 1).
   -- A piece alone is a piece of the claim's own ticket.
   IF v_bpiece IS NOT NULL AND v_bissue IS NULL THEN
     v_bissue := v_row.issue;
