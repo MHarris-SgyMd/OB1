@@ -37,7 +37,7 @@ export type GateDeps = { git: GitRun; commitlint: Commitlint; scanSecrets: ScanS
 /** The ticket the branch is for: its id, and its Verify items (one per bullet), parsed by the runner from the description. */
 export type GateTicket = { identifier: string; verify: string[] };
 
-/** A review finding carried past the review: whether the resumed worker fixed it, else it is listed open in the PR body. */
+/** A review finding carried past the review: fixed when the review's second read found the resume addressed it (SMD-4573), else it is listed open in the PR body. */
 export type ReviewFinding = { summary: string; fixed: boolean };
 
 export type GateInput = {
