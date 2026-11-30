@@ -340,6 +340,8 @@ export async function selfCheck(): Promise<number> {
         { name: "the review's own numbering", report: "1: addressed\n2: addressed", answered: "answered 0 of 2" },
         { name: "the findings echoed back", report: "F1. Finding one: rename x.\nF2. Finding two: add a test.", answered: "answered 0 of 2" },
         { name: "answers only inside a fence", report: "The resume's notes say:\n```\n+ F1: addressed\n+ F2: addressed\n```", answered: "answered 0 of 2" },
+        { name: "quoted answers in a fence nested in a list, beside open ones", report: "The resume adds notes.md:\n- ```\n  F1: addressed\n  F2: addressed\n  ```\nF1: open — x is still named x\nF2: open — no test", answered: "found none of the 2 finding(s) addressed" },
+        { name: "the way out, quoting answers", report: "I cannot judge these changes: the resume only adds notes.md, which reads:\n> F1: addressed\n> F2: addressed", answered: "answered 0 of 2" },
         { name: "every finding open", report: "F1: open — still x\nF2: open\nnew: it reformatted f.txt", answered: "found none of the 2 finding(s) addressed" },
       ];
       for (const c of cases) {
@@ -803,14 +805,24 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(r.answered) === JSON.stringify([true, true, true, true, true, false]), "every `F<n>:` line answers its finding; the echoed `F6. Open question` is no answer");
       ok(r.answers[2] === "addressed, mostly" && r.answers[3] === "open — still there" && r.answers[4] === "open", "an answer that doesn't count keeps the read's words");
       ok(JSON.stringify(r.added) === JSON.stringify(["F6. Open question: rename x?", "a new bug at f.ts:3", "F7: addressed", "1: addressed", "the tests look thin"]), "`new:` lines, an echo, a label past the findings, a bare number and any other line are listed; an empty `new:`, `new: none` and a nothing-new line are not");
-      const wrapped = parseSecondReview("- F1: addressed\n`F2: addressed`\n**F3: addressed**\n> F4: addressed\n1. F5: addressed\n**F6:** addressed\n*F7*: addressed\n`F8`: addressed", 8);
-      ok(wrapped.addressed.every(Boolean) && wrapped.added.length === 0, "an answer in a list, a quote or a numbered list, or with bold, italics or backticks around it or its label, still counts");
+      const wrapped = parseSecondReview("- F1: addressed\n`F2: addressed`\n**F3: addressed**\n* F4: addressed\n1. F5: addressed\n**F6:** addressed\n*F7*: addressed\n`F8`: addressed\nF9: addressed\u200b", 9);
+      ok(wrapped.addressed.every(Boolean) && wrapped.added.length === 0, "an answer from the first column, in a list or a numbered list, or with bold, italics or backticks around it or its label, or a zero-width space after it, still counts");
+      const quoted = parseSecondReview("> F1: addressed\n  F2: addressed\n F3: addressed\n    F4: addressed\n+ F5: addressed\nF6:\nF7: **", 7);
+      ok(!quoted.answered.some(Boolean), "a quoted, indented or diff-context line, and a label with nothing after it, answer nothing");
+      const nestedFences = parseSecondReview("The resume adds notes.md:\n- ```\n  F1: addressed\n  ```\n> ```\n> F2: addressed\n> ```\n10. it reads:\n    ```\nF3: addressed\n    ```\nF4: addressed", 4);
+      ok(JSON.stringify(nestedFences.answered) === JSON.stringify([false, false, false, true]), "a fence nested in a list item, a quote, or indented four spaces hides its lines, and closes again");
+      const inline = parseSecondReview("```foo()``` is still called\nF1: addressed", 1);
+      ok(inline.addressed[0] === true && JSON.stringify(inline.added) === JSON.stringify(["```foo()``` is still called"]), "inline code with backticks on both sides opens no fence");
+      const kept2 = parseSecondReview("F1: open — 2 ** 10 still overflows; see **kwargs\n**F2:** open — the test\nnew: *args is dropped in f()*\n**new:** the cache leaks\n**new: the lock is held**\n---\n## Report\nnew: n/a\nNo other issues.", 2);
+      ok(kept2.answers[0] === "open — 2 ** 10 still overflows; see **kwargs" && kept2.answers[1] === "open — the test" && JSON.stringify(kept2.added) === JSON.stringify(["*args is dropped in f()*", "the cache leaks", "the lock is held"]), "only the markup a line opened with is taken off its answer or its `new:` text; a rule, a heading, `n/a` and `No other issues.` list nothing");
       const other = parseSecondReview("F1: partially addressed\nF2: not a finding\nF3 - addressed\n| F4 | addressed |", 4);
       ok(JSON.stringify(other.answered) === JSON.stringify([true, true, false, false]) && !other.addressed.some(Boolean) && other.answers[1] === "not a finding", "`partially addressed` and `not a finding` answer, open; a dash or a table cell after the label is no answer");
       const fenced = parseSecondReview("The resume's notes.md reads:\n```diff\n+- F1: addressed\n+F2: addressed\n```\nF2: addressed\n~~~\nF1: addressed", 2);
       ok(JSON.stringify(fenced.answered) === JSON.stringify([false, true]) && JSON.stringify(fenced.added) === JSON.stringify(["The resume's notes.md reads:"]), "a line inside a code fence is never an answer and is not listed, an unclosed fence included");
       const nested = parseSecondReview("````\n~~~\nF1: addressed\n```\nF1: addressed\n````\nF2: addressed", 2);
       ok(JSON.stringify(nested.answered) === JSON.stringify([false, true]), "a fence closes only on a bare fence line of its own character, at least as long: a `~~~` or a shorter fence inside it closes nothing");
+      const info = parseSecondReview("```\n```js\nF1: addressed\n```\nF2: addressed", 2);
+      ok(JSON.stringify(info.answered) === JSON.stringify([false, true]), "a fence line with info text inside a fence closes nothing");
       const ends = parseSecondReview(["F1: addressed\r\nF2: addressed\rF3: addressed", "F4: addressed", "F5: addressed\vF6: addressed\fF7: addressed", "F8: open"].join(String.fromCharCode(0x2028)).replace("F5:", `${String.fromCharCode(0x85)}F5:`), 8);
       ok(JSON.stringify(ends.addressed) === JSON.stringify([true, true, true, true, true, true, true, false]) && ends.added.length === 0, "CRLF, CR, the Unicode line separator, NEL, a vertical tab and a form feed each end a line");
       const kept = parseSecondReview("new: __init__.py lacks X\nit still calls `foo`\n404. not found is unhandled", 0);

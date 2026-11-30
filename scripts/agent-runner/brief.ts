@@ -264,11 +264,11 @@ export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
     "",
     "# Your report",
     "- As your final message, one line for every finding, starting with its label and a colon: `F<n>: addressed`, or `F<n>: open — why`. A finding counts as addressed only on a line that says `F<n>: addressed` and nothing more: put no reason after it. If a line above is not a finding at all, answer it `F<n>: not a finding`.",
-    "- Answer every finding. A report that leaves one unanswered is taken as not having read the changes, and so is one that finds none addressed: either way the changes are not taken.",
+    "- Answer every finding, each on a line of its own from the start of the line: not indented, not quoted, not in a code block.",
     "- Then one line per new problem these changes bring: `new: what is wrong, and where`. Write no `new:` line if there is none.",
-    "- Nothing else, and no code blocks: a line inside a code block is never read as an answer, and any other line is listed on the PR as a finding for a person.",
+    "- Nothing else: any other line is listed on the PR as a finding for a person.",
     "",
     "# The way out",
-    "- If you cannot read the changes, say so in one line, and why. The changes are then not taken, and every finding stays open.",
+    "- If you cannot read the changes, say so in one line, and why.",
   ].join("\n");
 }

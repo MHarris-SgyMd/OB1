@@ -197,31 +197,36 @@ export function secondReviewRoom(firstReadCostUsd: number | null, firstReadMs: n
 
 /** Where a report's lines end: a newline, a carriage return or both, a vertical tab, a form feed, and NEL and the Unicode line and paragraph separators. */
 const LINE_END = new RegExp(`\r\n|[\n\r\v\f${String.fromCharCode(0x85, 0x2028, 0x2029)}]`);
-/** A code fence's opening or closing line: three or more backticks or tildes. Lines inside a fence are quoted text. */
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-/** Answer lines are short; a longer line is never read as one, so no pattern runs over a long line. */
+/** Characters that don't show (zero-width spaces, direction marks and the like): taken out before a line is read. */
+const FORMAT_CHARS = /\p{Cf}/gu;
+/**
+ * A code fence's line, after any indentation and any list or quote markers, so a fence nested in a list item or a
+ * quote is one: three or more backticks or tildes, then its info text. Lines inside a fence are quoted text.
+ */
+const FENCE = /^\s*(?:(?:[-*+>]|\d{1,9}[.)])\s*)*(`{3,}|~{3,})(.*)$/;
+/** Answer lines are short; a longer line is never read as one. */
 const ANSWER_MAX = 2_000;
 /**
- * A line answering a finding: its label (`F` and its number, brief.ts, so the review's own numbering inside a finding
- * can't be taken for it), a colon, and the answer. A list marker before it, and bold, italics or backticks around the
- * label, are allowed. Only a colon follows the label: the brief lists the findings as `F<n>. ...`, so a finding echoed
- * back is no answer. Single-character classes only, so nothing backtracks past linear time.
+ * A line answering a finding, from its first column: at most a `- `, `* ` or `1. ` list marker, then its label (`F`
+ * and its number, brief.ts, so the review's own numbering inside a finding can't be taken for it), with bold, italics
+ * or backticks allowed around it, a colon, and the answer. An indented line, a quote (`>`) and a diff's context line
+ * are never answers, fenced or not: quoted text can't answer. Only a colon follows the label: the brief lists the
+ * findings as `F<n>. ...`, so a finding echoed back is no answer. Single-character classes only, so nothing
+ * backtracks past linear time.
  */
-const ANSWER = /^\s*(?:[-*>]\s+|\d{1,4}[.)]\s+)?[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
-/** A line listing a new problem, the same markdown allowed around `new`. */
-const NEW_LINE = /^\s*(?:[-*>]\s+|\d{1,4}[.)]\s+)?[*_`]*new[*_`]*\s*:(.*)$/i;
+const ANSWER = /^(?:[-*] |\d{1,4}[.)] )?([*_`]*)F(\d{1,4})[*_`]*:(.*)$/i;
+/** A line listing a new problem, from its first column, the same markdown allowed around `new`. */
+const NEW_LINE = /^(?:[-*] |\d{1,4}[.)] )?([*_`]*)new[*_`]*:(.*)$/i;
 /** The one answer that counts a finding as addressed: `addressed`, and a full stop or an exclamation mark at most. */
 const BARE_ADDRESSED = /^addressed[\s.!]*$/i;
 /** A whole line, or a `new:` line's text, saying there is nothing new: it lists nothing. */
-const NOTHING_NEW = /^(no new (findings|issues|problems|concerns)( (were )?found)?|nothing new|none( new)?)\.?$/i;
+const NOTHING_NEW = /^(no (new|other|further) (findings|issues|problems|concerns)( (were )?(found|introduced))?|nothing (new|else)|none( found| new)?|\(none\)|n\/a|[-–—])\.?$/i;
+/** A line that is only markup (a rule, a table border, a stray marker) or a heading: structure, not a finding. */
+const STRUCTURE = /^(?:[-*_=#`~>|\s]+|#{1,6}\s.*)$/;
 
-/**
- * Take spaces, tabs and markdown characters off both ends, by a scan rather than a pattern: `*`, `_` and backticks
- * from an answer (so a wrapped `addressed` is still bare), `*` alone from a listed line's text (bold around it), so a
- * name like `__init__.py` keeps its underscores.
- */
-function trimMarkup(s: string, marks = "*_`"): string {
-  const strip = (c: string) => c === " " || c === "\t" || marks.includes(c);
+/** Take spaces, tabs, `*`, `_` and backticks off both ends, by a scan rather than a pattern. */
+function trimMarkup(s: string): string {
+  const strip = (c: string) => c === " " || c === "\t" || c === "*" || c === "_" || c === "`";
   let a = 0;
   let b = s.length;
   while (a < b && strip(s[a]!)) a++;
@@ -230,14 +235,29 @@ function trimMarkup(s: string, marks = "*_`"): string {
 }
 
 /**
+ * The text after a label's colon, without the markup its line opened with: `**F1:** text` and `**F1: text**` both
+ * give `text`. Markup the line didn't open with (`2 ** 10`, `*args`) stays.
+ */
+function unwrapped(opened: string, rest: string): string {
+  let t = rest.trim();
+  if (opened !== "" && t.startsWith(opened)) t = t.slice(opened.length);
+  else if (opened !== "" && t.endsWith(opened)) t = t.slice(0, t.length - opened.length);
+  return t.trim();
+}
+
+/**
  * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body.
- * - Lines inside a code fence are quoted text (the resume's diff, a file): never an answer, and not listed.
- * - A line starting with a finding's label and a colon (`F<n>:`) answers it. It counts as addressed only when the
- *   answer is a bare `addressed`, and no other answer to that finding says otherwise; any other answer ("open — why",
- *   "partially addressed", "not a finding", "addressed, but ...") leaves it open, and `answers` keeps the words.
+ * - Characters that don't show are taken out first.
+ * - Lines inside a code fence, nested in a list or a quote too, are quoted text (the resume's diff, a file): never an
+ *   answer, and not listed. A backtick fence's opener holds no other backtick (so inline code isn't one); a fence
+ *   closes on a bare fence of its own character, at least as long. An unclosed fence hides the rest.
+ * - A line from its first column starting with a finding's label and a colon (`F<n>: ...`) answers it, when something
+ *   follows. It counts as addressed only when the answer is a bare `addressed`, and no other answer to that finding
+ *   says otherwise; any other answer ("open — why", "partially addressed", "not a finding", "addressed, but ...")
+ *   leaves it open, and `answers` keeps the words.
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
- * - `new:` lines are new findings, and so is any other line, as written, but for an empty `new:` and a line saying
- *   there is nothing new.
+ * - `new:` lines are new findings, and so is any other line, as written, but for an empty `new:`, a line saying there
+ *   is nothing new, and a line that is only markup or a heading.
  */
 export function parseSecondReview(report: string, count: number): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
   const yes = new Set<number>();
@@ -246,33 +266,35 @@ export function parseSecondReview(report: string, count: number): { addressed: b
   const added: string[] = [];
   let fence: string | null = null;
   for (const raw of report.split(LINE_END)) {
-    const f = FENCE.exec(raw);
+    const line = raw.replace(FORMAT_CHARS, "").trimEnd();
+    const f = line.length <= ANSWER_MAX ? FENCE.exec(line) : null;
     if (fence !== null) {
-      if (f && f[1]![0] === fence[0] && f[1]!.length >= fence.length && raw.trim() === f[1]) fence = null;
+      if (f && f[1]![0] === fence[0] && f[1]!.length >= fence.length && f[2]!.trim() === "") fence = null;
       continue;
     }
-    if (f) {
+    if (f && !(f[1]![0] === "`" && f[2]!.includes("`"))) {
       fence = f[1]!;
       continue;
     }
-    const line = raw.trim();
-    if (line === "" || NOTHING_NEW.test(trimMarkup(line))) continue;
+    const text = line.trim();
+    if (text === "" || STRUCTURE.test(text) || NOTHING_NEW.test(trimMarkup(text))) continue;
     const a = line.length <= ANSWER_MAX ? ANSWER.exec(line) : null;
-    const n = a ? Number(a[1]) : 0;
+    const n = a ? Number(a[2]) : 0;
     if (a && n >= 1 && n <= count) {
-      const answer = trimMarkup(a[2]!).replaceAll("**", "").trim();
-      if (BARE_ADDRESSED.test(answer)) yes.add(n);
+      const answer = unwrapped(a[1]!, a[3]!);
+      if (trimMarkup(answer) === "") continue;
+      if (BARE_ADDRESSED.test(trimMarkup(answer))) yes.add(n);
       else {
         no.add(n);
-        if (answer !== "") answers[n - 1]!.push(answer);
+        answers[n - 1]!.push(answer);
       }
       continue;
     }
     const m = line.length <= ANSWER_MAX ? NEW_LINE.exec(line) : null;
-    if (m === null) added.push(line);
+    if (m === null) added.push(text);
     else {
-      const text = trimMarkup(m[1]!, "*");
-      if (text !== "" && !NOTHING_NEW.test(text)) added.push(text);
+      const said = unwrapped(m[1]!, m[2]!);
+      if (trimMarkup(said) !== "" && !NOTHING_NEW.test(trimMarkup(said))) added.push(said);
     }
   }
   const numbers = Array.from({ length: count }, (_, i) => i + 1);
@@ -608,7 +630,7 @@ export async function run(input: RunInput): Promise<RunResult> {
           second = parseSecondReview(rev2.report, findings.length);
           const answered = second.answered.filter(Boolean).length;
           if (answered < findings.length) refused = `the review's second read answered ${answered} of ${findings.length} finding(s), so it is taken as not having read the resume's changes`;
-          else if (!second.addressed.some(Boolean)) refused = `the review's second read found none of the ${findings.length} finding(s) addressed, so the resume's changes bring nothing it asked for`;
+          else if (!second.addressed.some(Boolean)) refused = `the review's second read found none of the ${findings.length} finding(s) addressed (each answered open, or not a finding), so the resume is not taken`;
         }
       }
       if (refused === null) {
