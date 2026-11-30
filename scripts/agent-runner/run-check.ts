@@ -129,8 +129,8 @@ export async function selfCheck(): Promise<number> {
       worker: { first: Phase; resume?: Phase };
       /**
        * The review's first read, and its second (the session resumed to read the resume's changes, SMD-4573). The second
-       * defaults to a read that finished and answered every finding open (by the labels in its brief), so a resume is
-       * taken and its findings stay open. `elapsedMs` moves the
+       * defaults to a read that finished and answered every finding addressed (by the labels in its brief), so a resume
+       * is taken. `elapsedMs` moves the
        * run's clock on by that much while the read runs; `sessionId: null` gives the read no id to resume it by.
        */
       review: { report: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; sessionId?: string | null; elapsedMs?: number; second?: { report?: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary> } };
@@ -171,8 +171,8 @@ export async function selfCheck(): Promise<number> {
           return outcome({ ended: opts.review.ended, report: opts.review.report, cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1" });
         }
         const second = opts.review.second ?? {};
-        const allOpen = [...req.prompt.matchAll(/^F(\d+)\. /gm)].map((m) => `F${m[1]}: open`).join("\n");
-        return outcome({ ended: second.ended, report: second.report ?? allOpen, cost: second.cost ?? (opts.review.cost ?? 0.5) + 0.3, result: second.result, sessionId: "review-1" });
+        const allAddressed = [...req.prompt.matchAll(/^F(\d+)\. /gm)].map((m) => `F${m[1]}: addressed`).join("\n");
+        return outcome({ ended: second.ended, report: second.report ?? allAddressed, cost: second.cost ?? (opts.review.cost ?? 0.5) + 0.3, result: second.result, sessionId: "review-1" });
       };
 
       const deps: RunDeps = {
@@ -315,28 +315,32 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
     });
 
-    await section("the second read's open findings keep its reason, its new findings are listed, and only an exact answer counts as addressed (SMD-4573)", async () => {
+    await section("the second read's open findings carry its answer, its new findings are listed, and only a bare answer counts as addressed (SMD-4573)", async () => {
       const { result, record, bare, branch } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
-        review: { report: "Finding one: rename x.\nFinding two: add a test.\nFinding three: drop y.", second: { report: "F1: open — x is still named x\nF2: addressed\nF3: addressed, but y stays in one place\nnew: f.txt lost its first line" } },
+        review: { report: "Finding one: rename x.\nFinding two: add a test.\nFinding three: drop y.", second: { report: "F1: open — x is still named x\nF2: addressed\nF3: addressed, but y stays in one place\nnew: f.txt lost its first line\nThe resume quoted:\n```diff\n+- F1: addressed\n```" } },
       });
       const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
       ok(result.gatePassed === true && record.head === tip, `the resumed commit is gated, its findings listed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
       ok(JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding two: add a test."]), "only the finding answered `F2: addressed` is handed on as addressed");
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify([
-        "Finding one: rename x. (still open, as the review's second read says: x is still named x)",
-        "Finding three: drop y. (still open, as the review's second read says: but y stays in one place)",
+        "Finding one: rename x. (the review's second read answered: open — x is still named x)",
+        "Finding three: drop y. (the review's second read answered: addressed, but y stays in one place)",
         "f.txt lost its first line",
-      ]), "the others are open with the read's reason, then the new finding");
-      ok(note(record, "1 of 3 finding(s) addressed, 1 new"), "the note counts them");
+        "The resume quoted:",
+      ]), "the others are open with the read's answer, then the new lines; the fenced quote is no answer and is not listed");
+      ok(note(record, "1 of 3 finding(s) addressed, 2 new"), "the note counts them");
     });
 
-    await section("a resume whose second read leaves a finding unanswered is not taken: an empty report, the way out, a partial answer (SMD-4573)", async () => {
+    await section("a resume whose second read leaves a finding unanswered, or finds none addressed, is not taken (SMD-4573)", async () => {
       const cases: { name: string; report: string; answered: string }[] = [
         { name: "an empty report", report: "", answered: "answered 0 of 2" },
         { name: "the way out", report: "I could not read the changes: the diff is empty.", answered: "answered 0 of 2" },
         { name: "one answer of two", report: "F1: addressed\nnew: a bug", answered: "answered 1 of 2" },
         { name: "the review's own numbering", report: "1: addressed\n2: addressed", answered: "answered 0 of 2" },
+        { name: "the findings echoed back", report: "F1. Finding one: rename x.\nF2. Finding two: add a test.", answered: "answered 0 of 2" },
+        { name: "answers only inside a fence", report: "The resume's notes say:\n```\n+ F1: addressed\n+ F2: addressed\n```", answered: "answered 0 of 2" },
+        { name: "every finding open", report: "F1: open — still x\nF2: open\nnew: it reformatted f.txt", answered: "found none of the 2 finding(s) addressed" },
       ];
       for (const c of cases) {
         let preResume = "";
@@ -793,18 +797,29 @@ export async function selfCheck(): Promise<number> {
       ok(secondReviewRoom(0, -5, L).timeMs === 600_000, "a clock that ran backwards takes nothing off the time");
     });
 
-    await section("parseSecondReview counts a finding addressed only on its exact answer, by its label (SMD-4573)", () => {
-      const r = parseSecondReview("F1: addressed\nF2. Addressed!\nF3) addressed, mostly\nF4: open — still there\nF5: addressed\nF5: open\nnew: a new bug at f.ts:3\nnew:\nNo new problems.\n\nF7: addressed\n1: addressed\nthe tests look thin", 6);
-      ok(JSON.stringify(r.addressed) === JSON.stringify([true, true, false, false, false, false]), "`F1: addressed` and `F2. Addressed!` count; `addressed, mostly`, an open answer, an open answer beside an addressed one, and no answer don't");
-      ok(JSON.stringify(r.answered) === JSON.stringify([true, true, true, true, true, false]), "every finding with any answer is answered; F6 has none");
-      ok(r.reasons[2] === "mostly" && r.reasons[3] === "still there" && r.reasons[4] === "", "an open answer's reason is kept, its leading dash taken off");
-      ok(JSON.stringify(r.added) === JSON.stringify(["a new bug at f.ts:3", "F7: addressed", "1: addressed", "the tests look thin"]), "`new:` lines, a label past the findings, a bare number and any other line are listed; an empty `new:` and a nothing-new line are not");
-      const wrapped = parseSecondReview("- F1: addressed\n`F2: addressed`\n**F3: addressed**\n> F4: addressed\n1. F5: addressed", 5);
-      ok(wrapped.addressed.every(Boolean) && wrapped.added.length === 0, "an answer in a list, backticks, bold, a quote or a numbered list still counts");
-      const ends = parseSecondReview(`F1: addressed\r\nF2: addressed\rF3: addressed${String.fromCharCode(0x2028)}F4: open`, 4);
-      ok(JSON.stringify(ends.addressed) === JSON.stringify([true, true, true, false]) && ends.added.length === 0, "CRLF, CR and the Unicode line separator each end a line");
+    await section("parseSecondReview counts a finding addressed only on a bare answer after its label and a colon (SMD-4573)", () => {
+      const r = parseSecondReview("F1: addressed\nF2: Addressed!\nF3: addressed, mostly\nF4: open — still there\nF5: addressed\nF5: open\nF6. Open question: rename x?\nnew: a new bug at f.ts:3\nnew:\nnew: none\nNo new problems.\n\nF7: addressed\n1: addressed\nthe tests look thin", 6);
+      ok(JSON.stringify(r.addressed) === JSON.stringify([true, true, false, false, false, false]), "`F1: addressed` and `F2: Addressed!` count; `addressed, mostly`, an open answer, an open answer beside an addressed one, and an echoed `F6. …` don't");
+      ok(JSON.stringify(r.answered) === JSON.stringify([true, true, true, true, true, false]), "every `F<n>:` line answers its finding; the echoed `F6. Open question` is no answer");
+      ok(r.answers[2] === "addressed, mostly" && r.answers[3] === "open — still there" && r.answers[4] === "open", "an answer that doesn't count keeps the read's words");
+      ok(JSON.stringify(r.added) === JSON.stringify(["F6. Open question: rename x?", "a new bug at f.ts:3", "F7: addressed", "1: addressed", "the tests look thin"]), "`new:` lines, an echo, a label past the findings, a bare number and any other line are listed; an empty `new:`, `new: none` and a nothing-new line are not");
+      const wrapped = parseSecondReview("- F1: addressed\n`F2: addressed`\n**F3: addressed**\n> F4: addressed\n1. F5: addressed\n**F6:** addressed\n*F7*: addressed\n`F8`: addressed", 8);
+      ok(wrapped.addressed.every(Boolean) && wrapped.added.length === 0, "an answer in a list, a quote or a numbered list, or with bold, italics or backticks around it or its label, still counts");
+      const other = parseSecondReview("F1: partially addressed\nF2: not a finding\nF3 - addressed\n| F4 | addressed |", 4);
+      ok(JSON.stringify(other.answered) === JSON.stringify([true, true, false, false]) && !other.addressed.some(Boolean) && other.answers[1] === "not a finding", "`partially addressed` and `not a finding` answer, open; a dash or a table cell after the label is no answer");
+      const fenced = parseSecondReview("The resume's notes.md reads:\n```diff\n+- F1: addressed\n+F2: addressed\n```\nF2: addressed\n~~~\nF1: addressed", 2);
+      ok(JSON.stringify(fenced.answered) === JSON.stringify([false, true]) && JSON.stringify(fenced.added) === JSON.stringify(["The resume's notes.md reads:"]), "a line inside a code fence is never an answer and is not listed, an unclosed fence included");
+      const nested = parseSecondReview("````\n~~~\nF1: addressed\n```\nF1: addressed\n````\nF2: addressed", 2);
+      ok(JSON.stringify(nested.answered) === JSON.stringify([false, true]), "a fence closes only on a bare fence line of its own character, at least as long: a `~~~` or a shorter fence inside it closes nothing");
+      const ends = parseSecondReview(["F1: addressed\r\nF2: addressed\rF3: addressed", "F4: addressed", "F5: addressed\vF6: addressed\fF7: addressed", "F8: open"].join(String.fromCharCode(0x2028)).replace("F5:", `${String.fromCharCode(0x85)}F5:`), 8);
+      ok(JSON.stringify(ends.addressed) === JSON.stringify([true, true, true, true, true, true, true, false]) && ends.added.length === 0, "CRLF, CR, the Unicode line separator, NEL, a vertical tab and a form feed each end a line");
+      const kept = parseSecondReview("new: __init__.py lacks X\nit still calls `foo`\n404. not found is unhandled", 0);
+      ok(JSON.stringify(kept.added) === JSON.stringify(["__init__.py lacks X", "it still calls `foo`", "404. not found is unhandled"]), "a listed line keeps its text: no underscores, backticks or leading number taken off");
       const twice = parseSecondReview("F1: open — the name\nF1: open, and the test\nF2: open!", 2);
-      ok(twice.reasons[0] === "the name; and the test" && twice.reasons[1] === "", "every reason is kept, and punctuation alone is none");
+      ok(twice.answers[0] === "open — the name; open, and the test" && twice.answers[1] === "open!", "every answer is kept");
+      const t0 = performance.now();
+      const long = parseSecondReview(["x" + "`".repeat(120_000) + " y", "*".repeat(40_000) + "x", "F1:" + "`".repeat(100_000) + "addressed", "- ".repeat(50_000) + "F1: addressed"].join("\n"), 1);
+      ok(performance.now() - t0 < 1_000 && long.answered[0] === false && long.added.length === 4, "long lines of backticks, asterisks or list markers read in well under a second, and none is an answer");
       ok(parseSecondReview("", 2).answered.every((a) => !a) && parseSecondReview("", 2).added.length === 0, "an empty report answers nothing and adds nothing");
       const out = parseSecondReview("I could not read the changes: the diff is empty.", 1);
       ok(out.answered[0] === false && out.added.length === 1, "the way out answers nothing, and its words are listed");
@@ -815,7 +830,9 @@ export async function selfCheck(): Promise<number> {
       const brief = buildSecondReviewBrief({ findings: ["1. rename x", "add a test"], diff });
       ok(brief.includes("F1. 1. rename x\nF2. add a test"), "the findings are labelled F1, F2, one a line, apart from any numbering of their own");
       ok(brief.includes(fence(diff)) && fence(diff).startsWith("````"), "the diff sits in a fence longer than its own backticks");
-      ok(brief.includes("`F<n>: addressed`") && brief.includes("`new:") && brief.includes("Answer every finding"), "it asks for the answer forms the run reads, for every finding");
+      ok(brief.includes("`F<n>: addressed`") && brief.includes("`new:") && brief.includes("Answer every finding") && brief.includes("`F<n>: not a finding`"), "it asks for the answer forms the run reads, for every finding");
+      const ticks = buildSecondReviewBrief({ findings: ["it adds ````` to the README"], diff: "+x\n" });
+      ok(ticks.includes(fence("F1. it adds ````` to the README")) && fence("F1. it adds ````` to the README").startsWith("``````"), "a finding holding a run of backticks stays inside a longer fence");
     });
   } finally {
     rmSync(fixture, { recursive: true, force: true });
