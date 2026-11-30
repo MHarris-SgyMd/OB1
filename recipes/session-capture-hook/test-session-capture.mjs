@@ -5334,7 +5334,7 @@ try {
   const R = join(TMP, "install-repo"), REL = "recipes/session-capture-hook", IH = join(TMP, "install-home"), D = join(IH, "hook");
   mkdirSync(join(R, REL), { recursive: true });
   mkdirSync(IH, { recursive: true });
-  const git = (...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C", R, ...a], { encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  const git = (...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-C", R, ...a], { encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
   git("init", "-q");
   writeFileSync(join(R, REL, "install.sh"), readFileSync(join(HERE, "install.sh")));
   chmodSync(join(R, REL, "install.sh"), 0o755);
