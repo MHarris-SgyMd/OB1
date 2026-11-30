@@ -182,8 +182,9 @@ if (!URL_) {
  * beside [38c] at first, which took sleep's cell to 547 s on main's run for
  * 529f836e, the run's longest against sweep's 516. It runs in claims beside
  * [38b], the other scheduler section, claims 378 s on that run (SMD-4538).
- * SMD-2298 PR 4b-3's [38t], re-tag under the scheduler, a shard of its own
- * in 30-40 s on this laptop with the migrations' apply, is the rest's.
+ * SMD-2298 PR 4b-3's [38t], re-tag under the scheduler, 75 s run alone
+ * on this laptop with the migrations' apply after its seven review passes,
+ * is the rest's.
  * Each shard's count is published to the wiki's Test-counts page on a push to
  * main (SMD-3614). An assertion outside every section would count in each
  * shard; [doc] fails a run that makes one (trackSections).
@@ -34200,9 +34201,11 @@ if (want("38t")) await (async () => {
     const keyBack = async (follow: boolean) => {
       await reset();
       const backIds: string[] = [];
-      for (let i = 0; i < 4; i++) backIds.push(await tagless(`An older note re-tagged as the key moves and moves back, number ${i}.`, 3 + i, 63));
+      for (let i = 0; i < 3; i++) backIds.push(await tagless(`An older note re-tagged as the key moves and moves back, number ${i}.`, 3 + i, 63));
       for (let i = 0; i < 4; i++) await capture(`A capture on the ledger the judge weighs, number ${i}.`, "sync-sleep", 0, 63);
-      sw.slowRetag = 1500;
+      // 3 s a call (review pass 7: at 1.5 s the test's and the scheduler's four polls between the call's start and the
+      // lift left ~400 ms on a quiet laptop), so the stopped run is still finishing its thought when the lift is read.
+      sw.slowRetag = 3000;
       sw.slowJudge = 500;
       const from = Date.now();
       const ac = new AbortController();

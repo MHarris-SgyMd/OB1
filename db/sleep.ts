@@ -3993,6 +3993,21 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
      * re-embed never gave way there) — read whole, a scan, at most once a turn floor. Consolidation's work with no
      * claim row comes as extraction finishes a thought, which claims show.
      */
+    /**
+     * Re-tag's pool, as the period's end reads it, its work kept a turn floor once found (SMD-2298 PR 4b-3, review pass 7):
+     * its backlog read is a scan of every thought beside its tags row — a median 357 ms at 300,000 thoughts and 1,009 ms
+     * at a million, against 46 and 130 for extraction's unpooled scan — and the end read ran it at every poll its claims
+     * were all settled, the backlog waiting for its follower's next pooling a turn floor (its --follow) apart. Read again
+     * once the turn floor has passed, so the period ends at most a turn floor late, never early: a drained read is kept
+     * for nothing.
+     */
+    let retagWorkUntil = 0;
+    const retagDrained = async (): Promise<boolean> => {
+      if (Date.now() < retagWorkUntil) return false;
+      const d = drained(await retagPool(sql, JOBS.retag));
+      if (!d) retagWorkUntil = Date.now() + TURN_FLOOR;
+      return d;
+    };
     let unpooledReadAt = 0;
     let unpooledWork = false;
     const claimsUnpooled = async (): Promise<boolean> => {
@@ -4579,7 +4594,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           const at = await reading(() => vectorMark(sql, WAKE_SLACK));
           if (at === null) return stopped();
           const empty = await reading(async () => (exHeld || drained(await extractPool())) && (coHeld || drained(await poolOf(sql, "consolidate", JOBS.consolidate)))
-            && (suOut || drained(await subjectsPool(sql, JOBS.subjects, { bound, mineSince: since.at }))) && (rtOut || drained(await retagPool(sql, JOBS.retag))));
+            && (suOut || drained(await subjectsPool(sql, JOBS.subjects, { bound, mineSince: since.at }))) && (rtOut || (await retagDrained())));
           if (empty === null) return stopped();
           if (empty) {
             vectorsAt = { ...at, atMs: Date.now() };
