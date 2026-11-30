@@ -100,9 +100,10 @@ export const RENDER_FILE = /(^|\/)(\.gitattributes|\.gitmodules|\.lfsconfig)$/i;
 export type RawEntry = { srcMode: string; dstMode: string; srcId: string; dstId: string; status: string; path: string };
 
 /**
- * Parses `git diff-tree -r -z --raw --no-renames <parent> <commit>`: each entry `:<mode> <mode> <id> <id> <status>`,
- * a NUL, its path, a NUL. The path is git's own bytes, never a pathspec the gate passes back, so no name (pathspec
- * magic, a glob) can make a later read miss it. An entry that doesn't parse is returned as null, for the caller to fail.
+ * Parses `git diff-tree -r -z --raw --no-renames --no-commit-id <commit>`: each entry
+ * `:<mode> <mode> <id> <id> <status>`, a NUL, its path, a NUL. The path is git's own bytes, never a pathspec the gate
+ * passes back, so no name (pathspec magic, a glob) can make a later read miss it. An entry that doesn't parse is null,
+ * for the caller to fail.
  */
 export function parseRaw(zOutput: string): (RawEntry | null)[] {
   const parts = zOutput.split("\0");
@@ -118,27 +119,28 @@ export function parseRaw(zOutput: string): (RawEntry | null)[] {
 }
 
 /**
- * Why a path can't be read back as git holds it, or null. Git keeps a path as bytes; the runner reads git's output as
- * UTF-8, so a byte that isn't UTF-8 comes back as U+FFFD and names no file (a check by name would then read nothing).
- * A character that doesn't show (a control character, a newline, a bidi override) or an empty, `.` or `..` part makes
- * a path that reads as another, in the gate's report and in the maintainer's.
+ * Why a path can't be read back as git holds it, or a checkout would read it as another name; null if neither. Git
+ * keeps a path as bytes; the runner reads git's output as UTF-8, so a byte that isn't UTF-8 comes back as U+FFFD and
+ * names no file (a check by name would then read nothing). A character that doesn't show (a control character, a
+ * newline, a bidi override) or an empty, `.` or `..` part makes a path that reads as another, in the gate's report and
+ * in the maintainer's.
  */
 export function pathProblem(p: string): string | null {
   if (p.includes("\uFFFD")) return "a byte that isn't UTF-8 (or U+FFFD itself)";
   if (HIDDEN_TEXT.test(p)) return "a character that doesn't show";
-  // Plain ASCII only. A filesystem folds more than ASCII case: APFS reads `\u017F` (U+017F) as `s` and `\uFB06` as `st`, so
-  // `\u017Fcripts/agent-runner/run.ts` passes a refused-path check by name and lands as `scripts/agent-runner/run.ts` on a
-  // Mac checkout. This repository holds no path outside ASCII, so refusing every one costs nothing.
+  // Plain ASCII only. A filesystem folds more than ASCII case: APFS reads `\u017F` as `s` and `\uFB06` as `st`, so
+  // `\u017Fcripts/agent-runner/run.ts` passes a refused-path check by name and lands as `scripts/agent-runner/run.ts`
+  // on a Mac checkout. This repository holds no path outside ASCII, so refusing every one costs nothing.
   if (/[^\x20-\x7e]/.test(p)) return "a character outside plain ASCII (a filesystem may read it as another name)";
   const parts = p.split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) return "an empty, . or .. part";
   // Windows drops a part's trailing dot or space, so `run.ts.` names `run.ts` there.
   if (parts.some((part) => /[. ]$/.test(part))) return "a part ending in a dot or a space";
-  // What else Windows reads as another name: a backslash (its separator), a colon (a stream, `run.ts::$DATA`) and the
-  // other characters it refuses, a device name (`CON`, `nul.txt`), and an 8.3 short name (`SCRIPT~1` for `scripts`).
+  // A backslash (Windows's separator), a colon (a stream, `run.ts::$DATA`) and the other characters Windows refuses.
   if (/[\\:<>"|?*]/.test(p)) return "a character Windows reads as a separator, a stream or refuses";
-  // git's own Windows path check (is_valid_win32_path): a device name, alone or before spaces or an extension.
+  // A device name (`CON`, `nul.txt`), alone or before spaces or an extension: git's own rule (is_valid_win32_path).
   if (parts.some((part) => /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)( *\..*)?$/i.test(part))) return "a Windows device name";
+  // An 8.3 short name (`SCRIPT~1` for `scripts`).
   if (parts.some((part) => /~[0-9]+(\.[^.]*)?$/.test(part))) return "a Windows short name (~ and a number)";
   return null;
 }
@@ -182,11 +184,9 @@ const SIGNATURE = /^(gpgsig|gpgsig-sha256|mergetag) /m;
 /**
  * A commit's message as its object holds it (`git cat-file commit`), not as `git log` prints it: log re-encodes a
  * message whose header names an `encoding`, so the text checked would not be the bytes pushed. `object` is the whole
- * object, its header lines too, for the secret scan. `signed` when its header carries a signature (`gpgsig`,
- * `gpgsig-sha256`, `mergetag`: the runner has no verifier, so `git log`'s `%G?` reads them all as unsigned). Null when
- * the object can't be read; `problem` when its header names an encoding or isn't HEADER_SHAPE, its message isn't UTF-8
- * (git's output reads U+FFFD) or holds a character that doesn't show, or its first line starts with `#` (commitlint
- * reads such a line as a comment and checks the next; GitHub shows it as the subject).
+ * object, its header lines too, for the secret scan; `signed` when its header carries a signature (SIGNATURE: the
+ * runner has no verifier, so `git log`'s `%G?` reads every one as unsigned); `problem` the first rule below it breaks.
+ * Null when the object can't be read.
  */
 export function rawMessage(git: GitRun, bareRepo: string, hash: string): { message: string; object: string; signed: boolean; problem: string | null } | null {
   const r = git(["-C", bareRepo, "cat-file", "commit", hash]);
@@ -198,7 +198,8 @@ export function rawMessage(git: GitRun, bareRepo: string, hash: string): { messa
   const signed = SIGNATURE.test(header);
   const said = (problem: string) => ({ message, object, signed, problem });
   if (/^encoding /m.test(header)) return said("its header names an encoding, so git log would show other text than the object holds");
-  // A signature is the branch check's ("no commit is signed"); any other line beyond the shape is text GitHub shows nowhere.
+  // A signature is the branch check's ("no commit is signed"); any other line beyond the shape is text GitHub
+  // shows nowhere.
   if (!signed && !HEADER_SHAPE.test(header)) return said("its header holds a line beyond tree, parent ids, author and committer, which GitHub shows nowhere");
   if (message.includes("\uFFFD")) return said("its message isn't UTF-8 (or holds U+FFFD)");
   // A character that doesn't show (a carriage return, a bidi override) makes a message read as other text; a newline
@@ -208,7 +209,7 @@ export function rawMessage(git: GitRun, bareRepo: string, hash: string): { messa
   return { message, object, signed, problem: null };
 }
 
-/** The branch checks: descends from the base, only the session's commits, none a merge, each by the bot and unsigned, each message raw UTF-8, commitlint-clean, with the ticket in its subject. */
+/** The branch checks: descends from the base, only the session's commits, none a merge, each by the bot and unsigned, each message plain text as its object holds it, commitlint-clean, with the ticket in its subject. */
 export function checkBranch(input: GateInput): { checks: Check[]; commits: CommitInfo[] } {
   const { deps, base, branch, bot, ticket } = input;
   const checks: Check[] = [];
@@ -252,14 +253,13 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
 }
 
 /**
- * The diff checks, run on every commit the branch holds, not only its net change over the base: a push carries every
- * commit, so a file one commit adds and the next removes is on GitHub all the same. Each commit's changes are read with
- * `diff-tree -r -z --raw`, which names each path and its blob ids and modes as git holds them; the gate passes no path
- * back to git, so no name can make a read miss it. Per path: not refused, none a checkout would read as another, no
- * file GitHub reads to render the branch, no dependency file, no refused type, no symlink or submodule, no file over
- * 1 MB, and no NUL anywhere in its blob (git's own binary test reads only the first 8,000 bytes). A rename is its old
- * path deleted and its new one added, each checked. On the net diff: the size cap, and the CI-check files the PR body
- * names.
+ * The diff checks, on every commit the branch holds, not only its net change over the base: a push carries every
+ * commit, so a file one commit adds and the next removes is on GitHub all the same. Each commit's changes are read by
+ * `diff-tree` (parseRaw, which says why no name can make a read miss), renames off, so a rename is its old path deleted
+ * and its new one added. Per path: not refused, none a checkout would read as another, no file GitHub reads to render
+ * the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB, and no NUL anywhere in
+ * its blob (git's own binary test reads only the first 8,000 bytes). On the net diff: the size cap, and the CI-check
+ * files the PR body names.
  */
 export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Check[]; ciCheckFiles: string[] } {
   const { deps, base, branch } = input;
@@ -295,9 +295,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
     if (entries.some((e) => e === null)) unread.push(`${c.hash.slice(0, 8)}: an entry the gate couldn't parse`);
     perCommit.push({ c, entries: entries.filter((e): e is RawEntry => e !== null) });
   }
-  // Names that differ only in case: on a Mac's or Windows's filesystem they are one file, so a branch adding
-  // `readme.md` beside `README.md`, or `Check-consistency.ts` beside `check-consistency.ts`, overwrites the other on a
-  // checkout while GitHub shows a new file. Read against every name in the base and the head, and every commit's.
+  // Names that differ only in case are one name on a Mac's or Windows's filesystem: `readme.md` beside `README.md`
+  // overwrites it on a checkout, and `Scripts/new.ts` lands in `scripts/`, while GitHub shows a new file. Read against
+  // every name in the base and the head, and every commit's.
   const byFold = new Map<string, Set<string>>();
   /** A path and every directory above it, as each names something on a checkout's filesystem. */
   const named = (n: string): string[] => n.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/"));
@@ -315,13 +315,14 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   }
   for (const { entries } of perCommit) for (const e of entries) note(e.path);
   // Each blob is read once, by its id, however many commits or paths name it.
-  const blobs = new Map<string, { bytes: number; nul: boolean } | string>();
-  const readBlob = (id: string): { bytes: number; nul: boolean } | string => {
+  type BlobRead = { bytes: number; nul: boolean } | string;
+  const blobs = new Map<string, BlobRead>();
+  const readBlob = (id: string): BlobRead => {
     const known = blobs.get(id);
     if (known !== undefined) return known;
     const size = deps.git(["-C", input.bareRepo, "cat-file", "-s", id]);
     const bytes = Number(size.stdout.trim());
-    let got: { bytes: number; nul: boolean } | string;
+    let got: BlobRead;
     if (size.code !== 0 || size.stdout.trim() === "" || !Number.isFinite(bytes)) got = "its size couldn't be read";
     else if (bytes > 1_000_000) got = { bytes, nul: false };
     else {
@@ -349,7 +350,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
       if (e.dstMode === "120000") say("no symlink or submodule", `${where} (symlink)`, c.hash);
       else if (e.dstMode === "160000") say("no symlink or submodule", `${where} (submodule)`, c.hash);
       else {
-        // A blob, read by its id: its size, then (under the caps) every byte for a NUL.
+        // A blob, read by its id: its size, then (at 1 MB or under) every byte for a NUL.
         const b = readBlob(e.dstId);
         if (typeof b === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${b}`);
         else if (b.bytes > 1_000_000) say("no file over 1 MB", `${where} (${b.bytes} bytes)`, c.hash);
@@ -383,7 +384,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   return { checks, ciCheckFiles };
 }
 
-/** The secret check: every commit's added text, every commit message, and the worker's report, each scanned with the session hook's scanner. */
+/** The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and the worker's report, each scanned with the session hook's scanner. */
 export function checkSecrets(input: GateInput, commits: CommitInfo[]): Check {
   const { deps } = input;
   // Each commit's own added lines, not the net diff: a secret added in one commit and removed in a later one is gone
