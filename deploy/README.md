@@ -1786,19 +1786,24 @@ curl -fsS "http://127.0.0.1:${SERVER_PORT:-8000}/health"
 
 On a podman machine, a compose network made fresh can come up unable to
 reach the host and with its published ports answering nothing, while `up -d`
-exits 0 and every container is healthy inside. The server then fails its
-preflight ("nothing answers at …") and the proxy's port gives no answer.
-Networks that have stood for weeks are not affected, which is why it shows
-after an upgrade that adds a network, and on scratch stacks.
+exits 0 and every container is healthy inside. The server's preflight then
+warns ("nothing answers at … yet") and it starts degraded: keyed `/health`
+says the provider is unreachable. The proxy's port gives no answer. Networks
+that have stood for weeks are not affected, which is why it shows after an
+upgrade that adds a network, and on scratch stacks.
 
 **The cause** is netavark's
 ([netavark#1497](https://github.com/containers/netavark/issues/1497), open;
-measured on netavark 2.0.0, SMD-2929). For an internal network it writes
-`/run/sysctl.d/10-netavark-<bridge>.conf` with `forwarding = 0`, and leaves
-the file behind when the network is removed. A later outward network that is
-given the same bridge name (`podmanN`) inherits it. Every `down` of this
-stack leaks a file for each of its internal networks. `/run` is a tmpfs, so
-they go at a restart of the machine and not before.
+measured here on netavark 2.0.0, SMD-2929). For an internal network it
+writes `/run/sysctl.d/10-netavark-<bridge>.conf` with `forwarding = 0`, and
+leaves the file behind when the network is removed. A later outward network
+that is given the same bridge name (`podmanN`) inherits it. Every `down` of
+this stack leaks a file for each of its internal networks. `/run` is a
+tmpfs, so left alone they go only at a restart of the machine. netavark's
+main branch has removed an internal network's file at teardown since
+2026-10-13; no release holds that as of v2.1.0. The issue has the fault on
+rootful Linux hosts too; the script below reads a podman machine and
+nothing else.
 
 `scripts/podman-forwarding.ts` reads it and mends it:
 
@@ -1810,21 +1815,33 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
 
 - **`check`** lists each outward network (of that compose project, or every
   one), its bridge and whether it forwards. It exits 1 naming a network whose
-  bridge does not, and one not yet up whose bridge name carries a leaked
-  file. An internal network is not listed: 0 is right for it.
-- **`clean`** removes the files of bridge names no network holds. On an
-  outward network's bridge it removes a `forwarding = 0` file and sets
-  forwarding back to 1; when that was done by hand on 2026-10-22 a running
-  stack reached the host again at once. It never touches a live internal
-  network's file or its forwarding. It writes as root inside the machine,
-  which every stack on it shares.
+  bridge does not, and one not yet up whose bridge name carries a
+  no-forwarding file. An internal network is not listed: 0 is right for it.
+  A project name no network carries is exit 1 too, with the projects there
+  are (a canary's is `<stable's>-canary`), so a misspelt name is no pass.
+- **`clean`** removes the netavark files of bridge names no network holds.
+  On a bridge that outward networks alone name it removes a no-forwarding
+  file, and where the bridge is up and does not forward it sets forwarding
+  back to 1. It never touches the file or the forwarding of a bridge an
+  internal network names. It writes as root inside the machine, which every
+  stack on it shares, then reads again and exits 1 if anything is left.
+- **What it reads** is the machine's own: the networks, the files and each
+  bridge's forwarding in one step inside it, whatever connection the host's
+  podman is set to. A network list it cannot place is refused (exit 2), and
+  nothing is written.
 - **When:** `clean` before an `up` that makes a network (a first `up`, an
   upgrade that adds one, any `up` after a `down`), and `check` after it.
-  Where the check fails after an `up`, `clean` and check again: nothing
-  needs to be taken down.
+  Where the check fails after an `up`, `clean` and check again. Setting the
+  bridge back by hand brought a running stack's reach to the host back at
+  once on 2026-10-22, with nothing taken down; the script has not yet done
+  that on a real machine, where it has so far met only files of names no
+  network held.
 
-Where podman is not installed, or no podman machine is running, both say so
-and exit 0. Docker Engine on Linux has not shown the fault.
+Both exit 0, saying why, where there is nothing for them to read: podman is
+not installed, podman is run as root (which has no machine), no machine is
+running, or the machine is rootless, where netavark writes no such file.
+Podman or the machine failing is exit 2, never a pass. Docker Engine on
+Linux has not shown the fault.
 
 ## Using smoke.sh against a real deployment
 
