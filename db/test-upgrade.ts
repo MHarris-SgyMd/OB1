@@ -818,11 +818,13 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   // ordering by what an item gates ahead of the unblocks step, refusing by
   // name without 034, 068, 071, 115, 122, 123, 125, 128 or 137 ([20cs]); 157
   // adds ob1_blocked_roots and carries 156's agenda with blocked_above,
-  // refusing by name without 123 or 156 ([20ct]) —
+  // refusing by name without 123 or 156 ([20ct]); 158 adds work_claim_waits,
+  // a claim's stamps of whose move it is, with their writer and reader,
+  // refusing by name without 046 or 115 ([20cu]) —
   // all recorded by the planted ledger with their prerequisites present, so
   // none becomes the plain-run failure point above).
   const last = MIGRATIONS.find((f) => f.startsWith("030_"))!;
-  assert(last !== undefined && MIGRATIONS.indexOf(last) >= MIGRATIONS.length - 128, `030 is among the last one hundred and twenty-eight migrations (${last}) — a migration landed past the window: extend the enumeration above and move this guard`);
+  assert(last !== undefined && MIGRATIONS.indexOf(last) >= MIGRATIONS.length - 129, `030 is among the last one hundred and twenty-nine migrations (${last}) — a migration landed past the window: extend the enumeration above and move this guard`);
   await sql`DELETE FROM schema_migrations WHERE name = ${last}`;
   const plainRun = await migrate();
   const plainOk = plainRun.code === 1 && /030_label_from_claims_excludes_accepted\.sql\s+FAILED: migration 030 needs 015 \(thought_work_claims\) and 021 \(thoughts\.embedding_model\); this schema lacks thoughts\.embedding_model/.test(plainRun.out) &&
@@ -5347,8 +5349,9 @@ console.log("\n[20bg] Migration 115: onto a populated brain at the file before i
   assert((await rows()) === before && (await audits()) === auditBefore && claimed.outcome === "claimed" && claimed.claim?.holder === "laptop" && other.outcome === "refused" && other.code === "WORK_CLAIMED",
     `applied, the file moves no thought nor audit row; a claim is taken under the envelope's key, and another holder's piece of it refused (${claimed.outcome}, ${other.code})`);
   const grants = grantStatements("ob1_upgrade_probe", { groups: ["claims"] });
-  assert(grants.length === 2 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1]),
-    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims and 140's work_claim_cap_settings, no DELETE (${grants.join("; ")})`);
+  assert(grants.length === 3 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
+      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2]),
+    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims and 140's work_claim_cap_settings, and SELECT and INSERT on 158's work_claim_waits, no DELETE (${grants.join("; ")})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the115 });
   const kept = Number((await sql`SELECT count(*)::int AS n FROM list_work_claims(ARRAY['SMD-9201'])`)[0].n);
   assert((await rows()) === before && kept === 1, `a re-apply is a no-op: the thoughts as they were, the claim kept (${kept})`);
@@ -8068,6 +8071,77 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 });
   assert(said(await read(10)) === said(after) && rest(await read(10)) === rest(before) && await made() === 1, "a re-apply is a no-op: the same read, one ob1_blocked_roots");
   await sql.close();
+}
+
+console.log("\n[20cu] Migration 158: onto a populated brain at the file before it — refused by name without 115's ob1_work_claim_is_holder, nothing made; then applied: the claims standing are read from their leases (a week's as waiting on the maintainer, a day's unknown) and none is stamped or moved; the claims group's grants carried from work_claims' (a reader SELECT, a writer SELECT and INSERT, never UPDATE or DELETE); the writer's role stamps through the function and can change no stamp; a re-apply keeps the stamps and the grants (SMD-4596)");
+{
+  const the158 = MIGRATIONS.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the158.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the158 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const READER = "ob1_upgrade_158_reader", WRITER = "ob1_upgrade_158_writer", NONE = "ob1_upgrade_158_none";
+  try {
+    await sql`SELECT set_agent_kind('up-wait', 'agent')`;
+    const H = JSON.stringify({ name: "up-wait" });
+    type Waiting = { state: string | null; source: string; since: string | null };
+    type Answer = { outcome: string; code: string | null; claim: { id: string } | null; waiting?: Waiting | null; token: string | null };
+    const claim = async (issue: string, lease: number) => (await sql`SELECT claim_work(${issue}, NULL, NULL, ${lease}, NULL, (${H}::text)::jsonb) AS r`)[0].r as Answer;
+    const rows = async () => JSON.stringify(await sql`SELECT id, expires_at, renewed_at, renewals, released_at FROM work_claims ORDER BY issue`);
+    const made = async () => (await sql`SELECT to_regclass('work_claim_waits') IS NOT NULL AS m, (SELECT count(*)::int FROM pg_proc WHERE proname IN ('set_work_claim_waiting', 'ob1_work_claim_waiting', 'ob1_work_claim_lease_waits', 'ob1_work_claim_waits_guard')) AS f`)[0] as { m: boolean; f: number };
+    const apply158 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the158 }).then(() => "applied", (e: Error) => e.message);
+
+    // Two claims standing at the upgrade: a pull request's week, and a day.
+    const week = await claim("SMD-7401", 604800), day = await claim("SMD-7402", 86400);
+    const before = await rows();
+    await sql.unsafe(`CREATE ROLE ${READER} NOLOGIN; CREATE ROLE ${WRITER} NOLOGIN; CREATE ROLE ${NONE} NOLOGIN;
+                      GRANT SELECT ON work_claims TO ${READER}; GRANT SELECT, INSERT, UPDATE ON work_claims TO ${WRITER}; GRANT SELECT ON ob1_agents TO ${WRITER}`);
+
+    // Without 115's ob1_work_claim_is_holder: refused by name, nothing made.
+    await sql`ALTER FUNCTION ob1_work_claim_is_holder(work_claims, text, uuid, bytea) RENAME TO ob1_work_claim_is_holder_away`;
+    const without = await apply158();
+    await sql`ALTER FUNCTION ob1_work_claim_is_holder_away(work_claims, text, uuid, bytea) RENAME TO ob1_work_claim_is_holder`;
+    const none = await made();
+    assert(new RegExp(`^migration ${NUM} needs 115 \\(ob1_work_claim_is_holder\\); this schema lacks it`).test(without) && !none.m && none.f === 0,
+      `without 115's ob1_work_claim_is_holder the file is refused by name, and neither the table nor a function is made (${without.slice(0, 80)}; ${JSON.stringify(none)})`);
+
+    await applyMigrations(URL_, { ...OPTS, only: (f) => f === the158 });
+
+    // The claims standing: read from their leases, none stamped, no row of work_claims moved.
+    const waiting = async (id: string) => (await sql`SELECT ob1_work_claim_waiting(c, clock_timestamp()) AS w FROM work_claims c WHERE c.id = ${id}::uuid`)[0].w as Waiting;
+    const stamps = async () => Number((await sql`SELECT count(*)::int AS n FROM work_claim_waits`)[0].n);
+    const w1 = await waiting(week.claim!.id), w2 = await waiting(day.claim!.id), after = await made();
+    assert(after.m && after.f === 4 && w1.state === "maintainer" && w1.source === "lease" && w1.since === null && w2.state === null && w2.source === "unknown" && (await stamps()) === 0 && (await rows()) === before,
+      `applied: a claim standing under a week's lease reads as waiting on the maintainer, from the lease, and one under a day's as unknown; none is stamped and no claim's row moved (${JSON.stringify([w1, w2])}; ${await stamps()} stamps)`);
+
+    // The grants carried from work_claims': a reader SELECT, a writer SELECT and INSERT, a role holding nothing nothing.
+    const may = async (role: string) => ((await sql`SELECT p, has_table_privilege(${role}, 'work_claim_waits', p) AS y FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p`) as unknown as { p: string; y: boolean }[]).filter((r) => r.y).map((r) => r.p).join();
+    const grants = async () => `${await may(READER)} | ${await may(WRITER)} | ${await may(NONE)}`;
+    assert((await grants()) === "SELECT | SELECT,INSERT | ", `the claims group's grants are carried from work_claims': a reader reads the stamps, a writer reads and adds them, and no role may change or delete one (${await grants()})`);
+
+    // As the writer's role: a stamp lands through the function, with no migrate.ts --grant; no stamp can be changed or deleted.
+    const asWriter = async <T>(fn: (tx: SQL) => Promise<T>): Promise<T | string> => {
+      try { return await sql.begin(async (tx) => { await tx.unsafe(`SET LOCAL ROLE ${WRITER}`); return fn(tx as unknown as SQL); }); } catch (e) { return (e as Error).message.split("\n")[0]; }
+    };
+    const stamped = await asWriter(async (tx) => (await tx`SELECT set_work_claim_waiting(${day.claim!.id}::uuid, 'maintainer', ${day.token}, NULL, NULL, 'the word to merge', (${H}::text)::jsonb) AS r`)[0].r as Answer);
+    const edit = await asWriter(async (tx) => { await tx`UPDATE work_claim_waits SET note = 'edited'`; return "taken"; });
+    const del = await asWriter(async (tx) => { await tx`DELETE FROM work_claim_waits WHERE true`; return "taken"; });
+    const w3 = await waiting(day.claim!.id);
+    assert(typeof stamped !== "string" && stamped.outcome === "stamped" && w3.state === "maintainer" && w3.source === "stamp" && w3.since !== null && /permission denied/.test(String(edit)) && /permission denied/.test(String(del))
+        && (await stamps()) === 1 && (await rows()) === before,
+      `the writer's role stamps through the function right after the upgrade, the claim then waiting by a stamp with its time, and may neither change nor delete a stamp; the claim's lease did not move (${typeof stamped === "string" ? stamped.slice(0, 80) : stamped.outcome}; ${String(edit).slice(0, 40)}; ${String(del).slice(0, 40)})`);
+
+    // A re-apply keeps the stamp, the reads and the grants.
+    await applyMigrations(URL_, { ...OPTS, only: (f) => f === the158 });
+    const w4 = await waiting(day.claim!.id);
+    assert((await stamps()) === 1 && w4.since === w3.since && (await waiting(week.claim!.id)).source === "lease" && (await grants()) === "SELECT | SELECT,INSERT | ",
+      `a re-apply keeps the stamp and its time, the reads and the grants (${await stamps()}; ${await grants()})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    for (const role of [READER, WRITER, NONE]) await sql.unsafe(`DROP OWNED BY ${role}; DROP ROLE ${role}`).catch(() => {});
+    await sql.close();
+  }
 }
 
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");
