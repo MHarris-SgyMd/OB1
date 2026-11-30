@@ -747,6 +747,15 @@ export type CaptureResult = {
 };
 
 /**
+ * A proposal's statuses (029's CHECK; `stale` since 063) and its verdicts, one list each. The row's type below, the
+ * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there) and the checks a reply
+ * makes of a value (render.ts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in four
+ * places, and a status added to one would have printed in a reply's text and come out null in its value).
+ */
+export const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
+export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
+
+/**
  * One row of migration 029's review queue, with both thoughts (SMD-1294): a
  * pair the consolidation pass judged one to outdate or duplicate the other, the judge's verdict on which
  * is current, and where the review stands. `list_supersession_proposals`'s
@@ -755,8 +764,8 @@ export type CaptureResult = {
 export type SupersessionProposal = {
   id: string;
   /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict; the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
-  status: "pending" | "accepted" | "rejected" | "stale";
-  verdict: "newer_supersedes_older" | "older_supersedes_newer" | "conflict_undirected";
+  status: (typeof PROPOSAL_STATUS_WORDS)[number];
+  verdict: (typeof PROPOSAL_VERDICT_WORDS)[number];
   confidence: number;
   reason: string | null;
   similarity: number | null;
@@ -1076,13 +1085,29 @@ export function ticketList(tickets: string[]): string[] {
  * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
  * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
  */
-const labelUnread = new Set<string>();
 export function labelReadFailed(code: string, cause: string): void {
-  if (code === "42883" || labelUnread.has(code)) return;
-  labelUnread.add(code);
+  if (code === "42883" || !labelUnreadOnce("stated-status", code)) return;
   console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
 }
-export const labelReadOk = (): void => labelUnread.clear();
+export const labelReadOk = (): void => labelReadAgain("stated-status");
+/**
+ * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
+ * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
+ * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
+ * another way). What a reason is, is the label's: a code, or a code and the head of a message. A label holds at most
+ * LABEL_REASONS of them, so a read whose message differs at every call writes that many lines and no more until one
+ * succeeds.
+ */
+export const LABEL_REASONS = 20;
+const labelsUnread = new Map<string, Set<string>>();
+export function labelUnreadOnce(label: string, reason: string): boolean {
+  const said = labelsUnread.get(label) ?? new Set<string>();
+  labelsUnread.set(label, said);
+  if (said.has(reason) || said.size >= LABEL_REASONS) return false;
+  said.add(reason);
+  return true;
+}
+export const labelReadAgain = (label: string): void => { labelsUnread.get(label)?.clear(); };
 
 export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   const out: TicketStatusInputs = { lifecycle: new Set(), heads: new Map(), history: new Map() };
@@ -3254,7 +3279,8 @@ export interface ThoughtStore {
   /**
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
    * of each in the order its text says them and how many stand in all: migration 157's read (parts-on.ts; SMD-4446
-   * PR 3c). A part stands on its thought while the text still says the statement as whole words. The reads use it to SHOW a
+   * PR 3c). A part stands on its thought while the text says the statement: a text unmoved since the part was judged is
+   * not judged again, and one that has moved is asked for whole words. The reads use it to SHOW a
    * thought's parts: it labels, and ranks nothing. `words`: with the other thought's words and head, as fetch shows
    * a part, or without them, left in the database, as a page marks one. Empty when nothing is given or none holds a
    * part. Throws on a schema before 157 or for a role that may not read the parts: the label's reader

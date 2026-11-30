@@ -3291,7 +3291,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
-| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants: with this group alone a reject is made and an accept is refused on `thoughts`. The server's role reads the table in six places: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 156's function, which runs as the caller (SMD-4446 PR 3a-2); `fetch` and the search and list pages read the accepted parts standing on a thought through 157's function, which runs as the caller (SMD-4446 PR 3c); the validity read takes a part's lineage row by its part (154) and marks a thought with its accepted parts (158); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", a fetch and a page say the parts were not read and go on, the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
+| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 156's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` and the search and list pages read the accepted parts standing on a thought through 157's function, which runs as the caller (SMD-4446 PR 3c); the validity read takes a part's lineage row by its part (154) and marks a thought with its accepted parts (158); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", a fetch and a page go on with `settled: null` (over MCP each also says the parts were not read), the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
 | | `board_findings_posted` (087) | `SELECT` — `brain_info`'s `Findings` row reads what became of the findings board-sync posted to the board (SMD-2682); without it that row says the table is not readable by this role, and nothing else changes. A role granted before SMD-2682 needs `--grant` again |
 | | `forget_thought(uuid, jsonb, boolean)` (144) | `EXECUTE` — `forget_thought`, which runs as its owner since 144 (SMD-1723) and is not PUBLIC's: the one privilege forgetting needs, the stores it reaches staying the owner's. Without it the forget tool alone fails, naming the function, and preflight's `forget definer` row says so. 144 carries a grant 139's function held to the wrapper; a role granted before 144 needs `--grant` again |
 | | `ob1_forget_leftovers()` (144) | `EXECUTE` — preflight's `forgotten` row, which reads every store `forget_thought` reaches as the function's owner; without it the row says it could not verify |
@@ -5513,9 +5513,11 @@ decision and the pending proposals are the ticket's later cuts.
     it tests at most 10,001 pending parts for a moved text and places at
     most 10,001 that wait, in no order, and says so where either is
     reached. It can still read every part's row once at each start
-    (SMD-4560). Migration 156's index leads with the status, but the read is
-    an OR of two selections, and which way the planner takes it is not
-    measured.
+    (SMD-4560). Migration 156's index leads with the status, and this read
+    does not go through it: its `WHERE` is an OR of the stale status and a
+    sub-select of the moved parts, which is no index condition. On
+    PostgreSQL 16, 30,000 parts were read for the 50 kept (review pass 3
+    of PR 3a-1).
 
   Each counts the stale parts and the pending ones at a text that has moved
   with no rebuild since, and says how many a decide-mode run takes up: their
@@ -5668,22 +5670,27 @@ of a part that is not the pass.
     the first (SMD-4624). A part's pair says nothing of a third thought that
     has replaced a side.
   - **A quote in its text.** `statement_in_text` and `shown_by_in_text` say
-    whether the holder's text still holds the statement and the other
-    thought's the words that show it, as whole words (`ob1_quote_place`,
-    next), read as a part's identity reads a statement: case and white space
-    folded. So a text edited in capitals or spacing alone still holds its
-    quote, where a plain `position()` said it had left, and a quote that an
-    edit ran on into a letter or digit has left it (one continued past a
-    punctuation mark has not: SMD-4638). Where a text holds
+    whether the holder's text holds the statement and the other thought's
+    the words that show it (`ob1_part_quote_place`, below), read as a
+    part's identity reads a statement: case and white space folded. So a
+    text edited in capitals or spacing alone still holds its quote, where
+    a plain `position()` said it had left. A text that has not moved since
+    the part was judged is not judged again: the pass found the quote
+    there. One that has moved is asked for whole words, and a quote an
+    edit ran on into a letter or a digit has left it. The one character
+    beside each end is what is asked, so "$5" is still found in "$5.50"
+    (SMD-4638; review pass 3: this said a quote left inside a longer word
+    or number had left). Where a text holds
     the row's own characters, the `_before` and `_after` columns give up to
     `context` characters either side of their first place in it (120 by
     default, 500 at most), and `_more_before` and `_more_after` say whether
     the text goes on beyond each; all are `NULL` otherwise. A statement the
     text says twice is shown at its first place.
   - **The whole-thought proposal on the same pair,** if one stands: its id,
-    status, verdict and the thought an accept made stand, and `whole_by_pass`:
+    status, verdict and the thought an accept made stand; `whole_by_pass`,
     whether its rejection is the pass's own settle (067), which no reviewer
-    made.
+    made; and `whole_note`, that settle's own note, which says why (`NULL`
+    for any other proposal).
   - **The cursor** is two values, the last row's `judged_at` and id, both
     given or neither (a partial one is refused by name). Each row's
     `page_key` holds them as text, and `remaining` counts the selection from
@@ -5700,7 +5707,13 @@ of a part that is not the pass.
   listing first read a plain substring and said such a text still held its
   statement (review pass 1). A letter or a digit is what the database's
   locale calls one: the stack's `en_US.utf8` and PGlite's `C.UTF-8` class
-  those beyond ASCII.
+  those beyond ASCII. They are not the pass's classes (`/[\p{L}\p{N}]/u`).
+  On PostgreSQL 16 under `en_US.utf8`, 846 code points of the Basic
+  Multilingual Plane are letters or digits to the database alone (the
+  vowel signs and points of Thai, Devanagari, Hebrew and Arabic; circled
+  letters) and 316 to the pass alone (superscript digits, fractions,
+  circled digits). So a part's reader asks this function only of a text
+  that has moved (`ob1_part_quote_place`, below).
   - **An end the pass took in is not asked.** A row stores the run the pass
     took from the text (`ownWords`). That run can begin or end on a mark the
     pass takes in with no test of what stands beside it: an emphasis mark
@@ -5709,14 +5722,31 @@ of a part that is not the pass.
     records `_count to 5` from `retry_count to 5`, and the helper said that
     unmoved text did not hold it (review pass 2). Every other end is still
     asked: "is 5." is not found in "is 5.2".
-  - **Two runs an unmoved text still does not hold** (SMD-4623, the pass's
-    side): one that ends where the pass stops reading, at 6,000 characters,
-    inside a longer word or number; and one beside a letter outside the
-    Basic Multilingual Plane.
+  - **Where the rule is not the pass's** (SMD-4623): the classes, above; a
+    run that ends where the pass stops reading, at 6,000 characters, inside
+    a longer word or number; and one beside a letter outside the Basic
+    Multilingual Plane. Each read as gone from a text nobody had edited,
+    until review pass 3, and each can still differ on a text that has
+    moved.
   - **A later place is found by one anchored search.** Unanchored,
     `regexp_instr` finds every match before it gives the first: 6.2 s for a
     2,000-character quote that a 2 MB text says a thousand times, and 10 ms
     anchored (review pass 2, PostgreSQL 16).
+- **`ob1_part_quote_place(text, quote, moved)`** is where a part's quote
+  stands in its thought's text. A text that has not moved since the part
+  was judged (the row's fingerprint is the text's) is not judged again:
+  the place `ob1_quote_place` gives, else the first place the text holds
+  the quote's characters. A text that has moved, or one not known to be
+  unmoved, gets `ob1_quote_place`'s answer alone. Review pass 3: the
+  listing asked every text for whole words, and where the database's
+  classes are not the pass's it said "no longer in its text" of a text
+  nobody had edited: a Thai statement that follows a vowel sign, a Hindi
+  one that stops at one, "the count is 5" beside a circled letter. It was
+  the third seam between the two rules in three passes, so they are no
+  longer asked to agree where the pass has answered. Where an unmoved
+  text holds the characters more than once and the database reads none of
+  the places as whole words, the first is shown, which need not be the
+  one the pass read: the row keeps the words, not where they stood.
 - **`settled_parts_listing_idx`** on `(status, judged_at, id)`: the listing's
   selection and its order, so a page of the pending queue does not read the
   decided rows. That holds under a plan made for the call's own arguments.
@@ -5726,14 +5756,17 @@ of a part that is not the pass.
   `p IS NULL OR column = p` (review pass 2; SMD-4610 decides these with the
   count of the whole selection). Measured on 30,000 parts over 300 texts of about 3,400
   characters, 2,000 of them pending: a page of 20 takes 6.0 ms through the
-  index and 7.6 ms without it.
+  index and 7.6 ms without it. What it costs a write (review pass 3):
+  `status` is in an index now, so a decision or a rebuild's stale mark is
+  no longer a heap-only update. Of ten status changes on one page with
+  room, ten were heap-only without the index and none with it.
 - **The page is chosen from the parts' rows alone,** then joined to its
   thoughts. Chosen with the texts joined, every row of the selection carried
   both whole texts through the sort: listing every status took 676 ms on that
   table, and 12 ms chosen first.
 - **A page reads each of its thoughts once:** its text folded, its
-  fingerprint taken from that fold by 016's rule, its trust and its newest
-  superseder. The fingerprint is the function's rule written out, which
+  fingerprint taken from that fold by 016's rule, its length, its trust
+  and its newest superseder. The fingerprint is the function's rule written out, which
   test-schema [141] holds to `content_fingerprint_of`: a later file that
   changes what the function folds redefines this listing with it. Most of a
   page's time is that fold, about 0.1 ms a thought.
@@ -5743,7 +5776,10 @@ of a part that is not the pass.
   rows name nearly all 300 thoughts 30 ms where it took 50, and twelve parts
   on two texts of 200,000 characters 72 ms where they took 227. Each quote's
   place is asked once a row, in a subquery the planner is kept from
-  flattening into its readers.
+  flattening into its readers. And a text's length is counted once a
+  thought, where each row counted both whole texts to say whether text
+  follows a context (review pass 3): 12 parts on two texts of 215,000
+  characters take 22.6 ms where they took 26.8.
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
@@ -5753,14 +5789,17 @@ of a part that is not the pass.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing
     it, as the decision does. The pass reads the thought's stored key first.
     So a text changed by a raw `UPDATE` that left that key is marked `WAITS`
-    here, is not counted by `--status`, and is taken up by no run; an accept
-    is still refused. A part's `WAITS` line says why it waits. What the pass
+    here and is not counted by `--status`. No run pools for it: a
+    decide-mode run that has its newer thought in hand for another reason
+    settles it then (review pass 3: this said no run takes it up). An
+    accept is still refused. A part's `WAITS` line says why it waits. What the pass
     does with a waiting part is said once a listing, under the headline, and
     promises no run: the pass takes up the parts it sees waiting (review
     pass 2: every waiting part carried the sentence, which promised a run).
-  - **`WHOLE`, of a proposal the pass settled,** says that and no cause: the
-    row carries the settle's marker alone. The proposal's note says why, and
-    `--list` prints it.
+  - **`WHOLE`, of a proposal the pass settled,** says that, and the settle's
+    own note is printed under it, which says why (review pass 3: the line
+    sent its reader to `--list` for the note, and `--list` reads no
+    proposal by its id).
 
 It is SECURITY INVOKER and reads `settled_parts`, `thoughts` and
 `supersession_proposals`, and `ob1_agents` for a decided row whose decision
@@ -5778,12 +5817,17 @@ PR 3c): what a read of a thought shows of its accepted parts.
 
 - **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
   that holds one, the accepted parts that stand on it: the first `per` of each
-  (3 by default, 1 to 50), with `total`, how many stand in all.
-  - **A part stands on its holder** while the holder's text still says the
-    statement as whole words (156's `ob1_quote_place`, the rule the pass's
-    check applies to a quote: no letter or digit on either side), both read as
-    the part's identity reads a statement: case and white space folded, as
-    the listing reads a quote. A statement edited out of its thought, or that
+  (3 by default, 1 to 50), with `total`, how many stand in all. Nothing lists
+  the rest of one thought's parts yet (SMD-4685).
+  - **A part stands on its holder** while the holder's text says the
+    statement (156's `ob1_part_quote_place`), both read as the part's
+    identity reads a statement: case and white space folded, as the listing
+    reads a quote. A text that has not moved since the part was judged is
+    not judged again: the pass found the statement there. One that has moved
+    is asked for whole words, no letter or digit on either side (review pass
+    3: every holder was asked, by the database's classes, and an accepted
+    part did not show on a thought nobody had edited where those are not
+    the pass's). A statement edited out of its thought, or that
     an edit ran on into a letter or digit ("The count is 5" in "the count is
     52"), is on no read; its row stays, and the listing shows it with its
     quote said gone. A mark is a boundary: a number or word an edit continued
@@ -5793,7 +5837,9 @@ PR 3c): what a read of a thought shows of its accepted parts.
   - **Standing is read from the words at each read.** Nothing acts on an
     accepted part when its text moves, so a statement that left the text and
     is in it again is shown settled again, by the judgement made before it
-    left. What an edit does to a decided part is 151's open question.
+    left. What an edit does to a decided part is 151's open question. No part
+    is read against another: one whose showing words a later accept settled
+    in their own thought still shows, every flag clean, a second case of it.
   - **The read counts parts.** A part is one pair's judgement: a statement
     that several later thoughts each show settled is a row for each, in
     `total` and among the first `per` alike.
@@ -5802,10 +5848,12 @@ PR 3c): what a read of a thought shows of its accepted parts.
     run can begin or end on a mark that stands against a letter (`_max is 3`
     from `x_max is 3`). `ob1_quote_place` does not ask what stands beside
     such an end (PR 3a-1's review pass 2), so the part is found. Two runs the
-    pass can take are found by no read, though their thought never moved: one
+    pass can take were found by no read, though their thought never moved: one
     cut where the pass stops reading, at 6,000 characters, and one beside a
-    letter outside the Basic Multilingual Plane (SMD-4623). SMD-4529 replaces
-    that search.
+    letter outside the Basic Multilingual Plane (SMD-4623). Both are found on
+    an unmoved thought now, which is not judged again (review pass 3). On a
+    thought that has moved the database's rule still differs from the pass's
+    there. SMD-4529 replaces that search.
   - **Each row** is the part's own words (the statement, the words that show
     it, the writer's word and its group) and the other thought of the pair,
     which holds those words: which of the pair it is, its id, capture time,
@@ -5846,7 +5894,12 @@ PR 3c): what a read of a thought shows of its accepted parts.
   2.6 ms. (Measured with the word-edge rule of PR 3a-1's review pass 1, which
   costs a page of ten about 0.2 ms: the plain substring it replaced read
   1.6 ms on the same run. And before PR 3c-1's own review pass reshaped the
-  read, above.)
+  read, above.) While the table's statistics predate its accepted rows, the
+  read goes through 156's listing index and reads every accepted row at each
+  call: on PostgreSQL 16, with 2,900 of the 30,000 parts accepted since the
+  last ANALYZE, 511 buffers for one thought against 4 through this index.
+  Autoanalyze ends it once 50 rows and a tenth of the table have changed, and
+  `ANALYZE settled_parts` at once (review pass 3; SMD-4643).
 - **`fetch` carries them** (PR 3c-1; `server-portable/README.md`), and the
   search and list pages mark them (PR 3c-2), through the one read the
   server's store makes (`server-portable/parts-on.ts`). The validity read
@@ -9391,8 +9444,9 @@ settles or after 3 s, and takes it off when run() settles — a signal
 after that ends the process as one before the pass does.
 `consolidate.ts` is the third (SMD-2304 PR 3), on the same shape: `run({ url,
 sql, env, workers, batch, ttl, heartbeat, timeout, k, minSim, minConfidence,
-limit, follow, stale, dump, list, accept, reject, direction, note, force,
-status, dryRun, retryFailed, writer, signal, onPass })`, the numbers held to
+limit, follow, stale, dump, list, parts, key, after, accept, reject,
+direction, note, force, status, dryRun, retryFailed, writer, signal,
+onPass })`, the numbers held to
 the CLI's rules and order (`cli.ts`'s `numberProblem` judges an in-process
 number by value, in the scanner's words), and the review flags' own rules
 — which combine, a --list word, a proposal id, the pass's note marker — in

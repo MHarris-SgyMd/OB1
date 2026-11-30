@@ -3888,7 +3888,7 @@ else {
       try { noParts = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (heldParts) await claims.unsafe("GRANT SELECT ON settled_parts TO ob1_pf_capture"); }
       // The function gone while the ledger records 149 (a --baseline adoption): a failure naming the re-run, not a skip —
       // read as the owner, who reads the ledger; this role cannot, and is told so in a warning.
-      let noFn: { out: string }, noFnUnread: { out: string }, noFnNoParts: { out: string }, noFnNoPartsOn: { out: string };
+      let noFn: { out: string }, noFnUnread: { out: string }, noFnNoParts: { out: string }, noFnNoPartsOn: { out: string }, noPartsRecorded: { out: string };
       /** The partly settled migration as the tree names it (PR 3c-3): the read's last definer, which the remedy names last. */
       const PARTLY_SETTLED_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
       // This suite's brain keeps no ledger: plant one recording 149 (as [ledger] below plants 014's), removed after.
@@ -3911,6 +3911,15 @@ else {
         // parts' file in its turn, and its guard would refuse a hand apply ahead of 151).
         await claims.unsafe("ALTER TABLE settled_parts RENAME TO settled_parts_away_pf");
         try { noFnNoParts = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER TABLE settled_parts_away_pf RENAME TO settled_parts"); }
+        // SMD-4446 PR 3a-3, review pass 3. The parts' table gone while the ledger records 151, read as the owner, who
+        // reads the ledger: a failure that names the re-run, as the validity row's above. (It skipped as "migration
+        // 151 not applied", beside a ledger that says it is, and named no remedy.)
+        const added151 = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('151_settled_parts.sql', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+        await claims.unsafe("ALTER TABLE settled_parts RENAME TO settled_parts_away_pf");
+        try { noPartsRecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally {
+          await claims.unsafe("ALTER TABLE settled_parts_away_pf RENAME TO settled_parts");
+          if (added151) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '151_settled_parts.sql' AND sha256 = 'test'`);
+        }
       } finally {
         await claims.unsafe("ALTER FUNCTION thought_validity_away_pf(uuid[]) RENAME TO thought_validity");
         if (roleReads) await claims.unsafe("GRANT SELECT ON schema_migrations TO ob1_pf_capture");
@@ -3925,11 +3934,17 @@ else {
              && !/settled part/.test(lineageLine(noFnNoParts.out)) && lineageLine(noFnNoParts.out).slice(0, 12) === lineageLine(missingBoth.out).slice(0, 12),
              `the lineage row reads the settled parts where the role may, says they were not read where it may not, the check standing, and says nothing of them on a brain without their table (${lineageLine(missingBoth.out).slice(-150)} | ${lineageLine(noParts.out).slice(-120)} | ${lineageLine(noFnNoParts.out).slice(-90)})`);
       // The settled parts row (SMD-4446 PR 3a-3) reads the record's own queue: without SELECT on settled_parts it warns
-      // with the server group's grant, never skips as if 151 were not applied; on a brain without the table it skips.
+      // with the server group's grant, never skips as if 151 were not applied. Without the table it asks the ledger
+      // (review pass 3): a failure with the re-run where the ledger records 151, and a warning that names both
+      // remedies where this role cannot read the ledger. (The skip, for a ledger that does not record 151, is
+      // test-server's row.)
       assert(/^\s*!\s+settled parts\s+could not verify: permission denied for table settled_parts/m.test(noParts.out)
              && /^\s*→ Grant the server's role SELECT on settled_parts — the server group's row \(SMD-4446, migration 151\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture,server/.test(fix(noParts.out, "settled parts"))
-             && /^\s*·\s+settled parts\s+not checked — settled_parts does not exist \(migration 151 not applied\)\s*$/m.test(noFnNoParts.out),
-        `…and the settled parts row: without SELECT on settled_parts a warning with the server group's grant, not a skip; a skip on a brain without the table (${row(noParts.out, "settled parts").trim().slice(0, 160)} | ${row(noFnNoParts.out, "settled parts").trim()})`);
+             && /^\s*!\s+settled parts\s+settled_parts missing, and .*so whether migration 151 is recorded is unknown; if it is, the validity tool and the parts' listing fault\s*$/m.test(noFnNoParts.out)
+             && /Apply db\/migrations\/151_settled_parts\.sql and the migrations after it: .* — or, if the ledger already records 151 /.test(fix(noFnNoParts.out, "settled parts"))
+             && /^\s*✗\s+settled parts\s+migration 151's settled_parts missing though the ledger records 151; the validity tool and the parts' listing fault\s*$/m.test(noPartsRecorded.out)
+             && /^\s*→ The ledger records that migration but the schema installed is older/.test(fix(noPartsRecorded.out, "settled parts")),
+        `…and the settled parts row: without SELECT on settled_parts a warning with the server group's grant, not a skip; without the table, a failure with the re-run where the ledger records 151, and a warning naming both remedies where the ledger cannot be read (${row(noParts.out, "settled parts").trim().slice(0, 120)} | ${row(noFnNoParts.out, "settled parts").trim().slice(0, 120)} | ${row(noPartsRecorded.out, "settled parts").trim().slice(0, 120)})`);
       // …and the work claims (review pass 2), which place a waiting part behind a failed one: a server's role holds no
       // SELECT there unless extraction or the subject pool is on. One part is made to wait, between two thoughts with
       // no vector, and the role's SELECT taken back: the check stands and counts the part, places it by what needs no
