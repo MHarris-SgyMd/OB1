@@ -1559,7 +1559,8 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
     `a 64-hex key alone on its line beside a capitalised word with no key-shaped run beyond it is blanked and sent, in a prompt and the outcome, the gate passing; any other key-shaped run beside it, and a label of one word or two before a value, is still a block (SMD-4588) (${JSON.stringify([loneKeys, stillBlock])})`);
 
   // SMD-4592: a hex key of 128 or 96 digits and a Nostr secret key are blanked in a prompt and in the outcome, the gate
-  // passing, and each withholds the model's excerpt; where no rule took them, each went to the brain and the model whole.
+  // passing, and each withholds the model's excerpt. Before this change no rule took them, and each went to the brain
+  // and the model whole.
   const key128 = "9c".repeat(16) + "e4d2b1a0".repeat(12), key96 = "9c".repeat(16) + "e4d2b1a0".repeat(8);
   const nsecKey = "nsec1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2).slice(0, 58);
   const leaks = (t) => [key128, key96, nsecKey].some((s) => t.includes(s));
@@ -1581,7 +1582,7 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
     block: redactSecrets(`key:\n${key128}\na1b2c3\nend`).blocks.length, word: redactSecrets(`key:\n${key128}\nPlease rotate it.`).blocks.length };
   assert(oneLine.every((k) => k.prompt && k.outcome && k.withheld)
     && asSixtyFour.url === 0 && asSixtyFour.sum && asSixtyFour.block === 1 && asSixtyFour.word === 0,
-    `a 128- or 96-hex key and a Nostr secret key, before a blank line, in markdown's underscores or glued to a name too, are blanked and sent in a prompt and the outcome, and withhold the model's excerpt; a 128-hex id in a URL's path is clean, a sha512sum line in the outcome a digest, and a key-shaped run under a 128-hex key a block (SMD-4592) (${JSON.stringify([oneLine, asSixtyFour])})`);
+    `a 128- or 96-hex key and a Nostr secret key, in markdown's underscores or glued to a name too, and a 128-hex key before a blank line, are blanked and sent in a prompt and the outcome, and withhold the model's excerpt; a 128-hex id in a URL's path is clean, a sha512sum line in the outcome a digest, and a key-shaped run under a 128-hex key a block, a capitalised word none (SMD-4592) (${JSON.stringify([oneLine, asSixtyFour])})`);
 }
 
 // ── [6] Posting ──────────────────────────────────────────────────────────────
