@@ -1930,7 +1930,8 @@ stripped (`X-Forwarded-Prefix`).
   cannot be reached at that next request, which serves the key by name. The
   route is what the MCP server asks, once a minute, of the callers whose listen
   streams it holds (`docs/mcp-listen-streams.md`, SMD-4493); a server that holds
-  none asks nothing, and none holds one yet.
+  none asks nothing, but of no caller while a pass of its has had no answer,
+  and none holds one yet.
 - **Authorization** is the key's: `x-brain-key`, `x-access-key` or `Authorization:
   Bearer` — never `?key=`, which only URL-only MCP connectors need. No key or a
   wrong one is a 401 `UNAUTHORIZED`, a revoked one a 401 `REVOKED`, a busy registry

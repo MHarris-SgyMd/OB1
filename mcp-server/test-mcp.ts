@@ -2542,11 +2542,13 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       stubClock = 6_000_000;
       const longPass = await stubbed.pass.run();
       const longView = stubStreams.passed();
+      stubClock += 30_000;
+      const secondsInPart = stubbed.pass.unansweredS();
       assert(same(manyPass, { asked: 2, answered: 2, ended: 2 }) && same(manySizes, [256, 44]) && same(longPass, { asked: 3, answered: 1, ended: 1 }) && same(endedByStub.map((c) => c.digest[0]), ["a"]) && stubbed.lines.length === 1
         && /^listen pass: the REST core did not say whether some callers stand, in 2 of its 3 requests \(503: the agent registry not read\): their listen streams are kept meanwhile/.test(stubbed.lines[0])
-        && longView?.answered === new Date(6_000_000).toISOString() && longView.unanswered_since === new Date(6_000_000).toISOString()
+        && longView?.answered === new Date(6_000_000).toISOString() && longView.unanswered_since === new Date(6_000_000).toISOString() && secondsInPart === 30
         && same(stubbed.said[0], { state: "unanswered", cause: "503: the agent registry not read", requests: 3, unanswered: 2 }),
-        `300 callers are asked of in two requests, 256 at most in one; three whose names are 400 KiB each in three, under the route's bound on a body; and requests with no answer leave their own callers alone, the other's answer standing, in one line that says how many and the first's cause, keyed /health saying a request was answered then and one has had no answer since then (${JSON.stringify(manyPass)}, ${JSON.stringify(manySizes)}; ${JSON.stringify(longPass)}, ended ${JSON.stringify(endedByStub.map((c) => c.digest[0]))})`);
+        `300 callers are asked of in two requests, 256 at most in one; three whose names are 400 KiB each in three, under the route's bound on a body; and requests with no answer leave their own callers alone, the other's answer standing, in one line that says how many and the first's cause, keyed /health saying a request was answered then and one has had no answer since then, from which the gauge counts (${JSON.stringify(manyPass)}, ${JSON.stringify(manySizes)}; ${JSON.stringify(longPass)}, ended ${JSON.stringify(endedByStub.map((c) => c.digest[0]))})`);
       // The body's bound is in bytes, as the route counts it: names of two bytes a character are asked of in the
       // requests their bytes need, where their characters would fit one. And each request has the deadline to
       // itself: one that runs to it takes nothing of the next one's.
@@ -2558,21 +2560,27 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       each.the.answer = (input, signal) => new Promise((resolve, reject) => {
         if (signal.aborted) return reject(signal.reason);
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        if (!input.callers[0].name.startsWith("é")) setTimeout(() => resolve({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })) } }), 30).unref();
+        // The first is answered of itself after a second and a half, so that a pass with no deadline fails this row and does not hang the suite.
+        if (input.callers[0].name.startsWith("é")) setTimeout(() => resolve({ status: 503, body: null }), 1_500).unref();
+        else setTimeout(() => resolve({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })) } }), 30).unref();
       });
       const eachPass = await each.pass.run();
-      assert(same(widePass, { asked: 3, answered: 3, ended: 0 }) && same(wide.asked.map((a) => a.callers.length), [1, 1, 1]) && same(eachPass, { asked: 3, answered: 2, ended: 0 }) && each.lines.length === 1 && /in 1 of its 3 requests \(no answer within 0\.4 s\)/.test(each.lines[0]),
-        `a request's bound is in bytes: three names of 200 KiB of two-byte characters, which would fit one request by their characters, are asked of in three; and each request has the deadline to itself, the two after one that ran to it being answered (${JSON.stringify(widePass)}, ${JSON.stringify(wide.asked.map((a) => a.callers.length))}; ${JSON.stringify(eachPass)}; ${(each.lines[0] ?? "").slice(13, 110)})`);
+      // One pair past the bound is a request of its own, which the route refuses: said by its 413.
+      const huge = passOver({ ...createListenStreams(true), held: () => [{ name: "h".repeat(800 * 1024), digest: "9".repeat(64) }], end: () => 0, unasked: () => 0 });
+      huge.the.answer = async () => ({ status: 413, body: null });
+      const hugePass = await huge.pass.run();
+      assert(same(widePass, { asked: 3, answered: 3, ended: 0 }) && same(wide.asked.map((a) => a.callers.length), [1, 1, 1]) && same(eachPass, { asked: 3, answered: 2, ended: 0 }) && each.lines.length === 1 && /in 1 of its 3 requests \(no answer within 0\.4 s\)/.test(each.lines[0])
+        && same(hugePass, { asked: 1, answered: 0, ended: 0 }) && huge.asked.length === 1 && huge.asked[0].callers.length === 1 && /did not say which callers stand \(413: /.test(huge.lines[0] ?? ""),
+        `a request's bound is in bytes: three names of 200 KiB of two-byte characters, which would fit one request by their characters, are asked of in three; and each request has the deadline to itself, the two after one that ran to it being answered; and one name past the bound is a request of its own, said by the route's 413 (${JSON.stringify(widePass)}, ${JSON.stringify(wide.asked.map((a) => a.callers.length))}; ${JSON.stringify(eachPass)}; ${(each.lines[0] ?? "").slice(13, 110)})`);
       // An outage, once met, is asked after until a pass is answered, through a time with no stream held: the pass
       // then asks of one pair that names no caller, so the outage ends when the REST core answers again, and not
       // whenever a stream is next held (review pass 3: left unasked in such a time, as the second pass had it, an
       // outage stood for a day with the REST core well, and the next stream read as unanswered for all of it;
       // ended there unsaid, as the first pass had it, its beginning was said again each time a stream came back).
-      // It is counted from when its first pass was made. The gauge counts what streams have been kept through:
-      // from the pass that first had no answer for a caller, afresh after a pass that finds no stream held, and 0
-      // while no caller holds one (review pass 4: counted from the outage's beginning, a stream opened after such a
-      // pass read as kept for the whole outage until its own first pass). A clock set back gives 0 s, in the line
-      // and the gauge.
+      // It is counted from when its first pass was made, and the gauge reads that count while a caller holds a
+      // stream and 0 while none does: the outage's age, for a stream opened late in it too (review pass 4 counted
+      // afresh after a pass that found no stream held, and an hour's outage through which streams came and went
+      // then never read above a few minutes: review pass 5). A clock set back gives 0 s, in the line and the gauge.
       let clock = 1_000_000;
       const gapEnded: unknown[] = [];
       const gapStreams = { ...createListenStreams(true), held: () => listed, end: (callers: readonly unknown[]) => { gapEnded.push(...callers); return callers.length; }, unasked: () => 0 };
@@ -2607,8 +2615,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       gap.the.answer = down;
       const thirdInTheGap = await gap.pass.run();
       const stillOpenInTheGap = gapStreams.passed()?.unanswered_since;
-      // A stream held again with the REST core still away: the same outage and no line more. It has been kept by
-      // no pass yet, and reads 0 until one has asked of its caller; then from that pass.
+      // A stream held again with the REST core still away: the same outage, its whole time, before a pass has
+      // asked of its caller and after, and no line more.
       listed = many.slice(0, 1);
       clock += 3_600_000;
       const secondsBeforeItsPass = gap.pass.unansweredS();
@@ -2661,11 +2669,11 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         && same(inTheGapDown, { asked: 1, answered: 0, ended: 0 }) && askedOfNoCaller?.length === 1 && askedOfNoCaller[0].digest === "0".repeat(64) && !many.some((c) => c.name === askedOfNoCaller[0].name)
         && same(aPageInTheGap, { asked: 1, answered: 0, ended: 0 }) && same(thirdInTheGap, { asked: 1, answered: 0, ended: 0 }) && stillOpenInTheGap === firstOutageAt
         && same(answeredInTheGap, { asked: 1, answered: 1, ended: 0 }) && gapEnded.length === 0 && afterTheGap?.unanswered_since === null
-        && same([secondsInTheFirst, secondsInTheGap, secondsBeforeItsPass, secondsAfterTheGap, secondsADayOn, secondsSetBack, gap.pass.unansweredS()], [90, 0, 0, 125, 0, 0, 0]) && secondsWithACaller === 40 && secondsWithNoneAskedOf === 0
+        && same([secondsInTheFirst, secondsInTheGap, secondsBeforeItsPass, secondsAfterTheGap, secondsADayOn, secondsSetBack, gap.pass.unansweredS()], [90, 0, 7_290, 7_415, 0, 0, 0]) && secondsWithACaller === 40 && secondsWithNoneAskedOf === 0
         && sinceTheFirst?.unanswered_since === firstOutageAt && inTheGap?.unanswered_since === firstOutageAt && slowStreams.passed()?.unanswered_since === new Date(2_000_000).toISOString() && secondsSlowToFail === 10
         && linesInTheOutage === 1 && linesAtTheEnd === 2 && linesADayOn === 2 && /did not say which callers stand/.test(gap.lines[0]) && gap.lines[1] === "listen pass: answered again, 7415 s after it first had no answer"
         && gap.lines.length === 4 && gap.lines[3] === "listen pass: answered again, 0 s after it first had no answer" && same(gap.said[1], { state: "answered", after_s: 7_415 }) && same(gap.said[3], { state: "answered", after_s: 0 }),
-        `an outage through a time with no stream held: nothing is asked while none is open; one open is asked after of a pair that names no caller, at each pass and a 200 that is no answer to it among them, said once, counted from when its first pass was made; the gauge counts from the pass that first had no answer for a caller, is 0 while no caller holds a stream, streams with no digest alone among them, and for a stream held again is 0 until a pass has asked of its caller and counted from that pass; the outage ends when the REST core answers, a stream held or not, with nothing ended for the pair that names none, and the stream that comes a day later reads 0; a clock set back gives 0 s (${JSON.stringify([secondsInTheFirst, secondsInTheGap, secondsBeforeItsPass, secondsAfterTheGap, secondsADayOn, secondsSetBack, secondsWithACaller, secondsWithNoneAskedOf])}; ${JSON.stringify(askedOfNoCaller)}; ${JSON.stringify(gap.lines.map((l) => l.slice(13, 75)))}; ${JSON.stringify(inTheGap)})`);
+        `an outage through a time with no stream held: nothing is asked while none is open; one open is asked after of a pair that names no caller, at each pass and a 200 that is no answer to it among them, said once, counted from when its first pass was made; the gauge 0 while no caller holds a stream, streams with no digest alone among them, and the outage's whole time when one does, a stream held again before its own first pass too; the outage ends when the REST core answers, a stream held or not, with nothing ended for the pair that names none, and the stream that comes a day later reads 0; a clock set back gives 0 s (${JSON.stringify([secondsInTheFirst, secondsInTheGap, secondsBeforeItsPass, secondsAfterTheGap, secondsADayOn, secondsSetBack, secondsWithACaller, secondsWithNoneAskedOf])}; ${JSON.stringify(askedOfNoCaller)}; ${JSON.stringify(gap.lines.map((l) => l.slice(13, 75)))}; ${JSON.stringify(inTheGap)})`);
       // An outage is one line whatever becomes of its cause: the first's is said, and a later one is not. Once a
       // pass is answered, the stream still held, the gauge reads 0.
       const changing = passOver({ ...createListenStreams(true), held: () => many.slice(0, 1), end: () => 0, unasked: () => 0 }, () => false, { now: () => slowClock });
@@ -2693,13 +2701,13 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         `one pass at a time: three asked for at once are one pass and one request, and the next asked for is another (${oneAtATime.asked.length} request(s))`);
       // A pass that throws is this server's fault: said, and the next is made all the same.
       let throwing = 2;
-      const faulty = passOver({ ...createListenStreams(true), held: () => { if (throwing-- > 0) throw new RangeError("a fault of this server's own"); return many.slice(0, 1); }, end: () => 0, unasked: () => 0 }, () => false, { intervalMs: 20 });
+      const faulty = passOver({ ...createListenStreams(true), held: () => { if (throwing-- > 0) throw throwing === 1 ? new RangeError("a fault of this server's own") : Object.assign(new Error("another"), { name: "E".repeat(100) }); return many.slice(0, 1); }, end: () => 0, unasked: () => 0 }, () => false, { intervalMs: 20 });
       faulty.the.answer = up;
       faulty.pass.start();
       await until(() => faulty.asked.length >= 2);
       faulty.pass.stop();
-      assert(faulty.asked.length >= 2 && faulty.lines.length === 2 && faulty.lines.every((line) => /^listen pass: failed, RangeError; made again in 0 s$/.test(line)) && same(faulty.said[0], { state: "failed", error: "RangeError" }),
-        `a pass that throws is said, by its error's name alone, and the next pass is made (${faulty.asked.length} request(s) after; ${JSON.stringify(faulty.lines)})`);
+      assert(faulty.asked.length >= 2 && faulty.lines.length === 2 && faulty.lines[0] === "listen pass: failed, RangeError; made again in 0 s" && faulty.lines[1] === `listen pass: failed, ${"E".repeat(64)}; made again in 0 s` && same(faulty.said[0], { state: "failed", error: "RangeError" }) && same(faulty.said[1], { state: "failed", error: "E".repeat(64) }),
+        `a pass that throws is said, by its error's name alone and 64 characters of it at most, and the next pass is made (${faulty.asked.length} request(s) after; ${JSON.stringify(faulty.lines)})`);
       // The timer: a pass at each interval once started, none before, none after its stop, and started once however often asked.
       listed = many.slice(0, 1);
       const ticking = passOver({ ...createListenStreams(true), held: () => listed, end: () => 0, unasked: () => 0 }, () => false, { intervalMs: 20 });

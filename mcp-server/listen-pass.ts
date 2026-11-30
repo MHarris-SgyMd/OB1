@@ -14,7 +14,8 @@
 // next read as unanswered for all that time (review pass 3).
 //
 // What it says: one line as an outage begins and one as it ends, where its own once a minute would write one a
-// minute; and one line while streams are held for callers no digest was given for, which it cannot ask of.
+// minute; one line while streams are held for callers no digest was given for, which it cannot ask of; and one
+// for a pass that throws, which the timer writes.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import type { ListenStreams } from "./listen-streams.ts";
 
@@ -70,9 +71,11 @@ export interface ListenPass {
   /** Stops the timer: the entry's, as its stop's drain ends. */
   stop: () => void;
   /**
-   * The seconds for which streams have been kept with no answer: since the pass that first had a request with no
-   * answer, among passes with a caller to ask of and none since that found no caller. 0 once a pass is answered
-   * whole, and while no caller holds a stream to be kept by it: what the entry's metric reads.
+   * The seconds since the pass that first had a request with no answer, while a caller holds a stream; 0 once a
+   * pass is answered whole, and while none does: what the entry's metric reads. It is the outage's age and not one
+   * stream's, so a stream opened late in an outage reads the whole of it. (Review pass 4 counted afresh after a
+   * pass that found no stream held. An hour's outage through which streams came and went then never read above a
+   * few minutes, and the alert rule was silent through it: review pass 5.)
    */
   unansweredS: () => number;
 }
@@ -136,14 +139,6 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
   const everyS = Math.round(intervalMs / 1000);
   let answeredAt: number | null = null;
   let unansweredSince: number | null = null;
-  /**
-   * Since when streams have been kept with no answer, which the metric counts from: when the pass was made that
-   * first had a request with no answer, among passes with a caller to ask of, none since having found no caller or
-   * been answered whole. It is not the outage's beginning: counted from that, a stream opened after a pass that
-   * found none held read as kept for the whole outage until its own first pass (review pass 4: 240 s and more, for a
-   * stream held under a minute with the REST core well again, which the alert rule read as an outage).
-   */
-  let keptSince: number | null = null;
   /** Whether the line for streams held under no digest has been written, for as long as any is held. */
   let unaskedSaid = false;
   let running: Promise<PassResult> | null = null;
@@ -166,7 +161,6 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // ended it here, unsaid, and its beginning was said again each time a stream came back; review pass 2 let it
     // stand unasked, and it stood for a day with the REST core well.)
     const noCaller = callers.length === 0;
-    if (noCaller) keptSince = null;
     if (noCaller && unansweredSince === null) return nothing;
     const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);
     const toEnd: Pair[] = [];
@@ -200,10 +194,7 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
         warn(`listen pass: answered again, ${afterS} s after it first had no answer`, { state: "answered", after_s: afterS });
       }
       unansweredSince = null;
-      keptSince = null;
-    } else {
-      if (!noCaller) keptSince ??= madeAt;
-      if (unansweredSince !== null) return { asked: requests.length, answered, ended };
+    } else if (unansweredSince === null) {
       unansweredSince = madeAt;
       warn(answered === 0
         ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
@@ -231,6 +222,6 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
     },
-    unansweredS: () => (keptSince === null || streams.held().length === 0 ? 0 : Math.max(0, (now() - keptSince) / 1000)),
+    unansweredS: () => (unansweredSince === null || streams.held().length === 0 ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
   };
 }

@@ -2215,8 +2215,8 @@ services:
     # (docker/compose#11900, as with the proxy's table), so an upgrade that
     # changes the dashboard or a rule reaches Grafana on its `up -d`.
     labels:
-      ob1.grafana-dashboard: "sha256:e5e32209bc29f0583c9402de4e5ca1ce505792f6aade19ea700c7002ccdcd3d7"
-      ob1.grafana-alert-rules: "sha256:d059bf4bd2f6310a010d0ebd2ddbc52a719861e05bc8a44d9f229fc6ea89e731"
+      ob1.grafana-dashboard: "sha256:816494d3495d9ef6c5072472997435f05651fd1a397733bb68232c6e0f3765a2"
+      ob1.grafana-alert-rules: "sha256:278aaae89fe494594b933cac6a62ed4e1659426d4c3ece7a0de661c1d0a06877"
       ob1.grafana-dashboard-provider: "sha256:386d684e6960c7b6d164558b23fcb7deda92aa548d557fa48c33922820976a5d"
     # `mesh` as lgtm.ob1.internal: the MCP server and the REST core send to it there, and
     # compose.grafana-public.yaml's proxy reaches its Grafana there; and
@@ -2671,7 +2671,7 @@ configs:
             "type": "timeseries",
             "id": 32,
             "title": "Listen pass unanswered",
-            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds for which streams have been kept with no answer, from the pass that first had none for a caller and counted afresh after a pass that finds no stream held, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. Above 0, the listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, the listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
             "gridPos": {"x": 12, "y": 24, "w": 12, "h": 7},
             "targets": [
@@ -3404,5 +3404,5 @@ configs:
               execErrState: Error
               for: 2m
               annotations:
-                summary: "{{ $$labels.service_name }} asked the REST core which callers of its listen streams stand and has kept their streams with no answer for {{ humanizeDuration $$values.A.Value }}"
+                summary: "{{ $$labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $$values.A.Value }}"
                 description: "The listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."

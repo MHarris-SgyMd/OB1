@@ -2206,11 +2206,10 @@ under its own forwarder key, by each caller's name and a digest of its key. A
 caller whose key the agent registry has revoked (`revoke_agent_key`), whose
 line has gone from `MCP_ACCESS_KEYS`, or whose key was rotated has the streams
 opened under that key ended at the next pass: a minute at most, and that
-pass's requests, which have ten seconds each. It is one request, unless more
-than 256 callers hold streams or their names are long enough to need more;
-the streams are ended once every request of the pass has its answer or its
-ten seconds. Each is sent a closing frame, its place
-comes back, and its end is `revoked` (below). A token caller's streams are
+pass's requests, which have ten seconds each. It is one request, unless the
+callers' names are long enough to need more; the streams are ended once
+every request of the pass has its answer or its ten seconds. Each is sent a
+closing frame, its place comes back, and its end is `revoked` (below). A token caller's streams are
 ended when the registry revokes it, and not when its token lapses. A caller
 renamed, or one whose scope changed, keeps its streams. A caller whose streams
 were ended and that asks again is refused, but for two cases in which it is
@@ -2258,27 +2257,32 @@ stream is held, of no caller, so that the outage ends when the REST core
 answers again and not whenever a stream is next held. That asking has no end
 of its own: where the cause does not clear, it goes on for as long as `mcp`
 runs, until the cause is mended or `mcp` is restarted, which then holds no
-stream and no outage. Each such request that `api` answers 503 is a failed
-request of its own, `error` by its outcome, and counts toward its failed
-requests ("Alerts", below); a 401 or a 404 is a refusal, and does not.
-`listen`'s `pass` says
+stream and no outage. Of `api`'s own answers to it, a 503 whose code is
+`STORE_UNAVAILABLE` (the read of the callers failed) is a failed request,
+`error` by its outcome, and counts toward its failed requests ("Alerts",
+below); a 503 `BUSY` (the forwarder's own key could not be looked up), a 401
+and a 404 are refusals, and do not. The server's line gives both 503s the
+one cause. (Read from the code: which of the two a given outage answers was
+not measured.) `listen`'s `pass` says
 since when (below), where keyed `/health` shows `listen` at all: with the REST
 core away, or the forwarder's key refused, it answers `ok` with no record.
 
 Where the server sends metrics, one says how long in every case:
 `ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label
 (`ob1_mcp_listen_pass_unanswered_seconds` in the profile's Prometheus,
-measured on a scratch stack). It is how long streams have been kept with no
-answer: counted from the pass that first had no answer for a caller, and
-afresh after a pass that finds no stream held. It reads 0 once a pass is
-answered, while no caller holds a stream, and from the end of the stop's
-drain; a server restarted while the REST core is away holds no stream, and
-reads 0; and a stream opened in an outage that none was held through reads 0
-until a pass has asked of its caller. Above 0, a pass has had no answer,
-whole or in part, for a caller whose stream is held, for that long. A pass
-that throws is said by its line and its record, and not by the gauge. An
-alert rule reads it ("Alerts", below), and a panel of the dashboard's
-Requests row shows it.
+measured on a scratch stack). It is the outage's age, counted from the pass
+that first had no answer, and read while a caller holds a stream. It reads 0
+once a pass is answered, while no caller holds a stream (one held for a
+caller with no digest is not asked of, and does not count), and from the end
+of the stop's drain; a server restarted while the REST core is away holds no
+stream, and reads 0. It is not one stream's age: a stream opened late in an
+outage reads the whole of it, and one opened in the minute after the REST
+core is well again reads it until the next pass is answered. A server that
+ends without a last export, a killed one among them, leaves its last reading
+for Prometheus's lookback, five minutes, as its stream count is left
+(below). A pass that throws is said by its line and its record, and not by
+the gauge. An alert rule reads it ("Alerts", below), and a panel of the
+dashboard's Requests row shows it.
 
 Where a pass asks in more than one request and only some have no answer, the
 line says so: `listen pass: the REST core did not say whether some callers
@@ -2838,22 +2842,35 @@ folder, each evaluated every 30 s:
   after the loss begins and firing 10 after that (measured: Loki stopped, the
   first failure counted 4.6 minutes on, the rule pending 2.7 minutes after
   that).
-- **The listen pass is not answered** (SMD-4493): a server's pass has kept
-  listen streams with no answer from the REST core for more than 3 minutes,
-  at each reading for 2 minutes more: about 5 minutes with a stream held
-  throughout. The streams of the callers it had no answer for are kept
-  meanwhile, a revoked caller's among them, and the server's own line names
-  the cause ("Traces, metrics and log records" above). A reading at or below
-  3 minutes starts the 2 again, and the rule is normal at the first reading
-  after a pass is answered, or after one finds no stream held. It reads the
-  gauge as last exported (`OTEL_METRIC_EXPORT_INTERVAL`, a minute as it
-  comes). Measured on a scratch stack that exported every 5 s, the registry's
-  key table held under a lock for 7 minutes with a stream held: pending when the gauge read between 200 and 215 s,
-  firing between 320 and 335 s, its summary "… has kept their streams with no answer for 5m 25s", and normal again within about 40 s of the pass that was answered; at a
-  minute's export each can come a minute later. No server holds a stream yet,
-  and with none sending the gauge the rule reads normal. A rollback to the
-  release before this rule leaves it in Grafana, as any rule taken out of the
-  file is left (below).
+- **The listen pass is not answered** (SMD-4493): a server's pass has had
+  no answer from the REST core for more than 3 minutes and a stream is held,
+  at each reading for 2 minutes. The streams of the callers it had no answer
+  for are kept meanwhile, a revoked caller's among them; the server's own
+  line names the cause ("Traces, metrics and log records" above), and until
+  the REST core answers, only a restart of `mcp` ends them. It fires about 5
+  minutes into an outage with a stream held throughout, and in one already
+  past 3 minutes, 2 minutes after a stream is held. A reading of 0, which is
+  every reading while no stream is held, starts the 2 minutes again: streams
+  each held under about 2 minutes do not fire it, however long the outage,
+  and the server's line and its record are then the only word of it. It is
+  normal at the first reading after a pass is answered. It reads the gauge as
+  last exported (`OTEL_METRIC_EXPORT_INTERVAL`, a minute as it comes): with
+  exports more than about 2 minutes apart one reading stands long enough to
+  fire it, and past 5 minutes apart it reads nothing. A server killed in an
+  outage leaves its last reading for 5 minutes, and the rule can fire on that
+  for a server that holds no stream. Measured on scratch stacks that exported
+  every 5 s, the registry's key table held under a lock. With a stream held
+  for 7 minutes of it: pending when the gauge read between 200 and 215 s,
+  firing between 320 and 335 s, and normal again within about 40 s of the
+  pass that was answered. With a stream opened a second after a lock of
+  255 s was let go, none having been held through most of it: six readings
+  of the gauge from 200 to 230 s over 33 s before the next pass, the rule
+  pending at the last three of them, its summary "… has had no answer for
+  3m 40s", and once more 6 s after that pass was answered, normal 24 s after
+  it, and never firing. At a minute's export each can come a minute later. No server
+  holds a stream yet, and with none sending the gauge the rule reads normal.
+  A rollback to the release before this rule leaves it in Grafana, as any
+  rule taken out of the file is left (below).
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires
