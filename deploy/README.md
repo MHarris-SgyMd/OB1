@@ -2262,8 +2262,10 @@ stream and no outage. Of `api`'s own answers to it, a 503 whose code is
 `error` by its outcome, and counts toward its failed requests ("Alerts",
 below); a 503 `BUSY` (the forwarder's own key could not be looked up), a 401
 and a 404 are refusals, and do not. The server's line gives both 503s the
-one cause. (Read from the code: which of the two a given outage answers was
-not measured.) `listen`'s `pass` says
+one cause. With the database stopped, each of the route's 25 answers was
+`STORE_UNAVAILABLE`, and the REST core's own rule fired some 8 minutes in
+(measured on a scratch stack); which of the two a lock on the registry's
+tables answers was not read. `listen`'s `pass` says
 since when (below), where keyed `/health` shows `listen` at all: with the REST
 core away, or the forwarder's key refused, it answers `ok` with no record.
 
@@ -2867,7 +2869,12 @@ folder, each evaluated every 30 s:
   of the gauge from 200 to 230 s over 33 s before the next pass, the rule
   pending at the last three of them, its summary "… has had no answer for
   3m 40s", and once more 6 s after that pass was answered, normal 24 s after
-  it, and never firing. At a minute's export each can come a minute later. No server
+  it, and never firing. With the database stopped for 25 minutes, so that
+  streams still opened: a stream held four minutes fired it between 112 and
+  140 s after it was opened, twice, and each time it was normal again within
+  about 30 s of the stream's end; streams held 105 and 108 s left it
+  pending, and one held 128 s fired it. At a minute's export each can come a
+  minute later. No server
   holds a stream yet, and with none sending the gauge the rule reads normal.
   A rollback to the release before this rule leaves it in Grafana, as any
   rule taken out of the file is left (below).
