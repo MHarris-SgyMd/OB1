@@ -24895,7 +24895,7 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   assert(line(await agenda(A)) === line(after) && line(await agenda(B)) === line(b) && line(await agenda(C, { order: "due" })) === line(c), "a re-apply is a no-op: the same reads under both orders");
 }
 
-console.log("\n[142] Migration 157: the agenda names a blocked item at or above its first row's level — `blocked_above`, with the level the first listed row counted as the floor, the blocked items at or above it counted and the first 10 named, the higher level first, each with the startable tickets at the end of its chains; a root that is no row counted and not named; a ring with no way out named with none; no floor when no row is listed; the floor under `due`; null with the blocked items listed; no row of the list changed; ob1_blocked_roots equals a walk back from each ticket on a random board; the shape; a re-apply a no-op (SMD-4594)");
+console.log("\n[142] Migration 157: the agenda names a blocked item at or above its first row's level — `blocked_above`, with the level the first listed row counted as the floor, the blocked items at or above it counted and the first 10 named, the higher level first, each with the level compared and the startable tickets at the end of its chains; an inherited level counted and said, with a live claim; a root that is no row counted and not named; a ring with no way out named with none; no floor when no row is listed; the floor under `due`; null with the blocked items listed; no row of the list changed; ob1_blocked_roots equals a walk back from each ticket on a random board; the shape; a re-apply a no-op (SMD-4594)");
 {
   const file = files.find((f) => /^\d{3}_agenda_blocked_above\.sql$/.test(f)) ?? "no NNN_agenda_blocked_above.sql";
   const the156 = files.find((f) => /^\d{3}_agenda_gated_key\.sql$/.test(f)) ?? "no NNN_agenda_gated_key.sql";
@@ -25010,6 +25010,25 @@ console.log("\n[142] Migration 157: the agenda names a blocked item at or above 
   const e = await agenda(E), ed = await agenda(E, { order: "due" });
   assert(rows(e) === "NBE-2=1 NBE-1=2" && above(e) === "3|0|" && rows(ed) === "NBE-1=1 NBE-2=2" && above(ed) === "1|1|NBE-3[NBE-2@2/1;1/1]" && e.left_out.blocked === 1 && e.left_out.waiting === 1,
     `by priority a High leads and a blocked Medium is below the floor; by due a dated Low leads, and the Medium is named; a blocked High not yet startable is named under neither (${above(e)} | ${above(ed)}; ${e.left_out.blocked} blocked, ${e.left_out.waiting} waiting)`);
+
+  // The level compared is the one the score counted, and each named item carries it (review pass 1). Behind NBF-1, a
+  // High: NBF-2 states nothing and is the child of a Critical (inherits 4), NBF-3 the child of an Urgent (inherits 3),
+  // NBF-4 states nothing (the unknown weight, 2: below the floor). NBF-2 is under a live claim, read at the real clock.
+  const F = "Agenda [142] f";
+  await ticket("NBF-9", "Agenda [142] x"); await put("NBF-9", 5); await ticket("NBF-8", "Agenda [142] x"); await put("NBF-8", 4);
+  await ticket("NBF-2", F, [["child_of", "NBF-9"]]); await ticket("NBF-3", F, [["child_of", "NBF-8"]]); await ticket("NBF-4", F);
+  await ticket("NBF-1", F, blocks("NBF-2", "NBF-3", "NBF-4")); await put("NBF-1", 3);
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('ag142-h', 'agent')`);
+  const hid = String((await db.query<{ id: string }>(`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = 'ag142-h'`)).rows[0].id);
+  await db.query(`SELECT claim_work('NBF-2', NULL, NULL, 14400, NULL, $1::jsonb)`, [JSON.stringify({ name: "ag142-h", agent_id: hid })]);
+  type Counted = Named & { counted: number; inherited_from: { key: string; level: number } | null; claimed: { holder: string }[] | null };
+  const f = (await db.query<{ a: Ag }>(`SELECT agenda($1::jsonb, NULL, 100, false, false, false, NULL, now(), false, 'priority') AS a`, [JSON.stringify({ project: F })])).rows[0].a;
+  const fn = (f.blocked_above?.items ?? []) as Counted[];
+  const counted = fn.map((n) => `${n.key}:${n.level}/${n.counted}<${n.inherited_from?.key ?? "-"}:${n.inherited_from?.level ?? "-"}${n.claimed ? ` claimed by ${n.claimed.map((c) => c.holder).join(",")}` : ""}`).join(" ");
+  assert(above(f) === "3|2|NBF-2[NBF-1@1/1;1/1] NBF-3[NBF-1@1/1;1/1]" && counted === "NBF-2:null/4<NBF-9:5 claimed by ag142-h NBF-3:null/3<NBF-8:4" && f.left_out.blocked === 3,
+    `a blocked item stating nothing is compared at the level it inherits, and says so: its level null, the level counted, whose it is, and a live claim on it; one at the unknown weight is below a High (${above(f)} | ${counted})`);
+  const a10 = a.blocked_above?.items.find((n) => n.key === "NBA-10") as Counted | undefined;
+  assert(a10?.counted === 5 && a10.level === 5 && a10.inherited_from === null && a10.claimed === null, `an item that states its level counts that level, inherits from none and names no claim (${a10?.counted}, ${a10?.level})`);
 
   // ob1_blocked_roots against a walk back from each ticket, on a random board: 40 tickets, 6 of them settled, 70 links,
   // rings among them. Asked together and each alone.

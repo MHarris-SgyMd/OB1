@@ -2034,6 +2034,8 @@ export type AgendaMove = (typeof AGENDA_MOVES)[number];
  * `startable`, the first of the agenda's rows at the end of its chains of blockers, each with its place and how many
  * links back it is. `startableTotal` counts all such rows; `roots` every open blocker behind it that nothing blocks,
  * a row or not (claimed, started, waiting, out of the scope, another system's, or a ticket the brain does not hold).
+ * `counted` is the level compared with the floor: `level` when it states one, else the level it inherits
+ * (`inheritedFrom`) or the unknown weight (review pass 1: such an item was named with no level to show for it).
  */
 export type AgendaBlockedItem = {
   kind: "ticket" | "item";
@@ -2045,6 +2047,8 @@ export type AgendaBlockedItem = {
   statusType: string | null;
   effective: number;
   level: number | null;
+  inheritedFrom: (PriorityItem & { level: number; hops: number }) | null;
+  counted: number;
   dueAt: string | null;
   overdue: boolean;
   claimed: AgendaClaim[];
@@ -2199,8 +2203,10 @@ const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => 
     const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
     const due = i?.due_at ?? null;
     if (!i || (i.kind !== "ticket" && i.kind !== "item") || typeof i.key !== "string" || typeof i.source !== "string" || !Number.isFinite(num(i.effective))
-        || (i.level !== null && i.level !== undefined && !Number.isInteger(num(i.level))) || (due !== null && typeof due !== "string" && !(due instanceof Date))
+        || (i.level !== null && i.level !== undefined && !Number.isInteger(num(i.level))) || !Number.isFinite(num(i.counted)) || (due !== null && typeof due !== "string" && !(due instanceof Date))
         || !Array.isArray(i.blockers) || !(i.blockers as unknown[]).every((b) => typeof b === "string") || !Array.isArray(i.startable)) throw bad();
+    const inh = i.inherited_from === null || i.inherited_from === undefined ? null : typeof i.inherited_from === "object" ? (i.inherited_from as Record<string, unknown>) : undefined;
+    if (inh === undefined || (inh && (typeof inh.kind !== "string" || typeof inh.key !== "string" || !Number.isFinite(num(inh.level)) || !Number.isInteger(num(inh.hops))))) throw bad();
     const startable = (i.startable as unknown[]).map((st) => {
       const r = st !== null && typeof st === "object" ? (st as Record<string, unknown>) : undefined;
       if (!r || typeof r.key !== "string") throw bad();
@@ -2209,7 +2215,9 @@ const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => 
     return {
       kind: i.kind, key: i.key, source: i.source, title: typeof i.title === "string" ? i.title : "", project: typeof i.project === "string" ? i.project : null,
       status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
-      effective: num(i.effective), level: i.level === null || i.level === undefined ? null : num(i.level), dueAt: due === null ? null : isoTimestamp(due as string | Date),
+      effective: num(i.effective), level: i.level === null || i.level === undefined ? null : num(i.level),
+      inheritedFrom: inh ? { kind: inh.kind as PriorityItem["kind"], key: inh.key as string, level: num(inh.level), hops: num(inh.hops) } : null, counted: num(i.counted),
+      dueAt: due === null ? null : isoTimestamp(due as string | Date),
       overdue: i.overdue === true, claimed: claimsOf(i.claimed, what), blockers: i.blockers as string[],
       startable, startableTotal: count(i.startable_total), roots: count(i.roots),
     };

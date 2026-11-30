@@ -188,7 +188,7 @@ On the gate cases the agenda gives 3 of the 7 pairs, from 1: `same-level` reads 
 
 | Point | Settled as | Why |
 | --- | --- | --- |
-| Which level is compared | The one the score counted: stated, an open item's, inherited, or the unknown weight | The question is where the item would stand were it startable, and the score answers that. The gated key reads stated levels alone, since it weighs statements; this names an item and weighs nothing |
+| Which level is compared | The one the score counted: stated, an open item's, inherited, or the unknown weight | The question is where the item would stand were it startable, and the score answers that. The gated key reads stated levels alone, since it weighs statements; this names an item and weighs nothing. Each named item carries that level as `counted`, and whose it is when inherited, since its own `level` shows a stated one alone |
 | The first listed row | The first under the order asked | Under `due` the floor is the level of the row due soonest, so a dated Low at the head names more |
 | No row listed | No floor: every blocked item counts, the highest level first | A scope where nothing is startable should say what is held, not nothing |
 | How far back a startable ticket is looked for | To the end of every chain, with no depth and no cap | The ticket to start is the one nothing blocks, however far back; the longest chain on the boards is 29 links, and a walk stopped at the depth weight (3) would name nothing to start for an item whose free blocker is further back |

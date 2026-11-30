@@ -2806,7 +2806,8 @@ ten-argument agenda now answers `blocked_above`, null with `p_include_blocked`:
 level, or the unknown weight; null when no row is listed); `total`, the blocked
 items at or above it (all of them with no floor); and `items`, the first 10, the
 higher level first, then the sooner due time, the higher score, kind and key.
-Each carries its row's fields, its `blockers`, and `startable`: the first 5 by
+Each carries its row's fields, `counted` (the level compared, which `level`
+shows only when stated), its `blockers`, and `startable`: the first 5 by
 place of its roots that are rows of this agenda, past the limit too (`key`,
 `rank`, `hops`), with `startable_total` and `roots`. A root is an open blocker
 behind the item that no open item blocks: `ob1_blocked_roots(keys)` reads them
