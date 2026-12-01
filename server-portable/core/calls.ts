@@ -51,6 +51,7 @@ export const CALLS = {
   release_claim: (c, p, i) => c.releaseClaim(p, i),
   list_claims: (c, p, i) => c.listClaims(p, i),
   set_claim_waiting: (c, p, i) => c.setClaimWaiting(p, i),
+  review_list: (c, p, i) => c.reviewList(p, i),
   thread: (c, p, i) => c.thread(p, i),
   relations: (c, p, i) => c.relations(p, i),
   // The plugin rides here too: 117 lets a plugin's call state a priority on an item its row stands for (SMD-3665 PR 2).

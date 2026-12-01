@@ -2387,6 +2387,108 @@ function keyedOf(v: unknown, what: string): AgendaResult["keyed"] {
 }
 
 /**
+ * The item that gave a review-list row its key (migration 159, SMD-4596): `gated`, the open item the claim's ticket
+ * gates, as the agenda reads it; or `queued`, the ticket of a ranked row that waits behind this one, with that row's
+ * `piece`. Its level and due time are the ones compared.
+ */
+export type ReviewGate = { key: string; piece: string | null; level: number; dueAt: string | null; from: "gated" | "queued" };
+/**
+ * The work a review-list row waits behind, as its stamp names it, and where that put it: `front` is the claim id of
+ * the ranked row on exactly that work, null when no ranked row is (unclaimed, in work, parked, merged). The row is
+ * placed after its front unless `ring` (the rows wait behind each other) or `deep` (more than 10 links back) says it
+ * is ranked on its own.
+ */
+export type ReviewBehind = { ticket: string; piece: string | null; front: string | null; ring: boolean; deep: boolean };
+/**
+ * One row of the review list (migration 159): a live claim, its state as 158's reader gives it, and why it stands
+ * where it does. `rank` is null for a row of unknown state, which is listed after the ranked ones. `level` is the level
+ * of the claim's ticket as the agenda counts it and `levelTerm` the term that gave it (stated, inherited or unknown).
+ * `waitedSeconds` is a stamped row's wait; null for a row read from its lease, whose wait is not known, and which
+ * never rises. `size` is null until a size is stated (SMD-4600).
+ */
+export type ReviewItem = {
+  rank: number | null;
+  id: string;
+  issue: string;
+  piece: string | null;
+  holder: string;
+  holderKind: string | null;
+  label: string | null;
+  claimedAt: string;
+  expiresAt: string;
+  waiting: ClaimWaiting;
+  level: number;
+  levelTerm: PriorityTerm;
+  effective: number | null;
+  gates: ReviewGate | null;
+  waitedSeconds: number | null;
+  risen: boolean;
+  behind: ReviewBehind | null;
+  queued: number;
+  size: "small" | "large" | null;
+};
+/**
+ * The review list (migration 159): the first `limit` rows, the ranked ones in order and then those of unknown state;
+ * how many there are of each; the live claims left out, in work and parked; and the rise age applied, in hours (null:
+ * no row rises).
+ */
+export type ReviewListResult = {
+  items: ReviewItem[];
+  total: number;
+  ranked: number;
+  unknown: number;
+  leftOut: { inWork: number; parked: number };
+  riseHours: number | null;
+  now: string;
+};
+
+const LEVEL_TERMS = new Set(["level", "from_items", "inherited", "unknown"]);
+/** Migration 159's review_list answer; anything else throws, naming the call and nothing of the answer. */
+export function normaliseReviewList(r: unknown, what: string): ReviewListResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const lo = o?.left_out !== null && typeof o?.left_out === "object" ? (o.left_out as Record<string, unknown>) : undefined;
+  const num = (v: unknown): number => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  const count = (v: unknown): boolean => Number.isInteger(num(v)) && num(v) >= 0;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const isTime = (v: unknown): v is string | Date => typeof v === "string" || v instanceof Date;
+  if (!o || !Array.isArray(o.items) || !count(o.total) || !count(o.ranked) || !count(o.unknown) || !lo || !count(lo.in_work) || !count(lo.parked)
+      || (o.rise_hours !== null && !Number.isFinite(num(o.rise_hours))) || !isTime(o.now)) {
+    throw new Error(`${what} answered no review list this server reads`);
+  }
+  const bad = () => new Error(`${what} answered a review-list row this server cannot read`);
+  const items = (o.items as unknown[]).map((it): ReviewItem => {
+    const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
+    const waiting = normaliseClaimWaiting(i?.waiting);
+    const term = i?.level_term !== null && typeof i?.level_term === "object" ? (i.level_term as Record<string, unknown>) : undefined;
+    if (!i || typeof i.id !== "string" || typeof i.issue !== "string" || typeof i.holder !== "string" || !isTime(i.claimed_at) || !isTime(i.expires_at) || !waiting
+        || (i.rank !== null && (!Number.isInteger(num(i.rank)) || num(i.rank) < 1)) || !Number.isFinite(num(i.level)) || !term || !LEVEL_TERMS.has(term.term as string)
+        || !Number.isFinite(num(term.value)) || typeof i.risen !== "boolean" || !count(i.queued) || (i.waited_s !== null && !count(i.waited_s))
+        || (i.size !== null && i.size !== "small" && i.size !== "large")) throw bad();
+    // A row is ranked only as waiting on the maintainer; a state read from the lease carries no wait and never rises.
+    if ((i.rank !== null) !== (waiting.state === "maintainer") || (waiting.source !== "stamp" && (i.waited_s !== null || i.risen))) throw bad();
+    const g = i.gates === null || i.gates === undefined ? null : typeof i.gates === "object" ? (i.gates as Record<string, unknown>) : undefined;
+    if (g === undefined || (g && (typeof g.key !== "string" || !Number.isFinite(num(g.level)) || (g.from !== "gated" && g.from !== "queued") || (g.due !== null && g.due !== undefined && !isTime(g.due))))) throw bad();
+    const b = i.behind === null || i.behind === undefined ? null : typeof i.behind === "object" ? (i.behind as Record<string, unknown>) : undefined;
+    if (b === undefined || (b && (typeof b.issue !== "string" || typeof b.ring !== "boolean" || typeof b.deep !== "boolean" || (b.front !== null && typeof b.front !== "string")))) throw bad();
+    const { term: termName, value: termValue, ...detail } = term;
+    return {
+      rank: i.rank === null ? null : num(i.rank), id: i.id, issue: i.issue, piece: text(i.piece), holder: i.holder, holderKind: text(i.holder_kind), label: text(i.label),
+      claimedAt: isoTimestamp(i.claimed_at), expiresAt: isoTimestamp(i.expires_at), waiting,
+      level: num(i.level), levelTerm: { term: termName as PriorityTerm["term"], value: num(termValue), detail },
+      effective: i.effective === null || i.effective === undefined ? null : num(i.effective),
+      gates: g ? { key: g.key as string, piece: text(g.piece), level: num(g.level), dueAt: isTime(g.due) ? isoTimestamp(g.due) : null, from: g.from as ReviewGate["from"] } : null,
+      waitedSeconds: i.waited_s === null ? null : num(i.waited_s), risen: i.risen,
+      behind: b ? { ticket: b.issue as string, piece: text(b.piece), front: text(b.front), ring: b.ring as boolean, deep: b.deep as boolean } : null,
+      queued: num(i.queued), size: (i.size ?? null) as ReviewItem["size"],
+    };
+  });
+  return {
+    items, total: num(o.total), ranked: num(o.ranked), unknown: num(o.unknown), leftOut: { inWork: num(lo.in_work), parked: num(lo.parked) },
+    riseHours: o.rise_hours === null ? null : num(o.rise_hours), now: isoTimestamp(o.now),
+  };
+}
+
+/**
  * Every statement a writer's answer says it closed, newest first: 138's list, or from a brain before it the one it
  * named — a clear's own statement, a statement's `replaced`. One rule for set_priority, clear_priority and a finding's
  * accept (SMD-3671 PR 2: it was written three times).
@@ -3286,6 +3388,14 @@ export interface ThoughtStore {
     /** A ceiling on the call's statement, in ms (plan_context's deadline, SMD-2684); a stricter role or database setting is kept. Past it the call throws 57014. */
     timeoutMs?: number;
   }): Promise<AgendaResult>;
+  /**
+   * The review list (migration 159, SMD-4596): the live claims that wait on the maintainer, ranked, then those of
+   * unknown state; the ones in work and parked counted. `riseHours` absent is the database's default, 24. One
+   * statement. A database before 159 throws (42883), and so does any raise of 159's: 22023 for a weight 122
+   * refuses, which the core answers REFUSED_WEIGHTS, and 42501 for a role that may not read the claims (naming the
+   * table and the claims group) or what the score reads (naming the priority and items groups).
+   */
+  reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult>;
   /** One agenda row in query_log (migration 123): the scope and the items returned, in order. */
   logAgenda(row: QueryAgendaLog): Promise<void>;
   /** One plan_context row in query_log (migration 126, SMD-2684): the request, the knowledge hits and the board's tickets, in order. */
@@ -3662,7 +3772,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, jobSink: false, close: false,
 };
