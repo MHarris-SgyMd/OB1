@@ -1630,7 +1630,6 @@ export const CONTRIB_DIR = join(HERE, "..");
  * the community files must come first.
  */
 export const CONTRIB_SCHEMA_FILES: readonly string[] = [
-  "recipes/adaptive-capture-classification/schema.sql",
   "recipes/brain-health-monitoring/ops-views.sql",
   "recipes/chatgpt-conversation-import/schema.sql",
   "recipes/life-engine/schema.sql",

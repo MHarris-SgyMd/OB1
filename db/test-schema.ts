@@ -7503,13 +7503,13 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   const objects = grantedObjects([...GROUPS]);
   const presence = (await xdb.query<{ kind: string; name: string; present: boolean }>(grantPresenceSql(objects))).rows;
   const absent = presence.filter((r) => !r.present).map((r) => `${r.kind} ${r.name}`);
-  assert(presence.length === objects.length && objects.length === 27 && absent.length === 0, `every object the recipes group names exists once the files are applied (${objects.length}; absent: ${absent.join(", ") || "none"})`);
+  assert(presence.length === objects.length && objects.length === 23 && absent.length === 0, `every object the recipes group names exists once the files are applied (${objects.length}; absent: ${absent.join(", ") || "none"})`);
   const listedTables = new Set(grantedTables([...GROUPS]));
   const listedViews = new Set(grantedViews([...GROUPS]));
   const newTables = [...(await tablesNow())].filter((t) => !baseTables.has(t)).sort();
   const newViews = [...(await viewsNow())].filter((v) => !baseViews.has(v)).sort();
-  assert(newTables.length === 13 && listedTables.size === 13 && newTables.every((t) => listedTables.has(t)),
-    `the files created exactly the 13 tables the recipes group lists (created: ${newTables.length}; unlisted: ${newTables.filter((t) => !listedTables.has(t)).join(", ") || "none"})`);
+  assert(newTables.length === 9 && listedTables.size === 9 && newTables.every((t) => listedTables.has(t)),
+    `the files created exactly the 9 tables the recipes group lists (adaptive-capture's four are its plugin's since SMD-3320) (created: ${newTables.length}; unlisted: ${newTables.filter((t) => !listedTables.has(t)).join(", ") || "none"})`);
   assert(newTables.every((t) => !grantedTables(["community"]).includes(t)) && !(ROLE_GRANT_GROUPS as readonly string[]).includes("extensions") && Object.hasOwn(RETIRED_GRANT_GROUPS, "extensions"),
     "…none of them a community table under another name, and the extensions group out of ROLE_GRANT_GROUPS and in RETIRED_GRANT_GROUPS since SMD-2311 (test-preflight asserts --groups refusing it)");
   const opsViews = newViews.filter((v) => v.startsWith("ops_")), lintViews = newViews.filter((v) => v.startsWith("lint_"));
@@ -7544,23 +7544,22 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   assert(before.length === 0, `ungranted, the role's INSERT into every listed table and SELECT from every listed view is refused with 42501 (${listedTables.size + listedViews.size} objects; exceptions: ${before.join(", ") || "none"})`);
   const present = new Set(presence.map((r) => r.name));
   const statements = grantStatements("ob1_contrib", { groups: [...GROUPS], present });
-  assert(statements.length === 27 && statements.every((s) => /^GRANT (SELECT|SELECT, INSERT, UPDATE(, DELETE)?) ON \w+ TO "ob1_contrib";$/.test(s)) &&
-         statements.includes(`GRANT SELECT ON ops_graph_coverage TO "ob1_contrib";`) && statements.includes(`GRANT SELECT ON lint_exact_duplicates TO "ob1_contrib";`) && statements.includes(`GRANT SELECT, INSERT, UPDATE ON capture_thresholds TO "ob1_contrib";`),
-    `--grant's statements for the recipes group: one per table and view (${statements.length}), no sequence or function among them, the views granted as tables are, adaptive-capture's three verbs`);
+  assert(statements.length === 23 && statements.every((s) => /^GRANT (SELECT|SELECT, INSERT, UPDATE, DELETE) ON \w+ TO "ob1_contrib";$/.test(s)) &&
+         statements.includes(`GRANT SELECT ON ops_graph_coverage TO "ob1_contrib";`) && statements.includes(`GRANT SELECT ON lint_exact_duplicates TO "ob1_contrib";`) && statements.includes(`GRANT SELECT, INSERT, UPDATE, DELETE ON life_engine_habits TO "ob1_contrib";`),
+    `--grant's statements for the recipes group: one per table and view (${statements.length}), no sequence or function among them, the views granted as tables are, each table its four verbs`);
   for (const s of statements) await xdb.exec(s);
   const after = [...(await codes())].filter(([, c]) => c === "42501").map(([n]) => n);
   assert(after.length === 0, `granted the group, no listed table refuses the role's INSERT and no view its SELECT (still refused: ${after.join(", ") || "none"})`);
   const verify = (await xdb.query<{ held: boolean; privilege: string; name: string }>(grantVerifySql("ob1_contrib", mergedGrants([...GROUPS], present)))).rows;
-  // One row per privilege plus the schema's USAGE: 9 four-verb tables, adaptive-capture's four at three, and one SELECT per view.
-  const fourVerb = listedTables.size - 4;
-  assert(fourVerb === 9 && verify.length === 1 + fourVerb * 4 + 4 * 3 + listedViews.size && verify.every((r) => r.held),
+  // One row per privilege plus the schema's USAGE: 9 four-verb tables (adaptive-capture's four at three went with its
+  // plugin, SMD-3320) and one SELECT per view.
+  const fourVerb = listedTables.size;
+  assert(fourVerb === 9 && verify.length === 1 + fourVerb * 4 + listedViews.size && verify.every((r) => r.held),
     `grantVerifySql holds every privilege of both groups (${verify.length} rows; not held: ${verify.filter((r) => !r.held).map((r) => `${r.privilege} on ${r.name}`).join(", ") || "none"})`);
-  // Upstream's privileges, kept where they were narrower: adaptive-capture's
-  // API role could not DELETE, so the granted role cannot either — the row
-  // that would be widened by a copy-paste of the four DML verbs.
-  const narrow = await asRole(`DELETE FROM capture_thresholds WHERE false`);
+  // The DELETE a four-verb table's grant gives. (adaptive-capture's tables were the narrower case, its API role unable
+  // to DELETE; they are its plugin's since SMD-3320.)
   const wide = await asRole(`DELETE FROM life_engine_habits WHERE false`);
-  assert(narrow.code === "42501" && wide.code === null, `the role cannot DELETE from adaptive-capture's tables (${narrow.code}) and can from a four-verb table (${wide.code ?? "allowed"})`);
+  assert(wide.code === null, `the role can DELETE from a four-verb table (${wide.code ?? "allowed"})`);
   // And a read that only the role's own SELECT on the view could allow: the
   // ops views are over `thoughts`, which the role was never granted — a view
   // runs with its owner's privileges, so the grant on the view alone suffices.

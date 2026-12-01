@@ -416,7 +416,7 @@ remaining drafts are unreferenced markdown working-notes.
 
 | Artifact | Disposition | Justification |
 |---|---|---|
-| `adaptive-capture-classification` | keep + audited | Standalone capture confidence-gating + learning-loop recipe (own learning tables); not superseded, not a hazard. |
+| `adaptive-capture-classification` | ~~keep + audited~~ → **plugin (SMD-3320)** | Was a standalone capture confidence-gating + learning-loop library on the SQL shim, its learning tables in `public` and its model of the caller's choosing. Now [`plugins/adaptive-capture`](../plugins/adaptive-capture/): its outcomes and thresholds in the plugin's own schema, the brain's model through `ctx.model`, a confirmed text captured through the core (the maintainer's call, 2026-12-01, over a database of its own). Its A/B and spell-correction tables went, unused. |
 | `atomizer` | keep + audited → **SMD-2126** → **SMD-3216**: a REST-core client (SMD-2140) | Standalone LLM compound→atomic splitter + Gmail re-atomization tooling; writes through the core capture path. |
 | `authorship-edges` | keep + audited → **SMD-2126** → **SMD-3216**: a REST-core client (SMD-2141) | Standalone speaker-attribution recipe writing `thought_entities` author edges (no LLM, no hardcoded ids); consumes existing entity tables. |
 | `auto-capture` | keep + audited | Workflow-guidance recipe paired with the reusable auto-capture skill. |
