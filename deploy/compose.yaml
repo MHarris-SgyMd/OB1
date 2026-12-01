@@ -900,6 +900,10 @@ services:
       OB1_METADATA_TEMPERATURE: ${OB1_METADATA_TEMPERATURE:-}
       OB1_METADATA_REASONING: ${OB1_METADATA_REASONING:-}
       OB1_SUBJECT_REASONING: ${OB1_SUBJECT_REASONING:-}
+      # Re-tag in the sleep scheduler's periods, `off` to keep it out (SMD-2298):
+      # the coordinator hands it to sleep, and preflight reads it here to say
+      # what a scheduler started under it does.
+      OB1_SLEEP_RETAG: ${OB1_SLEEP_RETAG:-}
       # The priority a capture's text states, asked of the metadata model and
       # stated inferred (SMD-3670): off unless deploy/.env says on.
       OB1_INFER_PRIORITY: ${OB1_INFER_PRIORITY:-}

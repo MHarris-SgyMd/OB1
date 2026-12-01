@@ -121,7 +121,7 @@ home-maintenance's `maintenance_tasks` row becomes an open item when it's create
 
 ## Weighing what an item gates (SMD-4589)
 
-**Decided by the maintainer on 2026-11-27, 2026-11-28 and 2026-11-29. The key is built (SMD-4594, migration 156, "As built" below); nothing else is.** Until the other tickets under "The path" land, the rest behaves as the sections above say: the unblocks term counts in every score, and search's blend and the weekly digest read that score. This section records what was decided, what stands behind it, and what was tried and turned down.
+**Decided by the maintainer on 2026-11-27, 2026-11-28 and 2026-11-29. The key is built (SMD-4594, migration 156, "As built" below), and so is the order over work that waits on the maintainer (SMD-4596, migration 159, "As built (SMD-4596)" below); nothing else is.** Until the other tickets under "The path" land, the rest behaves as the sections above say: the unblocks term counts in every score, and search's blend and the weekly digest read that score. This section records what was decided, what stands behind it, and what was tried and turned down.
 
 ### The case
 
@@ -198,6 +198,49 @@ On the gate cases the agenda gives 3 of the 7 pairs, from 1: `same-level` reads 
 
 `ob1_blocked_roots` walks back from all the named items together, a link a pass, each (item, blocker) pair once, and reads a blocker's own blockers once a call. Then it finds what can be finished at all: an item nothing blocks, and pass by pass an item whose every blocker can be, each pass reading only the items blocked by one the pass before finished. On the scratch boards above, as built (2026-11-30, load average near 20): 59 ms for a hub with 1,000 startable tickets behind it, 165 ms for ten tickets on a ring of 50 with 1,000 behind it, 35 ms for ten of 30 that all block each other. The agenda around it stayed inside the spread between runs (first board 3.8 and 4.1 s against 4.2 s for 156's in the same run). With no depth, the cost that matters is a long chain's. One ticket at the end of a chain (load average near 13): 4 ms at 30 links, 12 ms at 100, 43 ms at 300, 0.26 s at 1,000; the same behind a ring. Review pass 2's first form of the second step, a pass over every item, took 5.4 s at 1,000. The walk itself still costs the square of a chain's length, which is where the 0.26 s goes. On a random board with rings the read equals a walk back from each ticket, and its dead blockers those a fixpoint leaves (test-schema [142]).
 
+### As built (SMD-4596)
+
+Migration 159 builds the second order the terms table below sets apart: over the work that waits on the maintainer, for the reader who reviews and merges. It is `review_list`, an operation of its own, and it moves nothing on the agenda: the agenda's answer is the same text before and after (test-upgrade [20cv]). No score moves.
+
+Its rows are the live work claims, each with whose move it is (migration 158). A claim waiting on the maintainer is ranked, by a stamp or read from its week's lease, and says which. A claim whose state nothing says is listed after the ranked rows, unranked, the oldest first. A claim in work and a parked one are left out and counted.
+
+The ranked rows are ordered by, in turn:
+
+1. **The level of the claim's ticket, as the agenda counts it:** the stated level, an inherited one, or the unknown weight, read through `effective_priority` under the call's weights or the brain's defaults. Higher first. A ticket the brain does not hold counts the unknown weight.
+2. **A row past the rise age.** A row whose wait is known, by its stamp, and is at least the rise age rises to the top of its level.
+3. **The key (D2):** the higher level, then the sooner due time, of one item among what the claim's ticket gates, read through `ob1_gated_keys` exactly as the agenda reads it, and the tickets of the ranked rows that wait behind this one. The row names the item.
+4. **The size (D14):** a large change later. Nothing states a size yet, so every row's size is null and the term orders nothing; SMD-4600 supplies the value.
+5. **A stamped row before one read from its lease.** Among stamped rows the longer wait first; among rows read from the lease the older claim first.
+6. Ticket key, piece key and claim id, so the order is total.
+
+A stamp may name the work its claim waits behind. That row's front is the ranked row whose claim is on exactly that work, and the row is placed after its front whatever its own keys: a chain is sorted by its front-most row's keys, then by depth in the chain, then by each row's own keys. A front counts the rows queued behind it.
+
+So a chain stands at its front's level. A High piece that waits behind a Low one is listed after it, among the Low rows and below every Medium row; the front names it as its key and moves up within its own level for it. That is D7 applied to the list: a blocker does not take the level of what it gates, and the lift that would change it is SMD-4601's, off by default.
+
+A claim is a row for as long as it is live. The brain holds no pull request's state, so a claim stamped waiting whose pull request has merged, and which its holder did not release, is listed until its lease runs out.
+
+The maintainer decided two points on 2026-12-01:
+
+| Point | Decided |
+| --- | --- |
+| The rise age | 24 hours, a default a call overrides (`rise_hours`, 0 to 8760 hours; 0 rises every stamped row) |
+| A row read from its lease | After the stamped rows of its level, the oldest claim first, and never risen: its wait is not known, since each renewal sets the lease again |
+
+The rise keeps a row with no key from standing below every row that has one for as long as such rows arrive.
+
+The edges of the rule, as built:
+
+| Point | Settled as | Why |
+| --- | --- | --- |
+| How far a chain is followed | 10 links. A row further back is ranked on its own and says so | A fixed depth bounds the read, and a row past it is still listed |
+| A ring of rows that wait behind each other | Each ranked on its own, saying so. A row behind a ring row follows it | Nothing checks what a stamp names, so the read must end on a ring and say what it met |
+| A front that is no ranked row | The row is ranked on its own and names no front | The work named is unclaimed, in work, parked or merged: nothing on this list to stand behind |
+| Which rows give a front its key | Every ranked row placed behind it, at any depth, a piece of its own ticket included | The front of a stack stands ahead of a lone row of the same level, and a Critical two rows back is read |
+| A role that may not read the claims | Refused by the table's name, with the fix | The agenda is soft about claims. Here they are the subject, and an empty list would read as "nothing waits" |
+| A role that reads the claims and not what the score reads | Refused, naming the priority and items groups, the database's own message kept | The score is the agenda's (`effective_priority`, `ob1_gated_keys`), and the database's message names one table and no fix |
+
+Measured on a scratch Postgres on 2026-12-01 (UTC), under a load average near 17: with 200 live claims, 100 of them ranked, 30 of those behind a front in ten chains of four, and 60 held tickets with blocks links between them, `SELECT * FROM review_list(...)` took 76 ms for the first 20 rows and 62 ms for 100 (medians of nine). The default agenda on the same brain took 59 ms.
+
 ### What stands behind the key
 
 No single theorem. Each half has a result for one worker and a fixed set of jobs.
@@ -262,7 +305,7 @@ Each stage reads only what is stated by then, and a key is empty while its input
 
 1. **SMD-4594**, the key in the agenda as D2, D5 and D6 fix it, read exactly and named on the row. Built (migration 156), and a blocked item at or above the first row's level is named with the tickets to start (migration 157).
 2. **SMD-4595**, a finding where a blocker is stated below what it blocks, and an optional "not a gate" mark on a link.
-3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer; **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
+3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer, built as `review_list` (migration 159, "As built (SMD-4596)" above), with a claim's stamps of whose move it is (migration 158); the clients that stamp and the pilot are its later pull requests. **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
 4. **SMD-4599**, a gated near date as urgency in the score, with its guards; the start-by time further back along a chain; and a goal's date from a parent, a project or a capability record (D8, D10, D12).
 5. **SMD-4600**, the tally, the workability test and the size bin (D14).
 6. **SMD-4601**, the lift as a weight with its guards and gold, shipped off and made the default once the guards hold (D7, D13).
