@@ -46,6 +46,7 @@ export const OPERATIONS = {
   search: { method: "POST", path: "/v1/search/compat" },
   search_thoughts: { method: "POST", path: "/v1/search" },
   search_thoughts_keyword: { method: "POST", path: "/v1/search/keyword" },
+  set_claim_waiting: { method: "POST", path: "/v1/claims/{id}/waiting" },
   set_item_status: { method: "POST", path: "/v1/items/{id}/status" },
   set_priority: { method: "POST", path: "/v1/priorities/{kind}/{key}" },
   set_priority_weights: { method: "POST", path: "/v1/priority-weights" },

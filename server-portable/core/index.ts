@@ -75,6 +75,7 @@ export function createCore(deps: CoreDeps) {
     renewClaim: bind(ctx, claims.renewClaim),
     releaseClaim: bind(ctx, claims.releaseClaim),
     listClaims: bind(ctx, claims.listClaims),
+    setClaimWaiting: bind(ctx, claims.setClaimWaiting),
     setWorkClaimCap: bind(ctx, claims.setWorkClaimCap),
     releaseHolderClaims: bind(ctx, claims.releaseHolderClaims),
     thread: bind(ctx, threads.thread),

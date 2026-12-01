@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, ensureBareRepo, lockBareRepo, parseCommitlint, parseNamed, parseVerify, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, type ExecCtx } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, ensureBareRepo, gitRunner, lockBareRepo, parseCommitlint, parseNamed, parseVerify, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, type ExecCtx } from "./live-run.ts";
 import type { Config } from "./facts.ts";
 import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
@@ -97,6 +97,34 @@ export async function selfCheck(): Promise<number> {
     const r = await ticketFor(stubGql({ identifier: "SMD-9", title: "T", description: null }), row("SMD-9"));
     return r.ok && r.ticket.description === "" && r.ticket.verify.length === 0;
   }, "a null description reads as empty, with no Verify");
+
+  console.log("the runner's git, bounded (SMD-4635)");
+  // `git version` prints about 30 bytes, and has exited by the time Bun reads them: over a bound of 5 it still says so.
+  await ok(() => {
+    const g = gitRunner(tmpdir());
+    const over = g(["version"], { maxBytes: 5 });
+    const under = g(["version"], { maxBytes: 1000 });
+    const free = g(["version"]);
+    return over.overflow === true && under.overflow === false && under.code === 0 && free.overflow === false && free.stdout.startsWith("git version") && under.stdoutBytes === Buffer.byteLength(under.stdout) && under.boundBytes === 1000 && free.boundBytes === undefined;
+  }, "gitRunner says an answer passed its maxBytes (overflow), even one git finished; under the bound, or with none, it doesn't; it counts stdout's bytes as read");
+  await ok(() => {
+    const none = gitRunner(tmpdir())(["version"], { maxBytes: 0 });
+    return none.overflow === true && none.code !== 0 && none.stdout === "";
+  }, "a bound below a byte is refused, git never started: Bun would read a maxBuffer of 0 as none");
+  await ok(() => {
+    // Ten 0xFF bytes in a blob: git writes ten; decoded, each is U+FFFD, three bytes in UTF-8.
+    const repo = mkdtempSync(join(tmpdir(), "obr-bytes-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", repo]);
+      writeFileSync(join(repo, "ff.bin"), Buffer.alloc(10, 0xff));
+      const id = g(["-C", repo, "hash-object", "-w", "ff.bin"]).stdout.trim();
+      const blob = g(["-C", repo, "cat-file", "blob", id]);
+      return blob.stdoutBytes === 10 && Buffer.byteLength(blob.stdout) === 30;
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
 
   console.log("the bare-repo provisioning");
   const tmp = mkdtempSync(join(tmpdir(), "obr-live-run-"));
