@@ -334,6 +334,7 @@ free_rows() {
   nodb .                 deploy/federated/test-broker.ts
   nodb .                 scripts/ci-step-times.ts --self-check
   nodb .                 scripts/suite-sections.ts --self-check
+  nodb .                 scripts/podman-forwarding.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
   nodb .                 scripts/agent-runner/probes.ts --self-check
   nodb .                 scripts/agent-runner/gate-check.ts --self-check
