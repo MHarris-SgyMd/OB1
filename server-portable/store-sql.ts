@@ -29,11 +29,13 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
   ClaimAnswer,
+  WaitingAnswer,
+  WaitingUnread,
   WorkClaim,
   AuditChange,
   CaptureResult,
@@ -85,7 +87,9 @@ import type {
  * an ingested key (42501, by its words) as ClaimRefused, any other raise rethrown as the store's fault. The SQLSTATE
  * is Bun's PostgresError's errno.
  */
-async function claimCall(what: string, run: () => Promise<Record<string, unknown>[]>): Promise<ClaimAnswer> {
+async function claimCall(what: string, run: () => Promise<Record<string, unknown>[]>): Promise<ClaimAnswer>;
+async function claimCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T): Promise<T>;
+async function claimCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read?: (r: unknown, what: string) => T): Promise<T | ClaimAnswer> {
   let rows: Record<string, unknown>[];
   try {
     rows = await run();
@@ -96,7 +100,25 @@ async function claimCall(what: string, run: () => Promise<Record<string, unknown
     if (state === "42501" && /is an ingested key/.test(message)) throw new ClaimRefused("ingested", "ingested", message);
     throw e;
   }
-  return normaliseClaimAnswer(rows[0]?.r, what);
+  return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
+}
+
+/** How long a store remembers that 158's state of a claim was readable, before it asks the catalog again. */
+const WAITING_READABLE_MS = 60_000;
+
+/**
+ * Why a statement that reads 158's ob1_work_claim_waiting failed, when the reason is one the read gives way to
+ * (SMD-4596): the function is not there (42883, a brain before 158), or the server's role lacks SELECT on
+ * work_claim_waits (42501, a role holding the claims group's older grants alone: 158's header, WHO READS). Null for
+ * any other failure, which stays the store's fault. The claims are then read without their state, never refused.
+ * The net beneath the catalog's answer (SqlStore.waitingUnreadNow), for a state that changed since it was asked.
+ */
+export function waitingUnreadWhy(e: unknown): WaitingUnread | null {
+  const state = String((e as { errno?: unknown }).errno ?? "");
+  const message = String((e as Error)?.message ?? "");
+  if (state === "42883" && /ob1_work_claim_waiting\(/.test(message)) return "before_158";
+  if (state === "42501" && /\bwork_claim_waits\b/.test(message)) return "ungranted";
+  return null;
 }
 
 /**
@@ -250,6 +272,12 @@ export class SqlStore implements ThoughtStore {
   private lockSql: SQL | null = null;
   /** How often that connection has closed: an unlock on a new session after one is no pooler's doing. */
   private lockCloses = 0;
+
+  /**
+   * When 158's state of a claim was last found readable here (SMD-4596): remembered a minute, so a brain that can
+   * answer pays nothing more. "Unreadable" is never remembered: there the catalog is asked at each read (review pass 1).
+   */
+  private waitingReadableAt = 0;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
   constructor(url: string, opts: { max?: number; pluginPassword?: string } = {}) {
@@ -1102,6 +1130,55 @@ export class SqlStore implements ThoughtStore {
                                 ${actorPayload(opts.actor)}::jsonb) AS r`);
   }
 
+  /**
+   * Null when 158's state can be read, else why not: the reader is not there (a brain before 158), or this role holds
+   * no SELECT on work_claim_waits (158's header, WHO READS).
+   *
+   * Asked of the catalog through to_regproc and to_regclass. Neither raises for a function or a table that is not
+   * there, and each finds its object along the search path, as the statement itself does. (Asked of current_schema()
+   * alone, a schema named for the login role, first on the default path, hid a reader that stands in public: review
+   * pass 2.)
+   *
+   * What it costs: nothing while "readable" is remembered; where the state cannot be read, one small catalog read at
+   * each listing and each labelled page, never a failed statement and its ERROR line in the Postgres log. Once the
+   * brain is fixed (the migration, `migrate.ts --grant`) the next read carries the state.
+   */
+  private async waitingUnreadNow(): Promise<WaitingUnread | null> {
+    if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
+    const [r] = await this.sql`
+      SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
+             CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as { reader: boolean; granted: boolean | null }[];
+    const unread: WaitingUnread | null = !r?.reader ? "before_158" : r.granted === false ? "ungranted" : null;
+    if (unread === null) this.waitingReadableAt = Date.now();
+    return unread;
+  }
+
+  /**
+   * Runs a read of claims with 158's state beside them, or without it where the state cannot be read, and says which.
+   * The catalog is asked first (waitingUnreadNow). A statement that fails for one of the two reasons all the same —
+   * "readable" was remembered from before a migration was undone or a grant revoked — is run again without the
+   * state, and the memory dropped. Any other failure is the caller's to judge.
+   */
+  private async withWaiting<T>(read: (waiting: boolean) => Promise<T>): Promise<{ value: T; unread: WaitingUnread | null }> {
+    const known = await this.waitingUnreadNow();
+    if (known !== null) return { value: await read(false), unread: known };
+    try {
+      return { value: await read(true), unread: null };
+    } catch (e) {
+      const why = waitingUnreadWhy(e);
+      if (why === null) throw e;
+      this.waitingReadableAt = 0;
+      return { value: await read(false), unread: why };
+    }
+  }
+
+  async setClaimWaiting(opts: { id: string; state: "work" | "maintainer" | "parked" | "lifted"; token?: string; behindIssue?: string; behindPiece?: string; note?: string; actor?: Actor }): Promise<WaitingAnswer> {
+    // Migration 158 (SMD-4596): one statement, as 115's writers; the token a bind parameter. Its answer carries no token.
+    return claimCall("set_work_claim_waiting", () => this.sql`
+      SELECT set_work_claim_waiting(${opts.id}::uuid, ${opts.state}::text, ${opts.token ?? null}::text, ${opts.behindIssue ?? null}::text,
+                                    ${opts.behindPiece ?? null}::text, ${opts.note ?? null}::text, ${actorPayload(opts.actor)}::jsonb) AS r`, normaliseWaitingAnswer);
+  }
+
   async claimTokenIs(id: string, token: string): Promise<boolean> {
     const rows = await this.sql`
       SELECT EXISTS (SELECT 1 FROM work_claims WHERE id = ${id}::uuid AND token_hash = ob1_work_claim_token_hash(${token}::text)) AS mine` as { mine: boolean }[];
@@ -1115,20 +1192,27 @@ export class SqlStore implements ThoughtStore {
     // `*`: a migration that adds one to the function leaves this statement's result type as it was, so the connection's
     // prepared plan is re-planned rather than failing 0A000 (SMD-3302).
     const a = opts.after;
-    let rows: Record<string, unknown>[];
-    try {
-      rows = await this.sql`
+    // 158's state (SMD-4596) beside the listing, as 152's count is: by the claim's id, in the one statement. The
+    // function is not there on a brain before 158, and a role holding the claims group's older grants alone is refused
+    // work_claim_waits; there the listing is read without the state, and the page says which (waitingUnread, from
+    // withWaiting). A listing is never refused for it: who holds what is the read an agent starts from.
+    const listed = (waiting: boolean) => this.sql`
         SELECT l.id, l.issue, l.piece, l.holder, l.holder_agent_id, l.holder_kind, l.label, l.claimed_at, l.renewed_at, l.expires_at,
                l.released_at, l.released_by, l.released_by_kind, l.release_reason, l.state, l.page_key, l.remaining,
                -- 152's count (SMD-4540) beside the listing: list_work_claims keeps 143's columns, as 143's CREATE OR REPLACE,
                -- re-applied, would refuse a new one. Through the row's jsonb, so a brain before 152 lists with null, not a missing
                -- column (review pass 1); by the claim's id, the primary key, not a hash of every claim's row (pass 2).
-               (SELECT (to_jsonb(w) ->> 'renewals')::int FROM work_claims w WHERE w.id = l.id) AS renewals
+               (SELECT (to_jsonb(w) ->> 'renewals')::int FROM work_claims w WHERE w.id = l.id) AS renewals,
+               ${waiting ? this.sql`(SELECT ob1_work_claim_waiting(w, now()) FROM work_claims w WHERE w.id = l.id)` : this.sql`NULL::jsonb`} AS waiting
           FROM list_work_claims(${opts.issue === undefined ? null : this.sql.array([opts.issue], "TEXT")}::text[], ${opts.holder ?? null}::text,
                                 ${opts.includeEnded === true}::boolean, ${opts.limit ?? 100}::int,
                                 ${a?.issue ?? null}::text, ${a?.pieceKey ?? null}::text, ${a?.claimedAt ?? null}::timestamptz, ${a?.id ?? null}::uuid)
                WITH ORDINALITY AS l
-         ORDER BY l.ordinality` as Record<string, unknown>[];
+         ORDER BY l.ordinality` as Promise<Record<string, unknown>[]>;
+    let rows: Record<string, unknown>[];
+    let waitingUnread: WaitingUnread | null = null;
+    try {
+      ({ value: rows, unread: waitingUnread } = await this.withWaiting(listed));
     } catch (e) {
       // list_thoughts' rule (SMD-2995): a time cast that failed is read alone, and only a cursor time Postgres cannot
       // read is the caller's, refused; anything else is the store's fault.
@@ -1142,20 +1226,23 @@ export class SqlStore implements ThoughtStore {
     const remaining = rows.length ? Math.max(0, Number(rows[0].remaining) - rows.length) : 0;
     const lastKey = remaining > 0 ? JSON.parse(String(rows[rows.length - 1].page_key)) as string[] : null;
     const next: ClaimPosition | null = lastKey ? { issue: lastKey[0], pieceKey: lastKey[1], claimedAt: lastKey[2], id: lastKey[3] } : null;
-    return { claims: rows.map((r) => normaliseWorkClaim(r, "list_work_claims")), next, remaining };
+    return { claims: rows.map((r) => normaliseWorkClaim(r, "list_work_claims")), next, remaining, waitingUnread };
   }
 
   async unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]> {
     // SMD-3599: 115's partial index on the unreleased claims (work_claims_one_unreleased, issue and piece key) finds
     // them; list_work_claims gives live ones, or every one, released included, which would spend the limit on history.
     // The keys are the ones a hit is filed under and names, upper-case as 115 stores them; the server role's existing SELECT reads the table.
-    const rows = await this.sql`
-      SELECT ob1_work_claim_json(c, now()) AS j
+    // 158's state (SMD-4596) in the same statement, so the label costs no read more; where it cannot be read (a brain
+    // before 158, a role without the grant) the claims are read without it, as listClaims does, and say no state.
+    const read = (waiting: boolean) => this.sql`
+      SELECT ob1_work_claim_json(c, now()) AS j, ${waiting ? this.sql`ob1_work_claim_waiting(c, now())` : this.sql`NULL::jsonb`} AS w
         FROM work_claims c
        WHERE c.issue = ANY (${this.sql.array(issues, "TEXT")}::text[]) AND c.released_at IS NULL
        ORDER BY c.issue, c.piece_key, c.claimed_at, c.id
-       LIMIT ${limit}::int` as { j: unknown }[];
-    return rows.map((r) => normaliseWorkClaim(r.j, "ob1_work_claim_json"));
+       LIMIT ${limit}::int` as Promise<{ j: unknown; w: unknown }[]>;
+    const { value: rows } = await this.withWaiting(read);
+    return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {
@@ -1459,6 +1546,16 @@ export class SqlStore implements ThoughtStore {
     // A deadline (plan_context, SMD-2684): underCeiling's statement timeout, local to the call's own transaction.
     const rows = await this.underCeiling(opts.timeoutMs, call);
     return checked(normaliseAgenda(rows[0]?.a, "agenda"));
+  }
+
+  // SMD-4596 PR 3, migration 159: the review list, one statement. Each argument is given by name, so the rise age the
+  // call leaves out is the function's own default and not a second copy of it here. The weights ride as JSON text.
+  async reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult> {
+    const rows = await this.sql`
+      SELECT review_list(p_limit => ${opts.limit}::int,
+                         p_weights => (${opts.weights === undefined ? null : JSON.stringify(opts.weights)}::text)::jsonb,
+                         p_now => COALESCE(${opts.now ?? null}::timestamptz, now())${opts.riseHours === undefined ? this.sql`` : this.sql`, p_rise_hours => ${opts.riseHours}::numeric`}) AS r` as { r: unknown }[];
+    return normaliseReviewList(rows[0]?.r, "review_list");
   }
 
   async logPlanContext(row: QueryPlanContextLog): Promise<void> {

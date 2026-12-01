@@ -20,6 +20,7 @@ import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
 import * as validityRead from "./validity.ts";
 import * as agendaRead from "./agenda.ts";
+import * as reviewRead from "./review.ts";
 import * as planRead from "./plan.ts";
 import { pluginChat, type ModelAnswer, type ModelCaller, type ModelRequest } from "./model.ts";
 import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
@@ -75,6 +76,8 @@ export function createCore(deps: CoreDeps) {
     renewClaim: bind(ctx, claims.renewClaim),
     releaseClaim: bind(ctx, claims.releaseClaim),
     listClaims: bind(ctx, claims.listClaims),
+    setClaimWaiting: bind(ctx, claims.setClaimWaiting),
+    reviewList: bind(ctx, reviewRead.reviewList),
     setWorkClaimCap: bind(ctx, claims.setWorkClaimCap),
     releaseHolderClaims: bind(ctx, claims.releaseHolderClaims),
     endListenStreams: bind(ctx, listen.endListenStreams),

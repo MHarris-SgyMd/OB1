@@ -166,6 +166,10 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   claim_work: { method: "POST", path: "/v1/claims", ok: 200, call: CALLS.claim_work },
   renew_claim: { method: "POST", path: "/v1/claims/{id}/renew", ok: 200, call: CALLS.renew_claim },
   release_claim: { method: "POST", path: "/v1/claims/{id}/release", ok: 200, call: CALLS.release_claim },
+  // Whose move a claim is (SMD-4596, migration 158): a stamp, the holder's token in the body as a renewal's is.
+  set_claim_waiting: { method: "POST", path: "/v1/claims/{id}/waiting", ok: 200, call: CALLS.set_claim_waiting },
+  // The review list (SMD-4596 PR 3, migration 159): the limit, the rise age and the weights in the query string, as the agenda takes its own.
+  review_list: { method: "GET", path: "/v1/review-list", ok: 200, call: CALLS.review_list },
   // Priority assertions (SMD-3664, migration 116): an item by its kind and key in the path; a reason rides the body.
   set_priority: { method: "POST", path: "/v1/priorities/{kind}/{key}", ok: 200, call: CALLS.set_priority },
   clear_priority: { method: "DELETE", path: "/v1/priorities/{kind}/{key}", ok: 200, call: CALLS.clear_priority },

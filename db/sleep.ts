@@ -630,11 +630,11 @@
  * preflight's `sleep` row reads idle, or retry the claims consolidation failed
  * beside it (the maintainer's choice). No row shows a hung judgement before its
  * limit has passed (review pass 3, walkthrough).
- * Of re-tag (SMD-2298 PR 4b-3): preflight's words for its holds and
- * set-downs, and the retag pass row's reading of the scheduler's run (PR
- * 4b-4); the deploy docs and OB1_SLEEP_RETAG in deploy/.env.example (PR 4b-5);
- * N12's cap a period's hour, which consolidation's and the subject sweep's
- * long calls have, and a tags call is short.
+ * Of re-tag (SMD-2298 PR 4b-3): N12's cap a period's hour, which
+ * consolidation's and the subject sweep's long calls have, and a tags call is
+ * short. Preflight reads its holds, its set-downs and its run of the retag
+ * pass since PR 4b-4, and deploy/README.md and db/README.md's Sleep say it
+ * since PR 4b-5.
  */
 
 import type { SQL } from "bun";
@@ -659,7 +659,7 @@ import { orphanCensus, sweepOrphans, type SweepResult } from "./rebuild.ts";
 import { databaseUnavailable, outageWait, PERMANENT_REFUSALS, throughOutage, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, passStamper, type MalformedBlock, type PassOutcome, type PassStamper, type SleepMark } from "./pass-stamp.ts";
-import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, parseRetagKey, reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagKey, startRefusalRemedy } from "./config.mjs";
+import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagHoldWays, retagKey, startRefusalRemedy } from "./config.mjs";
 import { commandLine, consoleWriter, flagList, numberProblem, optionReader, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
 
@@ -2313,22 +2313,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   const retagKeyLine = (named: string): string => {
     const shown = cleanForDisplay(named);
     const lead = `  re-tag held (key): ob1_config.retag_key is ${shown}, and this stack tags under ${JOBS.retag} (OB1_METADATA_MODEL, and this tree's tag prompt version ${METADATA_PROMPT_VERSION}) — the scheduler records the key when none is, and never switches one.`;
-    const tail = " Read again at each idle poll, each period's start and while re-tag runs; the other passes run on";
-    // A key a newer tree recorded is that tree's to run: a switch here would take the corpus back to this tree's
-    // prompt (review pass 1, as preflight's retag pass row says it).
-    const rec = parseRetagKey(named);
-    if (rec !== null && rec.promptVersion > METADATA_PROMPT_VERSION) {
-      return `${lead} ${shown} was recorded by a tree whose tag prompt is version ${rec.promptVersion}, newer than this tree's: run this stack from that tree's release, whose scheduler re-tags under it — a --switch-key here would take the corpus back to version ${METADATA_PROMPT_VERSION}.${tail}`;
-    }
-    // The switch under this stack's own model, named, so a shell's other OB1_METADATA_MODEL records no third key (review
-    // pass 1), from a checkout at this stack's release, whose tag prompt is this version.
-    const switchRun = `cd db && OB1_METADATA_MODEL=${shellWord(cfg.metadataModel)} bun retag.ts --url $DATABASE_URL --switch-key`;
-    // Kept only where this tree could run it: another model at this tree's prompt version. An older version's key, or
-    // one no run makes (hand-set), no setting here runs under, so the switch is the way forward.
-    const keep = rec !== null && rec.promptVersion === METADATA_PROMPT_VERSION
-      ? `; to keep ${shown}, set OB1_METADATA_MODEL back to ${shellWord(rec.model)} in deploy/.env and recreate api and the coordinator (up -d api coordinator) — the api tags each capture under it too, or every capture lands behind the recorded key (review pass 5)`
-      : rec !== null ? ` — ${shown}'s tag prompt, version ${rec.promptVersion}, is older than this tree's, which no setting here runs under` : ` — ${shown} is no key db/retag.ts makes (retag:<model>@p<version>), which no run is under`;
-    return `${lead} To re-tag the corpus under ${JOBS.retag}, run ${switchRun} --limit 1 from a checkout at this stack's release, the scheduler's runs taking the rest — its --dry-run first counts what is behind it, one call to ${cleanForDisplay(cfg.metadataModel)} a thought${keep}.${tail}`;
+    // The ways out, defined once with preflight's sleep row (db/config.mjs's retagHoldWays, SMD-2298 PR 4b-4).
+    return `${lead} ${retagHoldWays(named, cfg.metadataModel, METADATA_PROMPT_VERSION, shellWord, cleanForDisplay)} Read again at each idle poll, each period's start and while re-tag runs; the other passes run on`;
   };
   /**
    * Re-tag's hold as just read: said when it changes — held, or lifted, the next period with work re-tagging, or

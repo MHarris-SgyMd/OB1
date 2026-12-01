@@ -73,16 +73,17 @@ export const PATTERNS: { readonly restricted: readonly (readonly [string, string
  * `recipes/session-capture-hook/lib/secrets.mjs`'s SECRET_PATTERNS, copied
  * whole (2026-11-17, review pass 4): the provider keys, credential and
  * password assignments, URLs that carry a password or a `?key=`, bearer
- * tokens, private-key blocks, work-claim tokens and 64-hex keys the brain's
- * own session capture refuses. Copied, not imported: the hook is pasted into a
- * user's own settings, and `db/` code ships without it. Each is restricted,
- * its name the label. Keep the two in step when either changes:
- * `db/test-live.ts` [51] compares this table with the hook's text. The
- * comments are the hook's and describe it there: here the `d` flag is dropped
- * (a test needs no indices), the 64-hex rule reads the text with its URLs
- * blanked as the hook's URL_BLIND does (below), and the hook's entropy rule is
- * not copied (review pass 5: it reads any 32-character mixed run, ids and
- * hashes included, and a backfill would make each hit permanent).
+ * tokens, private-key blocks, work-claim tokens, hex keys of 64, 96 or 128
+ * digits and Nostr secret keys the brain's own session capture refuses.
+ * Copied, not imported: the hook is pasted into a user's own settings, and
+ * `db/` code ships without it. Each is restricted, its name the label. Keep
+ * the two in step when either changes: `db/test-live.ts` [51] compares this
+ * table with the hook's text. The comments are the hook's and describe it
+ * there: here the `d` flag is dropped (a test needs no indices), the hex-key
+ * rules read the text with its URLs blanked as the hook's URL_BLIND does
+ * (below), and the hook's entropy rule is not copied (review pass 5: it reads
+ * any 32-character mixed run, ids and hashes included, and a backfill would
+ * make each hit permanent).
  */
 export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   ["anthropic key", /\bsk-ant-[A-Za-z0-9_-]{20,}/],
@@ -177,16 +178,29 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // digest is unlikely, and a shorter run is still no token.
   ["work-claim token", /wc\\?_[0-9a-f]{64,}/i], // `wc\_` as markdown escapes it (SMD-3602)
   ["64-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
+  // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in
+  // these spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6
+  // million transcript lines, no 96- or 128-hex run of digits and letters was in a prompt or an answer, so nothing else
+  // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
+  // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
+  // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
+  // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
+  // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */
-const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)"]);
+export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 const RESTRICTED = [
   ...PATTERNS.restricted.map(([source, flags, label]) => [new RegExp(source, flags), label, false] as const),
   ...SECRET_SHAPES.map(([name, re]) => [new RegExp(re.source, re.flags.replace("d", "")), name, URL_BLIND.has(name)] as const),
 ];
+/** What the hook's blanking spaces out, in order: each URL, then each base64 payload. */
+export const URL_BLANKS: readonly RegExp[] = [/\bhttps?:\/\/[^\s)>\]"']+/gi, /\bbase64,[A-Za-z0-9+/=]+/g];
 /** The hook's blanking: each URL and base64 payload spaced out, offsets kept. */
-const blankUrls = (text: string) =>
-  text.replace(/\bhttps?:\/\/[^\s)>\]"']+/gi, (u) => " ".repeat(u.length)).replace(/\bbase64,[A-Za-z0-9+/=]+/g, (b) => " ".repeat(b.length));
+const blankUrls = (text: string) => URL_BLANKS.reduce((t, re) => t.replace(re, (m) => " ".repeat(m.length)), text);
 const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [new RegExp(source, flags), label] as const);
 /**
  * Characters that show nothing and hide inside a word: the soft hyphen, the combining grapheme joiner, the Hangul
@@ -194,7 +208,7 @@ const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [new RegExp(s
  * selectors and their supplement (U+E0100–E01EF), the BOM, and the tag characters (U+E0000–E007F; outside the BMP,
  * the class is read with the `u` flag).
  */
-const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
+export const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
   [0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160], [0x180e, 0x180e], [0x200b, 0x200f], [0x202a, 0x202e],
   [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xe0000, 0xe007f], [0xe0100, 0xe01ef],
 ];
@@ -202,9 +216,12 @@ const HIDDEN = new RegExp(`[${HIDDEN_RANGES.map(([a, b]) => `${String.fromCodePo
 
 export type Tier = "restricted" | "personal" | "standard";
 
+/** The Unicode normalization the text is read under; the browser's copy reads it from its file (SMD-4721). */
+export const FOLD_FORM = "NFKC";
+
 /** Text as the patterns read it: NFKC-folded, the HIDDEN characters dropped. */
 export function sensitivityText(text: string): string {
-  return text.normalize("NFKC").replace(HIDDEN, "");
+  return text.normalize(FOLD_FORM).replace(HIDDEN, "");
 }
 
 /** A thought's tier by the patterns, with the labels that set it: the first restricted match alone, else every personal one. */
