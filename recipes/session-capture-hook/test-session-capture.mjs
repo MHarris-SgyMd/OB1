@@ -5408,6 +5408,449 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   claimsBrain.stop(true);
 }
 
+// ── [13b] Stamps (SMD-4596) ──────────────────────────────────────────────────
+console.log("\n[13b] Stamps: with the claims hook pasted, a prompt stamps a worktree's one live claim in work through the claim key — once, quietly, never a claim the hook holds back, none of several, never a marker, and silent on a brain with no such tool (SMD-4596)");
+{
+  // A brain that answers set_claim_waiting as render.ts words it. "claim-key" is the holder's key; "cap-key" sees
+  // capture_thought alone. `how` says how a claim's stamp is answered; `hasTool` whether the brain has the tool at all.
+  const calls = [];
+  const how = new Map();
+  const stampedOnce = new Set();
+  let hasTool = true, envelopeForMissingTool = false, slowMs = 0, answeredAt = 0;
+  const stampBrain = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const body = await req.json();
+    const envelope = (payload) => ({ jsonrpc: "2.0", id: body.id, ...payload });
+    const key = req.headers.get("x-brain-key");
+    const surface = key === "claim-key" ? ["capture_thought", "claim_work", "renew_claim", "release_claim", "list_claims", ...(hasTool ? ["set_claim_waiting"] : [])] : key === "cap-key" ? ["capture_thought"] : null;
+    if (!surface) return Response.json(envelope({ error: { code: -32001, message: "Unauthorized: missing or invalid authentication." } }));
+    if (body.method === "tools/list") return Response.json(envelope({ result: { tools: surface.map((name) => ({ name, inputSchema: { type: "object" } })) } }));
+    const { name, arguments: args } = body.params;
+    calls.push({ name, key, args: structuredClone(args) });
+    if (!surface.includes(name)) return Response.json(envelope(envelopeForMissingTool ? { error: { code: -32602, message: `Tool ${name} not found` } } : { result: { isError: true, content: [{ type: "text", text: `MCP error -32602: Tool ${name} not found` }] } }));
+    const err = (text, sc) => Response.json(envelope({ result: { isError: true, content: [{ type: "text", text }], ...(sc ? { structuredContent: { retryable: false, ...sc, text } } : {}) } }));
+    if (name === "renew_claim") {
+      const expiresAt = new Date(Date.now() + (args.lease_seconds ?? 14_400) * 1000).toISOString();
+      return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9002 until ${expiresAt} (claim ${args.id}).` }], structuredContent: { claim: { id: args.id, issue: "SMD-9002", piece: null, expiresAt } } } }));
+    }
+    if (name !== "set_claim_waiting") return err("Error: not a tool this fake answers");
+    if (slowMs) await sleep(slowMs);
+    answeredAt = Date.now();
+    const h = how.get(args.id) ?? "stamps";
+    if (h === "released") return err(`Refused: claim ${args.id} ended at 2026-11-01T00:00:00Z, by claude-code; an ended claim takes no stamp.`, { code: "CLAIM_RELEASED", id: args.id, takenOver: false });
+    if (h === "not-yours") return err(`Refused: claim ${args.id} is held by claude-code, not by this key with this token. Only a claim's holder says it is in work or waiting on the maintainer.`, { code: "CLAIM_NOT_YOURS", id: args.id, holder: "claude-code", forced: false, ownKey: false });
+    if (h === "unattributed") return err(`Refused: claim ${args.id} was made under this key's agent id, which the agent registry did not give just now; retry shortly. The token given is this claim's: keep it.`, { code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: args.id, forced: false });
+    if (h === "echo") return err(`Refused: could not stamp ${JSON.stringify(args)}`, { code: "REFUSED_CLAIM_INPUT", problem: "other" }); // a misbehaving server that echoes the call, token and all
+    if (h === "store-down") return err("Error: set_claim_waiting failed: Failed to connect", { code: "STORE_UNAVAILABLE", retryable: true });
+    if (h === "no-migration") return err("Error: set_claim_waiting failed: function set_work_claim_waiting(uuid, text, text, text, text, text, jsonb) does not exist — migration 158 (db/migrations/158_claim_waiting.sql) is not applied");
+    const first = !stampedOnce.has(args.id);
+    stampedOnce.add(args.id);
+    const reads = "in work, by its holder's stamp (claude-code), since 2026-12-01T10:00:00.000Z";
+    const text = first ? `Stamped claim ${args.id} on SMD-9002. It now reads: ${reads}. A stamp is not a renewal: no lease moved.` : `Unchanged: your last stamp on claim ${args.id} on SMD-9002 said the same, so nothing was written. It reads: ${reads}.`;
+    return Response.json(envelope({ result: { content: [{ type: "text", text }], structuredContent: { outcome: first ? "stamped" : "unchanged", claim: { id: args.id, issue: "SMD-9002", piece: null, waiting: { state: "work", source: "stamp" } } } } }));
+  } });
+  const STAMP_URL = `http://127.0.0.1:${stampBrain.port}/`;
+  const tok = (n) => `wc_${String(n).repeat(64).slice(0, 64)}`;
+  const C = (n) => uuid(8200 + n);
+  const WT = join(TMP, "wt-stamps");
+  const SUB = join(WT, "db");
+  const CLAIMS = join(WT, ".work-claims");
+  mkdirSync(SUB, { recursive: true });
+  mkdirSync(CLAIMS, { recursive: true, mode: 0o700 });
+  writeFileSync(join(WT, ".git"), "gitdir: /elsewhere/.git/worktrees/wt-stamps\n");
+  const STAMP_CFG = join(TMP, "stamps.json");
+  writeFileSync(STAMP_CFG, JSON.stringify({ url: STAMP_URL, connector: "open-brain", key: "cap-key", claim_key: "claim-key" }), { mode: 0o600 });
+  const env = { OB1_SESSION_CAPTURE_SYNC: "1", OB1_SESSION_CAPTURE_CONFIG: STAMP_CFG };
+  const used = [];
+  const statePath = (n) => join(STATE, "claims", `${C(n)}.json`);
+  const stateOf = (n) => { try { return JSON.parse(readFileSync(statePath(n), "utf8")); } catch { return null; } };
+  const setState = (n, patch) => { mkdirSync(join(STATE, "claims"), { recursive: true }); writeFileSync(statePath(n), JSON.stringify({ ...stateOf(n), ...patch })); };
+  /** A claim with its token file, and the hook's record of it: live (its last renewal landed five seconds ago, an hour left) unless `record` says otherwise. */
+  const putClaim = (n, record = {}) => {
+    used.push(n);
+    const p = join(CLAIMS, `${C(n)}.json`);
+    writeFileSync(p, JSON.stringify({ id: C(n), token: tok(n), ticket: "SMD-9002", lease_seconds: 604_800, server: "open-brain" }), { mode: 0o600 });
+    if (record !== null) setState(n, { at: Date.now() - 5000, ok: Date.now() - 5000, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), ...record });
+    return p;
+  };
+  const clearClaims = () => { for (const f of readdirSync(CLAIMS)) rmSync(join(CLAIMS, f)); };
+  const MEMORY = join(STATE, "claims", "no-stamp-tool.json");
+  rmSync(MEMORY, { force: true }); // [13]'s brain had no such tool: its memory is not this section's
+  const prompt = (envOver = {}, args = ["--claims"]) => runHook({ session_id: "s-stamps", hook_event_name: "UserPromptSubmit", cwd: SUB, prompt: "carry on" }, { ...env, ...envOver }, args);
+  const toolEvent = (extra = {}) => runHook({ session_id: "s-stamps", hook_event_name: "PostToolUse", tool_name: "Bash", cwd: SUB, ...extra }, env, ["--claims"]);
+  const stamps = () => calls.filter((c) => c.name === "set_claim_waiting");
+  const logText = () => (existsSync(join(STATE, "log")) ? readFileSync(join(STATE, "log"), "utf8") : "");
+  let logFrom = logText().length;
+  /** The log lines written since the last call of logSince(). */
+  const logSince = () => { const all = logText(); const s = all.slice(logFrom); logFrom = all.length; return s; };
+  const markers = () => readdirSync(CLAIMS).filter((f) => f.endsWith(".ended.json") || f.endsWith(".blocked.json"));
+  const { renewClaims, stampClaim, STAMP_BUDGET_MS, STAMP_EVERY_MS, STAMP_RETRY_MS, NO_STAMP_TOOL_MS, HARNESS: HARNESS_ } = await import(SCRIPT);
+  const brainsHere = [{ name: "brain", root: STATE, cfg: { url: STAMP_URL, key: "cap-key", connector: "open-brain", claimKey: "claim-key" } }];
+
+  assert(STAMP_BUDGET_MS === HARNESS_["claude-code"].timeoutSec * 1000 && STAMP_RETRY_MS === 60_000 && STAMP_EVERY_MS === 600_000 && NO_STAMP_TOOL_MS === 21_600_000,
+    "a prompt's stamp has the hook's own ten seconds; an answered stamp waits ten minutes, an unanswered one a minute, and a brain with no tool is remembered six hours");
+
+  // The stamp itself: at a prompt, under the claims hook, for a claim the hook's record shows live.
+  const p1 = putClaim(1);
+  const before1 = stateOf(1);
+  const r1 = await prompt();
+  const s1 = stamps();
+  assert(r1.code === 0 && s1.length === 1 && s1[0].key === "claim-key" && s1[0].args.id === C(1) && s1[0].args.token === tok(1) && s1[0].args.state === "work",
+    `a prompt under the claims hook stamps the worktree's live claim: set_claim_waiting through the claim key, with its id, its token and state work (${s1.length} call(s))`);
+  assert(Object.keys(s1[0]?.args ?? {}).sort().join() === "id,state,token", "…and nothing else: no note, and nothing to wait behind");
+  assert(!calls.some((c) => c.name === "renew_claim"), "…a stamp is not a renewal: a claim not due is not renewed for it");
+  const after1 = stateOf(1);
+  assert(after1.at === before1.at && after1.ok === before1.ok && after1.expiresAt === before1.expiresAt && Number.isFinite(after1.stampDone) && Number.isFinite(after1.stampAt),
+    "…the record of its renewals is left as it was, and the stamp recorded beside it");
+  assert(new RegExp(`claims: stamped SMD-9002 \\(claim ${C(1)}\\) in work`).test(logSince()), "…and the log says it stamped the claim, by its work and id");
+  assert(existsSync(p1) && markers().length === 0, "…the token file is left, and no marker written");
+
+  // One round trip a prompt at most, and none where none is needed.
+  await prompt();
+  assert(stamps().length === 1, "a second prompt at once sends no second stamp: the first was answered inside the interval");
+  setState(1, { stampDone: Date.now() - STAMP_EVERY_MS - 1000, stampAt: Date.now() - STAMP_EVERY_MS - 1000 });
+  await prompt();
+  assert(stamps().length === 2 && !/stamped SMD-9002/.test(logSince()), "past the interval the next prompt stamps again, and an unchanged answer is not a line in the log");
+  setState(1, { stampDone: Date.now() - STAMP_EVERY_MS + 30_000, stampAt: Date.now() - STAMP_EVERY_MS + 30_000 });
+  await prompt();
+  assert(stamps().length === 2, "…and half a minute short of it, not yet");
+
+  // Only a prompt, and only under the claims hook.
+  setState(1, { stampDone: undefined, stampAt: 0 });
+  calls.length = 0;
+  await toolEvent();
+  await runHook({ session_id: "s-stamps", hook_event_name: "PostToolUseFailure", tool_name: "Bash", cwd: SUB, error: "Exit code 1" }, env, ["--claims"]);
+  assert(stamps().length === 0, "a tool's result or failure stamps nothing: only a prompt says work has resumed");
+  await runHook({ session_id: "s-stamps", hook_event_name: "Stop", cwd: SUB }, env, ["--claims"]);
+  await runHook({ session_id: "s-stamps", hook_event_name: "SessionEnd", cwd: SUB }, env, ["--claims"]);
+  assert(stamps().length === 0, "a turn's end and a session's end stamp nothing: a turn can end while the session waits on its own run");
+  const bare = await prompt({}, []);
+  assert(bare.code === 0 && stamps().length === 0, "without the claims hook a prompt stamps nothing: the session hook does not run on prompts");
+  await prompt();
+  assert(stamps().length === 1, "…and with it, the same prompt stamps");
+  clearClaims();
+
+  // Never a claim the hook holds back, or one its record does not show live.
+  calls.length = 0;
+  const pb = putClaim(2);
+  writeFileSync(pb.replace(/\.json$/, ".blocked.json"), JSON.stringify({ id: C(2), blocked: { code: "WORK_CLAIMED" } }));
+  await prompt();
+  assert(stamps().length === 0, "a claim with a .blocked.json beside its token file is not stamped");
+  clearClaims();
+  const pe = putClaim(3);
+  writeFileSync(pe.replace(/\.json$/, ".ended.json"), JSON.stringify({ id: C(3), ended: { code: "CLAIM_RELEASED" } }));
+  await prompt();
+  assert(stamps().length === 0, "a claim with an .ended.json beside its token file is not stamped");
+  clearClaims();
+  putClaim(4, { expiresAt: new Date(Date.now() - 60_000).toISOString() });
+  await prompt();
+  assert(stamps().length === 0, "a claim the hook's record shows lapsed is not stamped: the lapse check comes first, and it is the renewal's");
+  clearClaims();
+  putClaim(5, { ok: Date.now() - 120_000, at: Date.now() - 5000 });
+  await prompt();
+  assert(stamps().length === 0, "a claim whose last renewal did not land (the brain or its registry away) is not stamped");
+  clearClaims();
+  putClaim(6, null);
+  writeFileSync(statePath(6), JSON.stringify({ at: Date.now() - 5000 }));
+  await prompt();
+  assert(stamps().length === 0, "a claim with no renewal on record is not stamped until one lands");
+  clearClaims();
+  writeFileSync(join(CLAIMS, `${C(7)}.json`), JSON.stringify({ id: C(7), token: tok(7), ticket: "SMD-9002", server: "another-brain" }), { mode: 0o600 });
+  used.push(7);
+  setState(7, { at: Date.now() - 5000, ok: Date.now() - 5000, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+  await prompt();
+  assert(calls.length === 0, "a claim made through another server goes to no brain, stamp or renewal");
+  clearClaims();
+  // The control: the same claim with nothing against it is stamped.
+  putClaim(8);
+  await prompt();
+  assert(stamps().length === 1 && stamps()[0].args.id === C(8), "…and a claim with none of these is stamped");
+  clearClaims();
+  logSince();
+
+  // A stamp and a renewal due at one prompt: the stamp first, each once.
+  calls.length = 0;
+  putClaim(9, { at: Date.now() - 2 * 3_600_000, ok: Date.now() - 2 * 3_600_000 });
+  await prompt();
+  assert(calls.map((c) => c.name).join() === "set_claim_waiting,renew_claim", `a prompt with a renewal due as well sends the stamp first, then the renewal (${calls.map((c) => c.name).join()})`);
+  clearClaims();
+
+  // The agent's own stamps, seen by the claims hook.
+  calls.length = 0;
+  putClaim(10);
+  await prompt();
+  assert(stamps().length === 1, "(a claim stamped in work at a prompt)");
+  const agentStamp = (state, extra = {}) => toolEvent({ tool_name: "mcp__open-brain__set_claim_waiting", tool_input: { id: C(10), token: tok(10), state, ...(state === "maintainer" ? { note: "PR 12 green: the word to merge" } : {}) },
+    tool_response: `${state === "maintainer" ? "Stamped" : "Unchanged: your last stamp on"} claim ${C(10)} on SMD-9002${state === "maintainer" ? ". It now reads: waiting on the maintainer, by its holder's stamp" : " said the same, so nothing was written"}.`, ...extra });
+  await agentStamp("maintainer");
+  assert(stateOf(10).stampDone === undefined && Number.isFinite(stateOf(10).stampSeen) && stamps().length === 1, "the agent's own maintainer stamp, seen at PostToolUse, clears the hook's interval and sends nothing itself");
+  await prompt();
+  assert(stamps().length === 2 && stamps()[1].args.state === "work", "…so the next prompt stamps work at once, inside the interval");
+  setState(10, { stampDone: undefined, stampAt: 0 });
+  await agentStamp("work");
+  await prompt();
+  assert(stamps().length === 2, "the agent's own work stamp is the hook's said already: the next prompt sends none");
+  // A stamp the brain refused changed nothing: the hook's record is left.
+  const beforeRefused = JSON.stringify(stateOf(10));
+  await runHook({ session_id: "s-stamps", hook_event_name: "PostToolUseFailure", tool_name: "mcp__open-brain__set_claim_waiting", cwd: SUB, tool_input: { id: C(10), token: tok(10), state: "maintainer" }, error: `Refused: claim ${C(10)} ended at 2026-11-01T00:00:00Z; an ended claim takes no stamp.` }, env, ["--claims"]);
+  assert(JSON.stringify(stateOf(10)) === beforeRefused && markers().length === 0, "the agent's own refused stamp changes nothing in the hook's record, and writes no marker");
+  // Another claim's stamp carrying this token, or a stamp through another connector, is not this claim's.
+  await toolEvent({ tool_name: "mcp__open-brain__set_claim_waiting", tool_input: { id: C(11), token: tok(10), state: "maintainer" }, tool_response: `Stamped claim ${C(11)} on SMD-9002.` });
+  await toolEvent({ tool_name: "mcp__open-brain-canary__set_claim_waiting", tool_input: { id: C(10), token: tok(10), state: "maintainer" }, tool_response: `Stamped claim ${C(10)} on SMD-9002.` });
+  assert(JSON.stringify(stateOf(10)) === beforeRefused, "…nor does a stamp naming another claim, or one made through another connector");
+  // A stamp of the hook's chosen before the agent's own is not sent after it (the child runs a moment after the prompt).
+  calls.length = 0;
+  setState(10, { stampDone: undefined, stampAt: Date.now() - 2000, stampSeen: Date.now() - 1000 });
+  await renewClaims(SUB, brainsHere, { now: true, only: [], stampOnly: [C(10)] });
+  assert(calls.length === 0, "a stamp chosen before the agent's own stamp was seen is dropped by the run that would send it");
+  setState(10, { stampAt: Date.now() - 500, stampSeen: Date.now() - 1000 });
+  await renewClaims(SUB, brainsHere, { now: true, only: [], stampOnly: [C(10)] });
+  assert(stamps().length === 1 && !calls.some((c) => c.name === "renew_claim"), "…one chosen after it is sent, and the child told to stamp alone renews nothing");
+  // The agent's own stamp seen while the hook's is on its way: the hook's interval does not start, so the next prompt stamps.
+  slowMs = 400;
+  setState(10, { stampDone: undefined, stampAt: Date.now(), stampSeen: undefined });
+  const onItsWay = renewClaims(SUB, brainsHere, { now: true, only: [], stampOnly: [C(10)] });
+  await sleep(150);
+  setState(10, { stampAt: 0, stampSeen: Date.now() });
+  await onItsWay;
+  slowMs = 0;
+  assert(stamps().length === 2 && stateOf(10).stampDone === undefined, "a stamp of the hook's answered after the agent's own was seen starts no interval");
+  await prompt();
+  assert(stamps().length === 3, "…so the next prompt stamps work again");
+  clearClaims();
+  logSince();
+
+  // One live claim, or none: a prompt does not say which of several claims it is about.
+  const severalFiles = () => (existsSync(join(STATE, "claims")) ? readdirSync(join(STATE, "claims")).filter((f) => f.startsWith("several-claims-")) : []);
+  const SEVERAL_RE = /claims: no stamp at a prompt in this worktree — it holds (\d+) live claims/g;
+  for (const f of severalFiles()) rmSync(join(STATE, "claims", f));
+  calls.length = 0;
+  putClaim(80);
+  putClaim(81);
+  await prompt();
+  const severalSaid = logSince();
+  assert(stamps().length === 0 && stateOf(80).stampAt === undefined && stateOf(81).stampAt === undefined, `two live claims in one worktree: a prompt stamps neither (${stamps().length} call(s))`);
+  assert([...severalSaid.matchAll(SEVERAL_RE)].length === 1 && /it holds 2 live claims/.test(severalSaid) && /the agent stamps each itself \(the claim rule, step 5\)/.test(severalSaid) && severalSaid.trim().split("\n").length === 1 && severalFiles().length === 1,
+    "…and the log says so in one line, naming how many and that the agent stamps each");
+  assert(/^several-claims-[0-9a-f]{16}\.json$/.test(severalFiles()[0] ?? ""), "…its memory a file whose name is no claim id and no path");
+  await prompt();
+  await prompt();
+  assert(stamps().length === 0 && logSince() === "", "…the prompts after it stamp nothing and say nothing");
+  const severalMemory = join(STATE, "claims", severalFiles()[0] ?? "none");
+  writeFileSync(severalMemory, JSON.stringify({ at: Date.now() - NO_STAMP_TOOL_MS + 60_000 }));
+  await prompt();
+  assert(logSince() === "", "…nor a minute short of six hours");
+  writeFileSync(severalMemory, JSON.stringify({ at: Date.now() - NO_STAMP_TOOL_MS - 1000 }));
+  await prompt();
+  assert(stamps().length === 0 && [...logSince().matchAll(SEVERAL_RE)].length === 1, "…and once the memory lapses the line is said again, once, with nothing stamped");
+  // Another worktree's several claims are said for it: the memory is a worktree's own.
+  const WT2 = join(TMP, "wt-stamps-2");
+  mkdirSync(join(WT2, ".work-claims"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(WT2, ".git"), "gitdir: /elsewhere/.git/worktrees/wt-stamps-2\n");
+  for (const n of [84, 85, 88]) {
+    used.push(n);
+    writeFileSync(join(WT2, ".work-claims", `${C(n)}.json`), JSON.stringify({ id: C(n), token: tok(n), ticket: "SMD-9003", lease_seconds: 604_800, server: "open-brain" }), { mode: 0o600 });
+    setState(n, { at: Date.now() - 5000, ok: Date.now() - 5000, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+  }
+  await runHook({ session_id: "s-stamps-2", hook_event_name: "UserPromptSubmit", cwd: WT2, prompt: "carry on" }, env, ["--claims"]);
+  const otherSaid = logSince();
+  assert(stamps().length === 0 && /it holds 3 live claims/.test(otherSaid) && severalFiles().length === 2, "a second worktree with several claims is said for itself, the first's memory still fresh: two worktrees do not share it");
+  clearClaims();
+  // A claim that is not live does not count: the one live claim beside it is stamped.
+  calls.length = 0;
+  putClaim(82);
+  writeFileSync(putClaim(83).replace(/\.json$/, ".ended.json"), JSON.stringify({ id: C(83), ended: { code: "CLAIM_RELEASED" } }));
+  await prompt();
+  assert(stamps().length === 1 && stamps()[0].args.id === C(82) && [...logSince().matchAll(SEVERAL_RE)].length === 0, "one live claim beside one with a marker: the live one is stamped, and nothing said of several");
+  clearClaims();
+  calls.length = 0;
+  putClaim(86);
+  putClaim(87, { expiresAt: new Date(Date.now() - 60_000).toISOString() });
+  await prompt();
+  assert(stamps().length === 1 && stamps()[0].args.id === C(86), "one live claim beside one lapsed by the record: the live one is stamped");
+  clearClaims();
+  calls.length = 0;
+  putClaim(89);
+  writeFileSync(join(CLAIMS, `${C(92)}.json`), "{ not json");
+  putClaim(93, { ok: Date.now() - 120_000, at: Date.now() - 5000 });
+  await prompt();
+  assert(stamps().length === 1 && stamps()[0].args.id === C(89), "…and beside a file that is no token file and a claim whose last renewal did not land");
+  clearClaims();
+  logSince();
+  // From two back to one: the stamp resumes, and the memory goes with it.
+  calls.length = 0;
+  putClaim(90);
+  const second = putClaim(91);
+  await prompt();
+  assert(stamps().length === 0 && [...logSince().matchAll(SEVERAL_RE)].length === 1 && existsSync(severalMemory), "(two live claims again: none stamped, said once)");
+  rmSync(second);
+  await prompt();
+  assert(stamps().length === 1 && stamps()[0].args.id === C(90) && !existsSync(severalMemory) && [...logSince().matchAll(SEVERAL_RE)].length === 0, "from two live claims back to one, the next prompt stamps it, and the memory of several goes");
+  putClaim(91);
+  await prompt();
+  assert(stamps().length === 1 && [...logSince().matchAll(SEVERAL_RE)].length === 1, "…so several again is said again at once, not six hours on");
+  clearClaims();
+  logSince();
+
+  // A brain with no such tool: remembered, said once, asked again when the memory lapses.
+  for (const shape of ["an isError result", "a JSON-RPC -32602 envelope"]) {
+    envelopeForMissingTool = shape !== "an isError result";
+    hasTool = false;
+    calls.length = 0;
+    rmSync(MEMORY, { force: true });
+    const n = envelopeForMissingTool ? 21 : 20;
+    putClaim(n);
+    await prompt();
+    const said = logSince();
+    assert(stamps().length === 1 && existsSync(MEMORY) && (said.match(/claims: no stamps on this brain/g) ?? []).length === 1 && /set_claim_waiting/.test(said) && /SMD-4596/.test(said),
+      `a brain with no set_claim_waiting (${shape}) is asked once, remembered, and the log says so in one line (${stamps().length} call(s))`);
+    assert(stateOf(n).stampDone === undefined && markers().length === 0, "…nothing is recorded as stamped, and no marker written");
+    setState(n, { stampAt: 0 });
+    await prompt();
+    await prompt();
+    assert(stamps().length === 1 && logSince() === "", "…and the prompts after it send nothing and say nothing");
+    // The memory lapses: one probe. Still no tool: remembered again, in silence.
+    writeFileSync(MEMORY, JSON.stringify({ at: Date.now() - NO_STAMP_TOOL_MS - 1000 }));
+    await prompt();
+    assert(stamps().length === 2 && logSince() === "" && JSON.parse(readFileSync(MEMORY, "utf8")).at > Date.now() - 60_000, "once the memory lapses, one stamp asks again; the same answer is remembered again, with no second line");
+    writeFileSync(MEMORY, JSON.stringify({ at: Date.now() - NO_STAMP_TOOL_MS + 60_000 }));
+    setState(n, { stampAt: 0 });
+    await prompt();
+    assert(stamps().length === 2, "…and a minute short of the lapse, nothing asks");
+    // The brain is upgraded: the next probe lands, the memory goes, and stamping goes on with no reconfiguration.
+    hasTool = true;
+    writeFileSync(MEMORY, JSON.stringify({ at: Date.now() - NO_STAMP_TOOL_MS - 1000 }));
+    await prompt();
+    const began = logSince();
+    assert(stamps().length === 3 && !existsSync(MEMORY) && /claims: this brain answers set_claim_waiting now: stamps begin/.test(began) && /stamped SMD-9002/.test(began),
+      `once the brain has the tool, the probe after the lapse stamps the claim, the memory is dropped, and the log says stamps began (${stamps().length} call(s))`);
+    clearClaims();
+  }
+  envelopeForMissingTool = false;
+  // A memory written by a clock ahead of this one is no memory: it could otherwise hold stamps off for good.
+  calls.length = 0;
+  putClaim(40);
+  writeFileSync(MEMORY, JSON.stringify({ at: Date.now() + 86_400_000 }));
+  await prompt();
+  assert(stamps().length === 1 && !existsSync(MEMORY), "a memory dated ahead of the clock holds nothing off");
+  clearClaims();
+  // The tool there, its store not: the server's fault naming migration 158 is the same news.
+  calls.length = 0;
+  putClaim(41);
+  how.set(C(41), "no-migration");
+  await prompt();
+  assert(stamps().length === 1 && existsSync(MEMORY) && /no stamps on this brain — its database is from before migration 158/.test(logSince()) && markers().length === 0, "a brain whose database has no migration 158 is remembered the same way");
+  rmSync(MEMORY, { force: true });
+  clearClaims();
+  logSince();
+
+  // A refusal: one line, no marker, the token file kept, nothing held up.
+  for (const [n, h, code] of [[50, "released", "CLAIM_RELEASED"], [51, "not-yours", "CLAIM_NOT_YOURS"], [52, "unattributed", "CLAIM_UNATTRIBUTED"]]) {
+    calls.length = 0;
+    const p = putClaim(n);
+    how.set(C(n), h);
+    const beforeState = stateOf(n);
+    const r = await prompt();
+    const said = logSince();
+    assert(r.code === 0 && stamps().length === 1 && existsSync(p) && markers().length === 0, `a stamp refused ${code} writes no marker and keeps the token file: the hook exits 0`);
+    assert((said.match(/claims: stamp refused/g) ?? []).length === 1 && said.includes(`${code}: Refused: claim ${C(n)}`) && said.trim().split("\n").length === 1, `…and is one line in the log, its code first (${code})`);
+    assert(stateOf(n).expiresAt === beforeState.expiresAt && stateOf(n).ok === beforeState.ok && stateOf(n).stampSaid === code, "…the renewal's record is untouched, and the refusal remembered by its code");
+    // Renewals are not held up by it: a renewal due at the next tool is sent.
+    setState(n, { at: Date.now() - 2 * 3_600_000, ok: Date.now() - 2 * 3_600_000 });
+    await toolEvent();
+    assert(calls.some((c) => c.name === "renew_claim" && c.args.id === C(n)), "…and the claim is renewed as before");
+    logSince();
+    // The same refusal again, past the interval: asked, not said twice.
+    setState(n, { stampDone: Date.now() - STAMP_EVERY_MS - 1000, stampAt: 0 });
+    await prompt();
+    assert(stamps().length === 2 && logSince() === "", "…the same refusal at a later prompt is no second line");
+    clearClaims();
+  }
+  // A refusal turned into a landed stamp clears what was remembered, so the same refusal later is said again.
+  calls.length = 0;
+  putClaim(53, { stampSaid: "CLAIM_UNATTRIBUTED" });
+  await prompt();
+  assert(stamps().length === 1 && stateOf(53).stampSaid === undefined && /stamped SMD-9002/.test(logSince()), "a stamp that lands after a refusal clears the refusal remembered");
+  clearClaims();
+  // A brain echoing the call: the token is masked in the line.
+  calls.length = 0;
+  putClaim(54);
+  how.set(C(54), "echo");
+  await prompt();
+  const echoed = logSince();
+  assert(/stamp refused/.test(echoed) && echoed.includes("wc_[masked]") && !echoed.includes(tok(54)), "a brain that echoes the call has its token masked in the log");
+  clearClaims();
+  // The store away is no refusal: dropped, and asked again after a minute, not ten.
+  calls.length = 0;
+  putClaim(55);
+  how.set(C(55), "store-down");
+  await prompt();
+  assert(stamps().length === 1 && /claims: stamp dropped: SMD-9002 .*Failed to connect; the next prompt stamps again/.test(logSince()) && stateOf(55).stampDone === undefined && markers().length === 0, "an error that is no refusal drops the stamp: one line, nothing recorded as answered, no marker");
+  await prompt();
+  assert(stamps().length === 1, "…a prompt inside the next minute does not ask again");
+  setState(55, { stampAt: Date.now() - STAMP_RETRY_MS - 1000 });
+  how.delete(C(55));
+  await prompt();
+  assert(stamps().length === 2 && Number.isFinite(stateOf(55).stampDone), "…and one after it does");
+  clearClaims();
+  logSince();
+
+  // A brain slow to answer: the stamp is dropped at the budget, and never sent twice in the event.
+  calls.length = 0;
+  slowMs = 1500;
+  putClaim(60);
+  const t0 = Date.now();
+  await renewClaims(SUB, brainsHere, { stamp: true, stampBudgetMs: 300 });
+  const tookMs = Date.now() - t0;
+  const slowSaid = logSince();
+  assert(tookMs < 1200 && stamps().length === 1, `a stamp unanswered inside the budget is dropped there, and not sent again in the same event (${tookMs} ms, ${stamps().length} call(s))`);
+  assert(/claims: stamp dropped: SMD-9002 \(claim [0-9a-f-]{36}\) — no answer within 0\.3 s; the next prompt stamps again/.test(slowSaid), "…the log says it had no answer in time");
+  assert(stateOf(60).stampDone === undefined && markers().length === 0, "…it is not recorded as answered, and no marker is written");
+  await renewClaims(SUB, brainsHere, { stamp: true, stampBudgetMs: 300 });
+  assert(stamps().length === 1, "…and a prompt inside the next minute sends nothing");
+  // stampClaim alone, the same way: an outcome, never a throw.
+  const lone = await stampClaim(brainsHere[0].cfg, { id: C(60), token: tok(60), ticket: "SMD-9002" }, 200);
+  assert(lone.dropped === true && /no answer within 0\.2 s/.test(lone.line) && !lone.line.includes(tok(60)), "stampClaim answers a timeout as a dropped stamp with its line, the token not in it");
+  await sleep(slowMs + 200); // the fake's held answers go, so they do not land in a later row
+  slowMs = 0;
+  clearClaims();
+  logSince();
+
+  // Detached, as the harness runs it: the hook returns, and its child sends the stamp.
+  calls.length = 0;
+  slowMs = 1500;
+  answeredAt = 0;
+  putClaim(70);
+  const det = await prompt({ OB1_SESSION_CAPTURE_SYNC: "" });
+  const returnedAt = Date.now();
+  for (const t = Date.now(); !answeredAt && Date.now() - t < 15_000;) await sleep(25);
+  assert(det.code === 0 && answeredAt > 0 && returnedAt < answeredAt && stamps().length === 1 && stamps()[0].args.id === C(70) && stamps()[0].args.token === tok(70),
+    `the hook hands the stamp to a detached child and returns before the brain answers it (${det.ms} ms; answered ${answeredAt ? answeredAt - returnedAt : "never"} ms after)`);
+  for (const t = Date.now(); !Number.isFinite(stateOf(70)?.stampDone) && Date.now() - t < 10_000;) await sleep(25);
+  assert(Number.isFinite(stateOf(70)?.stampDone) && !calls.some((c) => c.name === "renew_claim"), "…the child records the stamp, and renews nothing that was not due");
+  slowMs = 0;
+  const byHand = await spawnScript(["--renew-claims", "--cwd", SUB, "--stamp", C(70)], { env });
+  const byHandToken = await spawnScript(["--renew-claims", "--from-hook", "--cwd", SUB, "--stamp", tok(70)], { env });
+  assert(byHand.code === 2 && /--stamp is not a by-hand flag/.test(byHand.err) && byHandToken.code === 2 && !byHandToken.err.includes(tok(70)) && stamps().length === 1,
+    "--stamp by hand is refused, exit 2, and a value that is no claim id is not shown");
+  clearClaims();
+
+  // --check says whether a prompt's stamp will land.
+  const ckOn = await spawnScript(["--check"], { env });
+  hasTool = false;
+  const ckOff = await spawnScript(["--check"], { env });
+  hasTool = true;
+  assert(ckOn.code === 0 && /it can renew claims\. With the claims hook pasted, a prompt also stamps a worktree's one live claim in work \(set_claim_waiting\); with several live claims in one worktree it stamps none, and the agent stamps each\./.test(ckOn.out), `--check says a prompt stamps a worktree's one live claim where the brain has the tool, and none of several (${ckOn.out.trim().split("\n").pop()})`);
+  assert(ckOff.code === 0 && /it can renew claims\. This brain has no set_claim_waiting \(it is from before SMD-4596\), so a prompt stamps nothing yet/.test(ckOff.out), "…and that nothing is stamped yet where it has not, which fails no check");
+
+  // Never a token: not in the log, not in the hook's state.
+  const stateFiles = existsSync(join(STATE, "claims")) ? readdirSync(join(STATE, "claims")).map((f) => readFileSync(join(STATE, "claims", f), "utf8")) : [];
+  const everything = [logText(), ...stateFiles].join("\n");
+  assert(used.length > 25 && used.every((n) => !everything.includes(tok(n))) && !/wc_[0-9a-f]{64}/i.test(stateFiles.join("\n")) && stateFiles.length > 10,
+    `no claim's token is in the log or in any of the hook's claim state files (${used.length} tokens, ${stateFiles.length} state files)`);
+  assert(markers().length === 0, "and the whole section wrote no marker");
+  stampBrain.stop(true);
+}
+
 // ── [14] install.sh ──────────────────────────────────────────────────────────
 console.log("\n[14] install.sh puts session-capture.mjs and lib/ from a commit in place whole, behind its guards, and never a harness's settings (SMD-4607)");
 try {
