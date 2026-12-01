@@ -55,6 +55,13 @@ export type RunRecord = {
   claimId: string | null;
   /** The draft PR's number once published (cut 3), else null. */
   pr: number | null;
+  /**
+   * Whether the run's branch reached GitHub with no draft PR from it, when its publish stopped (cut 3b-2b): `yes`, the
+   * push landed; `maybe`, the push threw or failed in a way a retry could mend. Such a branch blocks the ticket's next
+   * run until a person opens a PR from it or deletes it, and step 0's reconcile (cut 3b-3) reads it. A record without
+   * the field never pushed.
+   */
+  pushed?: "yes" | "maybe";
   /** The worker session's process group, for the signal handling and reconcile (step 0). */
   pgid: number | null;
   /** The step the run last reached. */

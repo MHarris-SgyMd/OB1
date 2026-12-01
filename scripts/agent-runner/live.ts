@@ -30,7 +30,7 @@ import type { Gql } from "../../db/linear-api.ts";
 import { existsSync } from "node:fs";
 import type { Briefed, LeftIn, OwnWork } from "./precheck.ts";
 import { buildPrBody, prTitle, unreviewedLine, type PublishInput, type PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, updateRecord, type Outcome } from "./record.ts";
+import { bundleFile, diffFile, updateRecord, type OwedStep, type Outcome } from "./record.ts";
 import { BOUND_WORDS } from "./size.ts";
 import type { RunInput, RunResult } from "./run.ts";
 import { maskTokens } from "./text.ts";
@@ -96,7 +96,7 @@ export type LiveResult = {
   released: "released" | "owed" | "held" | "n/a";
   /** The draft PR's URL, once published. */
   prUrl: string | null;
-  /** Steps that couldn't be done now (the hand-back move, the comment, the release): step 0 retries each; a release left owed keeps its token. */
+  /** Steps that couldn't be done now (the hand-back move, the comment, the release; for a published run, its PR-link comment or a move to In Progress): step 0 retries each; a release left owed keeps its token. A run asked to publish owes them in its record too. */
   owed: string[];
   /** People-facing notes that are NOT retried — a failed move to In Progress, which the hand-back to Backlog supersedes. */
   notes: string[];
@@ -130,7 +130,8 @@ export const bundleKept = (result: RunResult): boolean => existsSync(bundleFile(
 export function handbackComment(result: RunResult, unpublished: Unpublished | null = null): string {
   const r = result.record;
   const head = result.outcome === null ? (unpublished !== null ? "passed the gate, not published" : "passed the gate") : result.outcome === "env-failure" ? "an environment failure" : "a work failure";
-  const lines = [`**Agent runner — ${head}.**`, "", `Run \`${r.run}\`, ended at step \`${r.step}\`.`];
+  // A run asked to publish ends at the publish, though the record read here is the one run() returned at the gate.
+  const lines = [`**Agent runner — ${head}.**`, "", `Run \`${r.run}\`, ended at step \`${unpublished !== null ? "publish" : r.step}\`.`];
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
@@ -141,8 +142,10 @@ export function handbackComment(result: RunResult, unpublished: Unpublished | nu
   if (sessions) lines.push(`Sessions: ${sessions}.`);
   // Say only what the run left (SMD-4516): the branch where the kept bundle shows it, else that nothing was kept.
   const kept = `The bundle${existsSync(diffFile(result.dir)) ? " and diff are" : " is"} kept with the run's record.`;
-  if (unpublished?.pushed) {
-    lines.push(`Branch \`${r.branch}\` was pushed to this repo, but no draft PR was opened from it. ${kept}`);
+  if (unpublished?.pushed === "yes") {
+    lines.push(`Branch \`${r.branch}\` was pushed to this repo, but no draft PR was opened from it: open one from it, or delete the branch, before the ticket can be run again. ${kept}`);
+  } else if (unpublished?.pushed === "maybe") {
+    lines.push(`Branch \`${r.branch}\` may have reached this repo: the push didn't finish. If it is there, open a draft PR from it or delete it before the ticket can be run again. ${kept}`);
   } else if (bundleKept(result)) {
     lines.push(`Branch \`${r.branch}\` is in the runner's bare repository; it was not pushed. ${kept}`);
   } else {
@@ -152,7 +155,9 @@ export function handbackComment(result: RunResult, unpublished: Unpublished | nu
   const unreviewed = unreviewedLine(r.sessions);
   if (unreviewed !== null) lines.push(unreviewed);
   lines.push(
-    result.outcome === null && unpublished !== null
+    result.outcome === null && unpublished?.over
+      ? `The run passed the gate, but it was not published: ${unpublished.words}. A person or another holder has acted on the ticket since the run began, so the runner released its claim and left the ticket as it is.`
+      : result.outcome === null && unpublished !== null
       ? `The run passed the gate, but it was not published: ${unpublished.words}. The ticket is labelled for a person.`
       : result.outcome === null
       ? "The run passed the gate — handed over for you to publish from the bundle (this run was not asked to publish)."
@@ -174,7 +179,8 @@ function settleRelease(reply: ClaimReply, runnerDir: string, claimId: string, ow
 }
 
 /**
- * One live run: the brain check, the claim, the move to In Progress, the local run, then the hand-back — the ticket to
+ * One live run: the brain check, the claim, the move to In Progress, the local run, then, for a run asked to publish
+ * that passed the gate, the publish (published, closed, handed over, or stopped); else the hand-back — the ticket to
  * Backlog (relabelled for a person unless the environment failed), the comment, and the release. A Linear move that
  * fails is recorded owed, not fatal; a release that can't land keeps the token for step 0. Never throws.
  */
@@ -231,17 +237,28 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 
   // Steps 8-9 — a run asked to publish, that passed the gate: the reads before a publish, the confirming renewal, the
   // push of the gated commit and the draft PR (publish.ts). A published run keeps its claim, now at a week's lease, and
-  // its ticket In Progress. A ticket closed before its publish is left as the person left it. Anything else short of a
-  // PR is handed back below as a work failure, what stopped it said in the runner's own words: the publish's `reason`
-  // can carry other people's text (a claim label, a branch name), so it goes to the run's record alone (docs, 3b-2b).
+  // its ticket In Progress, its record open for step 0's reconcile. A ticket closed before its publish is left as the
+  // person left it. A final stop at the check or the renewal is a person's or another holder's act the run met: the
+  // claim is released and the ticket left as it is, with a comment. Anything else short of a PR is handed back below
+  // as a work failure. Each says what stopped it in the runner's own words: the publish's `reason` can carry other
+  // people's text (a claim label, a branch name), so it goes to the run's record alone (docs, 3b-2b).
   let unpublished: Unpublished | null = null;
   const pub = d.publish;
   if (pub && result.outcome === null && result.publishable !== null) {
     const res = await publishPassed(pub, input, result, claimId, token, toProgress.ok);
     note(result.dir, `publish: ${maskTokens(res.reason).slice(0, 2000)}`);
     if (res.published) {
-      owed.push(...res.owed.map((o) => `${o.kind}: ${o.why}`));
-      settle(result.dir, (r) => { r.outcome = "published"; r.owed.push(...res.owed); });
+      const recordOwed: OwedStep[] = [...res.owed];
+      // The ticket stays In Progress while its PR is open, so a move that didn't land at the claim is tried again now,
+      // and owed if it fails again: on this path no hand-back to Backlog supersedes it.
+      if (!toProgress.ok) {
+        const again = await moveToInProgress(d.gql, input.cfg, ident);
+        if (!again.ok) recordOwed.push(owedStep("move", `move ${ident} to In Progress: ${again.detail}`));
+      }
+      owed.push(...recordOwed.map((o) => `${o.kind}: ${o.why}`));
+      // The outcome stays unset: the run isn't settled until step 0's reconcile reads its PR (a record with an outcome
+      // and nothing owed is finished, and a finished record is never reconciled).
+      settle(result.dir, (r) => { r.owed.push(...recordOwed); });
       return { stage: "published", claimId, outcome: "published", ran: true, handedBack: false, commented: res.commented, released: "held", owed, notes, prUrl: res.prUrl, detail: `published: draft PR #${res.prNumber}` };
     }
     if (res.handToPerson && res.closed) {
@@ -249,22 +266,39 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       // and the ticket is the person's as they left it. No Linear write; the claim alone is released.
       const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: cut(`agent-runner: ${ident} was closed before publishing (run ${result.record.run}); nothing was pushed, and the ticket is left as it was`) });
       const released = settleRelease(rel, d.runnerDir, claimId, owed);
-      settle(result.dir, (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); });
+      settleEnd(result.dir, "no-op", released === "owed" ? [owedStep("release", `release claim ${claimId}`)] : []);
       return { stage: "ran", claimId, outcome: "no-op", ran: true, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: "not published: the ticket was closed before publishing" };
     }
+    const words = stopWords(res);
+    if (res.handToPerson && (res.step === "precheck" || res.step === "renew")) {
+      // Handed over (as step 0's reconcile treats a PR a person took): the check found the ticket moved, assigned,
+      // relabelled or edited, or another claim, branch or PR on its work; or the renewal found another claim. That is
+      // someone's act, so the run releases its claim and says so, and moves and relabels nothing.
+      const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: cut(`agent-runner passed the gate but was not published (${words}) — run ${result.record.run}; nothing was pushed, and the ticket is left as it is`) });
+      const released = settleRelease(rel, d.runnerDir, claimId, owed);
+      const cm = await comment(d.gql, ident, handbackComment(result, { words, pushed: "no", over: true }));
+      if (!cm.ok) owed.push(`comment on ${ident}: ${cm.detail}`);
+      settleEnd(result.dir, "handed-over", [...(released === "owed" ? [owedStep("release", `release claim ${claimId}`)] : []), ...(cm.ok ? [] : [owedStep("comment", `comment on ${ident}: ${cm.detail}`)])]);
+      return { stage: "ran", claimId, outcome: "handed-over", ran: true, handedBack: false, commented: cm.ok, released, owed, notes, prUrl: null, detail: `not published: ${words}` };
+    }
     // Until cut 3b-3 retries an owed publish, an owed one is handed back as a work failure too, never an environment
-    // failure: with the label kept, a lasting outage would rerun the ticket at every tick (docs, 3b-2b).
-    unpublished = { words: stopWords(res), pushed: res.pushed };
-    settle(result.dir, (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); });
+    // failure: with the label kept, a lasting outage would rerun the ticket at every tick (docs, 3b-2b). A push that
+    // landed, or one that may have (it threw, or failed in a way a retry could mend), is said so: its branch blocks the
+    // ticket's next run until a person opens a PR from it or deletes it.
+    const pushed: Unpublished["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson ? "maybe" : "no";
+    unpublished = { words, pushed, over: false };
+    settle(result.dir, (r) => { if (pushed !== "no") r.pushed = pushed; });
   }
 
   // The hand-back (docs, "On a failure"): release the claim first, so it is never held longer than it must be
   // (SMD-4087's "never an orphaned claim"), then move the ticket to Backlog and comment. Env failure keeps the label; a
   // pass or a work failure relabels for a person. No re-select race: the ticket stays In Progress until the atomic
   // Backlog+relabel move, and runs are serial (decision 7).
-  const where = unpublished?.pushed
+  const where = unpublished?.pushed === "yes"
     ? `branch ${result.record.branch} pushed to GitHub, no draft PR opened`
-    : bundleKept(result) ? `branch ${result.record.branch} in the bare repository, not pushed` : "nothing kept to publish from";
+    : unpublished?.pushed === "maybe"
+      ? `branch ${result.record.branch} may have reached GitHub, no draft PR opened`
+      : bundleKept(result) ? `branch ${result.record.branch} in the bare repository, not pushed` : "nothing kept to publish from";
   const said = unpublished !== null ? `passed the gate but was not published (${unpublished.words})` : (result.outcome ?? "passed the gate");
   const reason = cut(`agent-runner ${said} — run ${result.record.run}, ${where}`);
   const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason });
@@ -275,13 +309,36 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   if (!back.ok) owed.push(`hand ${ident} back (${kind}): ${back.detail}`);
   const commented = await comment(d.gql, ident, handbackComment(result, unpublished));
   if (!commented.ok) owed.push(`comment on ${ident}: ${commented.detail}`);
+  // A publish that stopped settles its record once the hand-back is tried: what didn't land is owed there too, so step 0
+  // retries it, and the record is finished only once nothing is (record.ts isFinished).
+  if (unpublished !== null) {
+    settleEnd(result.dir, "work-failure", [
+      ...(released === "owed" ? [owedStep("release", `release claim ${claimId}`)] : []),
+      ...(back.ok ? [] : [owedStep("move", `hand ${ident} back (work): ${back.detail}`)]),
+      ...(commented.ok ? [] : [owedStep("comment", `comment on ${ident}: ${commented.detail}`)]),
+    ]);
+  }
 
   const outcome: Outcome | null = unpublished !== null ? "work-failure" : result.outcome;
   return { stage: "ran", claimId, outcome, ran: true, handedBack: back.ok, commented: commented.ok, released, owed, notes, prUrl: null, detail: unpublished !== null ? `not published: ${unpublished.words}` : `ran: ${result.outcome ?? "gate passed"}` };
 }
 
-/** A publish that stopped short of a PR, in the runner's words, and whether its branch was pushed by then. */
-export type Unpublished = { words: string; pushed: boolean };
+/**
+ * A publish that stopped short of a PR, in the runner's words: whether its branch reached GitHub by then (`yes`; `maybe`
+ * when the push threw or failed in a way a retry could mend; `no`), and whether the run was handed over (`over`: a
+ * person or another holder acted, so the ticket is left as it is) rather than handed back.
+ */
+export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean };
+
+/** An owed step for the run's record, its words masked of tokens and cut short. */
+function owedStep(kind: OwedStep["kind"], why: string): OwedStep {
+  return { kind, why: maskTokens(why).slice(0, 300), at: new Date().toISOString() };
+}
+
+/** Settle a run's record as ended, with what is still owed: finished only once nothing is (record.ts isFinished). */
+function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[]): void {
+  settle(dir, (r) => { r.step = "publish"; r.outcome = outcome; r.endedAt = new Date().toISOString(); r.owed.push(...owedSteps); });
+}
 
 /** A release reason or note cut to the brain's bound (release_claim refuses past 500 characters), on code points. */
 const cut = (s: string): string => {
@@ -312,12 +369,14 @@ export function stopWords(res: PublishResult): string {
   const final = res.handToPerson;
   const later = "it couldn't be done now; until cut 3b-3 retries a publish, the ticket comes back to a person";
   switch (res.step) {
+    case "error":
+      return "the publish stopped on an error in the runner";
     case "precheck":
       return final ? "a check before publishing found the ticket or its work changed since the run began" : `the checks before publishing couldn't be read: ${later}`;
     case "renew":
       return final ? "the claim couldn't be confirmed before publishing" : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
-      return final ? "GitHub refused the push" : `the push didn't complete: ${later}`;
+      return final ? "GitHub refused the push" : `the push didn't complete, and may have reached GitHub: ${later}`;
     case "pr":
       return final ? "the branch was pushed, but GitHub refused the draft PR" : `the branch was pushed, but the draft PR couldn't be opened: ${later}`;
     case "done":
@@ -352,6 +411,6 @@ async function publishPassed(pub: LivePublish, input: LiveInput, result: RunResu
       precheck: () => pub.precheck({ briefed, leftIn, own }),
     });
   } catch (e) {
-    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson: true, closed: false, step: "precheck", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
+    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson: true, closed: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
   }
 }

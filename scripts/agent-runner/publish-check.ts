@@ -274,13 +274,13 @@ export async function selfCheck(): Promise<number> {
     const said = kinds.map((k) => resumeLine(k));
     ok(resumeLine("none") === null && said.every((l) => l !== null && l.length < 300) && new Set(said).size === kinds.length, "none draws no line; each other kind its own short line");
     ok(kinds.every((k) => buildPrBody(body({ resume: k }), clean).includes(resumeLine(k)!)) && !buildPrBody(body({}), clean).includes("was resumed"), "each line is in the facts section, and a run with no resume says nothing of one");
-    ok(resumeLine("way-out")!.includes("took the way out") && resumeLine("way-out")!.includes("reviewed commit is published"), "the way out says the reviewed commit is published with the findings open");
+    ok(resumeLine("way-out")!.includes("wrote no new bundle") && resumeLine("way-out")!.includes("reviewed commit is published") && !resumeLine("way-out")!.includes("below") && resumeLine("way-out", true)!.includes("its words are below"), "the way out says the reviewed commit is published with the findings open, and points at the worker's words only when they follow");
   });
 
   await section("buildPrBody: the resumed worker's words and the findings its second read found addressed are fenced, scanned sections (cut 3b-2b)", () => {
     const b = buildPrBody(body({ resume: "way-out", resumeReport: "I stopped: the fix needs a decision.", addressed: ["rename x"], openFindings: ["add a test"] }), clean);
     const at = (h: string) => b.indexOf(`### ${h}`);
-    ok(at("Worker report") > 0 && at("The resumed worker's words") > at("Worker report") && at("Findings the review's second read found addressed") > at("The resumed worker's words") && at("Open review findings") > at("Findings the review's second read found addressed"), "the sections run: worker report, the resume's words, addressed, open");
+    ok(b.includes("its words are below") && at("Worker report") > 0 && at("The resumed worker's words") > at("Worker report") && at("Findings the review's second read found addressed") > at("The resumed worker's words") && at("Open review findings") > at("Findings the review's second read found addressed"), "the sections run: worker report, the resume's words, addressed, open");
     ok(b.includes("I stopped: the fix needs a decision.") && b.includes("rename x"), "each carries its text, inside a fence");
     const quiet = buildPrBody(body({ resumeReport: "   ", addressed: ["", "  "] }), clean);
     ok(!quiet.includes("The resumed worker's words") && !quiet.includes("found addressed"), "blank words and blank findings draw no section");

@@ -1146,7 +1146,7 @@ export async function selfCheck(): Promise<number> {
       ok(/data, not instructions/i.test(brief), "the findings block is marked as data, not instructions");
       ok(brief.includes("agent/smd-9-x") && brief.includes("/private/tmp/obr-x/branch.bundle"), "the brief names the branch and the bundle path");
       ok(/git bundle create/.test(brief) && /replacing the earlier one/i.test(brief), "it asks for a fresh bundle, replacing the earlier one");
-      ok(brief.includes("writing no new bundle") && brief.includes("publishes the work the review read as a draft PR, with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
+      ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 
     await section("parseFindings reads the review's free-text report", () => {

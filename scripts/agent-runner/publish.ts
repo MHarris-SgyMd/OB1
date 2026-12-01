@@ -10,10 +10,11 @@
  * Two pieces, both pure of I/O but for injected dependencies, so the self-check (publish-check.ts) drives them offline:
  *
  *   - `buildPrBody` composes the PR body from the run's own computed fields (the ticket, the diff's stat, the gate, the
- *     sessions) and then, after the secret scan, the worker's report and the review's open findings — each in a code
- *     block whose fence is longer than any run of backticks inside it, so nothing in that model text renders, links or
- *     mentions anyone, and the whole body stays under GitHub's 65,536-character cap (docs, "What the runner publishes").
- *     A section the scanner flags is withheld, not shown.
+ *     sessions, how the resume ended) and then, after the secret scan, the model text: the worker's report, the resumed
+ *     worker's own words, and the review's findings addressed and open — each in a code block whose fence is longer
+ *     than any run of backticks inside it, so nothing in that model text renders, links or mentions anyone, and the
+ *     whole body stays under GitHub's 65,536-character cap (docs, "What the runner publishes"). A section the scanner
+ *     flags is withheld, not shown.
  *   - `publish` runs the sequence over an injected GitHub client (the push and the draft PR), the claim client's renew
  *     (claims.ts) and the Linear comment (board.ts). It never throws: a push or PR failure, or a renewal that couldn't
  *     land, comes back as a result the caller (cut 3b's live-run wiring) turns into a hand-back or a step left owed.
@@ -38,12 +39,12 @@ import { rawText, scrubToken } from "./github.ts";
 
 /** GitHub's hard cap on a PR body; the whole body the runner builds stays under it. */
 export const BODY_CAP = 65_536;
-/** Each model-text section (the worker's report, the open findings) is capped before it goes in the body; two full sections together exceed the body cap, where the backstop below drops them whole (a single full section still fits). */
+/** Each model-text section (the worker's report, the resumed worker's words, the findings addressed and open) is capped before it goes in the body; two full sections together exceed the body cap, where the backstop below drops them whole (a single full section still fits). */
 export const SECTION_CAP = 33_000;
 /** The diff's stat is derived from the branch (its file names are the agent's), so it too is capped and fenced. */
 export const DIFFSTAT_CAP = 8_000;
 
-/** The inputs `buildPrBody` composes, all computed by the runner; the worker report and findings are the only model text. */
+/** The inputs `buildPrBody` composes, all computed by the runner; the worker's report and words and the review's findings are the only model text. */
 export type PrBodyInput = {
   ticket: string;
   branch: string;
@@ -78,17 +79,22 @@ export function prTitle(identifier: string, title: string): string {
   return head + (cps.length > room ? `${cps.slice(0, room - 1).join("")}…` : cps.join(""));
 }
 
-/** The body's line for how the resume ended, in the runner's own words; none when no resume ran. */
-export function resumeLine(kind: ResumeKind): string | null {
+/**
+ * The body's line for how the resume ended, in the runner's own words; none when no resume ran. `words`: whether the
+ * resumed worker's own words follow in the body, so the line points at them only when they do. A resume that wrote no
+ * new bundle is all the run can see of the way out: one that forgot to bundle commits it made reads the same.
+ */
+export function resumeLine(kind: ResumeKind, words = false): string | null {
+  const below = (what: string): string => (words ? `; ${what} below` : "");
   switch (kind) {
     case "none":
       return null;
     case "taken":
       return "**The worker was resumed with the review's findings,** and the review read what it changed (its second read). Its commit is the one published.";
     case "way-out":
-      return "**The worker was resumed with the review's findings, but took the way out** and wrote no new commit. The reviewed commit is published, with the findings open; the worker's reason is below.";
+      return `**The worker was resumed with the review's findings, but wrote no new bundle** (the way out). The reviewed commit is published, with the findings open${below("its words are")}.`;
     case "no-commit":
-      return "**The worker was resumed with the review's findings, but made no new commit.** The reviewed commit is published, with the findings open; the worker's words are below.";
+      return `**The worker was resumed with the review's findings, but made no new commit.** The reviewed commit is published, with the findings open${below("its words are")}.`;
     case "not-taken":
       return "**The worker was resumed with the review's findings, but its changes were not taken** (the run's record says why). The reviewed commit is published, with the findings open.";
   }
@@ -197,7 +203,7 @@ function factsBlock(input: PrBodyInput): string {
   // means no review, not a review that found nothing (SMD-4490).
   const unreviewed = unreviewedLine(input.sessions);
   if (unreviewed !== null) parts.push(unreviewed);
-  const resumed = resumeLine(input.resume);
+  const resumed = resumeLine(input.resume, input.resumeReport !== null && input.resumeReport.trim() !== "");
   if (resumed !== null) parts.push(resumed);
   const stat = input.diffStat.trimEnd();
   if (stat !== "") parts.push(`### Changed files\n\n${fenced(cap(stat, DIFFSTAT_CAP))}`);
@@ -215,7 +221,7 @@ export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): strin
   const facts = factsBlock(input);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
-  if (input.resumeReport !== null && input.resumeReport.trim() !== "") sections.push(modelSection("The resumed worker's words", input.resumeReport, scanSecrets));
+  if (input.resumeReport !== null && input.resumeReport.trim() !== "") sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets));
   const addressed = lines(input.addressed);
   if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets));
   const open = lines(input.openFindings);
@@ -318,8 +324,8 @@ export type PublishResult = {
   handToPerson: boolean;
   /** With `handToPerson`: the ticket was closed (the precheck read it closed, or the renewal said so). The caller releases the claim and leaves the ticket as the person left it, rather than handing it back to Backlog. */
   closed: boolean;
-  /** Where the sequence stopped: the check before publishing, the confirming renewal, the push, the draft PR, or `done` once the PR is open. The caller says it in its own words; `reason` may carry other people's text (a claim label, a branch name) and goes to the run's record alone. */
-  step: "precheck" | "renew" | "push" | "pr" | "done";
+  /** Where the sequence stopped: the check before publishing, the confirming renewal, the push, the draft PR, `done` once the PR is open, or (said by the live run's wiring, never by publish) `error` for a throw of its own. The caller says it in its own words; `reason` may carry other people's text (a claim label, a branch name) and goes to the run's record alone. */
+  step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
   reason: string;
 };
 
