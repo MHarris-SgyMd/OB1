@@ -38,6 +38,8 @@ const NOTE =
 export const SENSITIVITY_PATTERNS_FILE = "integrations/chrome-capture-extension/data/sensitivity-patterns.json";
 /** The extension's reader, from the repository's root. */
 export const SENSITIVITY_READER_FILE = "integrations/chrome-capture-extension/lib/sensitivity.js";
+/** gmail-smart-pull's tagger, which imports the core under Bun (SMD-4721 PR 3), from the repository's root. */
+export const RECIPE_SENSITIVITY_FILE = "recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs";
 
 const flagsOf = (flags: string) => flags.replace("d", "");
 /** The hidden characters as a class of `\\u{…}` escapes: the core builds its class from the raw code points, which would put invisible and bidirectional characters into a tracked file. */
@@ -126,6 +128,41 @@ export async function sensitivityProblems(readerSource: string, json: string): P
     const got = await reader.detectSensitivity(probe);
     if (got.tier !== want.tier || JSON.stringify([...got.labels]) !== JSON.stringify(want.labels)) {
       problems.push(`${JSON.stringify(probe.slice(0, 40))}: the extension reads ${got.tier} (${[...got.labels].join(", ")}), the core ${want.tier} (${want.labels.join(", ")})`);
+    }
+  }
+  return problems;
+}
+
+type RecipeDetect = (text: string) => { tier: string; reasons: string[] };
+/**
+ * Texts holding contact details, each with the contact reasons the recipe must
+ * add to the core's verdict: alone, beside a personal marker, and beside a key
+ * (restricted, which a contact never adds to). Every other probe holds none.
+ */
+export const CONTACT_PROBES: readonly (readonly [string, readonly string[]])[] = [
+  ["write to ana.b@example.com today", ["email"]], ["call 555-123-4567 after lunch", ["phone"]],
+  ["glucose was 110, write to ana.b@example.com", ["email"]], [`key sk-ant-api03-${"a".repeat(40)} from ana.b@example.com`, ["email"]],
+];
+
+/**
+ * What keeps gmail-smart-pull's tagger from the core's verdict, as text. Each
+ * probe's answer is fixed: a text the core restricts is restricted with the
+ * core's labels alone; any other gives the core's personal labels and then the
+ * probe's own contact reasons (none but on CONTACT_PROBES), personal exactly
+ * when there are any. The contact reasons are the check's, not the module's,
+ * so a tagger that adds a marker of its own, or adds one where no contact is,
+ * fails.
+ */
+export function recipeSensitivityProblems(detect: RecipeDetect): string[] {
+  const problems: string[] = [];
+  const cases: [string, readonly string[]][] = [...SENSITIVITY_PROBES.map((p): [string, readonly string[]] => [p, []]), ...CONTACT_PROBES.map(([p, c]): [string, readonly string[]] => [p, c])];
+  for (const [probe, contacts] of cases) {
+    const core = sensitivityOf(probe);
+    const reasons = core.tier === "restricted" ? core.labels : [...core.labels, ...contacts];
+    const tier = core.tier === "restricted" ? "restricted" : reasons.length > 0 ? "personal" : "standard";
+    const got = detect(probe);
+    if (got.tier !== tier || JSON.stringify(got.reasons) !== JSON.stringify(reasons)) {
+      problems.push(`${JSON.stringify(probe.slice(0, 40))}: the recipe reads ${got.tier} (${got.reasons.join(", ")}), not ${tier} (${reasons.join(", ")})`);
     }
   }
   return problems;

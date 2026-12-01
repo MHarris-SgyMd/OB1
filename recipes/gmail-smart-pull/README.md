@@ -27,7 +27,7 @@ The recipe does **not** ingest into Supabase itself. It produces a pack that a d
 ## Prerequisites
 
 - Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md))
-- Node.js 18+ (tested on 20 and 22)
+- Bun 1.4+ (the repository pins 1.4.3), run from a checkout of this repository: the sensitivity tagger imports the brain's own patterns from `db/sensitivity.ts`, TypeScript that Node 18 cannot load (SMD-4721)
 - Google Cloud project with the Gmail API enabled and an OAuth 2.0 Desktop-app client
 - One LLM provider for atomization: Anthropic API key OR OpenRouter API key
 - (Optional, recommended) A companion ingest pipeline that can read the pack format described in [Expected Outcome](#expected-outcome) below — the pack is designed to flow into a fingerprint-dedup + sensitivity-gate pipeline. See [content-fingerprint-dedup recipe](../../recipes/content-fingerprint-dedup/) for the dedup convention.
@@ -95,7 +95,7 @@ From the recipe folder:
 
 ```bash
 cd recipes/gmail-smart-pull
-node scripts/pull-gmail.mjs --list-labels
+bun scripts/pull-gmail.mjs --list-labels
 ```
 
 A browser window opens to Google's consent screen. Grant Gmail **read-only** access (that's the only scope the script requests). After authorizing you're redirected to `http://localhost:3847/callback` where the script catches the code and writes `scripts/pull-gmail/token.json` (gitignored). Expected output: your Gmail labels. That proves auth works.
@@ -105,7 +105,7 @@ If the browser doesn't open, copy the URL the script prints and paste it manuall
 ### 4. Dry-run the puller
 
 ```bash
-node scripts/pull-gmail.mjs --labels=STARRED --window=30d --limit=5 --dry-run
+bun scripts/pull-gmail.mjs --labels=STARRED --window=30d --limit=5 --dry-run
 ```
 
 `--dry-run` fetches and parses but writes nothing — safe for previewing. You'll see the pack stats and a sample record on stdout. It does run the atomizer, so the provider's key (`ANTHROPIC_API_KEY` by default) must be set, or pass `--no-atomize` to preview without it.
@@ -113,7 +113,7 @@ node scripts/pull-gmail.mjs --labels=STARRED --window=30d --limit=5 --dry-run
 ### 5. Real run — emit a pack
 
 ```bash
-node scripts/pull-gmail.mjs --labels=STARRED --window=30d --limit=5
+bun scripts/pull-gmail.mjs --labels=STARRED --window=30d --limit=5
 ```
 
 This writes:
@@ -163,10 +163,10 @@ The pack file is the handoff. Your ingest pipeline (whatever it is — a `supaba
 
 ## Sensitivity routing
 
-Every message body is scanned locally against two pattern sets in [`scripts/lib/sensitivity.mjs`](./scripts/lib/sensitivity.mjs):
+Every message body is tiered locally by the brain's own sensitivity patterns: [`scripts/lib/sensitivity.mjs`](./scripts/lib/sensitivity.mjs) imports `sensitivityOf` from [`db/sensitivity.ts`](../../db/sensitivity.ts), the rules the brain's backfill tiers a thought by, so a rule the core gains reaches the pack (SMD-4721). The repository's consistency check 58 holds the tagger to the core's verdict.
 
-- **restricted** — structured secrets (SSN, passport, bank routing, API keys, passwords, credit cards).
-- **personal** — PII signals (email addresses, phone numbers, health/financial vocabulary).
+- **restricted** — the core's verdict, exactly: national ids, passports, bank and card numbers, passwords and PINs, provider keys and tokens (Anthropic, OpenAI, AWS, GitHub, Slack, Google and more), private keys, JWTs, keys in a URL, raw hex keys. `sensitiveReasons` holds the core's label for the first rule found.
+- **personal** — the core's personal rules (medication, health measurements, diagnoses, financial detail), plus two of the recipe's own: an email address and a phone number, since the core does not mark contact details.
 - **standard** — everything else.
 
 The pack record carries `sensitivity: <tier>` and `sensitiveReasons: [...]`. **The pack does not enforce a routing policy on its own** — your ingest pipeline decides what to do with each tier. Common patterns:
@@ -178,7 +178,7 @@ The pack record carries `sensitivity: <tier>` and `sensitiveReasons: [...]`. **T
 > [!CAUTION]
 > In Daemonic Brain the default deployment keeps every thought on your box (local models, the egress gate's `deny` default — `SETUP.md`, "What may leave the box"), but this recipe's atomizer sends every long email to Anthropic or OpenRouter (`--atomize-provider`), and the pack is embedded wherever your ingest pipeline runs — so "restricted stays local" is not automatic here; you have to wire it up. If you intend to treat restricted content as off-cloud, write the policy into your ingest pipeline before you run this recipe on a large mailbox.
 
-The patterns are intentionally conservative. If you find false positives (e.g., a specific API-key pattern matches your own account IDs), fork `sensitivity.mjs` and tune the two arrays to taste.
+The patterns are a denylist: they narrow what is tagged standard, they do not prove nothing sensitive is. To tune them, change the core's rules in `db/sensitivity.ts` (the brain's backfill and the Chrome extension read them too), or the two contact rules in `sensitivity.mjs`. Some of the core's rules are slow on a long run without spaces (SMD-4704).
 
 ## Engagement filter
 
@@ -318,4 +318,4 @@ The CLI's stdout and stderr are withheld from the log by default because the CLI
 The contacts cache file is older than 7 days. Regenerate it from whatever source you used in [Relationship tier](#relationship-tier), or accept the stale cache for this run.
 
 **Want the ingest pipeline too**
-The pack format is designed to flow into a fingerprint-dedup + sensitivity-gate + `upsert_thought` path. If you don't already have one, start with the simpler one-thought-per-email path in [`recipes/email-history-import/`](../email-history-import/) and layer the sensitivity + atomization logic from this recipe on top once that baseline works.
+The pack format is designed to flow into a fingerprint-dedup + sensitivity-gate + `upsert_thought` path. If you don't already have one, start with the simpler one-thought-per-email path in [`recipes/email-history-import/`](../email-history-import/) and layer the sensitivity + atomization logic from this recipe on top once that baseline works. The sensitivity tagger imports `db/sensitivity.ts`, so it travels with a checkout of this repository, not as a file of its own: call `sensitivityOf` from the core, under Bun.
