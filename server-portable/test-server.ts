@@ -5953,6 +5953,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       endListenStream({ agent: "a\nb", end: "nonsense" as never, heldMs: -5, trace: "not-a-trace" });
       endListenStream({ end: "stop", heldMs: 90_000 });
       endListenStream({ agent: "desk", end: "revoked", heldMs: 3_000 });
+      endListenStream({ agent: "desk", end: "ordered", heldMs: 61_000 });
       try {
         // A name that is no string is `?`, a number's or a null's alike; a record that is null is left unsaid, with
         // no line, no point and no log record, and nothing is thrown for any of them.
@@ -5971,12 +5972,13 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const endsTo = performance.timeOrigin + performance.now();
     const endsSaid = endLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const endsWithoutTs = endsSaid.map((e) => { const { ts: _ts, ...rest } = e; return rest; });
-    assert(endsSaid.length === 6 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
+    assert(endsSaid.length === 7 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
       && endsWithoutTs.map((e) => JSON.stringify(e)).join(" ") === [
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "client", held_ms: 4250, trace: TRACE }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "a?b", end: "?", held_ms: 0 }),
         JSON.stringify({ door: "mcp", event: "listen_end", end: "stop", held_ms: 90000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "revoked", held_ms: 3000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ordered", held_ms: 61000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "client", held_ms: 1 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "stop", held_ms: 2 }),
       ].join(" ")
@@ -5987,20 +5989,21 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const heldHistograms = metricsNow.filter((m) => m.descriptor.name === "ob1.mcp.listen_stream.duration");
     const heldPoints = heldHistograms.flatMap((m) => m.dataPoints as unknown[]) as { attributes: Record<string, unknown>; value: { count: number; sum: number; buckets: { boundaries: number[] } } }[];
     const heldBy = (end: string) => heldPoints.find((p) => p.attributes["ob1.end"] === end);
-    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 5 && heldBy("revoked")?.value.count === 1 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
+    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 6 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
       && heldBy("client")?.value.count === 2 && Math.abs((heldBy("client")?.value.sum ?? 0) - 4.251) < 1e-9 && heldBy("stop")?.value.count === 2 && Math.abs((heldBy("stop")?.value.sum ?? 0) - 90.002) < 1e-9 && heldBy("?")?.value.count === 1 && heldBy("?")?.value.sum === 0 && heldBy("server")?.value.count === 1
       && heldBy("client")?.value.buckets.boundaries.join() === "1,5,15,60,300,900,3600,14400,43200,86400" && requestPointsBefore > 0 && requestPointsNow() === requestPointsBefore,
       `…and each end one point on ob1.mcp.listen_stream.duration, in seconds from one to a day, labelled with how it ended and nothing else, none for a record that is null; none on the request-duration histogram, which counts the requests it did (${JSON.stringify(heldPoints.map((p) => [p.attributes, p.value.count, p.value.sum]))}; ${requestPointsBefore} request point(s) before, ${requestPointsNow()} after)`);
     const endRecords = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_end");
-    assert(endThrew === "" && endRecords.length === 7 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
-      && JSON.stringify(endRecords.slice(0, 6).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[6].body as Record<string, unknown>).end === "server"
+    assert(endThrew === "" && endRecords.length === 8 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
+      && JSON.stringify(endRecords.slice(0, 7).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[7].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
-    // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the line
-    // that says a pass was answered again; its body the line as `message` and what it says as fields; under no
-    // span; no request's record more; and nothing thrown.
+    // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the lines
+    // that say a pass was answered again and that an operator's orders are read again; its body the line as
+    // `message` and what it says as fields; under no span; no request's record more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
     const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
     let passSaidThrew = "";
     const passSaidFrom = performance.timeOrigin + performance.now();
     try {
@@ -6012,17 +6015,21 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       sayListenPass("listen pass: answered again, 125 s after it first had no answer", { state: "answered", after_s: 125 });
       sayListenPass("listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for", { state: "unasked", streams: 2 });
       sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
+      sayListenPass(ORDERS_UNREAD, { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 });
+      sayListenPass("listen pass: an operator's orders are read again, 180 s after an answer first gave none", { state: "orders_read", after_s: 180 });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
     const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
-    assert(passSaidThrew === "" && passSaid.length === 4 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13"
+    assert(passSaidThrew === "" && passSaid.length === 6 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9"
       && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
-      && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore,
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore
+      && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
+      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" }),
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again or that an operator's orders are read again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
@@ -9071,15 +9078,15 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
 
-  // The operation's own words and its schema. The description carries the cost, the least time and that nothing applies an order yet (the maintainer's word: the cost in the tool's own description); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
+  // The operation's own words and its schema. The description carries the cost and the least time (the maintainer's word: the cost in the tool's own description), and says nowhere that nothing applies an order, which was so until SMD-4493's PR 3b; the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
   const spec = SPECS.end_listen_streams;
   const input = z.object(spec.inputSchema).strict();
   const taken = (name: unknown, reason: unknown = "why") => input.safeParse({ name, reason }).success;
   const c = (...codes: number[]) => String.fromCharCode(...codes);
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
-  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && /No MCP server applies an order yet \(SMD-4493's next change\)/.test(spec.description)
-      && spec.description.indexOf("No MCP server applies an order yet") > 0 && spec.description.indexOf("No MCP server applies an order yet") < spec.description.indexOf("the MCP server ends that name's streams at its next pass")
+  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing/.test(spec.description)
+      && /the MCP server ends the streams that name opened before the order at its next pass/.test(spec.description) && /an order it cannot read waits for the pass that reads it/.test(spec.description)
       && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
       && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute, each with a closing frame, and gives their places back/.test(spec.description)
       && /a client that reopens five times in an hour may then wait about six hours for a new list of tools \(Claude Code's documentation\), its calls going on meanwhile/.test(spec.description) && spec.annotations.openWorldHint === false
@@ -9088,7 +9095,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
       && taken("n".repeat(512)) && !taken("n".repeat(513)) && !taken("") && taken(" ") && !taken(`a${c(0)}b`) && !taken(`a${c(0xd800)}b`) && !taken(`a${c(0xdc00)}`) && taken(`a${c(0xd83d, 0xde00)}b`)
       && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && !taken("x", `why${c(0xd800)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
       && !input.safeParse({ name: "x", reason: "why", force: true }).success,
-    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out and, before what an order is to do, that nothing applies one yet; not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
+    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out, that the streams ended are those opened before the order, and that an order unread waits, and nowhere that nothing applies one; not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
   assert(REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED === 503 && REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON === 409 && REFUSAL_STATUS.REFUSED_NOT_OPERATOR === 403
       && ROUTES.end_listen_streams.method === "POST" && ROUTES.end_listen_streams.path === "/v1/listen-streams/orders" && ROUTES.end_listen_streams.ok === 200,
     `the route is POST /v1/listen-streams/orders, answering 200; the registry away is a 503, an order too soon a 409, a key that is no operator's a 403 (${REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED}/${REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON})`);
@@ -9156,12 +9163,12 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   // A name with what JSON escapes: a quote, a backslash, a line's end. The text has it as JSON writes it.
   const tricky = 'a"b\\c\nd';
   const escaped = text(valueOf(tricky, "op", "gone"));
-  assert(text(rMade) === `No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. Ordered: the listen streams held under " Laptop" are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
+  assert(text(rMade) === `Ordered: the listen streams held under " Laptop" that were opened before this order are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
       && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 1200 && sv.againAt === "2026-11-30T20:41:13.755Z"
       && !JSON.stringify(rMade).includes("its client is gone") && !JSON.stringify(plain).includes("gone")
       && (plain.structuredContent as Value).order.caller === "oauth:op+gui" && (plain.structuredContent as Value).order.orderedBy === "claude-code@laptop"
-      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} are ended`) && umlaut.order.caller === null
-      && escaped.includes(`held under ${JSON.stringify(tricky)} are ended`) && !escaped.includes("\n")
+      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} that were opened before this order are ended`) && umlaut.order.caller === null
+      && escaped.includes(`held under ${JSON.stringify(tricky)} that were opened before this order are ended`) && !escaped.includes("\n")
       && rAgent.isError === true && text(rAgent).includes("This key, op-key, is classified agent") && text(rAgent).startsWith("Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
       && rSoon.isError === true && text(rSoon) === `Refused: an order on this name (${ID}) was made at 2026-11-30T20:21:13.755Z, and the least time between two is 1200 seconds, since each order has every live client of the caller open its stream again. The next may be made after 2026-11-30T20:41:13.755Z.`
       && (rSoon.structuredContent as Record<string, unknown>).orderId === ID && (rSoon.structuredContent as Record<string, unknown>).againAt === "2026-11-30T20:41:13.755Z"

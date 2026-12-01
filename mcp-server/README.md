@@ -25,8 +25,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
 | `app.ts` | `createMcpApp`: the MCP endpoint, `/health`, the keyed worker mirrors, the job routes, the method guard and discovery |
 | `index.ts` | The entry, `bun index.ts`: OB1_REST_URL, OB1_FORWARDER_KEY, OB1_PLUGINS, PORT, OB1_LISTEN_HOST (one IP address to listen on, as the REST core's: unset, every address; never forwarded by compose; a value that is no IP address, a link-local IPv6 one, or one this host does not have, exits 2), OB1_STOP_GRACE, and for OAuth COMPOSE_PROFILES (naming `auth`), OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_MCP |
 | `exchange.ts` | The token exchange at the hop (SMD-2286): an OAuth token traded for the REST core's, cached by its digest |
-| `listen-streams.ts` | The 2026-07-28 listen streams (SMD-4347): whether this server holds them, one constant and `false` until that ticket's PR 2b; the two bounds; what the entry's stop is given to close them; and, since SMD-4493, the callers whose streams are held and what ends one caller's |
-| `listen-pass.ts` | The pass (SMD-4493): once a minute, while a listen stream is held, the REST core is asked whether each caller that holds one still stands, and the streams of those that do not are ended; left without an answer, it asks on until it has one, a stream held or not. Its lines go to stderr and, where log records are sent, as `ob1.listen_pass` records |
+| `listen-streams.ts` | The 2026-07-28 listen streams (SMD-4347): whether this server holds them, one constant and `false` until that ticket's PR 2b; the two bounds; what the entry's stop is given to close them; and, since SMD-4493, the callers whose streams are held and what ends one caller's, or one name's under an operator's order |
+| `listen-pass.ts` | The pass (SMD-4493): once a minute, while a listen stream is held, the REST core is asked whether each caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each name's latest order of an operator's (`end_listen_streams`), and the streams that name opened before it are ended, once for each order; left without an answer, or without the orders, it asks on until it has them, a stream held or not. Its lines go to stderr and, where log records are sent, as `ob1.listen_pass` records |
 | `stack.ts` | This server with the REST core behind it in one process, for server-portable's suites |
 | `test-mcp.ts` | The suite |
 | `test-listen-on.ts` | The suite's preload: starts its spawned entry holding listen streams, by loading `listen-streams.ts` with its one word changed, and, where the suite names them, `listen-pass.ts` with its minute and its deadline changed. Kept out of the image by its name |
@@ -151,8 +151,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   the pass has had no answer, `ob1.mcp.listen_pass.unanswered`;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
-  (`client`, `stop`, `server` or, since SMD-4493, `revoked`) and how long it
-  was held; with a log record and a point on `ob1.mcp.listen_stream.duration`
+  (`client`, `stop`, `server` or, since SMD-4493, `revoked` or `ordered`) and how
+  long it was held; with a log record and a point on `ob1.mcp.listen_stream.duration`
   where telemetry is sent.
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,
   `/worker-release-leases`, `/worker-run`, `/jobs/<id>` and `/jobs/<id>/stream` are the

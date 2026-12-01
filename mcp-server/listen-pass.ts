@@ -13,9 +13,19 @@
 // the last stream ended stood for as long as none was held, the REST core long since well; and the stream that came
 // next read as unanswered for all that time (review pass 3).
 //
+// An operator's order (decision 4, `end_listen_streams`) comes on the same answer: beside a pair's standing, the
+// latest order on its name, with its id and its age as its row was read. The pass ends the streams held under that
+// name that were opened before the order, whatever their digest, and remembers the order's id for the name, so
+// that each order is applied once however the clocks read: a stream opened again after it is never ended by it.
+// The order is placed in time by its age, counted back from when the request that brought it was sent: no later
+// than it was made, so no stream opened after it is ended, and one opened in the moment before it can be missed.
+// A caller answered `revoked` or `unknown` and ordered too has those streams ended as `revoked`, and what is left
+// under its name as ordered. With no answer no order is applied, and it waits for a pass that reads it.
+//
 // What it says: one line as an outage begins and one as it ends, where a line at each pass would be one a
-// minute; one line while streams are held for callers no digest was given for, which it cannot ask of; and one
-// for a pass that throws, which the timer writes.
+// minute; one line while streams are held for callers no digest was given for, which it cannot ask of; one
+// for a pass that throws, which the timer writes; and, where an answer gives the standings and not the orders,
+// one line as that begins and one as it ends.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import type { ListenStreams } from "./listen-streams.ts";
 
@@ -40,7 +50,23 @@ const PAIRS_A_REQUEST = 256;
  */
 const BYTES_A_REQUEST = 768 * 1024;
 
+/**
+ * The most names whose last order applied is remembered, the names ordered longest ago forgotten first: four times
+ * the server's own bound on streams, so every name that holds one is among them. A name forgotten has its order
+ * read again, and is then ended by it only where a stream of its own reads as opened before the order.
+ */
+export const LISTEN_ORDERS_REMEMBERED = 1024;
+
+/** The most characters of an order's id that are kept: the route's is 36. A longer one is no order of the route's shape. */
+const ORDER_ID_MAX = 64;
+
+/** What no name an order can be made on holds, and the route leaves out of its read. */
+const NUL = String.fromCharCode(0);
+
 type Pair = { name: string; digest: string };
+
+/** An order as the route gives it for a pair, as much of it as the pass uses: `at` is for showing, and is not read. */
+type Order = { id: string; ageS: number };
 
 /**
  * The pair asked of while an outage is open and no caller holds a stream: it names no caller, a digest of noughts
@@ -60,7 +86,7 @@ export type PassRest = { call: (name: "callers_standing", input: { callers: Pair
  */
 export type PassView = { answered: string | null; unanswered_since: string | null };
 
-/** What one pass did, for its caller and a suite: the requests it made, how many were answered, and the streams it ended. */
+/** What one pass did, for its caller and a suite: the requests it made, how many were answered, and the streams it ended, a revoked caller's and those under an order together. */
 export type PassResult = { asked: number; answered: number; ended: number };
 
 export interface ListenPass {
@@ -115,6 +141,30 @@ function standingsOf(asked: readonly Pair[], body: unknown): ("stands" | "revoke
   return standings;
 }
 
+/**
+ * What a 200 that gave the standings says of an operator's orders: the order on each name asked of that has one; or
+ * why it gives none, for the line; or null, where it says nothing either way. `ordersRead` true says that every
+ * order on a name asked of is in the answer. A question of names that all hold a NUL is answered so with nothing
+ * read, which says nothing of whether the orders can be read. Anything but true or false is an answer that does
+ * not speak of orders, as a REST core from before them gives. An order that is not of the route's shape leaves
+ * this answer's orders unread, and its standings stand all the same.
+ */
+function ordersOf(asked: readonly Pair[], body: unknown): { orders: Map<string, Order> } | { unread: string } | null {
+  const { ordersRead, callers: given } = body as { ordersRead?: unknown; callers: { order?: unknown }[] };
+  if (ordersRead === false) return { unread: "the REST core could not read them" };
+  if (ordersRead !== true) return { unread: "its answer says nothing of them, as a REST core from before SMD-4493's orders says nothing" };
+  if (asked.every((pair) => pair.name.includes(NUL))) return null;
+  const orders = new Map<string, Order>();
+  for (const [i, pair] of asked.entries()) {
+    const order = given[i].order as { id?: unknown; ageSeconds?: unknown } | null | undefined;
+    if (order === undefined) continue;
+    const { id, ageSeconds } = order ?? {};
+    if (typeof id !== "string" || id.length === 0 || id.length > ORDER_ID_MAX || !Number.isFinite(ageSeconds) || (ageSeconds as number) < 0) return { unread: "an order that is not of the route's shape" };
+    orders.set(pair.name, { id, ageS: ageSeconds as number });
+  }
+  return { orders };
+}
+
 /** Why a request of a pass had no answer, for the outage's line: the status and what it means here, never the answer's own words. */
 function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number): string {
   if (status === null) return (thrown as { name?: unknown } | null)?.name === "TimeoutError" ? `no answer within ${deadlineMs / 1000} s` : "the REST core was not reached";
@@ -130,7 +180,8 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
  * The pass over one app's streams. `rest` is the REST client; `stopped` says whether the stop's drain has ended,
  * after which no pass is made, and one whose answer comes after ends nothing and says nothing (the streams are
  * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. The pass sets the
- * streams' `passed`, which keyed /health reads.
+ * streams' `passed`, which keyed /health reads. `now` is the clock, `Date.now` as it comes: an order is placed by it
+ * against a stream's opening, which the app keeps by `Date.now`.
  */
 export function createListenPass(deps: { streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number }): ListenPass {
   const { streams, rest, stopped, warn } = deps;
@@ -141,6 +192,10 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
   let unansweredSince: number | null = null;
   /** Whether the line for streams held under no digest has been written, for as long as any is held. */
   let unaskedSaid = false;
+  /** The id of the order last applied to each name, the name ordered last coming last (decision 4). */
+  const applied = new Map<string, string>();
+  /** When the pass was made that first had an answer without the orders, until one gives them. */
+  let ordersUnreadSince: number | null = null;
   let running: Promise<PassResult> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
@@ -160,18 +215,23 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // so that the outage ends when the REST core answers and not whenever a stream is next held. Ended here
     // unsaid, its beginning was said again each time a stream came back; left unasked, it stood for a day with
     // the REST core well.
+    // So it is while the orders are unread, for the same reason: that ends when an answer gives them again.
     const noCaller = callers.length === 0;
-    if (noCaller && unansweredSince === null) return nothing;
+    if (noCaller && unansweredSince === null && ordersUnreadSince === null) return nothing;
     const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);
     const toEnd: Pair[] = [];
+    /** The orders this pass was given, one a name: where two requests gave a name each its own, the one made later. */
+    const ordered = new Map<string, { id: string; before: number }>();
     let [answered, why] = [0, ""];
+    let [ordersGiven, ordersUnread, whyUnread] = [0, 0, ""];
     for (const asked of requests) {
-      let [status, thrown]: [number | null, unknown] = [null, undefined];
+      let [status, thrown, body]: [number | null, unknown, unknown] = [null, undefined, undefined];
       let standings: ReturnType<typeof standingsOf> = null;
+      const sentAt = now();
       try {
         const answer = await rest.call("callers_standing", { callers: asked }, { signal: AbortSignal.timeout(deadlineMs) });
-        status = answer.status;
-        if (status === 200) standings = standingsOf(asked, answer.body);
+        [status, body] = [answer.status, answer.body];
+        if (status === 200) standings = standingsOf(asked, body);
       } catch (err) {
         thrown = err;
       }
@@ -182,11 +242,38 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
       }
       answered++;
       if (!noCaller) for (const [i, standing] of standings.entries()) if (standing !== "stands") toEnd.push(asked[i]);
+      const given = ordersOf(asked, body);
+      if (given === null) continue;
+      if ("unread" in given) {
+        ordersUnread++;
+        whyUnread ||= given.unread;
+        continue;
+      }
+      ordersGiven++;
+      // The pair that names no caller has a name an operator can order: nothing is ended for it.
+      if (noCaller) continue;
+      for (const [name, order] of given.orders) {
+        const before = sentAt - order.ageS * 1000;
+        const other = ordered.get(name);
+        if (other === undefined || before > other.before) ordered.set(name, { id: order.id, before });
+      }
     }
     // The stop's drain ended while the pass asked: nothing is ended, the streams being the stop's, and nothing is
     // said or kept of this pass, no other following it.
     if (stopped()) return { asked: requests.length, answered, ended: 0 };
-    const ended = toEnd.length > 0 ? streams.end(toEnd) : 0;
+    let ended = toEnd.length > 0 ? streams.end(toEnd) : 0;
+    // An operator's orders, each applied once: across the whole pass, since one name can be in two requests, and
+    // after the revoked, whose streams are theirs. Its id is remembered whatever it ended.
+    const due = [...ordered].filter(([name, order]) => applied.get(name) !== order.id);
+    if (due.length > 0) ended += streams.endOrdered(due.map(([name, order]) => ({ name, before: order.before })));
+    for (const [name, order] of due) {
+      applied.delete(name);
+      applied.set(name, order.id);
+    }
+    for (const name of applied.keys()) {
+      if (applied.size <= LISTEN_ORDERS_REMEMBERED) break;
+      applied.delete(name);
+    }
     if (answered > 0) answeredAt = now();
     if (answered === requests.length) {
       if (unansweredSince !== null) {
@@ -200,6 +287,19 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
         ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
         : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): their listen streams are kept meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`,
         { state: "unanswered", cause: why, requests: requests.length, unanswered: requests.length - answered });
+    }
+    // The orders unread: by the answers this pass had, one that gave none beginning it and all that spoke of them
+    // giving them ending it. A pass with no answer says nothing of them, and the outage's line stands for it.
+    if (ordersUnread > 0) {
+      if (ordersUnreadSince === null) {
+        ordersUnreadSince = madeAt;
+        warn(`listen pass: the REST core said which callers stand and not which an operator has ordered ended, in ${ordersUnread} of the pass's ${requests.length} request${requests.length === 1 ? "" : "s"} (${whyUnread}): an order ends no listen stream meanwhile, and is applied by the first pass that reads it`,
+          { state: "orders_unread", cause: whyUnread, requests: requests.length, unread: ordersUnread });
+      }
+    } else if (ordersGiven > 0 && ordersUnreadSince !== null) {
+      const afterS = Math.max(0, Math.round((now() - ordersUnreadSince) / 1000));
+      warn(`listen pass: an operator's orders are read again, ${afterS} s after an answer first gave none`, { state: "orders_read", after_s: afterS });
+      ordersUnreadSince = null;
     }
     return { asked: requests.length, answered, ended };
   };
