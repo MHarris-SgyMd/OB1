@@ -75,6 +75,8 @@ const TABLES = [
   // 115's work claims (SMD-3597): no foreign key either way — a claim names a
   // ticket by its key, not a thought — so its place is free. Its CASCADE takes
   // the helpers whose arguments are its row type.
+  // 158's stamps of whose move a claim is (SMD-4596): before work_claims, which their foreign key names.
+  "work_claim_waits",
   "work_claims",
   // 140's per-holder claim cap (SMD-3606): the operator's cap settings, no
   // foreign key either way; its CASCADE takes its triggers.
@@ -441,6 +443,11 @@ const FUNCTIONS = [
   "ob1_work_claim_holder_live_count(text, uuid, timestamp with time zone)",
   // 145 (SMD-3606): the operator's one-call release of every live claim a holder holds.
   "release_holder_claims(text, text, jsonb)",
+  // 158 (SMD-4596): whose move a claim is. The two readers take work_claims' row type and go with its CASCADE; named anyway.
+  "ob1_work_claim_waits_guard()",
+  "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
+  "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
+  "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
   // reader, the operator setter (which maps the standing keys), the brain_info getter, the mapping's cap, the guard's
   // check that the setter writes, and a scoped key's bare form.
@@ -560,6 +567,10 @@ const FUNCTIONS = [
   "ob1_thread_relink_subject()",
   // 123 (SMD-3669): the agenda and the blockers it names.
   "ob1_item_blockers(text, text)",
+  // 156 (SMD-4594): what each ticket gates, read by the agenda.
+  "ob1_gated_keys(text[], integer, boolean)",
+  // 157 (SMD-4594): the open blockers behind a blocked ticket that nothing blocks, and its own that nothing finishes, read by the agenda.
+  "ob1_blocked_roots(text[])",
   "agenda(jsonb, jsonb, integer, boolean, boolean, boolean, jsonb, timestamp with time zone)",
   // 124 (SMD-4162): the agenda again, under a ninth argument (123's eight-argument one above, dropped by 124, kept for a
   // schema reset at 123).

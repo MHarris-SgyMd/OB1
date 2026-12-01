@@ -1446,6 +1446,9 @@ calls does.
 | `REFUSED_CLAIM_KEY` | 403 | An ingested (importer's) key, which cannot claim. |
 | `CLAIM_CAP_UNATTRIBUTED` | 503 | `set_work_claim_cap` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `PRIORITY_UNATTRIBUTED`, for the cap setter (SMD-3606 PR 1b). |
 | `RELEASE_HOLDER_UNATTRIBUTED` | 503 | `release_holder_claims` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for the holder-release (SMD-3606 PR 3). |
+| `SUBJECT_REPO_UNATTRIBUTED` | 503 | `set_subject_repo` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong or refusing (`registry_misconfigured`, `registry_refused`: not retryable until an operator acts). |
+| `SUBJECT_REPO_TOO_MANY_KEYS` | 409 | `set_subject_repo`'s mapping would move more keys than one mapping takes: `keys`, `targets` (null where the keys alone passed the cap) and `max`. Nothing is set; batching is SMD-4559. |
+| `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
 | `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, which needs the id to classify an operator. |
 
 A whole ticket and any of its pieces are the same work; two different pieces are not.
@@ -1547,6 +1550,30 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `{holder, released, claims}`: `released` the count ended, `claims` each ended claim's id,
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
+- **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
+  migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
+  GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
+  clears it with `null`. Setting one maps every standing bare key to its scoped twin
+  (`pr:12` to `pr:<owner>/<repo>#12`) in the same call, a pull request's key to the
+  repository its own GitHub link names first; from then on a pass writes scoped keys,
+  and `thread` reads a bare key as the repository's. `remap_previous: true` also moves
+  the keys scoped to the repository it replaces, to correct a mistaken one; by default
+  they stay. The repository is trimmed and lowercased, and one 153's rule refuses is
+  refused `REFUSED_INPUT` (400) by the schema; a remap with no repository is refused
+  `REFUSED_SUBJECT_REPO_INPUT` (400, `problem` `remap_needs_repo`). Past the scope, the
+  database admits a key the operator classified `operator`, by its agent id, alone: any
+  other is refused `REFUSED_NOT_OPERATOR` (403); while the registry cannot give the
+  key's agent id the call is refused `SUBJECT_REPO_UNATTRIBUTED` (503, retryable as
+  `set_work_claim_cap`'s `CLAIM_CAP_UNATTRIBUTED`). A mapping past its cap (2,000 keys,
+  their targets counted beside them) is refused `SUBJECT_REPO_TOO_MANY_KEYS` (409:
+  `keys`, `targets`, null where the bound on the keys alone refused, and `max`), nothing
+  set; batching is SMD-4559. On a database with 153 and not 155 the call faults, nothing
+  set: 153's setter would scope a key to the setting's repository where its link names
+  another. The answer is `{changed, repo, previous, setAt, setBy, mapped, closedAlone,
+  unscopable, remapped, keys, thoughts, caller}`, with `remapSkipped` (`standing`,
+  `none_before` or `refused_before`) when `remap_previous` could move no scoped key.
+  `brain_info`'s `database.subjectRepo` shows the one standing; a replaced setting stays
+  as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
   `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`
@@ -1648,7 +1675,7 @@ it, each over REST and MCP alike:
 | `decide_item_close` | `POST /v1/item-proposals/{id}/decision` | capture | `{outcome: accepted\|rejected, proposal, item, event}` |
 | `item_history` | `GET /v1/items/{id}` | read | `{item, events, proposals}` |
 | `list_items` | `GET /v1/items` | read | `{items, truncated}`, each item with `overdue` and `pendingProposals` |
-| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, boardSync, claimsRead, claimsLive, keyed, order, weights, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124), a tie by the sooner due time, then the more open items it unblocks (migration 137, SMD-4264), then kind and key, each with its terms, claims and blockers, a ticket with its `status` and `statusType`; a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`) |
+| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`) |
 | `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,500 to 17,200 characters at the default 8 hits and about 55,500 for the largest shape tested: each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations and 3 priorities, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers and one holder of each kind kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; each cut counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap. A query_log row of its own kind (126), saying why a board was not read |
 
 - **Capture proposes items** (SMD-3665 PR 3a). A capture that writes a thought opens a
@@ -1999,8 +2026,10 @@ stripped (`X-Forwarded-Prefix`).
   `OB1_AGENT_CACHE_TTL_MS` later. The exceptions are a lookup of that key
   already in flight, which caches its earlier answer again, and a registry that
   cannot be reached at that next request, which serves the key by name. The
-  route is what the MCP server will ask of the callers whose listen streams it
-  holds (`docs/mcp-listen-streams.md`); nothing asks it yet.
+  route is what the MCP server asks, once a minute, of the callers whose listen
+  streams it holds (`docs/mcp-listen-streams.md`, SMD-4493); a server that
+  holds none asks nothing, except while a pass of its has had no answer, when
+  it asks of no caller; and no server holds one yet.
 - **Authorization** is the key's: `x-brain-key`, `x-access-key` or `Authorization:
   Bearer` — never `?key=`, which only URL-only MCP connectors need. No key or a
   wrong one is a 401 `UNAUTHORIZED`, a revoked one a 401 `REVOKED`, a busy registry
