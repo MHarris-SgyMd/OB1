@@ -4130,6 +4130,38 @@ else {
       await claims.unsafe("GRANT SELECT ON work_claims TO ob1_pf_capture");
       assert(/!  ticket claims\s+the server's role holds no [A-Z, ]*SELECT[A-Z, ]* on work_claims: claim_work, renew_claim, release_claim and list_claims fail naming the table, and every read's claimed label says its claims could not be read \(SMD-3599\); agenda answers unfiltered by claims and refuses holder mine \(SMD-3669\)/.test(noSelect.out),
              `…and without SELECT on it, the claim calls and every read's claimed label are named (${noSelect.out.split("\n").find((l) => /ticket claims/.test(l))?.trim().slice(0, 200)})`);
+      // 158's stamps (SMD-4596 PR 2). With work_claims ungranted too, the one warning names both tables: the same grant gives both.
+      const claimsLine = (out: string) => out.split("\n").find((l) => /ticket claims/.test(l))?.trim() ?? "";
+      assert(/on work_claims: .*; nor INSERT on work_claim_waits \(migration 158\), which the same grant gives/.test(claimsLine(missingBoth.out)),
+             `a role without the claims group's writes is told work_claim_waits is ungranted too, by the one grant (${claimsLine(missingBoth.out).slice(-120)})`);
+      // A role holding the group's older grants alone: work_claims whole, work_claim_waits not (158's header, WHO READS).
+      await claims.unsafe("GRANT INSERT, UPDATE ON work_claims TO ob1_pf_capture");
+      let noWaits, noWaitsInsert, waitsHeld, before158;
+      try {
+        await claims.unsafe("REVOKE SELECT ON work_claim_waits FROM ob1_pf_capture");
+        noWaits = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        await claims.unsafe("GRANT SELECT ON work_claim_waits TO ob1_pf_capture");
+        noWaitsInsert = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        // A brain before 158 has no such table: the row says nothing of it. Renamed away for the one run, then back.
+        await claims.unsafe("ALTER TABLE work_claim_waits RENAME TO work_claim_waits_away_pf");
+        try { before158 = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); }
+        finally { await claims.unsafe("ALTER TABLE work_claim_waits_away_pf RENAME TO work_claim_waits"); }
+        await claims.unsafe("GRANT INSERT ON work_claim_waits TO ob1_pf_capture");
+        waitsHeld = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      } finally {
+        // As the steps after this one found the role: SELECT on every table, no write on either claims table.
+        await claims.unsafe("GRANT SELECT ON work_claim_waits TO ob1_pf_capture");
+        await claims.unsafe("REVOKE INSERT ON work_claim_waits FROM ob1_pf_capture");
+        await claims.unsafe("REVOKE INSERT, UPDATE ON work_claims FROM ob1_pf_capture");
+      }
+      assert(/!  ticket claims\s+the server's role holds no SELECT, INSERT on work_claim_waits \(migration 158\): list_claims and every read's claimed label read no state \(each claim's waiting is null, list_claims saying waitingUnread: ungranted\), and set_claim_waiting fails naming the table; claim_work, renew_claim and release_claim are unaffected/.test(noWaits.out)
+             && /Grant the claims group again, which 158 widened \(SMD-4596\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(noWaits.out)
+             && !/158_claim_waiting\.sql/.test(noWaits.out),
+             `a role holding work_claims and not work_claim_waits is warned by name: no state read, set_claim_waiting failing, the fix migrate.ts --grant and no file to apply by hand (${claimsLine(noWaits.out).slice(0, 200)})`);
+      assert(/!  ticket claims\s+the server's role holds no INSERT on work_claim_waits \(migration 158\): set_claim_waiting fails naming the table; claim_work, renew_claim and release_claim are unaffected/.test(noWaitsInsert.out),
+             `…with SELECT and no INSERT, set_claim_waiting alone is named (${claimsLine(noWaitsInsert.out).slice(0, 200)})`);
+      assert(!/work_claim_waits/.test(claimsLine(before158.out)) && !/work_claim_waits/.test(claimsLine(waitsHeld.out)) && !/work_claims:/.test(claimsLine(waitsHeld.out)) && claimsLine(before158.out) === claimsLine(waitsHeld.out),
+             `…and the row says nothing of it on a brain before 158, where it reads as it does for a role holding both grants (${claimsLine(before158.out).slice(0, 120)} | ${claimsLine(waitsHeld.out).slice(0, 120)})`);
       // The agenda (SMD-3669 review pass 6): without SELECT on priority_assertions the priority row names it; without
       // SELECT on open_items both the priority row and the items row do.
       await claims.unsafe("REVOKE SELECT ON priority_assertions FROM ob1_pf_capture");
