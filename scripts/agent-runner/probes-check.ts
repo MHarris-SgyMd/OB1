@@ -338,7 +338,7 @@ export async function selfCheck(): Promise<number> {
       // SMD-4773: the stamp a sweep earned is written never through a link.
       const stampLink = join(fixture, "stamp-link.json");
       symlinkSync(join(fixture, "stamp-elsewhere"), stampLink);
-      const aStamp = { at: "2026-12-01T00:00:00.000Z", claude: { path: "/c", sha256: "0".repeat(64), version: "0" }, host: { bunSha: "b", gitSha: "g", osBuild: "o" }, install: "/i", profile: {}, probes: [] } as unknown as Stamp;
+      const aStamp: Stamp = { at: "2026-12-01T00:00:00.000Z", claude: { path: "/c", sha256: "0".repeat(64), version: "0" }, host: { bunSha: "b", gitSha: "g", osBuild: "o" }, install: "/i", profile: {}, probes: [] };
       await ok(() => { let threw = ""; try { writeStamp(stampLink, aStamp); } catch (e) { threw = (e as Error).message; } return threw.includes("ELOOP") && !existsSync(join(fixture, "stamp-elsewhere")); }, "writeStamp refuses a symlink at the stamp's path: nothing is written where it points");
       const stampFile = join(fixture, "stamp.json");
       writeStamp(stampFile, aStamp);

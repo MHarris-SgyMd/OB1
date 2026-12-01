@@ -389,8 +389,9 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
  * is kept beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches
  * back.
  *
- * A marker (RUNNER_MADE, SWEEP_PENDING) that is there but no plain file, a link among them, is refused first, before
+ * A marker (RUNNER_MADE, SWEEP_PENDING) that is there but no plain file (a link, a directory) is refused first, before
  * any ref is read: the runner writes its markers as plain files alone (SMD-4773).
+ *
  * With nothing to delete, no sweep pending and RUNNER_MADE there, it reads and does nothing else. Otherwise, with `apply`
  * false (`--plan`) it refuses, naming what a sweep would delete, and writes nothing. With `apply` it writes SWEEP_PENDING
  * first, deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never

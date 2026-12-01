@@ -218,7 +218,8 @@ const ORIGIN_HEAD = "refs/remotes/origin/HEAD";
  * checks: no other ref, and no object left that no ref reaches, before it removes TIDY_PENDING; a tidy that fails or is
  * stopped partway leaves it, and the next make or move finishes it. The caller holds the bare repository's lock
  * (live-run.ts lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns whether it ran,
- * how many refs it deleted, and a problem or null.
+ * how many refs it deleted, and a problem or null. A TIDY_PENDING that is no plain file is refused before anything is
+ * written, its problem marked `stuck`: the next move refuses it again (SMD-4773).
  */
 function tidyInstall(git: GitRun, path: string, source: string): { ran: boolean; deleted: number; problem: string | null; stuck?: true } {
   const started = Date.now();
