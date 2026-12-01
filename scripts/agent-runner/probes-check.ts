@@ -5,7 +5,7 @@
  * (`bun scripts/agent-runner/probes.ts --self-check`); the probes themselves run on the pinned Claude Code, on macOS.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -18,7 +18,7 @@ import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { REAL_DEPS, descendantsOf, fileSha256, initProblem, loggedIds, readNoFollow, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -335,6 +335,14 @@ export async function selfCheck(): Promise<number> {
       const linkp = join(fixture, "helper-link");
       symlinkSync(join(fixture, "appendlog-elsewhere"), linkp);
       await ok(() => { let threw = false; try { appendLog(linkp, "x\n"); } catch { threw = true; } return threw && !existsSync(join(fixture, "appendlog-elsewhere")); }, "appendLog refuses a symlink (O_NOFOLLOW): nothing is written through it");
+      // SMD-4773: the stamp a sweep earned is written never through a link.
+      const stampLink = join(fixture, "stamp-link.json");
+      symlinkSync(join(fixture, "stamp-elsewhere"), stampLink);
+      const aStamp: Stamp = { at: "2026-12-01T00:00:00.000Z", claude: { path: "/c", sha256: "0".repeat(64), version: "0" }, host: { bunSha: "b", gitSha: "g", osBuild: "o" }, install: "/i", profile: {}, probes: [] };
+      await ok(() => { let threw = ""; try { writeStamp(stampLink, aStamp); } catch (e) { threw = (e as Error).message; } return threw.includes("ELOOP") && !existsSync(join(fixture, "stamp-elsewhere")); }, "writeStamp refuses a symlink at the stamp's path: nothing is written where it points");
+      const stampFile = join(fixture, "stamp.json");
+      writeStamp(stampFile, aStamp);
+      await ok(() => (statSync(stampFile).mode & 0o777) === 0o600 && JSON.parse(readFileSync(stampFile, "utf8")).install === "/i", "writeStamp writes the stamp owner-only, as JSON");
       // writeNoFollow / readNoFollow round-trip, and refuse a symlink target.
       const wf = join(fixture, "nofollow.txt");
       writeNoFollow(wf, "round-trip");

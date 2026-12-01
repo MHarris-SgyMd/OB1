@@ -50,7 +50,7 @@ import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, rea
 import { IN_PROGRESS } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
-import { REAL_DEPS, runSession, writeNoFollow, type Pinned } from "./session.ts";
+import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
@@ -389,6 +389,9 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
  * is kept beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches
  * back.
  *
+ * A marker (RUNNER_MADE, SWEEP_PENDING) that is there but no plain file (a link, a directory) is refused first, before
+ * any ref is read: the runner writes its markers as plain files alone (SMD-4773).
+ *
  * With nothing to delete, no sweep pending and RUNNER_MADE there, it reads and does nothing else. Otherwise, with `apply`
  * false (`--plan`) it refuses, naming what a sweep would delete, and writes nothing. With `apply` it writes SWEEP_PENDING
  * first, deletes the refs, points HEAD at main, expires every reflog, removes any `.keep` file (a kept pack is never
@@ -401,7 +404,14 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
  */
 export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now = Date.now()): { ok: true; deleted: number } | { ok: false; problem: string } {
   const started = now;
-  const made = existsSync(join(bareRepo, RUNNER_MADE)) ? "runner" : "clone";
+  // The markers are read with their links not followed: the runner writes them as plain files alone, so anything else
+  // there (a link that would count as the marker, a directory) was put there by someone else, and is refused (SMD-4773).
+  const pending = join(bareRepo, SWEEP_PENDING);
+  const madeAt = markerAt(join(bareRepo, RUNNER_MADE));
+  const pendingAt = markerAt(pending);
+  const odd = [madeAt === "other" ? RUNNER_MADE : "", pendingAt === "other" ? SWEEP_PENDING : ""].filter(Boolean);
+  if (odd.length) return { ok: false, problem: `the bare repo's ${odd.join(" and ")} is not a plain file: the runner writes its markers as plain files alone, so it was tampered with` };
+  const made = madeAt === "file" ? "runner" : "clone";
   const strays = (): string[] | string => {
     const refs = git(["-C", bareRepo, "for-each-ref", "--format=%(refname)"]);
     if (refs.code !== 0) return `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
@@ -409,10 +419,9 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   };
   const found = strays();
   if (typeof found === "string") return { ok: false, problem: found };
-  const pending = join(bareRepo, SWEEP_PENDING);
-  if (found.length === 0 && made === "runner" && !existsSync(pending)) return { ok: true, deleted: 0 };
+  if (found.length === 0 && made === "runner" && pendingAt === "none") return { ok: true, deleted: 0 };
   if (!apply) {
-    const why = [found.length ? `${found.length} stray ref(s), ${found.slice(0, 3).join(", ")}${found.length > 3 ? ", …" : ""}` : "", made === "clone" ? "made by clone --bare before SMD-4574" : "", existsSync(pending) ? "a sweep left unfinished" : ""].filter(Boolean).join("; ");
+    const why = [found.length ? `${found.length} stray ref(s), ${found.slice(0, 3).join(", ")}${found.length > 3 ? ", …" : ""}` : "", made === "clone" ? "made by clone --bare before SMD-4574" : "", pendingAt === "file" ? "a sweep left unfinished" : ""].filter(Boolean).join("; ");
     return { ok: false, problem: `the bare repo needs a sweep (${why}). --plan changes nothing: \`setup.ts checkout\` or --execute sweeps it` };
   }
   const marked = writeMark(pending, `a sweep began at ${new Date(started).toISOString()}; the next run finishes it\n`);
@@ -605,12 +614,28 @@ export type ExecCtx = {
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
-function ensureConfigDir(ctx: ExecCtx, configDir: string): void {
+export function ensureConfigDir(ctx: Pick<ExecCtx, "runnerGit" | "bareRepo" | "base">, configDir: string): void {
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const claude = join(configDir, "CLAUDE.md");
   if (existsSync(claude)) return;
   const show = ctx.runnerGit(["-C", ctx.bareRepo, "show", `${ctx.base}:CLAUDE.md`]);
-  writeFileSync(claude, show.code === 0 ? show.stdout : "");
+  // Never through a link (a dangling one reads as absent to existsSync, so it reaches this write), with the mode
+  // writeFileSync gave, under the umask (SMD-4773).
+  writeNoFollow(claude, show.code === 0 ? show.stdout : "", 0o666);
+}
+
+/**
+ * The bot identity the sessions commit with (GIT_CONFIG_GLOBAL): a fixed file in the state directory, rewritten each
+ * run never through a link (SMD-4773), readable by the sessions' git (0644). Its path, or a problem, not a throw.
+ */
+export function writeBotConfig(state: string, bot: { name: string; email: string }): { path: string } | { problem: string } {
+  const path = join(state, "bot.gitconfig");
+  try {
+    writeNoFollow(path, `[user]\n\tname = ${bot.name}\n\temail = ${bot.email}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n`, 0o644);
+    return { path };
+  } catch (e) {
+    return { problem: `writing ${path} failed: ${(e as Error).message}` };
+  }
 }
 
 /** The session's paths for a run step. The record and config are SUBDIRS of the run directory (`dirname(root)`), siblings of the clone — not the run directory itself, which holds the clone and would fail profile.ts's pathsProblem (the root must be apart from the record). run.ts clones to `<dir>/clone` and checks the review out at `<dir>/review`. */
@@ -871,10 +896,11 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
     const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
 
-    // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL), a fixed file; prepareClone also sets the clone's own.
+    // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
     mkdirSync(state, { recursive: true, mode: 0o700 });
-    const gitConfig = join(state, "bot.gitconfig");
-    writeFileSync(gitConfig, `[user]\n\tname = ${bot.name}\n\temail = ${bot.email}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n`, { mode: 0o644 });
+    const botConfig = writeBotConfig(state, bot);
+    if ("problem" in botConfig) return refuse(botConfig.problem);
+    const gitConfig = botConfig.path;
 
     const ctx: ExecCtx = {
       install, bun: process.execPath, devGit, runnerGit: io.git,
