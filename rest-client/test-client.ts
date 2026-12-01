@@ -133,6 +133,7 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // The review list (SMD-4596 PR 3): its limit, rise age and weights ride the query string.
     review_list: { limit: 7, rise_hours: 0.5, weights: { unknown: 3, count_inferred: true } },
     release_holder_claims: { holder: "claude-code & a branch", reason: "retired a hog & more?" },
+    end_listen_streams: { name: " oauth:op+gui/α & more?", reason: "its client is gone & more?" },
     // The operator's subject-key repository (SMD-3887 PR 3b-2): padding and any case in, trimmed and lowercase as parsed.
     set_subject_repo: { repo: " Acme/App ", remap_previous: true },
     // Priority assertions (SMD-3664): the item in the path — a ticket key and a uuid — the rest in the body or none.

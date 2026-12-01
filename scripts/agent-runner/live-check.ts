@@ -165,7 +165,7 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
       seen.deps = deps;
       await input.precheck();
       if (res === "throw") throw new Error("a bug in the publish wiring");
-      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, step: "precheck", reason: "stub", ...res };
+      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
     },
     async precheck(input) {
       seen.precheck = input;
@@ -527,14 +527,17 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(p.input);
       ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push didn't complete") && commentBody(p.gqlCalls).includes("until the runner retries publishes"), "handed back, saying the push couldn't be done now and why the ticket comes back");
       ok(!r.owed.some((o) => o.startsWith("publish")) && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "no publish is left owed: the ticket is a person's now");
-      ok(commentBody(p.gqlCalls).includes("may have reached this repo") && releaseBody(p.fetchCalls).includes("may have reached GitHub") && readRecord(p.run.dir).pushed === "maybe", "a push that didn't finish may have landed: the comment, the release and the record say so");
+      ok(commentBody(p.gqlCalls).includes("may have reached this repo") && releaseBody(p.fetchCalls).includes("may have reached GitHub") && readRecord(p.run.dir).pushed === "maybe" && readRecord(p.run.dir).stop?.unsent === false && commentBody(p.gqlCalls).includes("the ticket can be run again only once the branch is deleted"), "a push that didn't finish may have landed: the comment, the release and the record say so (its stop not unsent), and the comment that only deleting the branch lets the ticket run again");
+      const u = publishing("unsent", { step: "push", unsent: true, owed: [{ kind: "publish", why: "the push failed: no token", at: "t" }], reason: "the push failed: no token" });
+      const ru = await liveRun(u.input);
+      ok(ru.outcome === "work-failure" && commentBody(u.gqlCalls).includes("the push couldn't start, so nothing reached GitHub") && commentBody(u.gqlCalls).includes("it was not pushed") && !commentBody(u.gqlCalls).includes("may have reached") && !releaseBody(u.fetchCalls).includes("may have reached") && readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran (no token) reached nothing: the comment says it was not pushed, neither it nor the release says it may have, and its record holds no push and says unsent");
     });
 
     await section("a branch pushed with no draft PR: the comment and the release say it was pushed (cut 3b-2b)", async () => {
       const p = publishing("pr-refused", { pushed: true, handToPerson: true, step: "pr", reason: "the branch was pushed but GitHub refused the draft PR: 422" });
       const r = await liveRun(p.input);
       const c = commentBody(p.gqlCalls);
-      ok(r.outcome === "work-failure" && c.includes("Branch `agent/smd-9-x` was pushed to this repo, but the runner couldn't confirm a draft PR from it") && c.includes("look for an open PR from it first") && c.includes("open one or delete the branch") && c.includes("the draft PR was refused") && c.includes("ended at step `publish`"), "the comment names the pushed branch, what to do with it, the refusal, and the publish step");
+      ok(r.outcome === "work-failure" && c.includes("Branch `agent/smd-9-x` was pushed to this repo, but the runner couldn't confirm a draft PR from it") && c.includes("look for an open PR from it first") && c.includes("open one to publish its work; the ticket can be run again only once the branch is deleted") && !c.includes("open one or delete") && c.includes("the draft PR was refused") && c.includes("ended at step `publish`"), "the comment names the pushed branch, what to do with it, the refusal, and the publish step");
       ok(releaseBody(p.fetchCalls).includes("pushed to GitHub, a draft PR from it unconfirmed"), "the release says the branch is on GitHub, and a PR from it unconfirmed");
     });
 
@@ -627,7 +630,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
       const steps: PublishResult["step"][] = ["precheck", "renew", "push", "pr", "done"];
-      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, step, reason: "" })));
+      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
       ok(words.every((w) => w.length > 0 && w.length <= 200) && new Set(words).size >= 9, "each step, final or not, has its own words, none over 200 characters");
       const p = publishing("long", { pushed: true, handToPerson: false, step: "pr", reason: "x" });
       p.run.record.branch = `agent/smd-9-${"a".repeat(300)}`;

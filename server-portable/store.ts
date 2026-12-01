@@ -1806,6 +1806,52 @@ export function normaliseReleaseHolder(r: unknown): ReleaseHolderResult {
   throw new Error(`release_holder_claims answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
 }
 
+/** An operator's order that ends one caller's listen streams, as migration 160's order_listen_streams_end made it: the caller's whole name as given, and when, by the database's clock. */
+export type ListenOrder = { id: string; name: string; reason: string; orderedBy: string; orderedAt: string };
+
+/**
+ * A name's latest order, as the store reads it for `POST /v1/callers/standing`, which gives it to the MCP server as a
+ * pair's `order`: its id, which the server is to apply once (SMD-4493's next change); when it was made; and how long
+ * ago that was as its row was read, by the database's clock alone, so the asker need compare no clock of its own with
+ * the database's.
+ */
+export type LatestListenOrder = { name: string; id: string; orderedAt: string; ageSeconds: number };
+
+/**
+ * order_listen_streams_end's answer (160, SMD-4493 PR 3a). Made: the order, the least time between two orders on one
+ * name, and when the next may be made. Refused: NOT_OPERATOR (not a key the registry classifies operator by its agent
+ * id; `kind` what it is), TOO_SOON (the name's latest order is younger than the least time: that order, and when the
+ * next may be), NO_NAME, BAD_NAME or NO_REASON (an argument the surface's schema already refuses, so from a client
+ * these are unreachable, a fault if they come).
+ */
+export type OrderListenEndResult =
+  | { ok: true; order: ListenOrder; leastSeconds: number; againAt: string }
+  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | { ok: false; error: "TOO_SOON"; name: string; leastSeconds: number; last: { id: string; orderedBy: string; orderedAt: string }; againAt: string; message: string }
+  | { ok: false; error: "NO_NAME" | "BAD_NAME" | "NO_REASON"; message: string };
+
+/** order_listen_streams_end's jsonb (160) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
+export function normaliseOrderListenEnd(r: unknown): OrderListenEndResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const part = (v: unknown): Record<string, unknown> => (v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {});
+  if (o?.ok === true && typeof o.least_seconds === "number" && typeof o.again_at === "string") {
+    const e = part(o.order);
+    if (typeof e.id === "string" && typeof e.name === "string" && typeof e.reason === "string" && typeof e.ordered_by === "string" && typeof e.ordered_at === "string") {
+      return { ok: true, order: { id: e.id, name: e.name, reason: e.reason, orderedBy: e.ordered_by, orderedAt: isoTimestamp(e.ordered_at) }, leastSeconds: o.least_seconds, againAt: isoTimestamp(o.again_at) };
+    }
+  }
+  if (o?.ok === false && o.error === "NOT_OPERATOR") return { ok: false, error: "NOT_OPERATOR", kind: word(o.kind), message: word(o.message) ?? "" };
+  if (o?.ok === false && o.error === "TOO_SOON" && typeof o.name === "string" && typeof o.least_seconds === "number" && typeof o.again_at === "string") {
+    const e = part(o.last);
+    if (typeof e.id === "string" && typeof e.ordered_by === "string" && typeof e.ordered_at === "string") {
+      return { ok: false, error: "TOO_SOON", name: o.name, leastSeconds: o.least_seconds, last: { id: e.id, orderedBy: e.ordered_by, orderedAt: isoTimestamp(e.ordered_at) }, againAt: isoTimestamp(o.again_at), message: word(o.message) ?? "" };
+    }
+  }
+  if (o?.ok === false && (o.error === "NO_NAME" || o.error === "BAD_NAME" || o.error === "NO_REASON") && typeof o.message === "string") return { ok: false, error: o.error, message: o.message };
+  throw new Error(`order_listen_streams_end answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
+}
+
 /**
  * Where a page of priority findings ended (SMD-3671 PR 2): the listing's order as three keys, all ascending — `grp` 0
  * for a pending finding and 1 for the rest, `sk` its found_at's epoch (pending: oldest first) or the negated epoch of
@@ -3343,6 +3389,13 @@ export interface ThoughtStore {
    */
   releaseHolderClaims(opts: { holder: string; reason: string; actor?: Actor }): Promise<ReleaseHolderResult>;
   /**
+   * An operator orders one caller's listen streams ended (migration 160's order_listen_streams_end, SMD-4493 PR 3a):
+   * the caller's whole name, taken as given, and a reason; the order is a row, kept. The function decides who may — a
+   * key the registry classifies operator, by its agent id — and refuses a second order on a name inside its least
+   * time. A database before 160 throws.
+   */
+  orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult>;
+  /**
    * The priority review's findings (migration 142, SMD-3671): those of one status (null: every one) and kind (null:
    * every kind), the pending oldest found first, then the rest most recently decided or mooted first, ties by id; `total`
    * counts every one matching and `before` those ahead of the page, which is `limit` of them past `after` (FindingPosition),
@@ -3476,6 +3529,14 @@ export interface ThoughtStore {
    * and a failure throws: it is no answer.
    */
   revokedKeys(keyHashes: readonly string[]): Promise<string[]>;
+
+  /**
+   * The latest order on each of these names that has one (migration 160's listen_stream_orders, SMD-4493 PR 3a): a
+   * read, by name exactly, and nothing written. A name with no order is not among the rows. Its lock wait is capped
+   * as revokedKeys' is and the statement itself at a second, since the route that asks it answers for revocations
+   * too; a failure throws, a database before 160 among them, and the caller decides what that means.
+   */
+  latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]>;
 
   /**
    * Who captured a thought: the actor of its `capture` audit row (008) — the
@@ -3774,7 +3835,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
-  pluginTx: true, trustCeiling: true, revokedKeys: true, jobSink: false, close: false,
+  pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 
 /**
