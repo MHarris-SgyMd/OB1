@@ -632,7 +632,8 @@ export async function main(io: Io): Promise<number> {
     io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
     if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
     if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
-    return result.stage === "ran" || result.stage === "closed" ? 0 : 1;
+    if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));
+    return result.stage === "ran" || result.stage === "closed" || result.stage === "published" ? 0 : 1;
   } finally {
     lock.release();
   }

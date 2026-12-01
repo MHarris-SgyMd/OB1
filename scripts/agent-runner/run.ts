@@ -107,15 +107,29 @@ export type RunInput = {
 };
 
 /**
+ * How the one resume ended, for the PR body's line (publish.ts): `none`, no resume ran; `taken`, its commit is the one
+ * gated; `way-out`, it took the way out and wrote no bundle; `no-commit`, it made no new commit; `not-taken`, its
+ * changes weren't taken (its session didn't finish, its bundle was unusable or over the bounds, or the review's second
+ * read couldn't read it). In every case but `taken`, the commit gated is the reviewed one.
+ */
+export type ResumeKind = "none" | "taken" | "way-out" | "no-commit" | "not-taken";
+
+/**
  * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read,
- * which is what gets pushed, and the model text the PR body fences (the worker's last report, and the review's
- * findings).
+ * which is what gets pushed, the runner's own facts the PR body states (the diff's stat, how the resume ended), and the
+ * model text it fences (the worker's report, the resume's words, and the review's findings).
  */
 export type Publishable = {
   /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's. */
   head: string;
-  /** The worker's last report: the resumed run's when its commit was taken, or when it committed nothing (its words say why it left the findings); else the first run's. Either falls back to the first run's when the resume reported nothing. */
+  /** The worker's report on the commit gated: the resumed run's when its commit was taken (the first run's if it said nothing), else the first run's, whose commit is the one gated. */
   workerReport: string;
+  /** How the one resume ended (`none` when none ran). */
+  resume: ResumeKind;
+  /** The resumed worker's own words when it took the way out or made no new commit, so the PR shows why it left the findings; null otherwise, or when it said nothing. */
+  resumeReport: string | null;
+  /** `git diff --stat` of the commit gated over the base, as the runner took it (its file names are the branch's): empty if it couldn't be taken. */
+  diffStat: string;
   /**
    * The findings listed open in the PR body: the review's own that the second read didn't read as addressed (all of
    * them, as the first report gave them, when no resume was taken), each with the second read's answer when the resume
@@ -124,8 +138,8 @@ export type Publishable = {
   openFindings: string[];
   /**
    * The review's findings its second read found a taken resume addressed (SMD-4573): the review session itself,
-   * resumed, read the resume's changes against them. Cut 3b-2b's PR body is to list them as the review read them,
-   * beside the resume's report (publish.ts takes no such field yet).
+   * resumed, read the resume's changes against them. The PR body lists them as the review read them, beside the
+   * resume's report (publish.ts buildPrBody).
    */
   addressed: string[];
 };
@@ -413,10 +427,10 @@ const RESUME_REF = "refs/runner/resume";
 
 /**
  * Whether the resume's commit can be taken, its commit, its staged bundle and its net diff over the base; else why not,
- * and whether its report still speaks for the branch. A takeable commit is taken only once the second review has read it
- * (keepResumeBundle).
+ * and how the resume ended (`kind`): it took the way out (wrote no bundle), made no new commit, or its changes weren't
+ * taken. A takeable commit is taken only once the second review has read it (keepResumeBundle).
  */
-type ResumeTake = { takeable: true; head: string; staged: string; diff: string } | { takeable: false; why: string; report: boolean };
+type ResumeTake = { takeable: true; head: string; staged: string; diff: string } | { takeable: false; why: string; kind: Exclude<ResumeKind, "none" | "taken"> };
 
 /**
  * Read the resumed worker's bundle, or say why its commit can't be taken. Its bundle is copied into the run's directory
@@ -429,14 +443,14 @@ type ResumeTake = { takeable: true; head: string; staged: string; diff: string }
  */
 function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; base: string; head: string; sizeCapBytes: number; git: GitRun }): ResumeTake {
   const { dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git } = o;
-  const unusable = (why: string): ResumeTake => ({ takeable: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
-  // A resumed worker that wrote no bundle took the way out, or left the findings: said so, not as a bad bundle. The
-  // run keeps the reviewed commit and lists the findings open, as it has since cut 2b; whether a resume's way out
-  // should hand the ticket back instead, as the resume brief says, is 3b-2b's to decide (docs, "Cuts").
+  const unusable = (why: string): ResumeTake => ({ takeable: false, why: `the resume's bundle was unusable (${trunc(why)})`, kind: "not-taken" });
+  // A resumed worker that wrote no bundle took the way out: said so, not as a bad bundle. The run keeps the reviewed
+  // commit and lists the findings open, and a publish shows the worker's reason beside them (the maintainer's
+  // decision for cut 3b-2b, 2026-11-30: publish when there is a reviewed commit).
   try {
     lstatSync(bundlePath);
   } catch {
-    return { takeable: false, why: "the resumed worker wrote no bundle", report: false };
+    return { takeable: false, why: "the resumed worker wrote no bundle (it took the way out)", kind: "way-out" };
   }
   const staged = `${bundleFile(dir)}.resume`;
   const copied = copyBundleIn(bundlePath, staged);
@@ -451,7 +465,7 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
     const resumed = commitAt(git, bareRepo, RESUME_REF);
     if (resumed === null) return unusable("its ref doesn't resolve to a commit");
-    if (resumed === head) return { takeable: false, why: "the resumed worker made no new commit", report: true };
+    if (resumed === head) return { takeable: false, why: "the resumed worker made no new commit", kind: "no-commit" };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
     // A refusal said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short:
     // the problem's own length is bounded (size.ts: at most five paths, each shown printable). A read that failed is
@@ -459,7 +473,7 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     const notTaken = (r: SizeRefusal): ResumeTake => ({
       takeable: false,
       why: r.bound === "unread" ? `the resume's branch couldn't be read (${r.problem})` : `the resume's branch is over the runner's bounds (${BOUND_WORDS[r.bound]}: ${r.problem})`,
-      report: false,
+      kind: "not-taken",
     });
     // Before anything of it is read whole, as the first run's: a resume over the bounds is not takeable, so neither the
     // review's second read nor the gate reads it.
@@ -620,6 +634,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // A resume is not taken unless its second read finished and answered every finding; one that addressed none is
   // taken all the same (maintainer, 2026-11-30), its findings open with the read's answers.
   let workerReport = w.report;
+  let resumeKind: ResumeKind = "none";
+  let resumeReport: string | null = null;
   let addressed: boolean[] = findings.map(() => false);
   let answers: string[] = findings.map(() => "");
   let added: string[] = [];
@@ -637,7 +653,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, report: false };
+    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
       // over the reviewed one, against its findings. A resume that read doesn't finish, or that leaves a finding
@@ -668,6 +684,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       }
       if (refused === null && second !== null) {
         head = take.head;
+        resumeKind = "taken";
         workerReport = r2.report || w.report;
         ({ addressed, answers, added } = second);
         // Its net diff, taken within the bounds before the resume was takeable (takeResume).
@@ -677,11 +694,14 @@ export async function run(input: RunInput): Promise<RunResult> {
         updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}; ${read}`); });
       } else {
         const why = refused;
+        resumeKind = "not-taken";
         updateRecord(dir, (r) => { r.notes.push(`${why}; keeping the pre-resume commit, findings listed open`); });
       }
     } else {
-      // A resume that finished but committed nothing keeps its report: it says why the findings were left.
-      if (take.report) workerReport = r2.report || w.report;
+      // The reviewed commit stays, and the first run's report with it, since that is the commit gated. A resume that
+      // took the way out or made no new commit keeps its words apart: they say why it left the findings.
+      resumeKind = take.kind;
+      if ((take.kind === "way-out" || take.kind === "no-commit") && r2.report.trim() !== "") resumeReport = r2.report;
       updateRecord(dir, (r) => { r.notes.push(`${take.why}; keeping the pre-resume commit, findings listed open`); });
     }
   } else if (decision.resume && sessionId === null) {
@@ -730,5 +750,21 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
   const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
-  return { ...passed, publishable: { head: gated, workerReport, openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary), addressed: findings.filter((_, i) => addressed[i]) } };
+  // The diff's stat for the PR body, taken with the runner's own git as every diff is (no external diff, no textconv,
+  // renames read as a delete and an add, as the gate reads them). The commit is within the runner's bounds by now, so
+  // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
+  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", base, gated]);
+  const diffStat = stat.code === 0 ? stat.stdout : "";
+  return {
+    ...passed,
+    publishable: {
+      head: gated,
+      workerReport,
+      resume: resumeKind,
+      resumeReport,
+      diffStat,
+      openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
+      addressed: findings.filter((_, i) => addressed[i]),
+    },
+  };
 }

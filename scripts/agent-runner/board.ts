@@ -73,18 +73,21 @@ export async function moveToInProgress(gql: Gql, cfg: Config, identifier: string
 }
 
 /**
- * Hand a ticket back, moving it to Backlog (docs, "On a failure"; decision 12). A work failure takes the runner's
+ * Hand a ticket back (docs, "On a failure"; decision 12). A work failure moves it to Backlog, takes the runner's
  * `agent-ready` off and puts `agent-handed-back` on, so a person takes it next and the runner won't; an environment
- * failure keeps the label and moves only the state, so a later tick can take it. One `issueUpdate` either way.
+ * failure keeps the label and moves only the state, so a later tick can take it. A hand-over (`label`, cut 3b-2b: a
+ * publish stopped by someone's act) relabels alone and leaves the state as that person or holder left it. One
+ * `issueUpdate` each.
  */
-export async function handBack(gql: Gql, cfg: Config, input: { identifier: string; kind: "work" | "env"; readyLabelId: string; handedBackLabelId: string }): Promise<MoveResult> {
+export async function handBack(gql: Gql, cfg: Config, input: { identifier: string; kind: "work" | "env" | "label"; readyLabelId: string; handedBackLabelId: string }): Promise<MoveResult> {
   try {
-    const state = await stateId(gql, cfg, BACKLOG);
-    if (!state.ok) return state;
+    // A hand-over moves no state, so it doesn't read Backlog's: a failed read there would leave its relabel owed.
+    const state = input.kind === "label" ? null : await stateId(gql, cfg, BACKLOG);
+    if (state !== null && !state.ok) return state;
     const issue = await issueFacts(gql, input.identifier);
     if (!issue.ok) return issue;
     const relabelled = [...new Set([...issue.labelIds.filter((l) => l !== input.readyLabelId), input.handedBackLabelId])];
-    const mutation = input.kind === "work" ? { stateId: state.id, labelIds: relabelled } : { stateId: state.id };
+    const mutation = state === null ? { labelIds: relabelled } : input.kind === "work" ? { stateId: state.id, labelIds: relabelled } : { stateId: state.id };
     return await update(gql, issue.uuid, mutation);
   } catch (e) {
     return { ok: false, detail: `handing ${input.identifier} back (${input.kind}) failed: ${oneLine(e)}` };

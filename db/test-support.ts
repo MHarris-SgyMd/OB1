@@ -448,6 +448,8 @@ const FUNCTIONS = [
   "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
   "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
   "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
+  // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
+  "review_list(integer, numeric, jsonb, timestamp with time zone)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
   // reader, the operator setter (which maps the standing keys), the brain_info getter, the mapping's cap, the guard's
   // check that the setter writes, and a scoped key's bare form.
