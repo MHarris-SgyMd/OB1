@@ -63,12 +63,13 @@ row() {
 }
 
 # Every row has a time limit (SMD-3647): ROW_LIMIT seconds, CI's 600 for its
-# pair legs. The slowest honest row here under the lanes' load, test-live's
-# sweep shard, took 501-534 s in SMD-4440's runs, so it is near the limit
-# (SMD-4472); OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears it is cut or its sections moved, in
-# test-live.ts's SHARDS, rather than the limit raised, which would hide the
-# next growth: the rest ran 515-578 s and was stopped in seven runs of twenty
-# before claims took [10] from it (SMD-4366).
+# pair legs. The slowest honest row here under the lanes' load, the longest
+# test-live shard, took 501-556 s in SMD-4440's runs, so it is near the limit
+# (SMD-4472); OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears
+# it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
+# limit raised, which would hide the next growth: the rest ran 515-578 s and
+# was stopped in seven runs of twenty before claims took [10] from it
+# (SMD-4366).
 # Scratch files go in PARITY_TMP, macOS's TMPDIR without its closing slash.
 ROW_LIMIT=${OB1_PARITY_ROW_LIMIT:-600}
 case "$ROW_LIMIT" in
@@ -247,10 +248,19 @@ install() {
 # where a fixed split drifted (SMD-3715, then this ticket). WALKED counts the
 # rows a worker reached and RAN those it took, for main()'s count. Outside
 # that lane CLAIMS is unset and every row is the caller's.
+#
+# A worker whose claims' directory has gone stops at once, writing nothing: the
+# exit renamed it away (drop_lanes) and is removing the lanes' directory, where
+# a worker walking on would write its .now and count files under the rm and
+# leave the directory behind; or someone removed it mid-run, and the missing
+# count fails the run (SMD-4440 review pass 3).
 claimed() {
   [ -n "${CLAIMS:-}" ] || return 0
   WALKED=$((WALKED + 1))
-  mkdir "$CLAIMS/$WALKED" 2>/dev/null || return 1
+  if ! mkdir "$CLAIMS/$WALKED" 2>/dev/null; then
+    [ -d "$CLAIMS" ] || exit 1
+    return 1
+  fi
   RAN=$((RAN + 1))
 }
 
@@ -476,7 +486,7 @@ free_count() {
   for w in $FREE_IDS; do
     # stderr first, so a count file that is not there says nothing of its own
     if ! read -r a b 2> /dev/null < "$LANES/free-$w.now.rows"; then
-      said="$said  ✗ worker $w left no count of its rows: cut short, or its file could not be written
+      said="$said  ✗ worker $w left no count of its rows: cut short, its claims' directory gone, or its file not written
 "
     elif [ "$a" != "$rows" ]; then
       said="$said  ✗ worker $w reached $a of the lane's $rows rows by their claims
@@ -569,10 +579,10 @@ LIVE_SHARDS=$(sed -n 's/^ *OB1_LIVE_SHARD=\([a-z][a-z]*\) run db test-live\.ts$/
 # read here at the start as bash read the function, so an edit of this file
 # during a run cannot fail it (SMD-4440 review pass 1). A row line is one check
 # 35 reads as one (its PARITY_VERB_LINE): any indent, assignments before the
-# verb, then run, nodb or typecheck (SMD-4440 review pass 2). A row bash never
-# reaches (dead code, an if not taken) still counts, so its run fails: every
-# worker reached one row fewer.
-FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(run|nodb|typecheck)([[:space:]]|$)')
+# verb, each value bare or quoted whole, then run, nodb or typecheck (SMD-4440
+# review passes 2, 3). A row bash never reaches (dead code, an if not taken)
+# still counts, so its run fails: every worker reached one row fewer.
+FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]*)[[:space:]]+)*(run|nodb|typecheck)([[:space:]]|$)')
 [ "$FREE_ROWS" -gt 0 ] || { echo "ci-parity.sh reads no row in free_rows, so could hold its workers to none" >&2; exit 2; }
 
 # The lanes beside the database lane: each writes to a file, printed when the
@@ -614,10 +624,16 @@ stop_tree() {
 # step, so a worker still walking finds no directory to claim a row in: an
 # rm -rf alone could empty it while a worker made a claim in it again, and that
 # worker ran on, a row it re-claimed twice (SMD-4440 review pass 2).
+#
+# A worker that claimed its row an instant before the rename writes that row's
+# .now file as the rm runs, and the rm then finds the directory not empty: so a
+# failed rm is tried once more a second on, when every worker has stopped at
+# its next claim or is inside a row, writing no new file (SMD-4440 review
+# pass 3).
 drop_lanes() {
   [ -n "$LANES" ] || return 0
   mv "$LANES/free-claims" "$LANES/free-claims.gone" 2> /dev/null
-  rm -rf "$LANES"
+  rm -rf "$LANES" 2> /dev/null || { sleep 1; rm -rf "$LANES"; }
 }
 stop_lanes() {
   local pid
@@ -662,8 +678,13 @@ wait_lane() {
   echo
   echo "  $3, beside the database lane from $LANES_AT s in:"
   cat "$LANES/$2.out"
-  # A database-free worker the others left nothing to (SMD-4440 review pass 2)
-  case "$2" in free-*) [ -s "$LANES/$2.out" ] || echo "      no row: the other workers took them all" ;; esac
+  # A database-free worker the others left nothing to, by its own count: one
+  # cut short has none, and free_count says so (SMD-4440 review passes 2, 3)
+  local ran
+  case "$2" in
+    free-*) read -r _ ran 2> /dev/null < "$LANES/$2.now.rows" && [ "$ran" = 0 ] && echo "      no row: the other workers took them all" ;;
+  esac
+  return 0
 }
 
 main() {
