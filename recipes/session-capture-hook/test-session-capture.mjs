@@ -1027,14 +1027,15 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // prefixed `token` follows a word and `_`.
   const has4663 = (t, r) => scanForSecrets(`seen ${t} ok`).some((x) => x.reason === r);
   const starts4663 = {
-    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
+    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `db.1://user:zqpw1234@h`, `s3-2://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
     noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
     name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`, `GITHUB_TOKEN=abcd1234efgh5678ijkl`, `svc_9_token: abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
     noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`, `token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
   };
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
-    `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
-  // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more (`SVC_A_B_C_TOKEN`)
+    `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
+  // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more words before its `_TOKEN`
+  // (`SVC_A_B_C_TOKEN`)
   // passed JSC's backtracking limit at about 155,000 such lines, and a key after them was missed.
   // Review pass 2: read as one word and `_token`, a prefixed token passed the limit after about 56,000 lines of
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.

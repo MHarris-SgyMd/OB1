@@ -106,12 +106,12 @@ export const SECRET_PATTERNS = [
   // name — `your-api-key-goes-here`, `REPLACE_WITH_YOUR_KEY`, `********`,
   // `get_random_secret_key()` — each refused a whole session (thirteenth); a
   // real key without a digit is rare, and the entropy rule reads one of 32+.
-  // SMD-4663: no unbounded loop over a name's prefix. The lookbehind lets a name start after `_`, so `MY_API_KEY` is found
-  // from its `API_KEY`, and a prefixed `token` needs at most eight words before it, since a match can start at any of
-  // them. The loops only moved where a match began: tried after each `_` of a long run, they read the run's words to its
-  // end each time, and on 400 KB went past JSC's backtracking limit and found nothing, not even a key after the run. The
-  // token's chain stays, bounded (review pass 2): read as one word and `_token`, the rule passed the limit sooner than
-  // main's after 56,000 lines of `X_TOKEN=a.b.c.d.e.f.g.h`.
+  // SMD-4663: no unbounded loop over a name's prefix. The loops only moved where a match began: tried after each `_` of a
+  // long run, they read the run's words to its end each time, and on 400 KB went past JSC's backtracking limit and found
+  // nothing, not even a key after the run. The lookbehind lets a name start after `_`, so `MY_API_KEY` is found from its
+  // `API_KEY`. A prefixed `token` reads at most eight words before it; a match can start at any of them, so any bound
+  // finds the same texts, and eight is a margin. Its chain stays, bounded (review pass 2): read as one word and
+  // `_token`, the rule passed the limit sooner than main's after 56,000 lines of `X_TOKEN=a.b.c.d.e.f.g.h`.
   ["credential assignment", /(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|(?:[A-Z0-9]+_){1,8}token|bearer)\b["']?\s*[:=]\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
   // A credential handed to a command by flag: `--api-key <value>` has no `=`
   // (twelfth review pass). Hyphenated compounds (`--client-secret`,
