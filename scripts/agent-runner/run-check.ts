@@ -203,7 +203,8 @@ export async function selfCheck(): Promise<number> {
     await section("a clean run passes the gate, and the clone and review checkout are removed", async () => {
       const { result, record, dir } = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(result.gatePassed === true, `the gate passed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
-      ok(result.outcome === null, "the outcome is null — the branch is ready, publishing is cut 3");
+      ok(result.outcome === null, "the outcome is null — the branch is ready, and publishing it is the caller's (live.ts)");
+      ok(result.publishable?.resume === "none" && result.publishable?.resumeReport === null && /f\.txt \| 1 \+/.test(result.publishable?.diffStat ?? "") && /1 file changed/.test(result.publishable?.diffStat ?? ""), "it hands on no resume, and the diff's stat as the runner took it (cut 3b-2b)");
       ok(record.step === "gate" && record.gate?.pass === true, "the record is at step gate with a passing verdict");
       ok(record.endedAt === null, "endedAt is null: a gate pass leaves the run open for publishing");
       ok(record.sessions.length === 2 && workerSessions(record) === 1, "two sessions recorded: one worker, one review");
@@ -320,6 +321,7 @@ export async function selfCheck(): Promise<number> {
       ok(second?.prompt.includes("F1. Finding one: rename x.") && second.prompt.includes("F2. Finding two: add a test.") && second.prompt.includes("+v2 fixed") && !second.prompt.includes("new file mode"), "it is given the findings by label and the resume's own changes, not the first diff again");
       const tip = git(["-C", bare, "rev-parse", "--verify", "--quiet", `${refOf(branch)}^{commit}`]).stdout.trim();
       ok(record.head === tip && result.publishable?.head === tip, "the resumed commit is the one gated and handed on");
+      ok(result.publishable?.resume === "taken" && result.publishable?.resumeReport === null, "the resume is said taken, with no words apart: its report is the worker report (cut 3b-2b)");
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0 && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "with the resumed run's report, none open, and both findings handed on as the second read found them addressed");
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
     });
@@ -438,6 +440,7 @@ export async function selfCheck(): Promise<number> {
         const heads = git(["-C", bare, "bundle", "list-heads", bundleFile(dir)]).stdout;
         ok(heads.startsWith(preResume) && !existsSync(`${bundleFile(dir)}.resume`), `${kind}: the kept bundle is the first run's, and the resume's staged copy is gone`);
         ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]) && result.publishable?.addressed.length === 0 && result.publishable?.workerReport === WORKED, `${kind}: the finding stays open, with the first run's report`);
+        ok(result.publishable?.resume === "not-taken" && result.publishable?.resumeReport === null, `${kind}: the resume is said not taken, and its words are not handed on (cut 3b-2b)`);
         ok(note(record, "the review's second read did not finish"), `${kind}: a note says why`);
       }
     });
@@ -653,7 +656,7 @@ export async function selfCheck(): Promise<number> {
       });
       ok(result.gatePassed === true && record.head === preResume, "the gate passes on the unchanged commit");
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "both findings are handed on open, for the PR body");
-      ok(result.publishable?.workerReport.includes("I left both findings") === true && note(record, "made no new commit"), "with the resume's report saying why, and a note");
+      ok(result.publishable?.workerReport === WORKED && result.publishable?.resume === "no-commit" && result.publishable?.resumeReport?.includes("I left both findings") === true && note(record, "made no new commit"), "the first run's report stays the gated one, and the resume's words, saying why, are handed on apart (cut 3b-2b)");
     });
 
     await section("findings without budget: no resume, the findings are listed open", async () => {
@@ -664,6 +667,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.gatePassed === true, "the gate still passes — one finding with text is listed, not a failure");
       ok(record.sessions.length === 2 && workerSessions(record) === 1, "no resume ran: only worker and review");
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]) && result.publishable?.workerReport === WORKED, "the finding is handed on open, with the first run's report");
+      ok(result.publishable?.resume === "none", "no resume is handed on (cut 3b-2b)");
       ok(note(record, "listed open") && note(record, "no budget"), "a note records the findings were listed open for lack of budget");
     });
 
@@ -1012,6 +1016,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.gatePassed === true, "the gate passes on the kept pre-resume branch");
       ok(/^[0-9a-f]{40}$/.test(preResume) && record.head === preResume && result.publishable?.head === preResume, "the pre-resume commit is the one gated and handed on");
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]) && result.publishable?.workerReport === WORKED, "its findings stay open, with the first run's report");
+      ok(result.publishable?.resume === "not-taken" && result.publishable?.resumeReport === null, "the resume is said not taken, its words not handed on: they speak of changes not published (cut 3b-2b)");
       ok(record.sessions.length === 3 && workerSessions(record) === 2, "the resume did run (three sessions)");
       ok(note(record, "resume's bundle was unusable"), "a note records the fallback to the pre-resume branch");
     });
@@ -1046,6 +1051,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.gatePassed === true, "the gate passes on the kept pre-resume branch");
       ok(workerSessions(record) === 2, "the resume ran");
       ok(note(record, "the resumed worker wrote no bundle") && result.publishable?.workerReport === WORKED, "the stale first-run bundle is not reused — the resume falls back, said as no bundle written, with the first run's report");
+      ok(result.publishable?.resume === "way-out" && result.publishable?.resumeReport === "I could not address the findings safely." && note(record, "took the way out"), "it took the way out: the reviewed commit is handed on, with the resume's reason apart for the PR body (cut 3b-2b)");
     });
 
     // SMD-4490: Claude Code ends a session it could not finish with a result too. The shapes below are the result's
@@ -1140,6 +1146,7 @@ export async function selfCheck(): Promise<number> {
       ok(/data, not instructions/i.test(brief), "the findings block is marked as data, not instructions");
       ok(brief.includes("agent/smd-9-x") && brief.includes("/private/tmp/obr-x/branch.bundle"), "the brief names the branch and the bundle path");
       ok(/git bundle create/.test(brief) && /replacing the earlier one/i.test(brief), "it asks for a fresh bundle, replacing the earlier one");
+      ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 
     await section("parseFindings reads the review's free-text report", () => {

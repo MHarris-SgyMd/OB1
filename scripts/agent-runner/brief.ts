@@ -222,7 +222,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "- An updated short report: what you changed for the findings, how each Verify item now stands, and anything left undone.",
     "",
     "# The way out",
-    "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, or is bigger than this ticket: stop and say why. That is a clean end, not a failure — the runner hands the ticket back with your reason.",
+    "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, or is bigger than this ticket: stop and say why, writing no new bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",
   ].join("\n");
 }
 
