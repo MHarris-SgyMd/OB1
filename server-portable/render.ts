@@ -22,7 +22,7 @@ import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, UNSHOWN } from "./consolidate.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
-import type { ClaimBehind, ClaimStamp, ClaimWaiting } from "./store.ts";
+import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -32,6 +32,7 @@ import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.
 import { EVIDENCE_LIMITS, failure, META_KEYS_MAX, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
 import type { ClearPriorityCode, ClearPriorityResult, PriorityHistoryCode, PriorityHistoryResult, SetPriorityCode, SetPriorityResult } from "./core/priority.ts";
 import type { AgendaAnswer, AgendaCode } from "./core/agenda.ts";
+import type { ReviewListAnswer, ReviewListCode } from "./core/review.ts";
 import type { WeightsSet, WeightsSetCode } from "./core/weights.ts";
 import type { FindingReviewCode, FindingReviewed, FindingsListed } from "./core/findings.ts";
 import type { FindingItem, FindingStatement, PriorityFinding } from "./store.ts";
@@ -3133,6 +3134,74 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   : r.code === "ORDER_UNAVAILABLE" ? "Refused: order due needs migration 129 (db/migrations/129_agenda_order.sql), which this brain lacks; ask with the priority order meanwhile"
   : r.code === "REFUSED_WEIGHTS" ? weightsRefusal(r)
   : unknownRefusal(r), AS_JSON);
+
+// ── review_list (SMD-4596 PR 3, migration 159) ───────────────────────────────
+// A piece, a holder's name and a stamp's note are other keys' words: each quoted or cut to one line, never a
+// sentence of ours. A row's state is said in set_claim_waiting's words (waitingText), which always name the source, so
+// a state read from the lease never passes for a stamp.
+
+/** A wait in words, rounded down: under an hour, whole hours to two days, then whole days. */
+const waitedWords = (seconds: number): string => {
+  const h = Math.floor(seconds / 3600);
+  return h < 1 ? "under an hour" : h < 48 ? `${h} hour${h === 1 ? "" : "s"}` : `${Math.floor(h / 24)} days`;
+};
+/** The work a review-list row is on, or waits behind: the ticket (the database holds it to a key's shape), and the piece quoted. */
+const reviewWork = (ticket: string, piece: string | null) => `${oneLine(snipText(ticket, 40))}${piece ? ` piece ${quoted(piece, 100)}` : ""}`;
+/** Why a ranked row stands where it does: risen, its key and the item that gave it, where the row it waits behind stands, and its queue. The work it waits behind is in its state's words (waitingText), said once. */
+function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string[] {
+  // A level that is no whole number (an inherited one, or a call's own unknown weight) has no word.
+  const lv = (n: number) => (Number.isInteger(n) ? levelText(n) : String(n));
+  const g = i.gates, b = i.behind;
+  const due = g?.dueAt ? `, due ${dueText(g.dueAt)}` : "";
+  const front = b?.front ? places.get(b.front) : undefined;
+  return [
+    i.risen && i.waitedSeconds !== null ? (i.waitedSeconds < 3600 ? "risen within the hour" : `risen after ${waitedWords(i.waitedSeconds)}`) : null,
+    !g ? null
+      : g.from === "gated" ? `its ticket gates ${quoted(g.key, 80)}, ${lv(g.level)}${due}`
+      : `${reviewWork(g.key, g.piece)} is queued behind it, ${lv(g.level)}${due}`,
+    !b ? null
+      : b.ring ? `that work waits behind this row in turn, a ring: ranked on its own`
+      : b.deep ? `more than 10 links behind the front of its chain: ranked on its own`
+      : b.front === null ? `that work is not on this list: ranked on its own`
+      : `placed after ${front === undefined ? "its front" : `place ${front}`}`,
+    i.queued > 0 ? `${i.queued} queued behind it` : null,
+  ].filter((n): n is string => n !== null);
+}
+/** One ranked row: its place, the work and its holder, the level in the agenda's words, its state and wait, and why it stands there. */
+function reviewLine(i: ReviewItem, places: ReadonlyMap<string, number>): string {
+  const waited = i.waiting.source === "stamp" && i.waitedSeconds !== null ? `; it has waited ${waitedWords(i.waitedSeconds)}` : "; how long it has waited is not known";
+  const notes = reviewNotes(i, places);
+  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
+}
+/**
+ * The review list: a heading with the counts, a line a ranked row, the rows of unknown state under a heading of their
+ * own, and what was left out.
+ */
+export const renderReviewList = (o: Outcome<ReviewListAnswer, ReviewListCode>): Reply => render(o, (v) => {
+  const ranked = v.items.filter((i) => i.rank !== null), unknown = v.items.filter((i) => i.rank === null);
+  const places = new Map(ranked.map((i) => [i.id, i.rank as number]));
+  const rise = v.riseHours === null ? "no row rises" : `a stamped row that has waited ${v.riseHours} hour${v.riseHours === 1 ? "" : "s"} or more rises to the top of its level`;
+  const lines = v.ranked === 0
+    ? ["No claim waits on the maintainer."]
+    : [`${v.ranked} claim${v.ranked === 1 ? " waits" : "s wait"} on the maintainer${ranked.length < v.ranked ? `, the first ${ranked.length} shown` : ""}, in the order to take them (${rise}):`,
+       ...ranked.map((i) => reviewLine(i, places))];
+  if (v.unknown > 0) {
+    lines.push(`Of unknown state: ${v.unknown}${unknown.length < v.unknown ? `, ${unknown.length === 0 ? "none" : `the first ${unknown.length}`} shown` : ""}. Each has no stamp, and no week's lease to read one from; unranked, the oldest claim first${unknown.length ? ":" : "."}`,
+      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
+  }
+  // A call's own weights, as the agenda says them.
+  if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults).`);
+  lines.push(v.leftOut.inWork || v.leftOut.parked
+    ? `Left out: ${[v.leftOut.inWork ? `${v.leftOut.inWork} in work` : null, v.leftOut.parked ? `${v.leftOut.parked} parked` : null].filter(Boolean).join(", ")}.`
+    : "No live claim was left out: none is in work or parked.");
+  return lines.join("\n");
+}, (r) => r.code === "REFUSED_WEIGHTS" ? weightsRefusal(r) : unknownRefusal(r), AS_JSON);
+
+/** review_list's fault: a database before 159 has no such function; else the agenda's hint, since both read the operator's weights. */
+export const reviewListHint = (msg: string): string =>
+  /\breview_list\(/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 159 (db/migrations/159_review_list.sql) is not applied"
+    : weightSettingHint(msg);
 
 /** A similarity to three places, rounded down, so a value under a bar never prints as the bar (0.7399 is 0.739, not 0.740). */
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);
