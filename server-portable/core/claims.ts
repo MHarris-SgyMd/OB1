@@ -10,7 +10,7 @@
 // refusal, error message or log line carries it.
 
 import type { Principal } from "../auth.ts";
-import { ClaimRefused, ListCursorRefused, UUID_RE, type ClaimLease, type ClaimLeaseWork, type ClosedTicket, type ReleasedClaim, type WorkClaim } from "../store.ts";
+import { ClaimRefused, ListCursorRefused, UUID_RE, type ClaimLease, type ClaimLeaseWork, type ClosedTicket, type ReleasedClaim, type WaitingUnread, type WorkClaim } from "../store.ts";
 import { asked, unattributedAs, notOperator, operatorGate } from "./caller.ts";
 import type { Ctx } from "./context.ts";
 import { claimCursor, parseClaimCursor, sameClaimSelection, type ClaimSelection } from "./list-cursor.ts";
@@ -40,7 +40,14 @@ export type RenewClaimCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELE
 export type ReleaseClaimResult = { outcome: "released" | "already_released"; claim: WorkClaim };
 export type ReleaseClaimCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
 /** A page of work claims (SMD-3606 PR 2): `cursor` the next page's `after` while more follow, else null; `remaining` how many follow this page; `truncated` whether any do (remaining > 0); `pastCursor` whether this page followed a cursor, so an empty one reads as the walk's end, not an empty board. */
-export type ListClaimsResult = { claims: WorkClaim[]; truncated: boolean; cursor: string | null; remaining: number; pastCursor: boolean };
+export type ListClaimsResult = { claims: WorkClaim[]; truncated: boolean; cursor: string | null; remaining: number; pastCursor: boolean; waitingRead: boolean; waitingUnread?: WaitingUnread };
+/**
+ * set_claim_waiting's value (SMD-4596, migration 158): whether a stamp was written (`stamped`) or the caller's kind of
+ * stamp said it already (`unchanged`), and the claim with its `waiting` as it reads now. Under a park a holder's stamp
+ * is written and the claim still reads parked, the stamp beneath (`waiting.under`). Never a token.
+ */
+export type SetClaimWaitingResult = { outcome: "stamped" | "unchanged"; claim: WorkClaim };
+export type SetClaimWaitingCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELEASED" | "REFUSED_NOT_OPERATOR" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
 
 /** 115's own release reason for a claim taken over after it lapsed (its claim_work writes it). */
 export const TAKEN_OVER = "lapsed; taken over";
@@ -252,7 +259,53 @@ export async function listClaims(ctx: Ctx, _principal: Principal, input: Input<"
     throw e;
   }
   const cursor = page.next ? claimCursor(selection, page.next.issue, page.next.pieceKey, page.next.claimedAt, page.next.id) : null;
-  return ok({ claims: page.claims, truncated: page.remaining > 0, cursor, remaining: page.remaining, pastCursor: position !== undefined });
+  // SMD-4596: each claim's `waiting`, and whether it was read at all, as the agenda's claimsRead says a read not made.
+  // Not read (a brain before migration 158, or a role without the grant): every `waiting` is null, and `waitingUnread`
+  // says which, so a null is never taken for "no state".
+  return ok({ claims: page.claims, truncated: page.remaining > 0, cursor, remaining: page.remaining, pastCursor: position !== undefined,
+              waitingRead: page.waitingUnread === null, ...(page.waitingUnread ? { waitingUnread: page.waitingUnread } : {}) });
+}
+
+/**
+ * Stamp whose move a claim is (SMD-4596, migration 158's set_work_claim_waiting). `work` and `maintainer` are the
+ * holder's, proved as a renewal is, by its key and the claim's token; `parked` and `lifted` are an operator key's,
+ * known by its agent id, and take no token. The database decides every rule; this turns its answers into the codes
+ * renew_claim and the operator-only claim tools already answer. A stamp is no renewal: no lease moves.
+ */
+export async function setClaimWaiting(ctx: Ctx, principal: Principal, input: Input<"set_claim_waiting">): Promise<Outcome<SetClaimWaitingResult, SetClaimWaitingCode>> {
+  // A string that is no uuid names no claim; the function's cast would raise it as a fault.
+  if (!UUID_RE.test(input.id)) return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
+  const operators = input.state === "parked" || input.state === "lifted";
+  // An operator's state needs no token, so none is sent: a stray one is not the database's to read.
+  const token = operators ? undefined : tokenOf(input.token);
+  if (operators && principal.agentId === undefined) {
+    // 158 tells an operator by its agent id alone. Without one the database would answer NOT_OPERATOR to the
+    // operator's own key: while the registry may still give it, said as release_claim says a force (forced: true);
+    // a principal with none by design is named so, as the operator-only tools name it (operatorGate).
+    return unattributedAs("CLAIM_UNATTRIBUTED", principal, { id: input.id, forced: true })
+      ?? refuse({ code: "REFUSED_NOT_OPERATOR", retryable: false, key: principal.name, kind: null, unidentified: true });
+  }
+  // The holder's states need the claim's token, as a renewal does: said before the database is asked, which would
+  // answer a call without one CLAIM_NOT_YOURS, as if the token were wrong.
+  if (!operators && token === undefined) {
+    return refuse({ code: "REFUSED_CLAIM_INPUT", retryable: false, problem: "token", message: `a ${input.state} stamp needs the claim's token: pass the token claim_work returned (only an operator's parked or lifted takes none)` });
+  }
+  const a = await asked(ClaimRefused, async () => (await ctx.store()).setClaimWaiting({
+    id: input.id, state: input.state, token, behindIssue: input.behind_ticket, behindPiece: input.behind_piece, note: input.note, actor: actorOf(ctx, principal),
+  }));
+  if (a instanceof ClaimRefused) return argumentRefused(a, { token: input.token, ticket: input.behind_ticket });
+  if ((a.outcome === "stamped" || a.outcome === "unchanged") && a.claim) return ok({ outcome: a.outcome, claim: a.claim });
+  switch (a.outcome === "refused" ? a.code : null) {
+    case "CLAIM_NOT_FOUND": return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
+    // 158 reads the end before the holder: an ended claim takes no stamp, whoever asks.
+    case "CLAIM_RELEASED": return releasedRefusal(input.id, a.claim);
+    case "CLAIM_NOT_YOURS":
+      // Its own claim, made under its agent id while that id is not to hand: said as renew_claim says it, never as a wrong token.
+      if (await ownWhileAway(ctx, principal, a.claim, token)) return unattributedRefusal(principal, input.id, false, a.claim?.expiresAt);
+      return notYoursRefusal(principal, input.id, a.claim, false);
+    case "NOT_OPERATOR": return notOperator(principal, a.kind ?? null);
+  }
+  return unread("set_work_claim_waiting");
 }
 
 /**
