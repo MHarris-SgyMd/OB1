@@ -100,6 +100,8 @@ export const TOOLS = [
   { name: "claim_work", scope: "write" },
   { name: "renew_claim", scope: "write" },
   { name: "release_claim", scope: "write" },
+  // SMD-4596 (migration 158): whose move a claim is. The holder stamps with its token; past the scope, the database admits an operator key alone to park.
+  { name: "set_claim_waiting", scope: "write" },
 ] as const satisfies readonly ToolEntry[];
 
 /** Every tool name as a literal union — the type a tool name is checked against. */

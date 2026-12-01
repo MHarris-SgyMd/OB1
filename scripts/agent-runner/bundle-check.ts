@@ -37,9 +37,10 @@ export async function selfCheck(): Promise<number> {
   const GIT = fixtureGit();
   const fixture = mkdtempSync(join(tmpdir(), "obr-bundle-"));
   try {
-    const git = (args: string[], stdin?: string) => {
-      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: stdin === undefined ? undefined : Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
-      return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+    // As the runner's gitRunner does: `maxBytes` stops git past that much output (Bun's maxBuffer); stdin is the fixture's own.
+    const git = (args: string[], opts?: { maxBytes?: number; stdin?: string }) => {
+      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: opts?.stdin === undefined ? undefined : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
     };
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Bot\n\temail = bot@x\n[init]\n\tdefaultBranch = main\n`);
     const bare = join(fixture, "runner.git");
@@ -170,7 +171,7 @@ export async function selfCheck(): Promise<number> {
       // path — so this is defence in depth the design mandates, tested here with full git. verify passes (it does not fsck
       // objects); the import must refuse it.
       const tree = git(["-C", work, "rev-parse", "HEAD^{tree}"]).stdout.trim();
-      const bad = git(["-C", work, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], `tree ${tree}\ncommitter X <x@x> 1 +0000\n\nno author line\n`).stdout.trim();
+      const bad = git(["-C", work, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], { stdin: `tree ${tree}\ncommitter X <x@x> 1 +0000\n\nno author line\n` }).stdout.trim();
       git(["-C", work, "update-ref", "refs/heads/agent/smd-9-bad", bad]);
       const badBundle = bundleAt("bad.bundle", "agent/smd-9-bad");
       ok(verifyBundle(input(badBundle, "agent/smd-9-bad")).ok, "the malformed bundle passes verify (verify does not fsck objects)");
