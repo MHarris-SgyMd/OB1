@@ -3303,6 +3303,10 @@ if (configFailed) {
          * (log_parameter_max_length_on_error), sampled statements, a verbose or parameter-printing auto_explain,
          * debug_print_plan and pgaudit. Each read with current_setting(name, true), so an extension not loaded reads
          * as null, not a fault. Nothing to read before 115: a skip, the ledger row says a brain is behind.
+         * Migration 158's stamps (SMD-4596): where work_claim_waits is there, the role's SELECT and INSERT on it,
+         * soft as the group is (158's header, WHO READS: a role granted the group by a tool from before 158 holds
+         * work_claims alone). Before 158 there is no such table and the row says nothing of it. 158 redefines none of
+         * 115's functions, so it adds no file to the by-hand remedies above.
          */
         {
           // Constants of this file, spelled into the statement: Bun's unsafe binds a JS array as no text[].
@@ -3313,8 +3317,11 @@ if (configFailed) {
             SELECT to_regclass('public.work_claims') IS NOT NULL AS has_table,
                    ARRAY(SELECT f FROM unnest(ARRAY[${CLAIM_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
                    CASE WHEN to_regclass('public.work_claims') IS NULL THEN NULL
-                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) x WHERE NOT has_table_privilege('public.work_claims', x)) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) x WHERE NOT has_table_privilege('public.work_claims', x)) END AS ungranted,
+                   -- CASE, not OR: the text form raises for a table that is not there (a brain before 158).
+                   CASE WHEN to_regclass('public.work_claim_waits') IS NULL THEN NULL
+                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted`)
+            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const tc = Array.isArray(tcRows) ? tcRows[0] : null;
           // The log settings, read apart: a role that may not read one says nothing here rather than failing the row.
           const LOG_SETTINGS = ["log_statement", "log_min_duration_statement", "log_min_duration_sample", "log_statement_sample_rate", "log_transaction_sample_rate",
@@ -3369,8 +3376,19 @@ if (configFailed) {
             // SELECT is every read's too since SMD-3599: the claimed label says its claims could not be read (review pass 2).
             // The agenda (SMD-3669) answers unfiltered by claims without SELECT, and refuses holder mine.
             const also = tc.ungranted.includes("SELECT") ? ", and every read's claimed label says its claims could not be read (SMD-3599); agenda answers unfiltered by claims and refuses holder mine (SMD-3669)" : ", and nothing else does";
-            add("ticket claims", "warn", `the server's role holds no ${tc.ungranted.join(", ")} on work_claims: ${failing} ${failing === "claim_work" ? "fails" : "fail"} naming the table${also}`,
+            // 158's table too, where it is there and ungranted: the one grant gives both.
+            const waitsToo = tc.waits_ungranted?.length ? `; nor ${tc.waits_ungranted.join(", ")} on work_claim_waits (migration 158), which the same grant gives` : "";
+            add("ticket claims", "warn", `the server's role holds no ${tc.ungranted.join(", ")} on work_claims: ${failing} ${failing === "claim_work" ? "fails" : "fail"} naming the table${also}${waitsToo}`,
                 "Grant the claims group (SMD-3597): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+          } else if (tc.waits_ungranted?.length) {
+            // 158 (SMD-4596): a role holding the group's older grants alone. SELECT is the state's read (list_claims,
+            // the claimed label) and the writer's own; INSERT the writer's alone. Claiming, renewing and releasing read
+            // no stamp, so they stand.
+            const failing = tc.waits_ungranted.includes("SELECT")
+              ? "list_claims and every read's claimed label read no state (each claim's waiting is null, list_claims saying waitingUnread: ungranted), and set_claim_waiting fails naming the table"
+              : "set_claim_waiting fails naming the table";
+            add("ticket claims", "warn", `the server's role holds no ${tc.waits_ungranted.join(", ")} on work_claim_waits (migration 158): ${failing}; claim_work, renew_claim and release_claim are unaffected`,
+                "Grant the claims group again, which 158 widened (SMD-4596): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
           } else if (logging.length) {
             add("ticket claims", "warn", `${logging.join("; ")}: a renewal's or a release's token, a bind value, is logged`,
                 "As a superuser: ALTER SYSTEM SET log_parameter_max_length = 0; ALTER SYSTEM SET log_parameter_max_length_on_error = 0; (and auto_explain.log_parameter_max_length = 0, auto_explain.log_verbose = off, pgaudit.log_parameter = off where loaded; debug_print_plan = off) SELECT pg_reload_conf(); — or turn that logging off (SMD-3598).");
