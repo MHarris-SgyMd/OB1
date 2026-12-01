@@ -7,9 +7,9 @@
 // "The shape" names their keys); the server checks only that each
 // is an object, and puts a record's `at` in the API's timestamp form (review pass 2).
 //
-// Since migration 158 (SMD-4446 PR 3c-3) the validity axis carries the partly settled mark beside its state: the
+// Since migration 161 (SMD-4446 PR 3c-3) the validity axis carries the partly settled mark beside its state: the
 // accepted settled parts standing on the thought, read by the database through the one read fetch and the search and
-// list pages make (157's). The mark is checked whole, as a state is, and given under the names those pages give a
+// list pages make (160's). The mark is checked whole, as a state is, and given under the names those pages give a
 // part (core/settled.ts), its type taken from theirs: a page's part less the statement, and of the thought that
 // shows it the id alone, where a page gives that thought's trust, time and superseder as well (review pass 1: "one
 // shape for a client that reads both" stood here, and the two differ in `by`). It moves no state.
@@ -31,7 +31,7 @@ export const FRESHNESS_STATES = ["stale", "requested", "legacy", "current", "non
  */
 export const VALIDITY_CAP = 100;
 /**
- * How many parts of one thought the mark lists: three, a page's count, as 158's c_parts is. The number is the SQL's,
+ * How many parts of one thought the mark lists: three, a page's count, as 161's c_parts is. The number is the SQL's,
  * so test-server [39] reads it from the read's last definer and holds this to it; `settledMore` counts the rest, and
  * fetch shows a thought's first twenty with their words. Review pass 2: this was an alias of fetch's count, which a
  * change made for fetch would have moved here and not in the database.
@@ -47,7 +47,7 @@ export type ValidityRecord = Record<string, unknown>;
 export type FreshnessKind = { kind: string; state: FreshnessState; produced_by: string[]; moved: string[]; no_pool: boolean };
 
 /**
- * One accepted settled part standing on a thought, as the validity read marks it (158): its id; the group anything
+ * One accepted settled part standing on a thought, as the validity read marks it (161): its id; the group anything
  * that acts on a part reads, null for one this server does not know (a brain migrated ahead); the writer's word, kept
  * as data; `by`, the other thought of its pair, which holds the words that show it, and `otherIs`, which of the pair
  * that is by capture order; when a reviewer accepted it; `editedSince`, the thought's text has moved since the part
@@ -68,9 +68,9 @@ export type ValidityFound = {
    * `settled` is the partly settled mark: the accepted settled parts standing on the thought, the first
    * VALIDITY_PARTS in the order its text says them, and `settledMore` how many more stand. It sits beside the state
    * and moves none: the state is as it reads, a superseded thought with a part superseded. Null: the read did not
-   * read the parts, because the server's role may not read them (`unread` names `part`) or because migration 157's
+   * read the parts, because the server's role may not read them (`unread` names `part`) or because migration 160's
    * read of them could not be run (`part` read). Absent, beside a `settledMore` of 0: the brain's read carries no
-   * mark, a thought_validity from before migration 158 (review pass 2: absent and null were one null, so a read
+   * mark, a thought_validity from before migration 161 (review pass 2: absent and null were one null, so a read
    * without the mark under a role without the table named the role alone). A REST core from before the mark sends
    * neither key, which the MCP reply tells from this (review pass 3).
    */
@@ -124,8 +124,8 @@ function partOf(v: unknown, what: string): ValidityPart {
 }
 
 /**
- * 158's `validity.settled` as the mark's two fields. Absent (a thought_validity from before 158): no mark, and the
- * key is left out. Null (the role may not read settled_parts, or 157's read could not be run): not read. Else
+ * 161's `validity.settled` as the mark's two fields. Absent (a thought_validity from before 161): no mark, and the
+ * key is left out. Null (the role may not read settled_parts, or 160's read could not be run): not read. Else
  * {total, parts}, checked whole: a total below the parts listed is no answer this server reads.
  */
 function markOf(v: unknown, what: string): { settled?: ValidityPart[] | null; settledMore: number } {

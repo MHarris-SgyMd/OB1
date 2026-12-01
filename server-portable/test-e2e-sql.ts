@@ -1109,7 +1109,7 @@ console.log("\n[9] list_supersession_proposals renders the queue for a client: b
   await sql.close();
 }
 
-console.log("\n[9b] list_settled_parts lists the settled parts for a client: each quote in its thought's text between its marks, both ids and the part's, the value with no word of a thought in it, a page and its cursor, a cursor that is not this listing's or was made under other filters refused, one pass's by its key, an edit since judged, the whole-thought proposal on the pair, a decision's reviewer, and a brain without the listing named by its file (migration 156, SMD-4446)");
+console.log("\n[9b] list_settled_parts lists the settled parts for a client: each quote in its thought's text between its marks, both ids and the part's, the value with no word of a thought in it, a page and its cursor, a cursor that is not this listing's or was made under other filters refused, one pass's by its key, an edit since judged, the whole-thought proposal on the pair, a decision's reviewer, and a brain without the listing named by its file (migration 159, SMD-4446)");
 {
   const sql = new SQL({ url: URL_, max: 1 });
   const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 5 ? 1 : 0)).join(",")}]`;
@@ -1219,11 +1219,11 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
 
   // A brain without the listing: the tool's error names the file.
   await sql`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`;
-  const pre156 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
+  const pre159 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
   await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_listing\.sql$/.test(f) });
-  assert(/list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre156) && /the settled parts' listing needs migration 156 \(db\/migrations\/156_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre156)
+  assert(/list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre159) && /the settled parts' listing needs migration 159 \(db\/migrations\/159_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre159)
       && (await call("list_settled_parts", {})).startsWith("1 pending settled part(s)"),
-    `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre156.replace(/\n/g, " ").slice(0, 160)})`);
+    `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre159.replace(/\n/g, " ").slice(0, 160)})`);
 
   await sql`DELETE FROM supersession_proposals WHERE id = ${whole}::uuid`;
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid)`;
@@ -1307,13 +1307,13 @@ try {
   // failure, not the suite's end, and the file is applied again whatever it did (review pass 1: the reply was parsed
   // with nothing to catch it, so the change this row is there for ended the suite with no tally and the read dropped).
   await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
-  let pre157: Awaited<ReturnType<typeof fetched>> | null = null, pre157Threw = "";
-  try { pre157 = await fetched(older); } catch (e) { pre157Threw = (e as Error).message; }
+  let pre160: Awaited<ReturnType<typeof fetched>> | null = null, pre160Threw = "";
+  try { pre160 = await fetched(older); } catch (e) { pre160Threw = (e as Error).message; }
   finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const back = await fetched(older);
-  assert(pre157 !== null && pre157.v.settled === null && pre157.v.title.startsWith("[settled parts not read] ") && (pre157.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read (for instance, a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)},`)
-      && pre157.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
-    `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre157 ? pre157.v.title.slice(0, 40) : `the fetch faulted: ${pre157Threw.slice(0, 120)}`})`);
+  assert(pre160 !== null && pre160.v.settled === null && pre160.v.title.startsWith("[settled parts not read] ") && (pre160.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read (for instance, a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)},`)
+      && pre160.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
+    `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre160 ? pre160.v.title.slice(0, 40) : `the fetch faulted: ${pre160Threw.slice(0, 120)}`})`);
 
   // Review pass 3. fetch shows the first twenty of its thought's parts and counts the rest, and a part's time is
   // when it was accepted, not when it was judged. No row held any of the three through fetch or the store's own

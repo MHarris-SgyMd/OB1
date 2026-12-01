@@ -1,4 +1,4 @@
-// The settled parts that stand on a thought (SMD-4446 PR 3c): migration 157's settled_parts_on read as a value. One
+// The settled parts that stand on a thought (SMD-4446 PR 3c): migration 160's settled_parts_on read as a value. One
 // read for every surface that shows a thought with its accepted parts, as part-listing.ts is one read for the
 // listing: the columns are named here once.
 
@@ -6,7 +6,7 @@ import type { SQL } from "bun";
 import { isoTimestampOrNull } from "./store.ts";
 import type { PartGroup } from "./part-listing.ts";
 
-/** How many parts of one thought fetch shows; the rest are counted (157's p_per admits 1 to 50). */
+/** How many parts of one thought fetch shows; the rest are counted (160's p_per admits 1 to 50). */
 export const PARTS_ON_FETCH = 20;
 /** How many parts of one result a search or list page shows; the rest are counted, and fetch shows them. */
 export const PARTS_ON_PAGE = 3;
@@ -64,7 +64,7 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
 
 /**
  * The accepted parts standing on each of `ids`, at most `per` of each in the order its text says them: migration
- * 157's read, its two arguments always given and its columns by name, never `*` (SMD-3302: a later file that adds a
+ * 160's read, its two arguments always given and its columns by name, never `*` (SMD-3302: a later file that adds a
  * column leaves this statement's result type as it was). A thought with none is absent. The rows come grouped by
  * thought and in order, as the function returns them. The function's row also gives when a part was judged and its
  * place in the text. No surface shows either, so neither is read here (PR 3c-1's review pass 2: both were

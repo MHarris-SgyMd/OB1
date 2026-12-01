@@ -2627,15 +2627,15 @@ export const ROLE_GRANTS = Object.freeze({
     // 151's SECURITY INVOKER review_settled_part, which updates the row as
     // the caller. The server reads the table for these, listed and not counted
     // (the count fell out of step with the list twice): list_settled_parts,
-    // through 156's listing, which runs as the caller and reads thoughts and the
+    // through 159's listing, which runs as the caller and reads thoughts and the
     // proposals too (SMD-4446 PR 3a-2); the brain's record, which counts the
     // queue for brain_info, keyed /health and preflight's settled parts row
-    // (PR 3a-3); fetch and the search and list pages, through 157's read of the
+    // (PR 3a-3); fetch and the search and list pages, through 160's read of the
     // accepted parts standing on a thought, which runs as the caller and reads
     // thoughts too (PR 3c);
     // preflight's lineage census and its proposals row; and
     // thought_validity, which takes a part's lineage row by its part (154)
-    // and marks a thought with its accepted parts through 157's read (158,
+    // and marks a thought with its accepted parts through 160's read (161,
     // PR 3c-3). The decision arrives with the
     // ticket's later review surfaces, and 151 carries this grant to the roles
     // that hold the proposals' (SELECT and UPDATE both) so those surfaces need
