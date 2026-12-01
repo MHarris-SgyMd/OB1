@@ -12,17 +12,23 @@
  *              stops when one is missing or a sweep is due (--execute and `setup.ts checkout` make and sweep it).
  *   --execute  the real run: `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and
  *              review sessions on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
- *              It spends (about $13) and writes to stable and Linear. It does NOT push or open a PR — that is cut 3.
+ *              It spends (about $13) and writes to stable and Linear. It pushes nothing and opens no PR without --publish.
+ *   --publish  with --execute (cut 3b-2b-2): a run that passes the gate is published (live.ts, publish.ts): the reads
+ *              before a publish, the confirming renewal, the push of the gated commit as the GitHub App and its draft
+ *              PR, the claim then held at a week's lease. It needs the App named whole in the config, its bot user's id
+ *              among it, and its key (`publishSetup`). Before the claim it refuses a ticket whose run branch is already
+ *              on GitHub, and a team whose Linear git automation moves a ticket off In Progress when its PR opens.
+ *              With --plan, it says what those reads found.
  *
  *   bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
- *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute]
+ *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]
  *   bun scripts/agent-runner/live-run.ts --self-check     # the brief-ticket builder and the plan on fixtures, offline
  *
  * It reuses dry-run.ts's loaders (the config, the keys, the hermetic fetch, the Linear client) and facts.ts's hermetic
  * git, so the one thing new here is the glue: the ticket's full fields from Linear, the bare repository, and (in the
- * execute layer) the real RunDeps and LiveDeps. Publishing is cut 3b-2b's to wire (github.ts is the App's client,
- * precheck.ts the reads before it); until then a run never publishes, and its branch stays in the bare repository for
- * the maintainer. Its sessions commit as the App's bot user once the config names the App (`runBot`).
+ * execute layer) the real RunDeps and LiveDeps, and with --publish the App's client (github.ts) and the reads before a
+ * publish (precheck.ts). A run not asked to publish keeps its branch in the bare repository for the maintainer. Its
+ * sessions commit as the App's bot user once the config names the App (`runBot`).
  */
 
 import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
@@ -31,15 +37,17 @@ import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv } from "./dry-run.ts";
-import { READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch } from "./facts.ts";
-import { linearClient, type Gql } from "../../db/linear-api.ts";
+import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
+import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, parseLsRemote, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
+import { linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { TICKET_ID, type Ticket } from "./select.ts";
 import { branchFor } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { liveRun, type LiveDeps, type LiveResult } from "./live.ts";
-import { botIdentity, repoConfigProblems } from "./github.ts";
+import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
+import { APP_KEY_FILE, PEM_SHAPE, appClient, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { IN_PROGRESS } from "./board.ts";
+import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { REAL_DEPS, runSession, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { hostNow, stampReport } from "./install.ts";
@@ -57,6 +65,144 @@ export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runn
 export function runBot(cfg: Config): { name: string; email: string; app: boolean } {
   if (cfg.githubAppSlug && cfg.githubAppBotUserId) return { ...botIdentity(cfg.githubAppSlug, cfg.githubAppBotUserId), app: true };
   return { ...PLACEHOLDER_BOT, app: false };
+}
+
+// ── What `--publish` needs, read before the claim (cut 3b-2b-2) ───────────────────────────────────────────────
+
+/** The branch a published run's draft PR goes into, and the one Linear's git automation is read for. */
+export const PUBLISH_BASE = "main";
+
+/** The App as the publish uses it: its ids, this repo, its bot's login, and its key. */
+export type PublishSetup = { app: App & { botLogin: string }; pem: string };
+
+/**
+ * What `--publish` takes from the config and the runner's directory: the App named whole, with its bot user's id
+ * (`runBot`: a session that commits under the placeholder is never published as the App's), and the App's key as
+ * `setup.ts install github-app` writes it. A problem names what is missing; the key's text is never in it.
+ */
+export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup: PublishSetup } | { ok: false; problem: string } {
+  if (!cfg.githubAppId || !cfg.githubAppInstallationId || !cfg.githubAppSlug) return { ok: false, problem: "--publish needs the GitHub App, and the config names none (githubAppId, githubAppInstallationId, githubAppSlug: SMD-4089)" };
+  if (!runBot(cfg).app) return { ok: false, problem: `--publish needs githubAppBotUserId in the config: without it the sessions commit as a placeholder, which is never published as ${botLogin(cfg.githubAppSlug)}'s (setup.ts check-github-app names the id)` };
+  const keyPath = join(runnerDir, APP_KEY_FILE);
+  let pem: string | null;
+  try {
+    pem = readOwnedFile(keyPath, true);
+  } catch (e) {
+    return { ok: false, problem: (e as Error).message };
+  }
+  if (pem === null) return { ok: false, problem: `--publish needs the App's key at ${keyPath} (setup.ts install github-app)` };
+  if (!PEM_SHAPE.test(pem.trim())) return { ok: false, problem: `${keyPath} isn't a PEM private key as install writes one: install it again (setup.ts install github-app)` };
+  return { ok: true, setup: { app: { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, pem: pem.trim() } };
+}
+
+/**
+ * The commit `branch` is at on this repo on GitHub, or null when GitHub has no such branch: `ls-remote` from outside any
+ * repository, as facts.ts `readBranches` reads them. A run's branch is fixed by its ticket's id and title (`branchFor`),
+ * so one already there (an earlier run's, left after its PR closed) can't be fast-forwarded: the push would be refused
+ * only after the whole run. Throws when the read fails.
+ */
+export async function remoteBranch(run: Runner, repo: string, branch: string): Promise<string | null> {
+  const r = await run(["git", ...GIT_SAFE, "ls-remote", "--heads", `https://github.com/${repo}.git`, `refs/heads/${branch}`], { cwd: "/" });
+  if (r.code !== 0) throw new Error(`git ls-remote exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
+  // ls-remote matches a pattern by its last path components, so `refs/heads/x/refs/heads/<branch>` would match too.
+  const hit = parseLsRemote(r.stdout).find((b) => b.name === branch);
+  return hit ? (hit.sha ?? "an unread commit") : null;
+}
+
+/**
+ * The publish a run asked to publish is handed (live.ts `LivePublish`): the App's client, pushing from `bareRepo` with
+ * git's HOME at `home` (an empty directory), and the reads before a publish (precheck.ts) over `reads`, the selection's
+ * own readers.
+ */
+export function livePublishFor(setup: PublishSetup, reads: PrecheckDeps, bareRepo: string, home: string, scanSecrets: ScanSecrets): LivePublish {
+  return {
+    github: appClient({ app: setup.app, pem: setup.pem, fetch: reads.fetch, git: realGitSpawn, bareRepo, home }),
+    precheck: (input) => prePublishCheck(input, reads),
+    scanSecrets, botLogin: setup.app.botLogin, baseBranch: PUBLISH_BASE,
+  };
+}
+
+/**
+ * A publish's reads before the claim: the run's branch on GitHub (`remoteBranch`) and the team's Linear rules for a PR
+ * that opens (`automationMoves`). `refused` says why a run would be refused (a branch already there, a rule that moves
+ * the ticket off In Progress, or one the runner can't read); `lines` are --plan's. `failed` when a read fails.
+ */
+export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[] } | { failed: string }> {
+  let onGitHub: string | null;
+  let rules: AutomationRule[];
+  try {
+    onGitHub = await remoteBranch(run, cfg.repo, branch);
+    rules = await readAutomation(gql, cfg.team);
+  } catch (e) {
+    return { failed: String((e as Error)?.message ?? e) };
+  }
+  const branchSaid = onGitHub === null ? null : `${branch} is already on GitHub (at ${onGitHub}): an earlier run's, which this run's push couldn't fast-forward. Delete it, or open a PR from it, first`;
+  const linear = automationMoves(rules, PUBLISH_BASE);
+  const linearSaid = linear.problem ?? (linear.moves.length ? `the ${cfg.team} team's Linear git automation moves a ticket when its PR opens (${linear.moves.join(", ")}), so the runner's own draft PR would move its ticket, and a retried publish's check would take that for a person's act. Set those rules to In Progress, or to no state for ${PUBLISH_BASE} (the team's settings, Workflows & automations)` : null);
+  return {
+    refused: [branchSaid, linearSaid].filter((x): x is string => x !== null),
+    lines: [
+      `  publish:  a draft PR into ${PUBLISH_BASE} as ${app.botLogin} (App ${app.appId}, installation ${app.installationId}), once the gate passes`,
+      `  remote:   ${branchSaid === null ? `${branch} is not on GitHub` : `NO — ${branchSaid}`}`,
+      `  linear:   ${linearSaid === null ? `no rule of the ${cfg.team} team moves a ticket off In Progress when its PR opens` : `NO — ${linearSaid}`}`,
+    ],
+  };
+}
+
+/** One of a team's Linear git automation rules (`Team.gitAutomationStates`): a PR event, the state it moves a linked ticket to (null: no move), and the PR base branches it is limited to (null: the team's default for the event). */
+export type AutomationRule = { event: string; state: { name: string; type: string } | null; targetBranch: { branchPattern: string; isRegex: boolean } | null };
+
+/**
+ * The events that fire as the runner's draft PR opens: `draft` (Linear: "a PR has been opened as draft") and `start`
+ * ("a PR has been opened"). `review` and `mergeable` wait on a person's review, and `merge` on the merge.
+ */
+export const PR_OPEN_EVENTS = ["draft", "start"] as const;
+
+const GIT_AUTOMATION_QUERY = `query($key: String!) { teams(filter: { key: { eq: $key } }, first: 2) { nodes { key gitAutomationStates(first: 100) { nodes { event state { name type } targetBranch { branchPattern isRegex } } pageInfo { hasNextPage } } } } }`;
+
+/** The team's git automation rules, read with the runner's Linear key. Throws when they can't be read whole. */
+export async function readAutomation(gql: Gql, teamKey: string): Promise<AutomationRule[]> {
+  type Answer = { teams: { nodes: { key: string; gitAutomationStates: { nodes: AutomationRule[]; pageInfo: { hasNextPage: boolean } } }[] } };
+  const data = await strict<Answer>(gql, GIT_AUTOMATION_QUERY, { key: teamKey });
+  const teams = data.teams.nodes.filter((t) => t.key === teamKey);
+  if (teams.length !== 1) throw new Error(`Linear answered ${teams.length} teams keyed ${teamKey}`);
+  if (teams[0].gitAutomationStates.pageInfo.hasNextPage) throw new Error(`team ${teamKey} has more git automation rules than the runner reads`);
+  return teams[0].gitAutomationStates.nodes;
+}
+
+/**
+ * Where the team's rules move a ticket when its PR into `base` opens, other than to In Progress (which leaves the
+ * runner's ticket where it is): `draft → In Review`, one per move. A rule limited to branches matching `base` overrides
+ * the team's default for its event, as Linear applies them; a regular expression (RE2) JavaScript can't read is a
+ * problem, since the runner can't tell whether it applies. Linear links the runner's PR to its ticket, since the branch
+ * and the title both carry the ticket's id; its personal automation (assign the ticket to the PR's author) is a
+ * member's own, and the App's bot is no member.
+ */
+export function automationMoves(rules: AutomationRule[], base: string): { moves: string[]; problem: string | null } {
+  const moves: string[] = [];
+  for (const event of PR_OPEN_EVENTS) {
+    const ofEvent = rules.filter((r) => r.event === event);
+    const matching: AutomationRule[] = [];
+    for (const r of ofEvent) {
+      if (!r.targetBranch) continue;
+      if (!r.targetBranch.isRegex) {
+        if (r.targetBranch.branchPattern === base) matching.push(r);
+        continue;
+      }
+      let re: RegExp;
+      try {
+        re = new RegExp(r.targetBranch.branchPattern);
+      } catch {
+        return { moves, problem: `a ${event} rule is limited to the branches matching ${JSON.stringify(r.targetBranch.branchPattern.slice(0, 80))}, which the runner can't read, so it can't tell whether it applies to ${base}` };
+      }
+      if (re.test(base)) matching.push(r);
+    }
+    const applied = matching.length ? matching : ofEvent.filter((r) => !r.targetBranch);
+    for (const r of applied) {
+      if (r.state && !(r.state.name === IN_PROGRESS.name && r.state.type === IN_PROGRESS.type)) moves.push(`${event} → ${r.state.name}`);
+    }
+  }
+  return { moves, problem: null };
 }
 
 /** The runner's state, outside every checkout: the bare repository it clones per run, and the run records (docs, "Records"). */
@@ -449,7 +595,7 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything unknown is refused. Mirrors probes.ts/dry-run.ts. */
-const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--self-check": "flag", "--help": "flag" };
+const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[]): Record<string, string | true> | { error: string } {
   const out: Record<string, string | true> = {};
   for (let i = 0; i < argv.length; i++) {
@@ -479,6 +625,8 @@ export type Io = {
   cwd: string;
   fetch: Fetch;
   git: GitRun;
+  /** Bun.spawn's shape (dry-run.ts): the reads of GitHub and the main checkout a publish makes, before the claim and before the push. */
+  spawnImpl: SpawnImpl;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -486,21 +634,35 @@ export type Io = {
 /**
  * The executor from its arguments to an exit code. The checks are dry-run.ts's (Bun's start, the risky environment, the
  * runner's private directory, the config and the keys), then the ticket is taken and the bare repo provisioned. --plan
- * prints and stops; --execute checks the probe stamp, assembles the real deps, and runs liveRun. 0 on a plan or a run that
- * started, 1 on a read failure or a run that couldn't start, 2 for anything refused.
+ * prints and stops; --execute checks the probe stamp, assembles the real deps, and runs liveRun. With --publish, the App
+ * (`publishSetup`) is checked with the config, and before the claim the run's branch is looked for on GitHub and the
+ * team's Linear git automation read: a branch already there, or a rule that moves a ticket off In Progress when its PR
+ * opens, refuses the run. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for
+ * anything refused. Every temporary directory it made is removed when it returns.
  */
 export async function main(io: Io): Promise<number> {
+  const made: string[] = [];
+  try {
+    return await mainIn(io, made);
+  } finally {
+    for (const dir of made) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** main's body; `made` collects the temporary directories it makes, for main to remove. */
+async function mainIn(io: Io, made: string[]): Promise<number> {
   const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
   const opts = parseArgs(io.argv);
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./live-run-check.ts")).selfCheck();
   if (opts["--help"]) {
-    io.out("bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute]");
+    io.out("bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]");
     return 0;
   }
   if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}, so Bun reads no .env or bunfig.toml`);
   if (opts["--plan"] && opts["--execute"]) return refuse("--plan and --execute are exclusive");
   const mode = opts["--execute"] ? "execute" : "plan";
+  const publishing = opts["--publish"] === true;
   const ticketId = opts["--ticket"];
   if (typeof ticketId !== "string") return refuse("--ticket SMD-NNNN is required (a team key and a number)");
   if (!TICKET_ID.test(ticketId)) return refuse(`--ticket ${ticketId} is not a team key and a number`);
@@ -513,6 +675,7 @@ export async function main(io: Io): Promise<number> {
   let cfg: Config;
   let brainKey: string | null;
   let linearKey: string | null;
+  let githubToken: string | null;
   try {
     const text = readOwnedFile(configPath, false);
     if (text === null) return refuse(`no config at ${configPath}`);
@@ -521,16 +684,21 @@ export async function main(io: Io): Promise<number> {
     cfg = parsed;
     brainKey = readKey(io.runnerDir, "brain");
     linearKey = readKey(io.runnerDir, "linear");
+    // The optional read token dry-run.ts reads too: it raises GitHub's limit for the reads before a publish, and only a
+    // publish reads it.
+    githubToken = publishing ? readKey(io.runnerDir, "github") : null;
   } catch (e) {
     return refuse((e as Error).message);
   }
   if (!cfg.restUrl) return refuse("config has no restUrl: stable's /api must be reachable for a claim");
   if (!brainKey) return refuse(`there is no brain key at ${join(io.runnerDir, KEY_FILES.brain)}`);
   if (!linearKey) return refuse(`there is no Linear key at ${join(io.runnerDir, KEY_FILES.linear)}`);
+  const setup = publishing ? publishSetup(cfg, io.runnerDir) : null;
+  if (setup && !setup.ok) return refuse(setup.problem);
   const safeFetch = noRedirect(io.fetch);
   const gql = linearClient(linearKey, safeFetch, { timeoutMs: TIME_LIMITS.linear });
   // A read's answer or a reader's error must never carry a key, as dry-run.ts guards: mask every value the keys could take.
-  const mask = masker([linearKey, brainKey]);
+  const mask = masker([linearKey, brainKey, githubToken]);
 
   // Take the ticket: it must be on the board, and its full fields must brief cleanly.
   let board: Awaited<ReturnType<typeof readBoard>>;
@@ -546,6 +714,26 @@ export async function main(io: Io): Promise<number> {
   if (mode === "execute" && !agentReady) return refuse(`${ticketId} is not labelled ${READY_LABEL}; the runner takes only tickets the maintainer marked for it`);
   const built = await ticketFor(gql, row);
   if (!built.ok) return refuse(mask(built.problem));
+  const branch = branchFor(built.ticket.identifier, built.ticket.title);
+
+  // A publish's reads before the claim: the run's branch on GitHub, and the team's Linear rules for a PR that opens.
+  // git runs with an empty HOME of its own (gitEnv), the push's too.
+  let gitHome: string | null = null;
+  let gitRun: Runner | null = null;
+  const publishLines: string[] = [];
+  if (setup?.ok) {
+    gitHome = shortTmp();
+    made.push(gitHome);
+    gitRun = spawner(gitHome, io.spawnImpl);
+    const before = await readsBeforeClaim(gitRun, gql, cfg, branch, setup.setup.app);
+    if ("failed" in before) {
+      if (mode === "execute") { io.err(`live-run: a read before the claim failed: ${mask(before.failed)}`); return 1; }
+      publishLines.push(`  publish:  NO — a read before the claim failed: ${before.failed}`);
+    } else {
+      if (mode === "execute" && before.refused.length) return refuse(mask(before.refused[0]));
+      publishLines.push(...before.lines);
+    }
+  }
 
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
   // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
@@ -556,7 +744,6 @@ export async function main(io: Io): Promise<number> {
     if (!bare.ok) { io.err(`live-run: ${mask(bare.problem)}`); return 1; }
     // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
     if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${BARE_REPO}, and the objects only they reached pruned (SMD-4574)`);
-    const branch = branchFor(built.ticket.identifier, built.ticket.title);
     const bot = runBot(cfg);
 
     if (mode === "plan") {
@@ -572,8 +759,9 @@ export async function main(io: Io): Promise<number> {
         `  stable:   ${cfg.restUrl}`,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(STATE_DIR, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        ...publishLines,
         "",
-        "--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; no PR.",
+        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; ${publishing ? "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim." : "no PR (--publish publishes)."}`,
       ].join("\n")));
       return 0;
     }
@@ -619,9 +807,12 @@ export async function main(io: Io): Promise<number> {
     };
     const deps = runDepsFor(ctx, scanSecrets);
     const runInput: Omit<RunInput, "claimId"> = { state: STATE_DIR, ticket: built.ticket, base: bare.base, bareRepo: BARE_REPO, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
-    const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run };
+    // The publish (cut 3b-2b-2): the App's client, pushing from the bare repository with git's own empty HOME, and the
+    // reads before a publish over the same readers the selection uses.
+    const publish = setup?.ok && gitHome !== null && gitRun !== null ? livePublishFor(setup.setup, { run: gitRun, fetch: safeFetch, brainKey, githubToken, gql, cfg }, BARE_REPO, gitHome, scanSecrets) : undefined;
+    const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) };
 
-    io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). No PR — cut 3 publishes.`));
+    io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
     let result: LiveResult;
     try {
       result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
@@ -649,6 +840,7 @@ if (import.meta.main) {
     cwd: process.cwd(),
     fetch: (url: string, init?: RequestInit) => globalThis.fetch(url, init),
     git: gitRunner(homedir()),
+    spawnImpl: Bun.spawn as unknown as SpawnImpl,
     out: (s) => stdout.write(`${s}\n`),
     err: (s) => stderr.write(`${s}\n`),
   }));
