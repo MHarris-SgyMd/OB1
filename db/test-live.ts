@@ -39275,7 +39275,7 @@ if (want("51")) {
         const text = run4663(sep).toUpperCase() + tail, t0 = performance.now(), got = sensitivityOf(text), ms = Math.round(performance.now() - t0);
         return { sep, ms, ok: got.tier === "restricted" && got.labels.join() === label };
       });
-      assert(long4663.every((x) => x.ok && x.ms < 2000), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 2 s (SMD-4663) (${JSON.stringify(long4663)})`);
+      assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;
