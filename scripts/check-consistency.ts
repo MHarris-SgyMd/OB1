@@ -679,6 +679,11 @@
  *      in a line that is no comment, so that a COPY fails its build for a
  *      file the rules keep out: this check reads no rule to tell
  *      (SMD-2435 PR 3c-3). Its probe pins what it refuses and passes
+ *  58. the Chrome capture extension's data/sensitivity-patterns.json is what
+ *      scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts,
+ *      and its lib/sensitivity.js reads each of the generator's probes (one
+ *      at least for every rule of the core) as sensitivityOf does (SMD-4721).
+ *      Its probe: the file with the core's first rule dropped fails
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -3231,6 +3236,37 @@ async function checkToolsManifest() {
   }
 }
 await checkToolsManifest();
+
+// ── 58: the Chrome extension's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
+/**
+ * The Chrome capture extension refuses a capture in the browser by the brain's
+ * own sensitivity patterns. Its data file is generated from db/sensitivity.ts,
+ * and is held to exactly what the generator renders; its reader,
+ * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
+ * probes, one at least for every rule of the core. Its probe: the rendered file
+ * with the core's first rule dropped must fail the reader's row. Bun-only, as
+ * the tools.json round-trip is.
+ */
+async function checkSensitivityPatterns() {
+  let gen: typeof import("./gen-sensitivity-patterns.ts");
+  try {
+    gen = await import("./gen-sensitivity-patterns.ts");
+  } catch (e) {
+    if (typeof Bun !== "undefined") return fail("scripts/gen-sensitivity-patterns.ts", `does not import (${(e as Error).message.split("\n")[0]}) — the extension's sensitivity patterns cannot be held to the core (check 58, SMD-4721)`);
+    console.warn(`  (check 58 skipped — ${(e as Error).message.split("\n")[0]} — run under bun)`);
+    return;
+  }
+  const rendered = gen.renderSensitivityPatterns();
+  if (readFileSync(join(ROOT, gen.SENSITIVITY_PATTERNS_FILE), "utf8") !== rendered) {
+    fail(gen.SENSITIVITY_PATTERNS_FILE, "does not match what scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts — the extension would refuse otherwise than the brain; run `bun scripts/gen-sensitivity-patterns.ts` to regenerate (check 58, SMD-4721)");
+  }
+  const reader = readFileSync(join(ROOT, gen.SENSITIVITY_READER_FILE), "utf8");
+  for (const problem of await gen.sensitivityProblems(reader, rendered)) fail(gen.SENSITIVITY_READER_FILE, `${problem} (check 58, SMD-4721)`);
+  const dropped = JSON.parse(rendered) as { restricted: unknown[] };
+  dropped.restricted.shift();
+  if ((await gen.sensitivityProblems(reader, JSON.stringify(dropped))).length === 0) fail(SELF, "check 58 no longer catches its probe: the extension's file with the core's first rule dropped reads as the core does");
+}
+await checkSensitivityPatterns();
 
 /**
  * 14: every knob the server reads reaches the container (SMD-1843).
