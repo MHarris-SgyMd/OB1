@@ -1041,8 +1041,8 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
   const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
   assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found at its offset (SMD-4663)`);
-  // SMD-4713: a value runs to the next space or quote, so it took in the next assignment's name when nothing stood
-  // between, and the search went on after it: the name was blanked and its value sent. The value gives its trailing
+  // SMD-4713: a value runs to the next space or quote, so it took in the next name when nothing stood between, and the
+  // search went on after it: the name was blanked and its value sent. The value gives its trailing
   // name back to the next search, whether its `:` or `=` is in the value or follows a quote or spaces, or white space
   // follows, as after a flag's or a bearer token's name.
   const CA = "[redacted:credential assignment]";
@@ -1061,7 +1061,7 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["--password hunter22(--password zq8pw12 end", "--password [redacted:password flag] [redacted:password flag] end"],
     ["Bearer abcdefghij0123456789xyz.Bearer zq8pw1234abcdefghij12 end", "Bearer [redacted:bearer token] [redacted:bearer token] end"],
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => redactSecrets(t, { softWrap }).text === want) }));
-  // A name glued after a letter or digit is still no name.
+  // A name glued after a letter or digit is still no name, as on main.
   const notName4713 = redactSecrets("api_key=0123456789abcdefxapi_key= zq8pw1234abcdefg").text === `api_key=${CA} zq8pw1234abcdefg`;
   assert(glued4713.every((x) => x.ok) && notName4713, `a value that takes in the next name gives it back, and the next value is blanked: with its \`:\` or \`=\` in the value, after a quote or spaces, its value or its \`=\` on the next line; three in a chain; a hyphened name; a password's name after \`.\`; a flag after \`(\`; a bearer token after \`.\`; a name glued after a letter is still none (SMD-4713) (${JSON.stringify(glued4713.filter((x) => !x.ok).map((x) => x.t))}, ${notName4713})`);
   // A value is read at most twice: 400 KB of one value ending in a name, or of names chained in one value, and 100 KB of

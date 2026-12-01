@@ -182,9 +182,6 @@ export const SECRET_PATTERNS = [
 const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 /** The patterns that read where a line starts, left out of a soft-wrapped view's pass (SMD-4543). */
 const LINE_BOUND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
-/** Each pattern once more with the `g` flag, which matchesOf copies for each scan — the table's own objects stay stateless for exec. */
-const GLOBAL = new Map();
-const globalOf = (re) => { let g = GLOBAL.get(re); if (!g) { g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`); GLOBAL.set(re, g); } return g; };
 /** What may follow a name in the rules: an assignment's `:` or `=`, after an optional quote and spaces, or a flag's or a
  * bearer token's white space, a line break included. */
 const SEPARATOR = /["']?\s*[:=]|\s/y;
@@ -199,7 +196,8 @@ const SEPARATOR = /["']?\s*[:=]|\s/y;
  * its match does, so the search always moves on; the check that it does keeps a rule added otherwise from looping.
  */
 function* matchesOf(input, re) {
-  const g = new RegExp(globalOf(re));
+  // A copy with the `g` flag for each scan: the table's own objects stay stateless for exec.
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
   for (let m; (m = g.exec(input));) {
     yield m;
     const v = m.indices?.groups?.v;
