@@ -1396,6 +1396,49 @@ answers in both cases. `claim_work`, `renew_claim` and `release_claim` answer a
 claim with no `waiting` field: they do not read it. `set_claim_waiting` on a
 brain before 158 is a fault naming the migration.
 
+**The review list** (`review_list`, `GET /v1/review-list`, read scope; SMD-4596,
+migration 159) answers what the maintainer should review or merge next, of the
+work already claimed. Its rows are the live claims. A claim waiting on the
+maintainer is ranked, whether a stamp says so or its week's lease is read so; a
+claim of unknown state is listed after the ranked rows with `rank` null, the
+oldest first; a claim in work and a parked one are left out and counted. The
+input is `limit` (1 to 100, 20 by default), `rise_hours` (0 to 8760; absent, the
+database's 24) and `weights`, the agenda's own, each a query parameter over REST
+(`weights[unknown]=3`). The answer is `{items, total, ranked, unknown, leftOut:
+{inWork, parked}, riseHours, weights, now}`, and each item:
+
+- `rank`, and the claim: `id`, `issue`, `piece`, `holder`, `holderKind`, `label`,
+  `claimedAt`, `expiresAt`.
+- `waiting`, as `list_claims` gives it. Its `source` says whether a stamp or the
+  lease says the claim waits; a state read from the lease is never shown as a
+  stamp.
+- `level`, the level of the claim's ticket as the agenda counts it, and
+  `levelTerm`, the term that gave it (stated, inherited, or unknown); `effective`.
+- `risen`: the row has waited at least the rise age by its stamp, and stands at
+  the top of its level. `waitedSeconds` is that wait. A row read from its lease
+  has neither: its wait is not known.
+- `gates`, the item that gave the row its key: `{key, piece, level, dueAt, from}`.
+  `from` is `gated`, what the claim's ticket gates along blocks links, as the
+  agenda reads it; or `queued`, the ticket of a row that waits behind this one.
+- `behind`: `{ticket, piece, front, ring, deep}`, the work the stamp says the claim
+  waits behind. `front` is the claim id of the ranked row on exactly that work,
+  and the row is placed after it whatever its own level. The row is ranked on
+  its own where `front` is null (that work is unclaimed, in work, parked or
+  merged), where rows wait behind each other (`ring`), and past 10 links back in
+  a chain (`deep`). `queued` counts the ranked rows placed behind a row.
+- `size`: null. Nothing states a size yet (SMD-4600).
+
+The order is the database's (docs/priority.md, "As built (SMD-4596)"). Over MCP
+the text is a heading with the counts, a line a ranked row with its place, work,
+holder, level, state and why it stands there, the rows of unknown state under a
+heading of their own, and what was left out. A note, a piece and a holder's
+name are their writers' words, quoted on one line. A weight the
+database refuses is `REFUSED_WEIGHTS` (400), as the agenda answers it. On a
+brain before 159 the read is a fault naming the migration. Under a role that may
+not read `work_claims` or `work_claim_waits` it is a fault that names the table
+and the fix, never an empty list; preflight's `review list` row says so before a
+client meets it.
+
 **The token** is a bearer secret to its key: anyone holding it under that key acts as
 the holder. It travels in a JSON body, never a URL, and as a bind parameter, never
 in a statement's text. It is in `claim_work`'s `claimed` reply alone: no refusal,
@@ -1819,7 +1862,8 @@ MCP tools do rather than a copy of it:
   (`/worker-retry-failed`, `/worker-release-leases`, `/worker-run`) call too.
   `core/claims.ts` holds the work-claim tools (`claim_work`, `renew_claim`,
   `release_claim`, `list_claims`, SMD-3598; `set_claim_waiting`, SMD-4596, over
-  158's) over migration 115's functions, and
+  158's) over migration 115's functions, `core/review.ts` the review list
+  (`review_list`, SMD-4596) over 159's, and
   `core/priority.ts` and `core/items.ts` the priority and open-item tools over 116's and
   117's. `core/caller.ts` is what those three share (SMD-3780): a store call that
   returns, rather than throws, the refusal the database raised (an argument, or for

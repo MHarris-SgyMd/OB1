@@ -577,6 +577,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/review-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review List
+         * @description Of the work already claimed, what the maintainer should review or merge next: the live work claims that wait on the maintainer, in the order to take them. A claim waits on the maintainer by a stamp (set_claim_waiting), or is read so from its week's lease when no fresh stamp speaks; each row's `waiting` says which (`source`: `stamp` or `lease`), and a state read from the lease is never shown as a stamp. A claim in work and a parked one are left out and counted (`leftOut`: `inWork`, `parked`); a claim whose state nothing says (`source: "unknown"`) is listed after the ranked rows, unranked (`rank` null), the oldest claim first. The order of the ranked rows: the level of the claim's ticket as the agenda counts it (`level`, with `levelTerm`, the term that gave it: stated, inherited, or unknown, read as medium), higher first; then a row past the rise age (`risen`: its stamp is at least `rise_hours` old, 24 by default; a row read from its lease never rises, since its wait is not known); then its key (`gates`): the higher level, then the sooner due time, of one item among what its ticket gates along blocks links, as the agenda reads it (`from: "gated"`), and the tickets of the rows queued behind it (`from: "queued"`, with that row's `piece`); then the size, a large change later (`size`, null until a size is stated); then a stamped row before one read from its lease, the longer wait first (`waitedSeconds`) among stamped rows and the older claim first among the others; then ticket, piece and claim id. A row whose stamp names the work it waits behind (`behind`: `ticket`, `piece`) is placed after its front, the ranked row whose claim is on exactly that work (`behind.front`, its claim id), whatever its own level, so a chain stands at its front's level and a higher-level row behind a lower-level front is listed below the rows between; `queued` counts the ranked rows placed behind a row, at any depth. A row is ranked on its own where its front is not on the list (`front` null: that work is unclaimed, in work, parked or merged), where rows wait behind each other (`ring`), and past 10 links back in a chain (`deep`). `total` counts the rows, `ranked` and `unknown` each kind; `riseHours` is the rise age applied; `weights` echoes the call's own priority weights (null: the brain's defaults), which reweigh the level as the agenda's do. A note, a label and a piece are their writers' words, shown as data. A claim is a row while it is live: the brain holds no pull request's state, so a claim whose pull request merged and which was not released is listed until its lease runs out. It orders and explains; the maintainer decides.
+         */
+        get: operations["review_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/priorities/{kind}/{key}": {
         parameters: {
             query?: never;
@@ -4650,6 +4670,142 @@ export interface operations {
                 };
             };
         };
+        responses: {
+            /** @description The operation's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description The input does not fit the schema, or is sent the way the route does not read it (REFUSED_INPUT); or a refusal the caller can mend: REFUSED_FILTER, REFUSED_SINCE, REFUSED_CURSOR, REFUSED_THREAD_INPUT, REFUSED_SUPERSEDES_SHAPE, REFUSED_DERIVED_FROM_SHAPE, REFUSED_METADATA_SHAPE, REFUSED_CLIENT_KEY_SHAPE, REFUSED_SOURCE_RESERVED, REFUSED_NOTHING_TO_UPDATE, REFUSED_CONFIRM, REFUSED_CLAIM_INPUT, REFUSED_SUBJECT_REPO_INPUT, REFUSED_PRIORITY_INPUT, REFUSED_ITEM_INPUT, REFUSED_WEIGHTS, REFUSED_FINDING_INPUT, REFUSED_REVIEW_ARGUMENT, REFUSED_DIRECTION_REQUIRED, REFUSED_EMPTY_WORK_TYPE, REFUSED_LIVE_LEASE_NEEDS_WORKER. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No key, a wrong key (UNAUTHORIZED) or a revoked one (REVOKED, naming the key as `name` where the forwarder slot holds a forward-scope key); with `credential: "forwarder"`, the forwarder slot held something other than a forward-scope key, or a revoked one; with `credential: "token"` (and `WWW-Authenticate: Bearer error="invalid_token"`), a bearer token that is not one the authorization server issued for this REST core (SMD-2286); and REVOKED with `credential: "token"`, a token whose subject the agent registry revoked, which no new sign-in clears. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Nothing there: NOT_FOUND, CLAIM_NOT_FOUND, ITEM_NOT_FOUND, ORIGIN_NOT_FOUND, EVIDENCE_NOT_FOUND, PROPOSAL_NOT_FOUND, NOT_A_DELIVERABLE. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The state conflicts: REFUSED_STALE_READ, REFUSED_DUPLICATE_CONTENT, REFUSED_WOULD_CYCLE, REFUSED_CITED, FORGOTTEN, REFUSED_NOT_CAPTURE_STAMP, REFUSED_THOUGHT_EVIDENCE, WORK_CLAIMED, CLAIM_LIMIT, CLAIM_RELEASED, SUBJECT_REPO_TOO_MANY_KEYS, ITEM_SETTLED, PROPOSAL_DECIDED, SPEC_IS_SELF, ALREADY_A_DELIVERABLE, OUTPUT_EXISTS, ILLEGAL_TRANSITION, REFUSED_FINDING_DECISION, REFUSED_EDITED_SINCE, REFUSED_LINEAGE_PAIR, REFUSED_WRITER, REFUSED_ALREADY_ACCEPTED, REFUSED_ALREADY_SUPERSEDES, REFUSED_PROPOSAL_WOULD_CYCLE. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A reference to nothing, or a refusal the store named: REFUSED_SUPERSEDES_UNKNOWN, DERIVED_FROM_MISSING, REFUSED, SPEC_NOT_FOUND, REFUSED_SUPERSEDED_GONE. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED and SUBJECT_REPO_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    review_list: {
+        parameters: {
+            query?: {
+                limit?: number;
+                rise_hours?: number;
+                weights?: {
+                    /** @description The level an item with none stated or inherited counts as (built in 2): a number 0 to 10 */
+                    unknown?: number;
+                    /** @description The levels an inherited level loses a hop (built in 1): a number 0 to 10 */
+                    hop?: number;
+                    /** @description How many hops a level is inherited across (built in 2): a whole number 0 to 2 */
+                    hops?: number;
+                    /** @description The urgency of an item due by the end of soon_days (built in 0.4): a number 0 to 10 */
+                    soon?: number;
+                    /** @description soon's window in calendar days in UTC, today 0 (built in 1, by the end of tomorrow): a whole number 0 to 366 */
+                    soon_days?: number;
+                    /** @description The urgency of an item due by the end of week_days (built in 0.2): a number 0 to 10 */
+                    week?: number;
+                    /** @description week's window in calendar days in UTC (built in 7): a whole number 0 to 366 */
+                    week_days?: number;
+                    /** @description The urgency of an item past its due time (built in 0.6): a number 0 to 10 */
+                    overdue?: number;
+                    /** @description The term for unblocking one or two open items (built in 0.1): a number 0 to 10 */
+                    unblocks_one?: number;
+                    /** @description The term for unblocking unblocks_many_at or more (built in 0.2): a number 0 to 10 */
+                    unblocks_many?: number;
+                    /** @description How many unblocked items take unblocks_many (built in 3; at most cap): a whole number 1 to 366 */
+                    unblocks_many_at?: number;
+                    /** @description How deep the walk for what an item unblocks goes (built in 3): a whole number 0 to 5 */
+                    depth?: number;
+                    /** @description How many open items the walk counts before it stops (built in 50; at least unblocks_many_at): a whole number 1 to 1000 */
+                    cap?: number;
+                    /** @description Count a level an unclassified or importer's key stated (built in false) */
+                    count_inferred?: boolean;
+                };
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description The operation's value. */
             200: {
