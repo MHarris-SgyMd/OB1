@@ -927,11 +927,13 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
  *   word for them. Whether the proxy's access log tells the two apart was not measured;
  * - `stop`: the server's stop closed it. Written as the stop's drain ends, before its flush, so the record is sent;
  * - `server`: the server ended it itself: a listen that asks for nothing this server sends is acknowledged and
- *   closed at once.
+ *   closed at once;
+ * - `revoked`: the server ended it because its caller no longer stands (SMD-4493). Written first; the stream is
+ *   then sent a closing frame and ended.
  * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
  */
-export type ListenEnd = "client" | "stop" | "server";
-const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server"]);
+export type ListenEnd = "client" | "stop" | "server" | "revoked";
+const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked"]);
 
 /** A listen stream's end, as the route knows it: whose stream, how it ended, how long it was held, and its opening request's trace id. */
 export interface ListenEndRecord {
@@ -1004,6 +1006,32 @@ export function endListenStream(r: ListenEndRecord): void {
     const body: Record<string, string | number> = {};
     for (const [key, value] of Object.entries(fields)) if (value !== undefined) body[key] = value;
     sdk.emit({ name: "ob1.listen_end", body, severity: "INFO", context: otel.ROOT_CONTEXT, at: performance.now() });
+  } catch {}
+}
+
+/**
+ * What a line of the MCP server's pass says (mcp-server/listen-pass.ts, SMD-4493), as fields: an outage as it
+ * begins, with its cause in the line's own words and how many of the pass's requests had no answer; a pass answered
+ * again, with the seconds since the pass that first was not; streams held for callers that cannot be asked of; and
+ * a pass that threw, by its error's name.
+ */
+export type ListenPassSaid =
+  | { state: "unanswered"; cause: string; requests: number; unanswered: number }
+  | { state: "answered"; after_s: number }
+  | { state: "unasked"; streams: number }
+  | { state: "failed"; error: string };
+
+/**
+ * A line of the pass as a log record, where log records are sent (SMD-4493, the maintainer's word of 2026-11-29):
+ * named `ob1.listen_pass`, at WARN, or at INFO for the line that says a pass was answered again; its body the line
+ * itself as `message` and what it says as fields; under no span. The line goes to the server's stderr all the same,
+ * which the entry writes: this adds the record and nothing else, and throws nothing. A line carries no caller's
+ * name and no digest, and neither does a record.
+ */
+export function sayListenPass(line: string, said: ListenPassSaid): void {
+  try {
+    if (!sdk) return;
+    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
   } catch {}
 }
 

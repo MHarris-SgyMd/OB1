@@ -12,7 +12,10 @@ import { isBareKey, isTicket, scopedKey, subjectKeyValid } from "../subject.ts";
 import { ListCursorRefused, UUID_RE, type ThoughtStore, type ThreadLink, type ThreadPage, type ThreadTicket } from "../store.ts";
 import type { Principal } from "../auth.ts";
 import type { Ctx } from "./context.ts";
+import { notOperator, operatorGate } from "./caller.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
+import { actorOf } from "./writes.ts";
+import { subjectRepoValid } from "../subject-repo.ts";
 import { parseThreadCursor, threadCursor } from "./list-cursor.ts";
 import type { Input } from "./schemas.ts";
 
@@ -162,4 +165,46 @@ export async function fetchedThreads(store: Pick<ThoughtStore, "threadPlaces" | 
   const side = (n: (typeof sides)[number] | null): ThreadNeighbourShown | null =>
     n === null ? null : { id: n.id, title: thoughtTitle(n.content, n.created_at), supersededBy: superseded[n.id] ?? null };
   return places.map((p) => ({ key: p.key, place: p.place, total: p.total, continues: side(p.previous), continuedBy: side(p.next) }));
+}
+
+/**
+ * What the operator's subject-key repository setting did (SMD-3887 PR 3b-2; 153's set_subject_repo, 155's mapping): the
+ * repository bare pr: and version: keys now stand in (null: none, keys bare), the one it replaced, when and by which key
+ * the standing one was set, and what moved — the keys moved to a scoped twin written for them, those closed beside a
+ * twin that stood already (a remap's among both), how many of those were scoped to the previous repository, those too
+ * long once scoped and left bare, and the distinct keys they moved to and the thoughts they stand on.
+ */
+export type SubjectRepoSet = {
+  changed: boolean; repo: string | null; previous: string | null; setAt: string | null; setBy: string | null;
+  mapped: number; closedAlone: number; unscopable: number; remapped: number; keys: number; thoughts: number; caller: string;
+  /**
+   * remap_previous asked where 155 moves no scoped key (its `v_from`, the setting this replaces, is none or names no
+   * key's repository): the one standing given (`standing`, review pass 1 of 3b-2), or none standing, after a clear or
+   * before any setting (`none_before`, review pass 2), or a stored value 153's rule refuses, which no key is scoped to
+   * (`refused_before`, review pass 3). Bare keys may still have moved; no scoped key did.
+   */
+  remapSkipped?: "standing" | "none_before" | "refused_before";
+};
+export type SubjectRepoSetCode = "REFUSED_NOT_OPERATOR" | "SUBJECT_REPO_UNATTRIBUTED" | "SUBJECT_REPO_TOO_MANY_KEYS" | "REFUSED_SUBJECT_REPO_INPUT";
+
+export async function setSubjectRepo(ctx: Ctx, principal: Principal, { repo, remap_previous }: Input<"set_subject_repo">): Promise<Outcome<SubjectRepoSet, SubjectRepoSetCode>> {
+  // Who may is the database's to say (153; operatorGate). A remap with no repository is 155's to refuse too, after it
+  // asks who: a key no operator is told so first, as set_work_claim_cap tells it (review pass 2 of 3b-2).
+  const gate = operatorGate("SUBJECT_REPO_UNATTRIBUTED", principal);
+  if (gate) return gate;
+  const result = await (await ctx.store()).setSubjectRepo({ repo, remapPrevious: remap_previous === true, actor: actorOf(ctx, principal) });
+  if (!result.ok) {
+    if (result.error === "NOT_OPERATOR") return notOperator(principal, result.kind);
+    if (result.error === "TOO_MANY_KEYS") return refuse({ code: "SUBJECT_REPO_TOO_MANY_KEYS", retryable: false, keys: result.keys, targets: result.targets, max: result.max });
+    // A remap moves keys to the new repository: with none there is nowhere to move them (155's REMAP_NEEDS_REPO).
+    if (result.error === "REMAP_NEEDS_REPO") return refuse({ code: "REFUSED_SUBJECT_REPO_INPUT", retryable: false, problem: "remap_needs_repo" });
+    // BAD_REPO is unreachable: the schema admits a repository by 153's rule alone; a database refusing one means the two
+    // have diverged — a fault, not the caller's.
+    throw new Error(`set_subject_repo: the database refused what the schema admits (${result.error}: ${result.message})`);
+  }
+  // No action-log row, as set_work_claim_cap: a setting is no search.
+  const { ok: _, ...set } = result;
+  const skipped = remap_previous !== true ? null : !set.changed ? "standing" as const : set.previous === null ? "none_before" as const
+    : !subjectRepoValid(set.previous) ? "refused_before" as const : null;
+  return ok({ ...set, caller: principal.name, ...(skipped ? { remapSkipped: skipped } : {}) });
 }

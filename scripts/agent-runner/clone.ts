@@ -3,9 +3,12 @@
  * gives each run a fresh clone of its bare repository, at the base commit, on the run's branch, so a session writes
  * only inside its own clone and can't reach the bare repository's objects.
  *
- * `--no-hardlinks`: a local clone hard-links the bare repository's object files by default, so the clone and the bare
- * repository share objects on disk. Copying them instead makes the clone independent — a session can't corrupt the
- * bare repository through a shared object, and the gate later reads the branch from the untouched bare repository.
+ * `CLONE_MAIN`: the clone goes through git's transport (`--no-local`) and takes `main` alone. A local clone copies, or
+ * hard-links, the bare repository's whole object store, `--single-branch` or not, so an object no branch of the clone
+ * names would still be there for `git cat-file --batch-all-objects` to list: a branch the bare repository once held,
+ * the maintainer's unpushed work among them before SMD-4574. Through the transport, git sends only the objects `main`
+ * reaches, into an object store of the clone's own, so a session can't corrupt the bare repository through a shared
+ * object either, and the gate later reads the branch from the untouched bare repository.
  *
  * The clone's git identity is set to the bot, with signing off, so the session's commits are the bot's and unsigned —
  * the two the gate checks (gate.ts checkBranch). The runner installs dependencies, writes the profiles and starts the
@@ -33,17 +36,24 @@ export type CloneInput = {
 export type CloneResult = { ok: boolean; problem: string | null };
 
 /**
- * Clones the bare repository into `dest`, copies the objects (no hard links), puts the clone at `base` on `branch`, and
- * sets the bot identity with signing off. Returns the first step that failed, or ok. It writes nothing but through git.
+ * The clone of the runner's bare repository each run makes, the worker's and the review's: through git's transport, not
+ * a copy of the object store (`--no-local`), `main`'s history alone, no tags. `main` is the base's branch
+ * (ensureBareRepo, live-run.ts), so the base is in it. Followed by the bare repository and the destination.
+ */
+export const CLONE_MAIN = ["clone", "--no-local", "--single-branch", "--branch", "main", "--no-tags", "--quiet"] as const;
+
+/**
+ * Clones `main` of the bare repository into `dest` (CLONE_MAIN), puts the clone at `base` on `branch`, and sets the
+ * bot identity with signing off. Returns the first step that failed, or ok. It writes nothing but through git.
  */
 export function prepareClone(input: CloneInput): CloneResult {
   const { bareRepo, base, branch, dest, bot, git } = input;
   const fail = (what: string, stderr: string): CloneResult => ({ ok: false, problem: `${what} failed: ${oneLine(stderr)}` });
 
-  const clone = git(["clone", "--no-hardlinks", "--quiet", bareRepo, dest]);
+  const clone = git([...CLONE_MAIN, bareRepo, dest]);
   if (clone.code !== 0) return fail("git clone", clone.stderr);
 
-  // Place the clone at the base commit on the run's branch. The clone holds every object, so the base is present.
+  // Place the clone at the base commit on the run's branch. The base is main's head, so the clone holds it.
   const sw = git(["-C", dest, "switch", "--quiet", "--create", branch, base]);
   if (sw.code !== 0) return fail(`switch to ${branch} at the base`, sw.stderr);
 
