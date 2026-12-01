@@ -434,6 +434,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/publish-check.ts --self-check
   nodb .                 scripts/agent-runner/precheck-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
+  nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts
   nodb server-portable    test-jobs.ts
   nodb evals              eval-thought-kinds.ts --self-check
