@@ -1,19 +1,266 @@
 {
+  "note": "Generated from db/sensitivity.ts by scripts/gen-sensitivity-patterns.ts — do not edit by hand (SMD-4721). lib/sensitivity.js reads it as the brain's sensitivityOf reads its patterns; the repository's consistency check 58 holds both to the core.",
+  "fold": {
+    "normalize": "NFKC",
+    "hidden": {
+      "pattern": "[\\u{ad}-\\u{ad}\\u{34f}-\\u{34f}\\u{61c}-\\u{61c}\\u{115f}-\\u{1160}\\u{180e}-\\u{180e}\\u{200b}-\\u{200f}\\u{202a}-\\u{202e}\\u{2060}-\\u{206f}\\u{3164}-\\u{3164}\\u{fe00}-\\u{fe0f}\\u{feff}-\\u{feff}\\u{ffa0}-\\u{ffa0}\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]",
+      "flags": "gu"
+    }
+  },
+  "urlBlanks": [
+    {
+      "pattern": "\\bhttps?:\\/\\/[^\\s)>\\]\"']+",
+      "flags": "gi"
+    },
+    {
+      "pattern": "\\bbase64,[A-Za-z0-9+/=]+",
+      "flags": "g"
+    }
+  ],
   "restricted": [
-    { "pattern": "\\b\\d{3}-?\\d{2}-?\\d{4}\\b", "flags": "", "label": "ssn_pattern" },
-    { "pattern": "\\b[A-Z]{1,2}\\d{6,9}\\b", "flags": "", "label": "passport_pattern" },
-    { "pattern": "\\b\\d{8,17}\\b.*\\b(account|routing|iban)\\b", "flags": "i", "label": "bank_account" },
-    { "pattern": "\\b(account|routing)\\b.*\\b\\d{8,17}\\b", "flags": "i", "label": "bank_account" },
-    { "pattern": "\\b(sk-|pk_live_|sk_live_|ghp_|gho_|AKIA)[A-Za-z0-9]{10,}", "flags": "i", "label": "api_key" },
-    { "pattern": "\\bpassword\\s*[:=]\\s*\\S+", "flags": "i", "label": "password_value" },
-    { "pattern": "\\b\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}\\b", "flags": "", "label": "credit_card" }
+    {
+      "pattern": "\\b\\d{3}[-\\u2010-\\u2015]\\d{2}[-\\u2010-\\u2015]\\d{4}\\b",
+      "flags": "",
+      "label": "ssn_pattern"
+    },
+    {
+      "pattern": "\\b(?:ssn|ss#|social security(?: number| no\\.?)?|i?tin|tax ?id)\\b[^\\n\\d]{0,20}\\b\\d{3}[-\\s.\\u2010-\\u2015]?\\d{2}[-\\s.\\u2010-\\u2015]?\\d{4}\\b",
+      "flags": "i",
+      "label": "ssn_pattern"
+    },
+    {
+      "pattern": "\\b(?:[Pp]assport|PASSPORT)\\b[^\\n]{0,30}?\\b[A-Z]{1,2}\\d{6,9}\\b",
+      "flags": "",
+      "label": "passport_pattern"
+    },
+    {
+      "pattern": "\\b\\d{8,17}\\b[^\\n]{0,80}\\b(account|routing|iban)\\b",
+      "flags": "i",
+      "label": "bank_account"
+    },
+    {
+      "pattern": "\\b(account|routing)\\b[^\\n]{0,80}\\b\\d{8,17}\\b",
+      "flags": "i",
+      "label": "bank_account"
+    },
+    {
+      "pattern": "\\b(sk-|pk_live_|sk_live_|ghp_|gho_|AKIA)[A-Za-z0-9]{10,}",
+      "flags": "i",
+      "label": "api_key"
+    },
+    {
+      "pattern": "\\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}",
+      "flags": "i",
+      "label": "api_key"
+    },
+    {
+      "pattern": "\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})",
+      "flags": "",
+      "label": "api_key"
+    },
+    {
+      "pattern": "(?<![A-Za-z0-9])(?:pass(?:word|wd|phrase)|pwd)[\"']?\\s*[:=]\\s*[\"'\\`]?(?![\\[<$%{\\`]|_{3,}|\\*{3,}|\\.{3}|x{3,}\\b)(?!(?:the|a|an|see|none|n\\/a|never|not|no|is|in|it|its|set|from|derived|required|optional|same|empty|blank|redacted|hidden|masked|unchanged|stored|kept|prompt|prompted|asked|given|use|unset|null|true|false|off|on|yes)\\b)[^\\s\"'\\`]{3,}",
+      "flags": "i",
+      "label": "password_value"
+    },
+    {
+      "pattern": "\\b(?:pass(?:word|wd|phrase|code)|pwd|passwort|contrase[n\\u00F1]a|mot de passe|wachtwoord|senha)\\b[^\\n:=|\\`]{0,30}?(?:[:=|]|\\b(?:is|was)\\b)[\\s*\"'\\`|]*(?![\\[<$%{\\`]|_{3,}|\\*{3,}|\\.{3}|x{3,}\\b)(?![A-Z]{2,}-\\d+\\b)(?=[^\\s\"'\\`*|]*[\\d!@#$%^&*])[^\\s\"'\\`*|]{4,}",
+      "flags": "i",
+      "label": "password_value"
+    },
+    {
+      "pattern": "(?<![\\d.,-])\\b\\d{4}([\\s-]?)\\d{4}\\1\\d{4}\\1\\d{4}\\b(?![-.]\\d)",
+      "flags": "",
+      "label": "credit_card"
+    },
+    {
+      "pattern": "(?<![\\d.,-])\\b3[47]\\d{2}([\\s-]?)\\d{6}\\1\\d{5}\\b(?![-.]\\d)",
+      "flags": "",
+      "label": "credit_card"
+    },
+    {
+      "pattern": "(?<![A-Za-z0-9])(?:pass|pw)\\**\\s*[:=]\\s*\\**[\"'\\`]?(?![\\[<$%{\\`]|_{3,}|\\*{3,}|\\.{3}|x{3,}\\b)(?![A-Z]{2,}-\\d+\\b)(?=[^\\s\"'\\`*|]*[\\d!@#$%^&*])[^\\s\"'\\`*|]{6,}",
+      "flags": "i",
+      "label": "password_value"
+    },
+    {
+      "pattern": "(?<![A-Za-z0-9])pin\\b[^\\n:=|\\d]{0,20}?(?:[:=]|\\b(?:is|was)\\b)[\\s*\"'\\`]*\\d{4,8}(?![\\d.,:/-])",
+      "flags": "i",
+      "label": "password_value"
+    },
+    {
+      "pattern": "\\b(?:token|secret|client[_ -]?secret|api[_ -]?key)\\b[\"']?\\s*[:=]\\s*[\"']?(?![\\[<$%{\\`]|_{3,}|\\*{3,}|\\.{3}|x{3,}\\b)(?=[^\\s\"']*\\d)[^\\s\"']{12,}",
+      "flags": "i",
+      "label": "api_key"
+    },
+    {
+      "pattern": "\\bglpat-[A-Za-z0-9_-]{20,}",
+      "flags": "",
+      "label": "api_key"
+    },
+    {
+      "pattern": "\\b\\d{8,10}:[A-Za-z0-9_-]{35}\\b",
+      "flags": "",
+      "label": "api_key"
+    },
+    {
+      "pattern": "\\bsk-ant-[A-Za-z0-9_-]{20,}",
+      "flags": "",
+      "label": "anthropic key"
+    },
+    {
+      "pattern": "\\bsk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}",
+      "flags": "",
+      "label": "openai key"
+    },
+    {
+      "pattern": "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b",
+      "flags": "",
+      "label": "aws access key id"
+    },
+    {
+      "pattern": "\\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})",
+      "flags": "",
+      "label": "github token"
+    },
+    {
+      "pattern": "\\bxox[aboprs]-[A-Za-z0-9-]{10,}",
+      "flags": "",
+      "label": "slack token"
+    },
+    {
+      "pattern": "\\bAIza[0-9A-Za-z_-]{35}\\b",
+      "flags": "",
+      "label": "google api key"
+    },
+    {
+      "pattern": "\\b[sr]k_(?:live|test)_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "label": "stripe key"
+    },
+    {
+      "pattern": "\\bSG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}",
+      "flags": "",
+      "label": "sendgrid key"
+    },
+    {
+      "pattern": "\\blin_api_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "label": "linear key"
+    },
+    {
+      "pattern": "\\bhf_[A-Za-z0-9]{30,}",
+      "flags": "",
+      "label": "hugging face token"
+    },
+    {
+      "pattern": "\\bnpm_[A-Za-z0-9]{36}\\b",
+      "flags": "",
+      "label": "npm token"
+    },
+    {
+      "pattern": "\\beyJ[A-Za-z0-9_-]{10,}(?:\\.[A-Za-z0-9_-]{10,}){2,4}",
+      "flags": "",
+      "label": "jwt"
+    },
+    {
+      "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)?",
+      "flags": "",
+      "label": "private key block"
+    },
+    {
+      "pattern": "\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s/:@]+:(?<v>(?!\\[)[^\\s/]{4,})@",
+      "flags": "i",
+      "label": "url with a password"
+    },
+    {
+      "pattern": "https:\\/\\/hooks\\.slack\\.com\\/services\\/T[A-Z0-9]+\\/B[A-Z0-9]+\\/[A-Za-z0-9]{16,}",
+      "flags": "",
+      "label": "slack webhook url"
+    },
+    {
+      "pattern": "[?&](?:key|api[_-]?key|access[_-]?token|token|secret|sig|signature|x-amz-signature)=(?<v>[A-Za-z0-9._~%+/=-]{16,})",
+      "flags": "i",
+      "label": "access key in a URL"
+    },
+    {
+      "pattern": "\\b[Bb]earer\\s+(?<v>[A-Za-z0-9._~+/=-]{20,})",
+      "flags": "",
+      "label": "bearer token"
+    },
+    {
+      "pattern": "(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|(?:[A-Z0-9]+_)*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?)|(?:[A-Z0-9]+_)+token|bearer)\\b[\"']?\\s*[:=]\\s*(?<q>[\"'`\\u2018\\u201C\\u00AB])?(?<v>(?!\\$|<|%|\\{|\\[|process\\.env\\b|os\\.environ\\b|Deno\\.env\\b|import\\.meta\\.env\\b|[A-Za-z_]\\w*(?:\\.\\w+)+[,;)]?(?:\\s|$))(?=[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]*\\d)[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]{16,})",
+      "flags": "i",
+      "label": "credential assignment"
+    },
+    {
+      "pattern": "(?<![\\w-])--(?:[a-z]+-)*(?:api-?key|access-?token|auth-?token|client-?secret|refresh-?token|token|secret(?:-?key)?)(?:\\s+|=)(?<q>[\"'`\\u2018\\u201C\\u00AB])?(?<v>(?!\\$|<|%|\\[|[\\/~.]|\\w+=)(?=[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]*\\d)[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]{16,})",
+      "flags": "i",
+      "label": "credential flag"
+    },
+    {
+      "pattern": "(?<![\\w-])--(?:[a-z]+-)*password(?:\\s+|=)(?<q>[\"'`\\u2018\\u201C\\u00AB])?(?<v>(?!\\$|<|%|\\[|[\\/~.]|\\w+=)[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]{6,})",
+      "flags": "i",
+      "label": "password flag"
+    },
+    {
+      "pattern": "\\b(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\\b[\"']?\\s*[:=]\\s*(?:(?:[A-Za-z_]+\\.)*(?:environ\\.get|getenv|env\\.get|ENV\\.fetch)\\s*\\(\\s*[\"'`][^\"'`\\n]*[\"'`]\\s*,\\s*(?=(?:\"[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*\"|'[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*'|`[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*`|\\u2018[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*\\u2019|\\u201C[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*\\u201D|\\u00AB[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*\\u00BB)\\s*[,)]))?(?<q>[\"'`\\u2018\\u201C\\u00AB])?(?<v>(?!\\[|(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\\b[\"']?\\s*[:=]|(?:[A-Za-z_]+\\.)*(?:environ\\.get|getenv|env\\.get|ENV\\.fetch)\\s*\\(\\s*[\"'`][^\"'`\\n]*[\"'`]\\s*,\\s*[\"'`\\u2018\\u201C\\u00AB]\\[redacted:[^\\]\\n]*\\][\"'`\\u2019\\u201D\\u00BB]\\s*[,)])(?:(?<=[\"'`\\u2018\\u201C\\u00AB])(?=[^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*\\d)(?![^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]*\\b[a-z]{3,}\\b)[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB{<$][^\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB\\n]{5,}(?=[\"'`\\u2019\\u201D\\u00BB])|[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]{6,}))",
+      "flags": "i",
+      "label": "password assignment"
+    },
+    {
+      "pattern": "wc\\\\?_[0-9a-f]{64,}",
+      "flags": "i",
+      "label": "work-claim token"
+    },
+    {
+      "pattern": "(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\\s*[:=]\\s*)(?<!--sha-?256\\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\\n)[ \\t]*(?:0x)?[0-9a-f]{64})[^\\S\\r\\n\\u2028\\u2029\\v\\f]{2}\\S)",
+      "flags": "i",
+      "label": "64-hex token (a raw key, or a digest out of its context)",
+      "urlBlind": true
+    },
+    {
+      "pattern": "(?<![0-9a-f])(?<!sha-?(?:384|512)\\s*[:=]\\s*)(?<!--sha-?(?:384|512)\\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\\n)[ \\t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\\S\\r\\n\\u2028\\u2029\\v\\f]{2}\\S)",
+      "flags": "i",
+      "label": "96- or 128-hex token (a raw key, or a digest out of its context)",
+      "urlBlind": true
+    },
+    {
+      "pattern": "nsec1[02-9ac-hj-np-z]{58}",
+      "flags": "i",
+      "label": "nostr secret key"
+    }
   ],
   "personal": [
-    { "pattern": "\\b\\d+\\s*mg\\b(?!\\s*\\/\\s*(dL|kg|L|ml))", "flags": "i", "label": "medication_dosage" },
-    { "pattern": "\\b(pregabalin|metoprolol|losartan|lisinopril|aspirin|atorvastatin|sertraline|metformin|gabapentin|prednisone|insulin|warfarin)\\b", "flags": "i", "label": "drug_name" },
-    { "pattern": "\\b(glucose|a1c|cholesterol|blood pressure|bp|hrv|bmi)\\b.*\\b\\d+", "flags": "i", "label": "health_measurement" },
-    { "pattern": "\\b(diagnosed|diagnosis|prediabetic|diabetic|arrhythmia|ablation)\\b", "flags": "i", "label": "medical_condition" },
-    { "pattern": "\\b(salary|income|net worth|401k|ira|portfolio)\\b.*\\b\\$?\\d", "flags": "i", "label": "financial_detail" },
-    { "pattern": "\\b\\$\\d{3,}[,\\d]*\\b", "flags": "i", "label": "financial_amount" }
+    {
+      "pattern": "\\b\\d+\\s*mg\\b(?!\\s*\\/\\s*(dL|kg|L|ml))",
+      "flags": "i",
+      "label": "medication_dosage"
+    },
+    {
+      "pattern": "\\b(pregabalin|metoprolol|losartan|lisinopril|aspirin|atorvastatin|sertraline|metformin|gabapentin|prednisone|insulin|warfarin)\\b",
+      "flags": "i",
+      "label": "drug_name"
+    },
+    {
+      "pattern": "\\b(glucose|a1c|cholesterol|blood pressure|bp|hrv|bmi)\\b[^\\n]{0,80}\\b\\d+",
+      "flags": "i",
+      "label": "health_measurement"
+    },
+    {
+      "pattern": "\\b(?:(?:was|been|got|am|is|were|being)\\s+diagnosed|diagnosed\\s+with|prediabetic|diabetic|arrhythmia|ablation)\\b",
+      "flags": "i",
+      "label": "medical_condition"
+    },
+    {
+      "pattern": "\\b(salary|income|net worth|401k|ira|portfolio)\\b[^\\n]{0,80}\\b\\$?\\d",
+      "flags": "i",
+      "label": "financial_detail"
+    },
+    {
+      "pattern": "\\$\\d{3,}",
+      "flags": "i",
+      "label": "financial_amount"
+    }
   ]
 }
