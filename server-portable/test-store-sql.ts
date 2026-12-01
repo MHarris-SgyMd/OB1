@@ -17,7 +17,7 @@ import { SqlStore } from "./store-sql.ts";
 import { createHash } from "node:crypto";
 import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
 import { HUNG_MARK, MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
-import { createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
+import { ClaimRefused, createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
 import { SQL } from "bun";
 
 const URL_ = process.env.DATABASE_URL;
@@ -2051,6 +2051,130 @@ console.log("\n[20b] unreleasedClaimsOn reads one page's tickets at once (SMD-35
     `the tickets named, live and lapsed-unreleased, no released claim and no other ticket's, by ticket, at most the limit (${JSON.stringify([got.map((c) => [c.issue, c.state]), one.map((c) => c.issue)])})`);
   // Released after, so no later section meets them (whole-branch review).
   for (const m of made.slice(0, 3)) await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "done", actor });
+}
+
+console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, migration 158): setClaimWaiting calls 158's writer with the token bound, its three outcomes and its raise read; listClaims and unreleasedClaimsOn carry each claim's state, read in their one statement; on a brain before 158, or under a role without SELECT on work_claim_waits, both still answer, every state null, and the listing says why, from a store that had just read the state and from one that asks the catalog first, on an empty page too; fixed, the state is read again at the next read; a schema named for the login role hides no reader");
+{
+  const actor = { name: "smd-4596-store", via: "test" } as never;
+  const week = await store.claimWork({ issue: "SMD-9341", piece: "PR 2", leaseSeconds: 604800, actor });
+  const short = await store.claimWork({ issue: "SMD-9341", piece: "PR 1", actor });
+  const [weekId, weekToken, shortId] = [String(week.claim?.id), String(week.token), String(short.claim?.id)];
+  const list = () => store.listClaims({ issue: "SMD-9341" });
+  const fresh = await list();
+  const of = (page: Awaited<ReturnType<typeof list>>, id: string) => page.claims.find((c) => c.id === id)?.waiting;
+  assert(week.outcome === "claimed" && short.outcome === "claimed" && !("waiting" in (week.claim ?? {})) && fresh.waitingUnread === null && fresh.claims.length === 2
+      && JSON.stringify(of(fresh, weekId)) === JSON.stringify({ state: "maintainer", source: "lease", since: null, by: null, byKind: null, note: null, behind: null, under: null })
+      && of(fresh, shortId)?.source === "unknown" && of(fresh, shortId)?.state === null,
+    `with no stamp, the listing reads a week's lease as waiting on the maintainer, from the lease, and a four-hour one as unknown; claim_work's own answer carries no waiting (${JSON.stringify([of(fresh, weekId), of(fresh, shortId)])})`);
+
+  const note = 'please review: "ready"';
+  const stamped = await store.setClaimWaiting({ id: weekId, state: "maintainer", token: weekToken, behindPiece: "pr  1", note, actor });
+  const again = await store.setClaimWaiting({ id: weekId, state: "maintainer", token: weekToken, behindPiece: "pr 1", note, actor });
+  const wrong = await store.setClaimWaiting({ id: weekId, state: "work", token: "wc_" + "0".repeat(64), actor });
+  const noOp = await store.setClaimWaiting({ id: weekId, state: "parked", actor });
+  const none = await store.setClaimWaiting({ id: "00000000-0000-4000-8000-000000009341", state: "work", token: weekToken, actor });
+  const w = stamped.claim?.waiting;
+  assert(stamped.outcome === "stamped" && w?.state === "maintainer" && w.source === "stamp" && w.by === "smd-4596-store" && w.note === note && JSON.stringify(w.behind) === '{"ticket":"SMD-9341","piece":"pr 1"}'
+      && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(w.since)) && again.outcome === "unchanged" && again.claim?.waiting?.since === w.since
+      && wrong.outcome === "refused" && wrong.code === "CLAIM_NOT_YOURS" && wrong.claim?.id === weekId
+      && noOp.outcome === "refused" && noOp.code === "NOT_OPERATOR" && noOp.kind === null && none.outcome === "refused" && none.code === "CLAIM_NOT_FOUND" && none.claim === null
+      && !JSON.stringify([stamped, again, wrong, noOp, none]).includes("wc_"),
+    `setClaimWaiting: stamped with the note and the piece it waits behind as 158 cleaned it, unchanged the second time; a wrong token CLAIM_NOT_YOURS, a park by a key named by its name alone NOT_OPERATOR, no claim CLAIM_NOT_FOUND; no token in any answer (${JSON.stringify(w)})`);
+  const raises: string[] = [];
+  for (const o of [{ state: "work" as const, behindPiece: "PR 1" }, { state: "maintainer" as const, behindPiece: "PR 2" }, { state: "maintainer" as const, behindIssue: "not a key" }, { state: "maintainer" as const, note: "n".repeat(501) }, { state: "maintainer" as const, behindPiece: " " }]) {
+    try { await store.setClaimWaiting({ id: weekId, token: weekToken, actor, ...o }); raises.push("answered"); } catch (e) { raises.push(e instanceof ClaimRefused ? `${e.kind}:${e.problem}` : `fault: ${(e as Error).message}`); }
+  }
+  assert(JSON.stringify(raises) === '["argument:behind","argument:behind","argument:ticket","argument:note","argument:behind"]',
+    `158's raises (22023) as ClaimRefused, each by its rule: something to wait behind on a work stamp, its own work, a ticket that is no key, a note past 500, a blank piece (${JSON.stringify(raises)})`);
+
+  const after = await list();
+  const label = await store.unreleasedClaimsOn(["SMD-9341"], 100);
+  assert(of(after, weekId)?.source === "stamp" && of(after, weekId)?.note === note && after.claims.find((c) => c.id === weekId)?.renewals === 0 && after.claims.find((c) => c.id === weekId)?.expiresAt === week.claim?.expiresAt
+      && label.length === 2 && label.find((c) => c.id === weekId)?.waiting?.source === "stamp" && label.find((c) => c.id === shortId)?.waiting?.source === "unknown",
+    `the listing and the label's read carry the stamp; a stamp is no renewal: the count and the lease are as claimed (${JSON.stringify([of(after, weekId)?.source, after.claims.find((c) => c.id === weekId)?.renewals, label.map((c) => c.waiting?.source)])})`);
+
+  const admin = new SQL({ url: URL_, max: 1 });
+  try {
+    // A server newer than its brain: 158's reader is renamed away, then back. Two stores of this section's own:
+    // `mine` read the state while the reader stood, and so remembers that it can; `late` first asks with the reader gone.
+    const mine = new SqlStore(URL_, { max: 1 }), late = new SqlStore(URL_, { max: 1 });
+    const tried = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f(); } catch (e) { return `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 80)}`; } };
+    try {
+      const stood = await mine.listClaims({ issue: "SMD-9341" });
+      await admin`ALTER FUNCTION ob1_work_claim_waiting(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting_away`;
+      let behind: Awaited<ReturnType<typeof list>> | string, behindLabel: Awaited<ReturnType<typeof store.unreleasedClaimsOn>> | string, empty: Awaited<ReturnType<typeof list>> | string, first: Awaited<ReturnType<typeof list>> | string;
+      try {
+        behind = await tried(() => mine.listClaims({ issue: "SMD-9341" })); behindLabel = await tried(() => mine.unreleasedClaimsOn(["SMD-9341"], 100));
+        empty = await tried(() => late.listClaims({ issue: "SMD-9342" })); first = await tried(() => late.listClaims({ issue: "SMD-9341" }));
+      } finally { await admin`ALTER FUNCTION ob1_work_claim_waiting_away(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting`; }
+      assert(stood.waitingUnread === null && typeof behind !== "string" && behind.waitingUnread === "before_158" && behind.claims.length === 2 && behind.claims.every((c) => "waiting" in c && c.waiting === null) && behind.claims.find((c) => c.id === weekId)?.renewals === 0
+          && typeof behindLabel !== "string" && behindLabel.length === 2 && behindLabel.every((c) => c.waiting === null),
+        `on a brain before 158 the listing and the label's read still answer, every state null and the listing saying before_158, from a store that had read the state a moment before (${typeof behind === "string" ? behind : JSON.stringify([behind.waitingUnread, behind.claims.map((c) => c.waiting)])} | ${typeof behindLabel === "string" ? behindLabel : behindLabel.length})`);
+      assert(typeof first !== "string" && first.waitingUnread === "before_158" && first.claims.length === 2 && typeof empty !== "string" && empty.waitingUnread === "before_158" && empty.claims.length === 0,
+        `…and from a store that asks the catalog first, on a page with no claim too (${typeof first === "string" ? first : first.waitingUnread} | ${typeof empty === "string" ? empty : empty.waitingUnread})`);
+      // With the reader back, both stores read the state at their next read: "unreadable" is never remembered.
+      const back = await mine.listClaims({ issue: "SMD-9341" }), backLate = await late.listClaims({ issue: "SMD-9341" });
+      assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp" && backLate.waitingUnread === null && of(backLate, weekId)?.source === "stamp",
+        `…and with the reader back the same stores read the state again at once (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source, backLate.waitingUnread])})`);
+    } finally {
+      await mine.close(); await late.close();
+    }
+
+    // A schema named for the login role stands first on the default search path ("$user", public), and current_schema()
+    // is then it, not public. The reader is found as the statement finds it, along the path: the state is read.
+    const me = String((await admin`SELECT current_user AS u`)[0].u);
+    await admin.unsafe(`CREATE SCHEMA IF NOT EXISTS "${me}"`);
+    const pathed = new SqlStore(URL_, { max: 1 });
+    try {
+      const first = String((await admin`SELECT current_schema() AS s`)[0].s);
+      const page = await pathed.listClaims({ issue: "SMD-9341" });
+      assert(first === me && page.waitingUnread === null && of(page, weekId)?.source === "stamp",
+        `with a schema named for the login role first on the path, the reader in public is still found and the state read (current_schema ${first}; ${JSON.stringify([page.waitingUnread, of(page, weekId)?.source])})`);
+    } finally {
+      await pathed.close();
+      await admin.unsafe(`DROP SCHEMA "${me}"`);
+    }
+
+    // A role holding the claims group's older grants alone (158's header, WHO READS): work_claims, not work_claim_waits.
+    const { grantStatements } = await import("../db/config.mjs");
+    await admin.unsafe(`DROP ROLE IF EXISTS smd4596_older_grants`);
+    await admin.unsafe(`CREATE ROLE smd4596_older_grants LOGIN PASSWORD 'older'`);
+    await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_older_grants`);
+    for (const st of grantStatements("smd4596_older_grants", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+    const olderUrl = URL_.replace(/\/\/[^@]*@/, "//smd4596_older_grants:older@");
+    const older = new SqlStore(olderUrl, { max: 1 }), olderLate = new SqlStore(olderUrl, { max: 1 });
+    try {
+      // Granted at first: `older` reads the state, and remembers that it can. Then the grant goes.
+      const granted = await older.listClaims({ issue: "SMD-9341" });
+      await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4596_older_grants`);
+      const page = await tried(() => older.listClaims({ issue: "SMD-9341" }));
+      const labelled = await tried(() => older.unreleasedClaimsOn(["SMD-9341"], 100));
+      const empty = await tried(() => olderLate.listClaims({ issue: "SMD-9342" })), first = await tried(() => olderLate.listClaims({ issue: "SMD-9341" }));
+      let stampErr = "";
+      try { await older.setClaimWaiting({ id: weekId, state: "work", token: weekToken, actor }); } catch (e) { stampErr = `${String((e as { errno?: unknown }).errno)} ${(e as Error).message}`; }
+      const { setClaimWaitingHint } = await import("./render.ts");
+      assert(granted.waitingUnread === null && typeof page !== "string" && page.waitingUnread === "ungranted" && page.claims.length === 2 && page.claims.every((c) => c.waiting === null)
+          && typeof labelled !== "string" && labelled.length === 2 && labelled.every((c) => c.waiting === null)
+          && /^42501 permission denied for table work_claim_waits/.test(stampErr) && /migrate\.ts --grant/.test(setClaimWaitingHint(stampErr)),
+        `a role whose grant on work_claim_waits is gone lists and labels the claims, every state null and the listing saying ungranted, from a store that had read the state a moment before; its stamp is a fault naming the table, which the hint answers with migrate.ts --grant (${typeof page === "string" ? page : JSON.stringify([page.waitingUnread, page.claims.length])} | ${typeof labelled === "string" ? labelled : labelled.length} | ${stampErr.slice(0, 60)})`);
+      assert(typeof first !== "string" && first.waitingUnread === "ungranted" && first.claims.length === 2 && typeof empty !== "string" && empty.waitingUnread === "ungranted" && empty.claims.length === 0,
+        `…and from a store that asks the catalog first, and on a page with no claim, where no row would have met the table (${typeof first === "string" ? first : first.waitingUnread} | ${typeof empty === "string" ? empty : empty.waitingUnread})`);
+      // The grant given again, as migrate.ts --grant gives it: read at the next read, with no restart.
+      await admin.unsafe(`GRANT SELECT, INSERT ON work_claim_waits TO smd4596_older_grants`);
+      const back = await older.listClaims({ issue: "SMD-9341" }), backLate = await olderLate.listClaims({ issue: "SMD-9341" });
+      assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp" && backLate.waitingUnread === null && of(backLate, weekId)?.source === "stamp",
+        `with the grant given again, the same stores read the state at their next read (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source, backLate.waitingUnread])})`);
+    } finally {
+      await older.close(); await olderLate.close();
+      await admin.unsafe(`DROP OWNED BY smd4596_older_grants`);
+      await admin.unsafe(`DROP ROLE smd4596_older_grants`);
+    }
+  } finally {
+    await admin.close();
+  }
+  // Released after, so no later section meets them.
+  await store.releaseClaim({ id: weekId, token: weekToken, reason: "done", actor });
+  await store.releaseClaim({ id: shortId, token: String(short.token), reason: "done", actor });
 }
 
 console.log("\n[21] claimLease reads the lease a renewal starts from by its token, and renew_claim's form by the claim's id too: another claim's id with the token is no lease (SMD-3654)");

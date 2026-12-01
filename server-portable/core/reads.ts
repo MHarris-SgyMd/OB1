@@ -426,9 +426,12 @@ export async function movedOf(store: Pick<ThoughtStore, "supersededAmong" | "tic
  * An unreleased work claim on a ticket a result names (SMD-3599), as the result carries it: the claim's id, the ticket
  * and piece, its holder's key and whether that is the caller's own, its label (the holder's words, quoted where
  * printed), when it was claimed and when it runs out, and its state — `live`, or `lapsed` and never released, which
- * AGENTS.md reads as work that may be paused. Never a token.
+ * AGENTS.md reads as work that may be paused. `waiting` (SMD-4596, migration 158), on a live claim whose state is
+ * known: in work, waiting on the maintainer or parked, and whether a stamp says so or the lease is read so. Absent
+ * for a lapsed claim, an unknown state, and a state not read (a brain before 158, a role without the grant): the
+ * label then says nothing of it. Never a token, and never a stamp's note, which is another key's words.
  */
-export type ClaimedOn = { id: string; ticket: string; piece: string | null; holder: string; ownKey: boolean; label: string | null; claimedAt: string; expiresAt: string; state: "live" | "lapsed" };
+export type ClaimedOn = { id: string; ticket: string; piece: string | null; holder: string; ownKey: boolean; label: string | null; claimedAt: string; expiresAt: string; state: "live" | "lapsed"; waiting?: { state: "work" | "maintainer" | "parked"; source: "stamp" | "lease" } };
 /** A result's claims: the first CLAIMED_SHOWN, how many more, and how many tickets it names that were not read. */
 export type ClaimedHit = { claimed: ClaimedOn[]; claimedMore: number; claimedNotRead: number };
 /** How many of a result's claims it names (a ticket's whole and its pieces each count). */
@@ -482,7 +485,9 @@ export async function claimedOf(store: Pick<ThoughtStore, "unreleasedClaimsOn">,
   const byTicket = new Map<string, ClaimedOn[]>();
   for (const c of claims) {
     if (c.state !== "live" && c.state !== "lapsed") continue;
-    const on: ClaimedOn = { id: c.id, ticket: c.issue, piece: c.piece, holder: c.holder, ownKey: c.holder === principal.name, label: c.label, claimedAt: c.claimedAt, expiresAt: c.expiresAt, state: c.state };
+    // 158's state, read with the claims (SMD-4596): only what is known of a live claim.
+    const w = c.state === "live" && c.waiting && c.waiting.state !== null && c.waiting.source !== "unknown" ? { waiting: { state: c.waiting.state, source: c.waiting.source } } : {};
+    const on: ClaimedOn = { id: c.id, ticket: c.issue, piece: c.piece, holder: c.holder, ownKey: c.holder === principal.name, label: c.label, claimedAt: c.claimedAt, expiresAt: c.expiresAt, state: c.state, ...w };
     byTicket.set(c.issue, [...(byTicket.get(c.issue) ?? []), on]);
   }
   // A read that stopped at its reach went in the database's order, which is its collation's, not this process's
