@@ -3416,8 +3416,8 @@ else {
   // On a brain from before the parts' file, where the migrator applies it in its turn, the remedy is 067 then 150,
   // which last defines rebuild_derived there (SMD-2298).
   const parts067 = new SQL({ url: LIVE, max: 1 });
-  // Between 151 and 157, where the parts' table stands and the read of the parts on a thought does not, the chain
-  // ends at the stale parts' file: the partly settled file's guard would refuse a hand apply ahead of 157.
+  // Between 151 and 160, where the parts' table stands and the read of the parts on a thought does not, the chain
+  // ends at the stale parts' file: the partly settled file's guard would refuse a hand apply ahead of 160.
   await parts067.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`);
   let pre067NoRead: Awaited<ReturnType<typeof run>> | null = null;
   // A run that throws is the row's failure, said by it (review pass 2: with no catch it ended the suite, and the
@@ -3458,7 +3458,7 @@ else {
   const after067 = await knowsParts();
   // The chain's last two files are not followed here: this suite's brain has had its proposals' table dropped and
   // made again by 029 alone (the row for a brain before 029, above), so the stale parts' file's guard refuses it for
-  // want of 114's column. db/test-schema.ts [143] holds that step on a whole schema: the stale parts' file applied
+  // want of 114's column. db/test-schema.ts [146] holds that step on a whole schema: the stale parts' file applied
   // over the partly settled file answers with no mark, and the partly settled file after it puts the mark back.
   await parts067.close();
   assert(alone067.arm === false && alone067.tags === false && alone067.kind === false && alone067.walk === false && after067.arm === true && after067.tags === true && after067.kind === true && after067.walk === true,
@@ -3916,8 +3916,8 @@ else {
         noFn = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
         if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
         noFnUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
-        // A brain between the parts' table and 157's read of the parts standing on a thought: the by-hand remedy
-        // stops at the stale parts' file (the partly settled file's guard would refuse a hand apply ahead of 157).
+        // A brain between the parts' table and 160's read of the parts standing on a thought: the by-hand remedy
+        // stops at the stale parts' file (the partly settled file's guard would refuse a hand apply ahead of 160).
         await claims.unsafe("ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf");
         try { noFnNoPartsOn = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on"); }
         // A brain from before the parts' table: the by-hand remedy is 149's alone (the migrator applies the stale
@@ -3993,17 +3993,17 @@ else {
              && /^\s*→ The ledger records that migration but the schema installed is older/.test(fix(noFn.out, "validity")) && !fix(noFn.out, "validity").includes("Apply db/migrations/")
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and .*so whether migration 149 is recorded is unknown/.test(noFnUnread.out)
              // The by-hand remedy names one file, the read's last definer the brain can take (review pass 2 of PR 3c-3:
-             // it named 149, the stale parts' file and the partly settled file in turn). Where 157's read stands that
+             // it named 149, the stale parts' file and the partly settled file in turn). Where 160's read stands that
              // is the partly settled file, which carries the read whole. Each file's name is read from the tree, so a
              // file renumbered when main takes its number fails this row until the remedy names it (review pass 1: a
              // pattern for any number passed a remedy that named a file no longer there).
              && noFnUnread.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE} — it last defines thought_validity and carries the read whole (149's, with ${STALE_PARTS_FILE.slice(0, 3)}'s arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or ${STALE_PARTS_FILE.slice(0, 3)} applied after it puts back a read without the mark, which the validity tool then says it did not read.`)
              && !noFnUnread.out.includes("Apply db/migrations/149_thought_validity.sql, then")
-             // Without 157's read it is the stale parts' file, and the migrator applies the rest.
+             // Without 160's read it is the stale parts' file, and the migrator applies the rest.
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoPartsOn.out) && !noFnNoPartsOn.out.includes(`db/migrations/${PARTLY_SETTLED_FILE}`)
              && noFnNoPartsOn.out.includes(`Apply db/migrations/${STALE_PARTS_FILE} — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator then applies the files after it that the ledger does not record, ${PARTLY_SETTLED_FILE.slice(0, 3)} among them, the read's last definer. Where the ledger records ${PARTLY_SETTLED_FILE.slice(0, 3)}, this file by hand leaves a read without the partly settled mark: take the re-run.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out) && !/_partly_settled\.sql/.test(noFnNoParts.out),
-             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names one file, the read's last definer the brain can take: the partly settled file, the stale parts' file on a brain without 157's read, and 149 on one without the parts' table (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noFn.out)} | ${validityLine(noFnUnread.out)} | ${validityLine(noFnNoPartsOn.out).slice(0, 80)})`);
+             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names one file, the read's last definer the brain can take: the partly settled file, the stale parts' file on a brain without 160's read, and 149 on one without the parts' table (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noFn.out)} | ${validityLine(noFnUnread.out)} | ${validityLine(noFnNoPartsOn.out).slice(0, 80)})`);
       // SMD-4446 PR 3c-3, review pass 3: the read under the partly settled mark, in the two states the 067 row above
       // does not make. With a ledger that records the read's file and the function away, the remedy is the re-run.
       // With EXECUTE on it closed to the server's role, the row names the function and the grant.
@@ -4026,7 +4026,7 @@ else {
              && /^\s*→ Grant the server's role EXECUTE on what is closed to it \(GRANT EXECUTE ON FUNCTION <name> TO <role>\)/.test(fix(markClosed.out, "validity")),
         `…and where the read under the partly settled mark cannot run: its function away beside a ledger that records its file, a warning whose remedy is the re-run; EXECUTE on it closed to the server's role, a warning that names the function and the grant (${markRecorded ? validityLine(markRecorded.out).slice(0, 140) : "preflight did not run"} | ${markClosed ? validityLine(markClosed.out).slice(0, 150) : "preflight did not run"})`);
       // …and the warning is for a thought_validity that carries the mark. A read from before it (a brain between the
-      // parts' table and the mark's file), with 157's function away, has no mark to read: its row is ok. A function
+      // parts' table and the mark's file), with 160's function away, has no mark to read: its row is ok. A function
       // of that name without the mark's sentinel stands in for the older read here.
       let noMarkBody: { out: string } | null = null;
       await claims.unsafe(`ALTER FUNCTION thought_validity(uuid[]) RENAME TO thought_validity_away_pf;
@@ -4036,7 +4036,7 @@ else {
         await claims.unsafe(`ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on; DROP FUNCTION thought_validity(uuid[]); ALTER FUNCTION thought_validity_away_pf(uuid[]) RENAME TO thought_validity`);
       }
       assert(noMarkBody !== null && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(noMarkBody.out) && !noMarkBody.out.includes("the read under its partly settled mark"),
-        `…and a thought_validity that carries no mark is not told its mark cannot be read, with 157's function away: its row is ok (${noMarkBody ? validityLine(noMarkBody.out).slice(0, 120) : "preflight did not run"})`);
+        `…and a thought_validity that carries no mark is not told its mark cannot be read, with 160's function away: its row is ok (${noMarkBody ? validityLine(noMarkBody.out).slice(0, 120) : "preflight did not run"})`);
       // 153 and 155's subject-key repository (SMD-3887 PR 3b-1): ok with none set; the role unable to read it, a stored
       // value the refusal names, and a repository set without 155's link rule, each a warning; a repository set, ok.
       const repoLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+subject repository\s/.test(l))?.trim() ?? "(no subject repository row)";

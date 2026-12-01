@@ -874,7 +874,7 @@ answer and `no table` before its table's migration.
 The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
 their own: the `list_settled_parts` tool, `GET /v1/settled-parts`,
 `consolidate.ts --parts` and the GUI's Settled parts page (`dashboard/README.md`),
-one read (`part-listing.ts`, migration 156). Each part
+one read (`part-listing.ts`, migration 159). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
 `«` and `»`; a side edited since the part was judged says so, an ingested side
 carries the outside-text notice before its text, a side another thought
@@ -1129,8 +1129,8 @@ gives `relations: null` on the reads, and faults the `relations` operation, the 
 A settled part is a statement in one thought that the other thought of a pair shows no longer holds, or is done
 (migration 151; `list_settled_parts` lists them). Once a reviewer accepts one, **the reads of a thought show it on the
 thought that holds the statement**: `fetch` whole (PR 3c-1), and `search_thoughts`, `search_thoughts_keyword` and
-`list_thoughts` as a mark (PR 3c-2). All of them read migration 157's `settled_parts_on` through one read
-(`parts-on.ts`). The `validity` read marks it too (PR 3c-3; Validity, below): migration 158's `thought_validity`
+`list_thoughts` as a mark (PR 3c-2). All of them read migration 160's `settled_parts_on` through one read
+(`parts-on.ts`). The `validity` read marks it too (PR 3c-3; Validity, below): migration 161's `thought_validity`
 makes the same read in the database. The accept supersedes and demotes nothing, and nothing ranks by a part: a
 search gives the same results, in the same order, with the same scores. A thought that another supersedes whole
 shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
@@ -1200,7 +1200,7 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
 - **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
-the first, or a brain before 157, gives `settled: null`.
+the first, or a brain before 160, gives `settled: null`.
 
 ## Worker-queue write actions
 
@@ -1824,7 +1824,7 @@ REST and MCP alike:
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
   (400). A list of 100 ids fits the 16 KB request line Bun allows; 1,000 would not.
 - **It labels only.** No rank moves and no other read changes.
-- **The partly settled mark** (SMD-4446 PR 3c-3, migration 158) rides beside the validity
+- **The partly settled mark** (SMD-4446 PR 3c-3, migration 161) rides beside the validity
   state: `validity.settled`, the accepted settled parts standing on the thought ("Settled
   parts on a thought", above), the first 3 in the order its text says them, a page's
   count, and `validity.settledMore` for the rest; `[]` with none.
@@ -1839,11 +1839,11 @@ REST and MCP alike:
   - **It changes no state.** The state is the one the read gives: a superseded thought
     with a part reads superseded, an unchallenged one unchallenged.
   - **`settled: null`** says the read didn't read the parts. Either the server's role
-    holds no SELECT on `settled_parts` (`unread` names `part`), or migration 157's read of
+    holds no SELECT on `settled_parts` (`unread` names `part`), or migration 160's read of
     them couldn't be run (`part` read): the function, or the one under it, is away or
     closed to the role.
   - **No `settled` key, beside a `settledMore` of 0,** says the brain's read carries no
-    mark: its `thought_validity` is from before 158. Where 158 isn't applied a plain
+    mark: its `thought_validity` is from before 161. Where 161 isn't applied a plain
     `migrate.ts` run applies it. Where an earlier file's read was applied by hand over
     it, `migrate.ts --reapply` runs every file again: a plain run skips a recorded file.
     A REST core from before the mark sends neither key. MCP's text tells the two apart,
@@ -1859,7 +1859,7 @@ REST and MCP alike:
   its tables reads the axes resting on that table as `unknown`, naming it in `unread`.
   Preflight's `validity` row says which, and fails when the ledger records 149 but the
   function is missing. It warns where the read under the partly settled mark can't run:
-  157's function or a helper under it missing, or closed to the server's role.
+  160's function or a helper under it missing, or closed to the server's role.
 
 ## Where a tool's logic lives (SMD-2283)
 
