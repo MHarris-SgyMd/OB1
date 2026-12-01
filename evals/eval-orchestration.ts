@@ -227,12 +227,12 @@ function selfCheck(): number {
   expect("withBrainKeys: an unset key is refused", throwsMatching(() => withBrainKeys(ingestFlow, { ORCH_BRAIN_READ_KEY: brainKeys.ORCH_BRAIN_READ_KEY }), /ORCH_BRAIN_CAPTURE_KEY is unset/));
   expect("withBrainKeys: a placeholder left over, in any case, is refused", throwsMatching(() => withBrainKeys(`${ingestFlow} __OB1_brain_key2__`, brainKeys), /still holds a placeholder/));
   // scripts/podman-forwarding.ts around the up (SMD-2929): when it is run and with what, and what its status says.
-  const DOCKERS = "Docker version 29.8.0, build 0000000\n", PODMANS = "Podman Engine|Conmon|OCI Runtime (crun)|Engine|";
+  const PODMANS = "Podman Engine|Conmon|OCI Runtime (crun)|Engine|";
   const tail = (cmd: string[] | null) => (cmd === null ? "not run" : `${cmd.slice(0, 2).join(" ") === `${process.execPath} --no-env-file` && cmd[2].endsWith("/scripts/podman-forwarding.ts") ? "" : "wrongly: "}${cmd.slice(3).join(" ")}`);
-  expect("forwarding: under Docker's own engine the script is not run", tail(forwardingCommand("before-up", "ob1-orch-n8n", DOCKERS, "Engine|containerd|runc|")) === "not run" && tail(forwardingCommand("after-up", "ob1-orch-n8n", DOCKERS, "")) === "not run");
-  expect("forwarding: the docker CLI pointed at podman's engine runs it with the podman on PATH, without the kit's .env", tail(forwardingCommand("before-up", "ob1-orch-n8n", DOCKERS, PODMANS)) === "before-up");
-  expect("forwarding: after the up it is handed the candidate's project", tail(forwardingCommand("after-up", "ob1-orch-n8n", DOCKERS, PODMANS)) === "after-up --project ob1-orch-n8n");
-  expect("forwarding: a docker that is podman under another name is the podman it is handed, its engine not asked", tail(forwardingCommand("after-up", "ob1-orch-n8n", "podman version 6.1.4\n", "")) === "after-up --project ob1-orch-n8n --podman docker");
+  expect("forwarding: under Docker's own engine the script is not run", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, "Engine|containerd|runc|")) === "not run" && tail(forwardingCommand("after-up", "ob1-orch-n8n", false, "")) === "not run");
+  expect("forwarding: the docker CLI pointed at podman's engine runs it with the podman on PATH, without the kit's .env", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, PODMANS)) === "before-up");
+  expect("forwarding: after the up it is handed the candidate's project", tail(forwardingCommand("after-up", "ob1-orch-n8n", false, PODMANS)) === "after-up --project ob1-orch-n8n");
+  expect("forwarding: a docker that lists podman's machines is podman under another name, and the podman the script is handed, whatever its engine answers", ["", PODMANS, "Engine|containerd|runc|"].every((server) => tail(forwardingCommand("after-up", "ob1-orch-n8n", true, server)) === "after-up --project ob1-orch-n8n --podman docker"));
   expect("forwarding: after-up's 3 is the stop, and any other status but 0 a check that was not made", afterUpSays(0) === "forwards" && afterUpSays(3) === "forwards nothing" && [1, 2, 4, 127, 137, -1].every((c) => afterUpSays(c) === "not made"));
   console.log(failed ? `eval-orchestration self-check: ${failed} failed` : `eval-orchestration self-check: OK (${cases.length} cases)`);
   return failed ? 1 : 0;
@@ -305,7 +305,7 @@ async function up(): Promise<void> {
     process.stdout.write(after.out);
     process.stderr.write(after.err);
     const says = afterUpSays(after.code);
-    if (says === "forwards nothing") throw new Error(`a network of ob1-orch-${tool} forwards nothing and a clean did not mend it (the lines above; SMD-2929, netavark#1497): --down, \`bun ../scripts/podman-forwarding.ts clean\`, --up again (evals/README.md, "On a podman machine")`);
+    if (says === "forwards nothing") throw new Error(`a network of ob1-orch-${tool} forwarded nothing, and no check after the clean passed (the lines above say which: it still does not forward, or that check could not be made; SMD-2929, netavark#1497): --down, \`bun ../scripts/podman-forwarding.ts clean\`, --up again (evals/README.md, "On a podman machine")`);
     if (says === "not made") console.error(`(podman-forwarding after-up: exit ${after.code}, so the check was not made. Going on.)`);
   }
   await waitFor("the brain's /health", brainHealthy);

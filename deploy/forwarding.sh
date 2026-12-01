@@ -15,39 +15,48 @@
 #
 # Both do nothing, and say nothing, where the engine RUNTIME talks to is not
 # podman's. The script reads a podman machine, and under another engine that
-# machine holds none of the launcher's networks. The engine is podman's where
-# RUNTIME is named `podman`; where it is podman under another name, by its
-# own `--version` (a `docker` that is a link to podman, or a shim that runs
-# it); or where its server names itself so (the docker CLI pointed at a
-# podman machine).
+# machine holds none of the launcher's networks. The engine is podman's, and
+# the script is run, in three cases:
+#   - RUNTIME is named `podman`: it is the podman the script is handed.
+#   - RUNTIME lists podman machines (`machine list`), the script's own first
+#     question: it is podman under another name, a `docker` that is a link to
+#     it or a shim that runs it, and is handed on as it is. A link names
+#     itself after its file, `docker version N`, so its version tells nothing;
+#     the docker CLI has no such command.
+#   - RUNTIME's server names itself "Podman Engine": the docker CLI pointed at
+#     a podman machine. The script takes the `podman` on PATH; where there is
+#     none, that is said on stderr and nothing is run.
 #
 # forwarding_before_up returns 0 always. What the script finds is said, and
 # the launcher goes on to its `up`: a file can leak the moment after, so
 # after-up is what holds. forwarding_after_up returns 1 where the script
-# exits 3: a network of PROJECT still forwards nothing after its one clean,
-# or forwarded nothing at its check and the clean failed or no check could
-# be made after it. It returns 0 otherwise. A first check that was not made
-# is said and is no stop, since the launcher's own wait for its stack is
-# still to come: a machine that could not be read, a machine that holds no
-# network of PROJECT (the engine is podman's and not that machine's), or a
-# bun that could not run the script, whose own failures exit 1.
+# exits 3: a network of PROJECT forwarded nothing at its check, and the check
+# after its one clean did not pass (the network still does not forward, or
+# that check could not be made). It returns 0 otherwise. A first check that
+# was not made is said and is no stop, since the launcher's own wait for its
+# stack is still to come: a machine that could not be read, a machine that
+# holds no network of PROJECT (the engine is podman's and not that
+# machine's), or a bun that could not run the script, whose own failures
+# exit 1.
 #
 # It needs bun on PATH, and runs the script beside this directory.
 
-_FORWARDING_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# CDPATH emptied for the one command: with it set, `cd` to a relative path
+# prints where it went, and the path here would be two lines.
+_FORWARDING_HERE="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # The podman to hand the script, printed; nothing where the engine is another's.
-# Each question is asked in a command substitution that is a `case`'s word:
-# what the runtime printed is what is read, and one that fails, or writes on
-# past it, ends nothing under the launcher's `set -e` and pipefail.
+# Neither question is a pipeline: a runtime that fails, or writes on past what
+# is read, ends nothing under the launcher's `set -e` and pipefail.
 _forwarding_podman() {
   local runtime="$1"
   case "${runtime##*/}" in
     podman) printf '%s' "$runtime"; return 0 ;;
   esac
-  case "$("$runtime" --version 2>/dev/null)" in
-    *[Pp]odman*) printf '%s' "$runtime"; return 0 ;;
-  esac
+  if "$runtime" machine list --format '{{.Name}}' </dev/null >/dev/null 2>&1; then
+    printf '%s' "$runtime"
+    return 0
+  fi
   case "$("$runtime" version --format '{{range .Server.Components}}{{.Name}}|{{end}}' 2>/dev/null)" in
     *"Podman Engine"*) ;;
     *) return 0 ;;

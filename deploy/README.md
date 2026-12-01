@@ -1856,21 +1856,26 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
 - **`before-up` and `after-up --project NAME`** are that rule as two
   commands, for a launcher. `before-up` is `clean`, run again while it exits
   1, three times at most. `after-up` is `check` for the stack just brought
-  up and, where it fails, one `clean` and the check again. It exits 3 where
-  a network of that stack still forwards nothing, or forwarded nothing and
-  the clean failed or no check could be made after it: once a check has
-  failed, only one that passes clears it. That is 3 and not 1, which is
-  also what bun gives a script it could not run. Where the first check
-  finds no network on the machine carrying NAME, the stack is on another
-  engine than that machine's: it says so, exits 2 as a check that was not
-  made, and writes nothing.
+  up and, where it fails, one `clean` and the check again, whatever the
+  clean's own status. That second check decides. Where it passes, exit 0.
+  Where it does not, exit 3: a network of that stack still forwards
+  nothing, or the check could not be made (the machine not read, nothing
+  there to read any more, the stack's networks gone) and the first one
+  stands. That is 3 and not 1, which is also what bun gives a script it
+  could not run. Where the first check could not be made it is exit 2, and
+  so too where it finds no network on the machine carrying NAME, the stack
+  being on another engine than that machine's: it says so and writes
+  nothing.
 - **Who runs them:** `deploy/canary.sh up` (through `deploy/forwarding.sh`)
   and the eval kit's `--up`, where their engine is podman's: podman itself,
-  under its own name or as `docker`, or the docker CLI pointed at a podman
-  machine. The canary's `up` goes on whatever `before-up` finds. Where
-  `after-up` exits 3 it stops the canary's servers and exits 1, before its
-  wait for the canary's answer, which would give up after minutes. A check
-  that was not made is said, and that wait is what holds. Neither launcher
+  under its own name or as a `docker` that lists podman's machines (a link
+  to it, or a shim), or the docker CLI pointed at a podman machine. The
+  canary's `up` goes on whatever `before-up` finds. Where `after-up` exits
+  3 it stops the canary's servers and exits 1, before its wait for the
+  canary's answer, which would give up after minutes: a transient failure
+  of the machine at that check stops a canary whose network was mended, and
+  the lines above the stop say which it was. A first check that was not
+  made is said, and that wait is what holds. Neither launcher
   can name a machine: where podman's default one is stopped and another
   runs, each run says so and makes no check. A stack brought up by hand,
   stable's among them, has the two run by hand.
@@ -1878,8 +1883,11 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
 Every verb exits 0, saying why, where there is nothing for it to read:
 podman is not installed, podman is run as root, the machine is neither
 running nor starting, or its login is not root and it holds no netavark file
-(netavark writes none for a rootless engine). Podman or the machine failing
-is exit 2 at any point of a run, never a pass: a call that fails, or is
+(netavark writes none for a rootless engine). For the check `after-up`
+makes after its clean, nothing to read is no pass: the check before it read
+a network that failed. Podman or the machine failing is exit 2 at any point
+of a run (3 from `after-up` once its first check has failed), never a pass:
+a call that fails, or is
 killed for giving no answer in two minutes; a machine that stops after the
 write; a machine podman calls starting that is not up yet; the default
 machine stopped while another runs (name the one to read). A network list

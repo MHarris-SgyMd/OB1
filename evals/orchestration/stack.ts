@@ -54,7 +54,7 @@ const PASS_THROUGH = [
   "XDG_CONFIG_HOME", "SSL_CERT_FILE",
   // Where podman finds its machine, for scripts/podman-forwarding.ts (SMD-2929): without them it reads another
   // provider's directory and finds no machine.
-  "CONTAINERS_MACHINE_PROVIDER", "CONTAINERS_CONF", "XDG_DATA_HOME",
+  "CONTAINERS_MACHINE_PROVIDER", "CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE", "XDG_DATA_HOME",
   // A build behind a proxy (the brain's images run bun install), and the
   // commit the server image stamps itself with (deploy/compose.yaml's build arg).
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "OB1_GIT_SHA",
@@ -178,23 +178,25 @@ export function compose(tool: string, args: string[], env: Record<string, string
 }
 
 /**
- * How scripts/podman-forwarding.ts is run around a candidate's `up`, given what `docker --version` and
- * `docker version` (its server's components) answered. Null where the engine behind `docker` is not podman's: the
- * script reads a podman machine, which under another engine holds none of these networks. A `docker` that is podman
- * under another name says so in its own version, and is the podman the script is handed; the docker CLI pointed at
- * a podman machine names its server's engine, and the script takes the `podman` on PATH. deploy/forwarding.sh
- * makes the same choice for the launchers in shell.
+ * How scripts/podman-forwarding.ts is run around a candidate's `up`, given whether `docker` lists podman's machines
+ * (`docker machine list`, the script's own first question) and what `docker version` answered for its server's
+ * components. Null where the engine behind `docker` is not podman's: the script reads a podman machine, which under
+ * another engine holds none of these networks. A `docker` that lists machines is podman under another name, a link
+ * or a shim, and is the podman the script is handed; the docker CLI pointed at a podman machine names its server's
+ * engine, and the script takes the `podman` on PATH. deploy/forwarding.sh makes the same choice for the launchers
+ * in shell, but for one case: with podman's engine and no `podman` on PATH it runs nothing and says so, where
+ * here the script is run and says podman is not installed.
  */
-export function forwardingCommand(verb: "before-up" | "after-up", projectName: string, cliVersion: string, serverComponents: string): string[] | null {
-  const podman = /podman/i.test(cliVersion) ? ["--podman", "docker"] : serverComponents.includes("Podman Engine") ? [] : null;
+export function forwardingCommand(verb: "before-up" | "after-up", projectName: string, listsMachines: boolean, serverComponents: string): string[] | null {
+  const podman = listsMachines ? ["--podman", "docker"] : serverComponents.includes("Podman Engine") ? [] : null;
   if (!podman) return null;
   return [process.execPath, "--no-env-file", join(REPO, "scripts", "podman-forwarding.ts"), verb, ...(verb === "after-up" ? ["--project", projectName] : []), ...podman];
 }
 
 /**
- * What a status of `after-up` says to a launcher. 3 is the script's own for a network of the stack that still
- * forwards nothing; anything else that is not 0 is a check that was not made, bun's own exit 1 for a script it
- * could not run among them.
+ * What a status of `after-up` says to a launcher. 3 is the script's own for a network of the stack that forwarded
+ * nothing at its check, with no check after the clean passing; anything else that is not 0 is a first check that
+ * was not made, bun's own exit 1 for a script it could not run among them.
  */
 export const afterUpSays = (code: number): "forwards" | "forwards nothing" | "not made" => (code === 0 ? "forwards" : code === 3 ? "forwards nothing" : "not made");
 
@@ -203,7 +205,8 @@ export const afterUpSays = (code: number): "forwards" | "forwards nothing" | "no
  * for the candidate's project. Null where the engine is not podman's, and nothing is run.
  */
 export function forwarding(tool: string, verb: "before-up" | "after-up"): Run | null {
-  const cmd = forwardingCommand(verb, project(tool), run(["docker", "--version"]).out, run(["docker", "version", "--format", "{{range .Server.Components}}{{.Name}}|{{end}}"]).out);
+  const lists = run(["docker", "machine", "list", "--format", "{{.Name}}"]).code === 0;
+  const cmd = forwardingCommand(verb, project(tool), lists, lists ? "" : run(["docker", "version", "--format", "{{range .Server.Components}}{{.Name}}|{{end}}"]).out);
   return cmd && run(cmd);
 }
 
