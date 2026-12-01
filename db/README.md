@@ -2817,7 +2817,9 @@ a claim made after. A stamp of an ended claim is refused, so the table's history
 is not copied row by row with the trigger on. 115's functions are
 left as 152 made them, and nothing is written on the upgrade. The `claims` group
 gains `SELECT, INSERT` on the table, carried to the roles that hold the group
-already. Needs 046 and 115; a re-apply is a no-op. test-schema [143],
+already. Needs 046 and 115; a re-apply is a no-op. The REST and MCP operation
+is `set_claim_waiting`, and `list_claims` and the `claimed` label read the state
+(SMD-4596's second PR; server-portable/README.md, Work claims). test-schema [143],
 test-upgrade [20cu].
 
 Migration 157 has the agenda name a blocked item at or above its first row's

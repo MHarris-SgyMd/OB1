@@ -297,6 +297,17 @@ export async function selfCheck(): Promise<number> {
       const tokened = fakeResult(null, kept);
       tokened.record.branch = `agent/wc\\_${"e".repeat(64)}`;
       ok(!handbackComment(tokened).includes("e".repeat(10)), "a claim token in its markdown-escaped form, wc\\_…, is masked in the comment too");
+      // A branch over the runner's bounds (SMD-4635): the bound in the runner's words, never the note's file names.
+      const bounded = fakeResult("work-failure", kept);
+      bounded.record.step = "review";
+      bounded.record.gate = null;
+      bounded.record.bound = "file";
+      bounded.record.notes = ["the worker's branch is over the runner's bounds (a file over 1000000 bytes in a commit): commit abc adds or changes a file over 1000000 bytes: secret-plan.txt (2000000 bytes)"];
+      const boundedBody = handbackComment(bounded);
+      ok(boundedBody.includes("Bounds: the worker's branch was over the runner's bounds — a file over 1000000 bytes in a commit.") && !boundedBody.includes("secret-plan"), "a run ended over the bounds names which, in the runner's words, and no file name");
+      const odd = fakeResult("work-failure", kept);
+      (odd.record as { bound?: unknown }).bound = "toString";
+      ok(handbackComment(odd).includes("over the runner's bounds — see the record"), "a bound the runner doesn't know (a record edited by hand) reads as see the record");
       return Promise.resolve();
     });
 
