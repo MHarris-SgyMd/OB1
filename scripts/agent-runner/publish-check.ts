@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { buildPrBody, fenceFor, prLinkComment, publish, renewVerdict, stampLine, stampNote, BODY_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
+import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 
 const DAY = 86_400;
@@ -47,6 +47,9 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     gate: CLEAN_GATE,
     sessions: SESSIONS,
     workerReport: "Did the work. Verify: the grep finds only marked lines.",
+    resume: "none",
+    resumeReport: null,
+    addressed: [],
     openFindings: [],
     ...over,
   };
@@ -291,6 +294,35 @@ export async function selfCheck(): Promise<number> {
     ok(fences % 2 === 0, `fence lines are balanced (${fences})`);
   });
 
+  await section("buildPrBody: how the resume ended is said in the runner's words, a line for each kind but none (cut 3b-2b)", () => {
+    const kinds = ["taken", "way-out", "no-commit", "not-taken"] as const;
+    const said = kinds.map((k) => resumeLine(k));
+    ok(resumeLine("none") === null && said.every((l) => l !== null && l.length < 300) && new Set(said).size === kinds.length, "none draws no line; each other kind its own short line");
+    ok(kinds.every((k) => buildPrBody(body({ resume: k }), clean).includes(resumeLine(k)!)) && !buildPrBody(body({}), clean).includes("was resumed"), "each line is in the facts section, and a run with no resume says nothing of one");
+    ok(resumeLine("way-out")!.includes("wrote no new bundle") && resumeLine("way-out")!.includes("reviewed commit is published") && !resumeLine("way-out")!.includes("below") && resumeLine("way-out", true)!.includes("its words are below"), "the way out says it wrote no new bundle and that the reviewed commit is published, and points at the worker's words only when they follow");
+  });
+
+  await section("buildPrBody: the resumed worker's words and the findings its second read found addressed are fenced, scanned sections (cut 3b-2b)", () => {
+    const b = buildPrBody(body({ resume: "way-out", resumeReport: "I stopped: the fix needs a decision.", addressed: ["rename x"], openFindings: ["add a test"] }), clean);
+    const at = (h: string) => b.indexOf(`### ${h}`);
+    ok(b.includes("its words are below") && at("Worker report") > 0 && at("The resumed worker's words") > at("Worker report") && at("Findings the review's second read found addressed") > at("The resumed worker's words") && at("Open review findings") > at("Findings the review's second read found addressed"), "the sections run: worker report, the resume's words, addressed, open");
+    ok(b.includes("I stopped: the fix needs a decision.") && b.includes("rename x"), "each carries its text, inside a fence");
+    const quiet = buildPrBody(body({ resumeReport: "   ", addressed: ["", "  "] }), clean);
+    ok(!quiet.includes("The resumed worker's words") && !quiet.includes("found addressed"), "blank words and blank findings draw no section");
+    const flagged = buildPrBody(body({ resumeReport: "my SECRET reason", addressed: ["a SECRET fix"] }), scanFor("SECRET"));
+    ok(!flagged.includes("my SECRET") && !flagged.includes("a SECRET") && (flagged.match(/_Withheld: the secret scanner/g) ?? []).length === 2, "a flagged section is withheld, each on its own");
+    const huge = "z".repeat(40_000);
+    const big = buildPrBody(body({ workerReport: huge, resumeReport: huge, addressed: [huge], openFindings: [huge] }), clean);
+    ok(big.length <= BODY_CAP && big.includes("Model output omitted") && !big.includes("zzzz"), "four sections over the cap together are dropped whole, under the cap");
+  });
+
+  await section("prTitle: `[agent]`, the ticket's own title and its id, its spaces folded, capped at GitHub's 256 (cut 3b-2b)", () => {
+    ok(prTitle("SMD-9", "Fix the thing") === "[agent] Fix the thing (SMD-9)", "the fixed category, the title, the id in parentheses");
+    ok(prTitle("SMD-9", "  Fix\n\tthe   thing ") === "[agent] Fix the thing (SMD-9)", "runs of whitespace fold to one space");
+    const long = prTitle("SMD-9", "é".repeat(400));
+    ok([...long].length === TITLE_CAP && long.startsWith("[agent] ") && long.endsWith("… (SMD-9)"), "a long title is cut to 256 characters, marked, keeping the id");
+  });
+
   await section("renewVerdict: maps each renew reply to publish / owed / hand-to-a-person", () => {
     const renewed = (over: Partial<Extract<ClaimReply, { kind: "renewed" }>>): ClaimReply => ({ kind: "renewed", claim: {} as never, revived: null, ticketClosed: null, ...over });
     ok(renewVerdict(renewed({})).ok, "a clean renewal publishes");
@@ -330,6 +362,12 @@ export async function selfCheck(): Promise<number> {
 
     const asReleased = renewVerdict({ kind: "released", claim: null, alreadyEnded: false, detail: "rel" });
     ok(!asReleased.ok && (asReleased as { handToPerson: boolean }).handToPerson, "an unexpected 'released' reply to a renew hands to a person");
+
+    const actedOf = (v: ReturnType<typeof renewVerdict>) => !v.ok && (v as { acted?: boolean }).acted === true;
+    ok(actedOf(taken) && actedOf(more) && actedOf(ended) && actedOf(held), "another claim on the work, or the claim ended, is someone's act (cut 3b-2b)");
+    const unreadable = renewVerdict(renewed({ revived: { lapsedAt: "t", others: [], unreadable: true, more: 0 } }));
+    ok(!unreadable.ok && (unreadable as { handToPerson: boolean }).handToPerson && !actedOf(unreadable) && !(unreadable as { reason: string }).reason.includes("another claim was made"), "a revival whose meanwhile claims couldn't be read is final, but nobody's act, and doesn't say another claim was made");
+    ok(!actedOf(final) && !actedOf(refused) && !actedOf(asClaimed) && !actedOf(asReleased) && !actedOf(retry) && !actedOf(err), "a refusal, a final unattributed, an unexpected reply or an outage is nobody's act");
   });
 
   await section("prLinkComment: names the PR, no model text", () => {
@@ -439,6 +477,20 @@ export async function selfCheck(): Promise<number> {
       ok(wr.published && week.stamps.length === 1 && wr.stamped, "a week's renewal that failed still stamps: the PR is open and the token file holds the week's lease");
     });
 
+    await section("publish: every result says where the sequence stopped (cut 3b-2b)", async () => {
+      const cases: [Parameters<typeof makePublish>[1], string][] = [
+        [{}, "done"], [{ precheck: false }, "precheck"], [{ precheck: "throw" }, "precheck"], [{ renew: "closed" }, "renew"],
+        [{ renew: "error" }, "renew"], [{ push: false }, "push"], [{ push: false, final: true }, "push"], [{ pr: false }, "pr"], [{ pr: false, final: true }, "pr"],
+      ];
+      const got: string[] = [];
+      for (const [scenario, step] of cases) {
+        const m = makePublish(root, scenario);
+        const r = await publish(m.input, m.deps);
+        got.push(`${r.step === step ? "" : "WRONG "}${JSON.stringify(scenario)}→${r.step}`);
+      }
+      ok(got.every((g) => !g.startsWith("WRONG")), `each stop names its step: ${got.join(", ")}`);
+    });
+
     await section("publish: the PR title is masked of tokens before it reaches GitHub", async () => {
       const m = makePublish(root, {});
       m.input.title = `[core] oops wc_${"f".repeat(64)} (SMD-1234)`;
@@ -457,6 +509,10 @@ export async function selfCheck(): Promise<number> {
       shut.input.precheck = async () => ({ ok: false, reason: "SMD-1234 was closed (Done)", closed: true });
       const sr = await publish(shut.input, shut.deps);
       ok(sr.handToPerson && sr.closed && !shut.seq.includes("renew"), "a ticket the check read closed is said closed, and not renewed");
+      const actedM = makePublish(root, { precheck: false });
+      actedM.input.precheck = async () => ({ ok: false, reason: "it was assigned to someone", acted: true });
+      const ar = await publish(actedM.input, actedM.deps);
+      ok(ar.handToPerson && ar.acted && !r.acted, "the check's word that someone acted is passed on, and a reason without it is no act (cut 3b-2b)");
       // A check's reason can carry other people's text: the result carries it scrubbed and capped, whatever the check did.
       const hostile = makePublish(root, { precheck: false });
       const token = `wc_${"c".repeat(64)}`;

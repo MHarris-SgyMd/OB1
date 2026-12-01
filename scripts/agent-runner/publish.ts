@@ -11,10 +11,11 @@
  * Two pieces, both pure of I/O but for injected dependencies, so the self-check (publish-check.ts) drives them offline:
  *
  *   - `buildPrBody` composes the PR body from the run's own computed fields (the ticket, the diff's stat, the gate, the
- *     sessions) and then, after the secret scan, the worker's report and the review's open findings — each in a code
- *     block whose fence is longer than any run of backticks inside it, so nothing in that model text renders, links or
- *     mentions anyone, and the whole body stays under GitHub's 65,536-character cap (docs, "What the runner publishes").
- *     A section the scanner flags is withheld, not shown.
+ *     sessions, how the resume ended) and then, after the secret scan, the model text: the worker's report, the resumed
+ *     worker's own words, and the review's findings addressed and open — each in a code block whose fence is longer
+ *     than any run of backticks inside it, so nothing in that model text renders, links or mentions anyone, and the
+ *     whole body stays under GitHub's 65,536-character cap (docs, "What the runner publishes"). A section the scanner
+ *     flags is withheld, not shown.
  *   - `publish` runs the sequence over an injected GitHub client (the push and the draft PR), the claim client's renew
  *     (claims.ts) and the Linear comment (board.ts). It never throws: a push or PR failure, or a renewal that couldn't
  *     land, comes back as a result the caller (cut 3b's live-run wiring) turns into a hand-back or a step left owed.
@@ -29,6 +30,8 @@ import { comment } from "./board.ts";
 import { claimsDir, renewClaim, stampWaiting, writeToken, type ClaimReply, type StampReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
+import type { PrecheckAnswer } from "./precheck.ts";
+import type { ResumeKind } from "./run.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
 import { maskTokens } from "./text.ts";
@@ -38,12 +41,12 @@ import { rawText, scrubToken } from "./github.ts";
 
 /** GitHub's hard cap on a PR body; the whole body the runner builds stays under it. */
 export const BODY_CAP = 65_536;
-/** Each model-text section (the worker's report, the open findings) is capped before it goes in the body; two full sections together exceed the body cap, where the backstop below drops them whole (a single full section still fits). */
+/** Each model-text section (the worker's report, the resumed worker's words, the findings addressed and open) is capped before it goes in the body; two full sections together exceed the body cap, where the backstop below drops them whole (a single full section still fits). */
 export const SECTION_CAP = 33_000;
 /** The diff's stat is derived from the branch (its file names are the agent's), so it too is capped and fenced. */
 export const DIFFSTAT_CAP = 8_000;
 
-/** The inputs `buildPrBody` composes, all computed by the runner; the worker report and findings are the only model text. */
+/** The inputs `buildPrBody` composes, all computed by the runner; the worker's report and words and the review's findings are the only model text. */
 export type PrBodyInput = {
   ticket: string;
   branch: string;
@@ -52,11 +55,61 @@ export type PrBodyInput = {
   diffStat: string;
   gate: GateSummary;
   sessions: SessionCost[];
-  /** The worker session's final message (model text). */
+  /** The worker session's report on the commit published (model text). */
   workerReport: string;
-  /** The review's open (unfixed) findings, each a line of model text. */
+  /** How the one resume ended (run.ts): the body says so in the runner's words. */
+  resume: ResumeKind;
+  /** The resumed worker's own words when it took the way out or made no new commit (model text), else null. */
+  resumeReport: string | null;
+  /** The findings the review's second read found a taken resume addressed (model text). */
+  addressed: string[];
+  /** The findings listed open: the review's own not addressed, with the second read's answers, then its new problems (model text). */
   openFindings: string[];
 };
+
+/** GitHub's cap on a PR title, in characters. */
+export const TITLE_CAP = 256;
+
+/** The PR title's category, fixed for every run (the maintainer, 2026-12-01): the runner can't know a ticket's own. */
+export const TITLE_PREFIX = "[agent]";
+
+/**
+ * The PR title, in the house shape `[category] Short description (SMD-NNNN)` (CLAUDE.md): the fixed `[agent]`, the
+ * ticket's own title and its id. The title is the maintainer's text, which the brief already checked for a character
+ * that doesn't show (brief.ts ticketProblem), and never the agent's. Capped at GitHub's 256 characters, the ticket's
+ * title cut so the id is always kept.
+ */
+export function prTitle(identifier: string, title: string): string {
+  const head = `${TITLE_PREFIX} `;
+  const tail = ` (${identifier})`;
+  const cps = [...title.replace(/\s+/g, " ").trim()];
+  const room = TITLE_CAP - head.length - tail.length;
+  return head + (cps.length > room ? `${cps.slice(0, room - 1).join("")}…` : cps.join("")) + tail;
+}
+
+/**
+ * The body's line for how the resume ended, in the runner's own words; none when no resume ran. `words`: whether the
+ * resumed worker's own words follow in the body, so the line points at them only when they do. A resume that wrote no
+ * new bundle is all the run can see of the way out: one that forgot to bundle commits it made reads the same.
+ */
+export function resumeLine(kind: ResumeKind, words = false): string | null {
+  const below = (what: string): string => (words ? `; ${what} below` : "");
+  switch (kind) {
+    case "none":
+      return null;
+    case "taken":
+      return "**The worker was resumed with the review's findings,** and the review read what it changed (its second read). Its commit is the one published.";
+    case "way-out":
+      return `**The worker was resumed with the review's findings, but wrote no new bundle** (the way out). The reviewed commit is published, with the findings open${below("its words are")}.`;
+    case "no-commit":
+      return `**The worker was resumed with the review's findings, but made no new commit.** The reviewed commit is published, with the findings open${below("its words are")}.`;
+    case "not-taken":
+      return "**The worker was resumed with the review's findings, but its changes were not taken** (the run's record says why). The reviewed commit is published, with the findings open.";
+  }
+}
+
+/** Whether the resumed worker left words to show: the body's resume line points at them only when their section follows. */
+const hasWords = (report: string | null): report is string => report !== null && report.trim() !== "";
 
 /**
  * Scrub a relayed error/detail string before it enters a record field (`owed[].why`, `reason`): both a claim token and a
@@ -161,25 +214,33 @@ function factsBlock(input: PrBodyInput): string {
   // means no review, not a review that found nothing (SMD-4490).
   const unreviewed = unreviewedLine(input.sessions);
   if (unreviewed !== null) parts.push(unreviewed);
+  const resumed = resumeLine(input.resume, hasWords(input.resumeReport));
+  if (resumed !== null) parts.push(resumed);
   const stat = input.diffStat.trimEnd();
   if (stat !== "") parts.push(`### Changed files\n\n${fenced(cap(stat, DIFFSTAT_CAP))}`);
   return parts.join("\n\n");
 }
 
 /**
- * The PR body (docs, "What the runner publishes"). The facts first, then the worker report and the open findings as
- * fenced, scanned model text. If the whole body would pass GitHub's cap, the model sections are dropped (never truncated
- * mid-fence, which could free the text) and a note put in their place, so the body is always well-formed and under cap.
+ * The PR body (docs, "What the runner publishes"). The facts first, then the model text, each section fenced and
+ * scanned: the worker report, the resumed worker's words (when it took the way out or made no new commit), the findings
+ * the review's second read found addressed, and the open findings. If the whole body would pass GitHub's cap, the model
+ * sections are dropped (never truncated mid-fence, which could free the text) and a note put in their place, so the
+ * body is always well-formed and under cap.
  */
 export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   const facts = factsBlock(input);
-  const worker = modelSection("Worker report", input.workerReport, scanSecrets);
-  const open = input.openFindings.filter((f) => f.trim() !== "");
-  const findings = open.length > 0 ? `\n\n${modelSection("Open review findings", open.join("\n\n"), scanSecrets)}` : "";
-  const full = `${facts}\n\n${worker}${findings}\n`;
+  const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
+  const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
+  if (hasWords(input.resumeReport)) sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets));
+  const addressed = lines(input.addressed);
+  if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets));
+  const open = lines(input.openFindings);
+  if (open.length > 0) sections.push(modelSection("Open review findings", open.join("\n\n"), scanSecrets));
+  const full = `${facts}\n\n${sections.join("\n\n")}\n`;
   if (full.length <= BODY_CAP) return full;
   // Too large: drop the model sections whole (a mid-fence cut could let the text out) and point at the record.
-  const note = "### Model output omitted\n\n_The worker report and any open findings were too large for the PR body; they are kept in the run record._";
+  const note = "### Model output omitted\n\n_The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record._";
   const trimmed = `${facts}\n\n${note}\n`;
   return trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`;
 }
@@ -246,7 +307,7 @@ export type PublishInput = {
   commit: string;
   /** The PR's base branch. Its head is `branch`, the branch just pushed: one field, so the PR can't name another. */
   baseBranch: string;
-  /** The PR title. It must be runner-computed or gate-scanned text (e.g. the commit subject, which the gate's secret scan covers) — never raw model output. GitHub renders a title as plain text and fires no mentions, and `publish` masks tokens in it, but it does not scan it. */
+  /** The PR title. It must be runner-computed or gate-scanned text (the live run's is `prTitle`, from the ticket's own title and id) — never raw model output. GitHub renders a title as plain text and fires no mentions, and `publish` masks tokens in it, but it does not scan it. */
   title: string;
   /** The body, already built by `buildPrBody` (masked, scanned and fenced there); `publish` forwards it unchanged. */
   body: string;
@@ -255,7 +316,7 @@ export type PublishInput = {
    * labelled, its description unedited since the brief, and nobody's work but this run's own). Injected so this cut's
    * self-check drives it offline; the reads are precheck.ts's `prePublishCheck`.
    */
-  precheck: () => Promise<{ ok: true } | { ok: false; reason: string; closed?: true }>;
+  precheck: () => Promise<PrecheckAnswer>;
 };
 
 /** How far publish got. `published` true means the PR is open and its number recorded; otherwise the caller hands back or leaves a step owed. */
@@ -276,10 +337,14 @@ export type PublishResult = {
   handToPerson: boolean;
   /** With `handToPerson`: the ticket was closed (the precheck read it closed, or the renewal said so). The caller releases the claim and leaves the ticket as the person left it, rather than handing it back to Backlog. */
   closed: boolean;
+  /** With `handToPerson`: a person or another holder acted on the ticket or its work (the check's `acted`; at the renewal, another claim on the work or the claim ended), so the caller hands the ticket over, leaving it as it is. A stop that is nobody's act (the brain refused the renewal, a read the check couldn't complete) is not. */
+  acted: boolean;
+  /** Where the sequence stopped: the check before publishing, the confirming renewal, the push, the draft PR, `done` once the PR is open, or (said by the live run's wiring, never by publish) `error` for a throw of its own. The caller says it in its own words; `reason` may carry other people's text (a claim label, a branch name) and goes to the run's record alone. */
+  step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
   reason: string;
 };
 
-const mk = (over: Partial<PublishResult> & { reason: string }): PublishResult => ({
+const mk = (over: Partial<PublishResult> & { reason: string; step: PublishResult["step"] }): PublishResult => ({
   published: false,
   pushed: false,
   prNumber: null,
@@ -290,18 +355,21 @@ const mk = (over: Partial<PublishResult> & { reason: string }): PublishResult =>
   owed: [],
   handToPerson: false,
   closed: false,
+  acted: false,
   ...over,
 });
 
 /** How a renewal before publishing reads (docs step 8, CLAUDE.md step 4): clean to publish, owed to retry, or hand to a person. */
-type RenewVerdict = { ok: true } | { ok: false; handToPerson: boolean; retryable: boolean; reason: string; closed?: boolean };
+type RenewVerdict = { ok: true } | { ok: false; handToPerson: boolean; retryable: boolean; reason: string; closed?: boolean; acted?: boolean };
 
 /** Map a renew reply to the publish decision. A renewal that revived a lapsed claim another claim took over, a closed ticket, or any final refusal hands the ticket to a person; a retryable refusal or a transport error leaves the publish owed. */
 export function renewVerdict(reply: ClaimReply): RenewVerdict {
   if (reply.kind === "renewed") {
     if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, closed: true, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
     if (reply.revived && (reply.revived.others.length > 0 || reply.revived.unreadable || reply.revived.more > 0)) {
-      return { ok: false, handToPerson: true, retryable: false, reason: `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (unreadable)" : ""}` };
+      // Another claim seen on the work is an act; claims that couldn't be read are a read the renewal couldn't complete.
+      const seen = reply.revived.others.length > 0 || reply.revived.more > 0;
+      return { ok: false, handToPerson: true, retryable: false, acted: seen, reason: seen ? `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (some unreadable)" : ""}` : "the claim had lapsed, and the claims made or renewed on its work meanwhile couldn't be read" };
     }
     return { ok: true };
   }
@@ -311,8 +379,8 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
       : { ok: false, handToPerson: true, retryable: false, reason: "the registry can't attribute the key (an operator must act)" };
   }
   if (reply.kind === "error") return { ok: false, handToPerson: false, retryable: true, reason: `the renewal couldn't reach the brain: ${reply.detail}` };
-  if (reply.kind === "ended") return { ok: false, handToPerson: true, retryable: false, closed: !!reply.ticketClosed, reason: `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}` };
-  if (reply.kind === "work-claimed") return { ok: false, handToPerson: true, retryable: false, reason: "the work is held by another claim" };
+  if (reply.kind === "ended") return { ok: false, handToPerson: true, retryable: false, closed: !!reply.ticketClosed, acted: true, reason: `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}` };
+  if (reply.kind === "work-claimed") return { ok: false, handToPerson: true, retryable: false, acted: true, reason: "the work is held by another claim" };
   if (reply.kind === "refused") return { ok: false, handToPerson: true, retryable: false, reason: `${reply.code}: ${reply.detail}` };
   // A `claimed`/`released` reply to a renew is a shape the runner doesn't expect: hand to a person.
   return { ok: false, handToPerson: true, retryable: false, reason: `unexpected renew reply: ${reply.kind}` };
@@ -342,7 +410,7 @@ export function stampLine(reply: StampReply): string {
  */
 export async function publish(input: PublishInput, deps: PublishDeps): Promise<PublishResult> {
   const at = (): string => (deps.now ? deps.now() : new Date()).toISOString();
-  const owedPublish = (why: string): PublishResult => mk({ owed: [{ kind: "publish", why: scrubDetail(why), at: at() }], reason: scrubDetail(why) });
+  const owedPublish = (why: string, step: PublishResult["step"]): PublishResult => mk({ step, owed: [{ kind: "publish", why: scrubDetail(why), at: at() }], reason: scrubDetail(why) });
 
   // Step 8 — the ticket is still In Progress, labelled, unedited since the brief, and nobody's work but this run's own.
   // The check reads Linear and the claims (precheck.ts), which can throw; a throw is transient, so the publish is left
@@ -351,22 +419,22 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   try {
     pre = await input.precheck();
   } catch (e) {
-    return owedPublish(`the pre-publish check threw: ${errText(e)}`);
+    return owedPublish(`the pre-publish check threw: ${errText(e)}`, "precheck");
   }
   // The check's reason can carry other people's text (a claim label, a branch name): scrubbed and capped like every
   // other. Scrubbed before it is cut, so a cut can't leave a token's head that the scrubber no longer knows.
-  if (!pre.ok) return mk({ handToPerson: true, closed: pre.closed === true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason)).slice(0, PRECHECK_CAP)}` });
+  if (!pre.ok) return mk({ step: "precheck", handToPerson: true, closed: pre.closed === true, acted: pre.acted === true, reason: `pre-publish check failed: ${scrubDetail(rawText(pre.reason)).slice(0, PRECHECK_CAP)}` });
 
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;
   try {
     renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds });
   } catch (e) {
-    return owedPublish(`the renewal before publishing threw: ${errText(e)}`);
+    return owedPublish(`the renewal before publishing threw: ${errText(e)}`, "renew");
   }
   const verdict = renewVerdict(renewReply);
   if (!verdict.ok) {
-    return mk({ handToPerson: verdict.handToPerson, closed: verdict.closed === true, owed: verdict.retryable ? [{ kind: "publish", why: `renew before publishing: ${verdict.reason}`, at: at() }] : [], reason: `renew before publishing: ${verdict.reason}` });
+    return mk({ step: "renew", handToPerson: verdict.handToPerson, closed: verdict.closed === true, acted: verdict.acted === true, owed: verdict.retryable ? [{ kind: "publish", why: `renew before publishing: ${verdict.reason}`, at: at() }] : [], reason: `renew before publishing: ${verdict.reason}` });
   }
 
   // Step 9 — push the branch to this repo. The GitHub client does a real git push and REST call in cut 3b, so guard
@@ -377,10 +445,10 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   try {
     push = await deps.github.pushBranch({ branch: input.branch, commit: input.commit });
   } catch (e) {
-    return mk({ leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
+    return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
   }
-  if (!push.ok && push.final) return mk({ leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
-  if (!push.ok) return mk({ leaseRenewed: true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
+  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
+  if (!push.ok) return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
 
   // Step 9 — open the draft PR on this repo from the pushed branch, guarded the same way. `openDraftPr` is idempotent (see its
   // type), so the owed retry re-runs the step without duplicating the PR. The title is masked of tokens (it must already
@@ -389,10 +457,10 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   try {
     pr = await deps.github.openDraftPr({ title: maskTokens(input.title), head: input.branch, base: input.baseBranch, body: input.body });
   } catch (e) {
-    return mk({ leaseRenewed: true, pushed: true, owed: [{ kind: "publish", why: `opening the draft PR threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "opening the draft PR threw" });
+    return mk({ step: "pr", leaseRenewed: true, pushed: true, owed: [{ kind: "publish", why: `opening the draft PR threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "opening the draft PR threw" });
   }
-  if (!pr.ok && pr.final) return mk({ leaseRenewed: true, pushed: true, handToPerson: true, reason: `the branch was pushed but GitHub refused the draft PR: ${scrubDetail(pr.detail)}` });
-  if (!pr.ok) return mk({ leaseRenewed: true, pushed: true, owed: [{ kind: "publish", why: `the branch was pushed but the draft PR couldn't be opened: ${scrubDetail(pr.detail)}`, at: at() }], reason: `the branch was pushed but the draft PR couldn't be opened: ${scrubDetail(pr.detail)}` });
+  if (!pr.ok && pr.final) return mk({ step: "pr", leaseRenewed: true, pushed: true, handToPerson: true, reason: `the branch was pushed but GitHub refused the draft PR: ${scrubDetail(pr.detail)}` });
+  if (!pr.ok) return mk({ step: "pr", leaseRenewed: true, pushed: true, owed: [{ kind: "publish", why: `the branch was pushed but the draft PR couldn't be opened: ${scrubDetail(pr.detail)}`, at: at() }], reason: `the branch was pushed but the draft PR couldn't be opened: ${scrubDetail(pr.detail)}` });
 
   // Record the PR number as soon as it exists. A record-write throw is swallowed (the PR is open regardless), so step 0's
   // reconcile (cut 3b) must confirm a run's PR from GitHub, not from the record alone.
@@ -440,5 +508,5 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   const cm = await comment(deps.gql, input.ticket, prLinkComment(input.ticket, pr));
   if (!cm.ok) owed.push({ kind: "comment", why: `comment the PR link on ${input.ticket}: ${scrubDetail(cm.detail)}`, at: at() });
 
-  return mk({ published: true, pushed: true, prNumber: pr.number, prUrl: pr.url, leaseRenewed: true, stamped: stamp.kind === "stamped", commented: cm.ok, owed, reason: `published draft PR #${pr.number}` });
+  return mk({ step: "done", published: true, pushed: true, prNumber: pr.number, prUrl: pr.url, leaseRenewed: true, stamped: stamp.kind === "stamped", commented: cm.ok, owed, reason: `published draft PR #${pr.number}` });
 }
