@@ -4,7 +4,7 @@
 
 ## Positioning
 
-`entity-extraction` is automatic extraction from the `thoughts` content you already have. It adds a typed entity table, an edges table with evidence + confidence, a queue for async processing, and a trigger that enqueues new thoughts for you. Pair it with the companion `integrations/entity-extraction-worker/` edge function (opens in a separate PR) to actually run the extraction.
+`entity-extraction` is automatic extraction from the `thoughts` content you already have. It adds a typed entity table, an edges table with evidence + confidence, a queue for async processing, and a trigger that enqueues new thoughts for you. Nothing in this repository runs the extraction against it: the vendored worker that did retired (SMD-3319), and the brain's own extract pass (`db/extract-entities.ts`) writes the core's `ob1_entities` instead.
 
 The `recipes/ob-graph/` manual graph this README used to compare itself with retired (SMD-2920): a relationship you state yourself is a thought, and extraction makes the edge.
 
@@ -52,7 +52,7 @@ SUPABASE (from your Open Brain setup)
    ```
 
 7. *(Optional — existing brains only)* To backfill the extraction queue with pre-existing thoughts, uncomment and run the backfill section at the bottom of `schema.sql`
-8. Install the companion [`integrations/entity-extraction-worker/`](../../integrations/entity-extraction-worker/) edge function to actually process the queue (separate PR)
+8. Nothing in this repository processes the queue: the vendored worker that did retired (SMD-3319), and the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities` instead
 
 ## Expected Outcome
 

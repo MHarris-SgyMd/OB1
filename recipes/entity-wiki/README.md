@@ -47,10 +47,10 @@ The script groups typed edges by relation, truncates thought content to 300 char
 ## Prerequisites
 
 > [!WARNING]
-> **Schema prereq not yet in OB1 `main`.** The `schemas/entity-extraction/` schema and the `integrations/entity-extraction-worker/` edge function referenced below are in-flight PRs, not merged code. Paths like `../../schemas/entity-extraction/` will 404 on GitHub today. This recipe will not run until both companion PRs land. Track: schema PR [#197](https://github.com/NateBJones-Projects/OB1/pull/197), worker PR [#199](https://github.com/NateBJones-Projects/OB1/pull/199).
+> **Nothing fills these tables here.** The `schemas/entity-extraction/` schema is in this repository, but the vendored worker that processed its queue retired (SMD-3319), so its tables stay empty unless you fill them yourself. Upstream's: schema PR [#197](https://github.com/NateBJones-Projects/OB1/pull/197), worker PR [#199](https://github.com/NateBJones-Projects/OB1/pull/199).
 
 - A working Daemonic Brain setup ([guide](../../docs/01-getting-started.md)).
-- The `schemas/entity-extraction/` schema deployed, and the companion `integrations/entity-extraction-worker/` edge function processing the queue. This recipe reads `public.entities`, `public.edges`, and `public.thought_entities` — if those tables are empty, there is nothing to synthesize. Let the worker ingest your thoughts for at least one run before you try this.
+- The `schemas/entity-extraction/` schema deployed, and its tables populated. This recipe reads `public.entities`, `public.edges`, and `public.thought_entities` — if those tables are empty, there is nothing to synthesize. The brain's own extract pass writes `ob1_entities`, which this recipe doesn't read (its move to the REST core is SMD-2143).
 - An API key for any OpenAI-compatible Chat Completions provider (OpenRouter, OpenAI, Groq, Together, Anthropic via OpenRouter, a local Ollama/LM Studio server — anything that accepts `POST /chat/completions`).
 - Node.js 18+ (uses built-in `fetch`).
 

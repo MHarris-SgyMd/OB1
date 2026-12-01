@@ -108,7 +108,7 @@ Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs
 | Re-embed, rebuild, benches | by hand; SMD-1869's re-embed verbs as `workers` one-offs | Unchanged: an operator's commands, not tasks |
 | n8n's own templates: the import template, the act tool | n8n's Schedule trigger; n8n's MCP endpoint | Unchanged under `orchestration-tool.md` decisions 5 and 7. The act tool can become a plugin operation (follow-up). The import template's schedule becomes a coordinator trigger after step 4 (decided 2026-10-28) |
 | The six extensions, three integrations, three recipes, Slack and Telegram | standalone servers, workers, libraries, README samples | Plugin operations, webhooks and tasks ("Measured" has each) |
-| entity-extraction-worker | a worker | Retires (decided 2026-10-22): its tables clash with core migration 016 |
+| entity-extraction-worker | a worker (retired, SMD-3319) | Retired (decided 2026-10-22, removed by SMD-3319): its tables clash with core migration 016 |
 
 ## The seams
 

@@ -4,7 +4,8 @@
  * auth path: the extension servers did (SMD-1252, FORK.md change 64) until
  * SMD-2311 made the six plugins and retired meal-planning's shared server, and
  * the recipes and integrations that compared a key the same way (SMD-1455,
- * change 67) do — an HTTP API, four workers and a webhook receiver. No vendored
+ * change 67) do — three workers, the HTTP API and the webhook receiver being
+ * plugins since SMD-2690 and the entity-extraction worker retired (SMD-3319). No vendored
  * MCP server is left, so the MCP kind and the keepalive copy every MCP server's
  * reply went through (_shared/sse.ts, SMD-2001) retired with SMD-3747, and this
  * suite moved here from extensions/ with the install it runs on.
@@ -145,7 +146,6 @@ const SERVERS: Server[] = [
   // package or builds a transport).
   vendored("recipes/editorial-policy/auditor/index.ts", "worker",
     { keys: "AUDITOR_ACCESS_KEYS", legacy: "AUDITOR_ACCESS_KEY", url: PG_REFUSED, dryRun: "body", unconfigured: 401 }),
-  vendored("integrations/entity-extraction-worker/index.ts", "worker", { dryRun: "query", unconfigured: 503 }),
   vendored("integrations/consolidation-workers/bio/index.ts", "worker", { dryRun: "query", unconfigured: 503 }),
   vendored("integrations/consolidation-workers/metadata-norm/index.ts", "worker", { dryRun: "query", unconfigured: 503 }),
 ];
@@ -183,7 +183,7 @@ const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_share
 // configured — the clean "past the gate" signal this test wants; the shell's
 // keys must not reach them. The servers read their access keys per request, so
 // they can be set and unset from here; the rest is read once, at import.
-for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SMART_INGEST_URL", "ENTITY_EXTRACTION_WORKER_URL"]) delete process.env[name]; // the two URL knobs (SMD-2110): a shell's non-http value would fail a server's start here for reasons of its own
+for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SMART_INGEST_URL"]) delete process.env[name]; // the URL knob (SMD-2110): a shell's non-http value would fail a server's start here for reasons of its own
 process.env.SUPABASE_SERVICE_ROLE_KEY = "stub";
 process.env.MCP_ACCESS_KEYS = KEYS;
 try {
@@ -412,7 +412,7 @@ for (const live of LIVE) {
   // URL); the process above set them, so they are removed here and the claim is what the start proves.
   // A NODE_PATH from the shell goes too: an integration's packages resolve from the install above it, a recipe's
   // through the committed link, or not at all (SMD-1991).
-  for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SMART_INGEST_URL", "ENTITY_EXTRACTION_WORKER_URL", "NODE_PATH"]) delete env[name];
+  for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SMART_INGEST_URL", "NODE_PATH"]) delete env[name];
   Object.assign(env, live.env);
   // Bun's own start line (`Started development server:`, or `Started server:` in production) gives the port, 0 if
   // the child exits first; the child is up when that port answers at all (SMD-1799). `--no-install`: a package that
@@ -514,7 +514,6 @@ console.log("\n[a Host the URL parser refuses, none, userinfo or a path: each se
   const ROWS: [string, Row[]][] = [
     ["integrations/consolidation-workers/bio/index.ts", worker],
     ["integrations/consolidation-workers/metadata-norm/index.ts", worker],
-    ["integrations/entity-extraction-worker/index.ts", worker],
     ["recipes/editorial-policy/auditor/index.ts", [["POST", "/", [], 401, "unauthorized"]]],
   ];
   for (const [file] of ROWS) if (!handlerOf(file)) assert(false, `${file}: has a handler to serve — it is not in SERVERS`);

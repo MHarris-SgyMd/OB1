@@ -109,7 +109,7 @@ SELECT * FROM ops_type_distribution;
 | All types are "idea" | Verify the LLM classifier is configured (`OPENROUTER_API_KEY` set) |
 | Stalled queue items | Reset with: `UPDATE entity_extraction_queue SET status = 'pending' WHERE status = 'processing' AND started_at < now() - interval '10 minutes'` |
 | Failed queue items | Check `last_error` column. Common: LLM rate limits, empty content |
-| Low graph coverage | Run the entity extraction worker (`integrations/entity-extraction-worker`) |
+| Low graph coverage | Nothing in this repository processes this queue since its vendored worker retired (SMD-3319); the brain's own extract pass (`db/extract-entities.ts`, run by sleep) fills `ob1_entities` instead |
 
 ## Expected Outcome
 

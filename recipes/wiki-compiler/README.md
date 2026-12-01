@@ -19,11 +19,12 @@ That gives you the Karpathy-style "readable compiled understanding" layer withou
 
 `compile-wiki.mjs` orchestrates the graph/wiki stack that now exists on `main`:
 
-1. Triggers the **entity extraction worker** so new thoughts become entities, links, and evidence rows.
-2. Runs the **typed edge classifier** so the system can capture reasoning relations like `supports`, `contradicts`, and `supersedes`.
-3. Batch-generates **entity wiki pages** from linked thoughts and graph edges.
-4. Generates **topic wiki pages** from the core `thoughts` table.
-5. Optionally backfills **Gmail thread wiki pages**.
+1. Runs the **typed edge classifier** so the system can capture reasoning relations like `supports`, `contradicts`, and `supersedes`.
+2. Batch-generates **entity wiki pages** from linked thoughts and graph edges.
+3. Generates **topic wiki pages** from the core `thoughts` table.
+4. Optionally backfills **Gmail thread wiki pages**.
+
+Its first phase used to trigger the vendored entity-extraction worker. That worker retired (SMD-3319), and the phase with it: the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities`, which the entity-wiki and typed-edge recipes don't read (entity-wiki's move to the REST core is SMD-2143). The old `--skip-extraction`, `--require-extraction` and `--extract-limit` flags now stop the wrapper with that reason.
 
 The result is a compiled wiki directory plus a manifest of what ran.
 
@@ -35,7 +36,7 @@ It gives you:
 
 - **compiled views on demand** via a single wrapper command
 - **scheduled compilation** via cron, Claude Code scheduled tasks, or any job runner
-- **graph-backed synthesis** because entity extraction + typed edges land before wiki generation
+- **graph-backed synthesis** because typed edges land before wiki generation
 - **filterable synthesis** because the underlying source is SQL, not raw files
 - **regenerable outputs** because the database remains authoritative
 
@@ -57,9 +58,6 @@ This wrapper recipe packages those pieces into one reproducible workflow. It is 
 
 ```text
 Daemonic Brain thoughts (SQL)
-        |
-        v
-entity-extraction trigger + worker
         |
         v
 entities / thought_entities / edges
@@ -87,7 +85,6 @@ compiled-wiki/ + compile-manifest.json
 - The merged graph/wiki stack on `main`
 - Node.js 18+
 - A valid `.env.local` or shell env for the underlying recipes
-- A running `entity-extraction-worker` server (`integrations/entity-extraction-worker`) if you want the wrapper to trigger extraction automatically
 
 ### Required environment
 
@@ -104,8 +101,6 @@ Additional environment varies by phase:
 - `LLM_MODEL`, `LLM_BASE_URL` for wiki synthesis
 - `ANTHROPIC_API_KEY` for typed-edge classification
 - `EMBEDDING_API_KEY` if you want semantic expansion or thought-mode entity dossiers
-- `MCP_ACCESS_KEY` or `ENTITY_EXTRACTION_MCP_ACCESS_KEY` if you want this wrapper to trigger the entity extraction worker automatically
-- `ENTITY_EXTRACTION_WORKER_URL`, the running worker's address, for the same trigger — the wrapper no longer derives it from `OPEN_BRAIN_URL` (that was upstream's `/functions/v1/` path; SMD-2110)
 
 ## Install
 
@@ -131,7 +126,6 @@ node recipes/wiki-compiler/compile-wiki.mjs
 
 By default this:
 
-- tries to trigger entity extraction
 - runs typed-edge classification
 - generates entity wiki pages
 - generates the built-in `autobiography` topic wiki
@@ -149,7 +143,6 @@ node recipes/wiki-compiler/compile-wiki.mjs --dry-run
 
 ```bash
 node recipes/wiki-compiler/compile-wiki.mjs \
-  --skip-extraction \
   --skip-edges \
   --skip-topic-wiki
 ```
@@ -158,7 +151,6 @@ node recipes/wiki-compiler/compile-wiki.mjs \
 
 ```bash
 node recipes/wiki-compiler/compile-wiki.mjs \
-  --skip-extraction \
   --skip-edges \
   --skip-entity-wiki \
   --topic autobiography
@@ -260,14 +252,11 @@ At that point you can browse the compiled layer like a wiki while keeping SQL as
 
 ## Troubleshooting
 
-**Issue: entity extraction phase skips itself**
-Solution: set `ENTITY_EXTRACTION_WORKER_URL` to the running `entity-extraction-worker` server's address plus `ENTITY_EXTRACTION_MCP_ACCESS_KEY` (or `MCP_ACCESS_KEY`). The wrapper does not derive the address from `OPEN_BRAIN_URL` (SMD-2110).
-
 **Issue: typed-edge classification fails**
 Solution: confirm `ANTHROPIC_API_KEY` is available and that the `typed-reasoning-edges` schema is installed on the target brain.
 
 **Issue: entity pages fail with missing relation/table errors**
-Solution: confirm the entity extraction schema and worker have been applied and allowed to populate `entities`, `edges`, and `thought_entities`.
+Solution: confirm the entity extraction schema has been applied and something has populated `entities`, `edges`, and `thought_entities`. Nothing in this repository does since its worker retired (SMD-3319); the brain's own extract pass writes `ob1_entities` instead.
 
 **Issue: Gmail wiki backfill fails**
 Solution: confirm your email thoughts use the expected Gmail metadata shape and that `thought_edges` exists.
