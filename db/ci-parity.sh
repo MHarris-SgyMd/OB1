@@ -80,9 +80,11 @@ esac
 # OB1_PARITY_FREE_WORKERS sets another, from 1 (the lane's rows one after
 # another, as before) to 9. Two, as measured: with two, each worker's rows
 # ended at about 370 s, inside the longest test-live shard, which set the run's
-# length; a third ended each at about 260 s but slowed the pair lane past that
-# shard, so the run ended no sooner. Each worker more is more load on every
-# lane's timing rows.
+# length; a third ended each at about 260 s but slowed the pair lane, then
+# its three rows one after another, past that shard, so the run ended no
+# sooner. With that shard setting the run's length, a third would end it no
+# sooner now either (SMD-4717). Each worker more is more load on every lane's
+# timing rows.
 FREE_WORKERS=${OB1_PARITY_FREE_WORKERS:-2}
 case "$FREE_WORKERS" in
   [1-9]) ;;
