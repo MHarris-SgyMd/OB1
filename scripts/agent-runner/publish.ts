@@ -360,7 +360,8 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
   if (reply.kind === "renewed") {
     if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, closed: true, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
     if (reply.revived && (reply.revived.others.length > 0 || reply.revived.unreadable || reply.revived.more > 0)) {
-      return { ok: false, handToPerson: true, retryable: false, acted: true, reason: `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (unreadable)" : ""}` };
+      // Another claim seen on the work is an act; claims that couldn't be read are a read the renewal couldn't complete.
+      return { ok: false, handToPerson: true, retryable: false, acted: reply.revived.others.length > 0 || reply.revived.more > 0, reason: reply.revived.others.length > 0 || reply.revived.more > 0 ? `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (some unreadable)" : ""}` : "the claim had lapsed, and the claims made or renewed on its work meanwhile couldn't be read" };
     }
     return { ok: true };
   }

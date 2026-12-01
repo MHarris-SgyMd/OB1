@@ -104,9 +104,17 @@ export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
   };
 }
 
-/** The ticket's reasons that are the runner's own limit or a read it couldn't complete, not anyone's act on the ticket. */
 export const MORE_RELATIONS = "it has more relations than the runner reads, so an open blocker could be among the rest";
 export const NOT_READ_AGAIN = "its title and description couldn't be read again";
+/**
+ * Whether a reason is the runner's own limit or a read it couldn't complete, not anyone's act on the ticket: the text
+ * not read again, the history past what is read or holding a time that can't be read (the runner's own move to In
+ * Progress can push a full page over), and a claim list cut at its limit. More relations than the runner reads is an
+ * act: selection refuses such a ticket, so they were added during the run.
+ */
+export function readLimit(reason: string): boolean {
+  return reason === NOT_READ_AGAIN || reason.startsWith("its history runs past what") || reason.startsWith("its history holds a time") || reason.startsWith("not nobody's work: its claim list was cut at");
+}
 
 /** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed, deleted or archived one is said `closed` instead). */
 const offBoard = (id: string): string => `${id} is no longer on the board: unlabelled, or moved out of the initiative`;
@@ -242,7 +250,9 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   if (row === null) return { ok: false, reason: sayReasons([offBoard(id)]), acted: true };
   const fresh = issue ? { title: issue.title, description: issue.description ?? "" } : null;
   const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh, rules });
-  if (ticket.length) return { ok: false, reason: sayReasons(ticket), ...(ticket.some((r) => r !== MORE_RELATIONS && r !== NOT_READ_AGAIN) ? { acted: true as const } : {}) };
+  // A reason that is someone's act answers at once. One that is only a limit of the runner's reads the work as well,
+  // since another holder's claim there is an act the limit mustn't hide.
+  if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   // The run's own branch is looked up by name, whatever its claim's label says, so the run's own PR is always seen.
   const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [id], [input.own.branch]);
   // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not
@@ -250,5 +260,7 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   const claims = facts.claims(id);
   if (claimsNote !== null || "unreadable" in claims) throw new Error(`the ticket's claims couldn't be read: ${claimsNote ?? ("unreadable" in claims ? claims.unreadable : "")}`);
   const work = workReasonsFor(id, facts, input.own);
-  return work.length === 0 ? { ok: true } : { ok: false, reason: sayReasons(work), acted: true };
+  const all = [...ticket, ...work];
+  if (all.length === 0) return { ok: true };
+  return { ok: false, reason: sayReasons(all), ...(work.some((r) => !readLimit(r)) ? { acted: true as const } : {}) };
 }

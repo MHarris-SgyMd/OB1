@@ -193,6 +193,13 @@ export async function selfCheck(): Promise<number> {
     const branch = await world({ branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check();
     return !actedOf(unread) && actedOf(assigned) && actedOf(rewritten) && actedOf(gone) && actedOf(branch);
   }, "a reason that is someone's act (assigned, rewritten, off the board, another branch) says acted; a read the check couldn't complete doesn't (cut 3b-2b)");
+  await ok(async () => {
+    const actedOf = (r: Awaited<ReturnType<typeof prePublishCheck>>) => !r.ok && "acted" in r && r.acted === true;
+    const longHistory = await world({ nodes: [node({ history: { pageInfo: { hasNextPage: true }, nodes: [{ createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] } })] }).check();
+    const relations = await world({ nodes: [node({ inverseRelations: { pageInfo: { hasNextPage: true }, nodes: [] } })] }).check();
+    const unreadHeld = await world({ text: null, branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check();
+    return !longHistory.ok && "reason" in longHistory && longHistory.reason.includes("history runs past") && !actedOf(longHistory) && actedOf(relations) && actedOf(unreadHeld) && "reason" in unreadHeld && unreadHeld.reason.includes("smd-9-by-hand");
+  }, "a history past what is read is no act, more relations than read is one, and a text not read again still reads the work, where another branch is an act (cut 3b-2b)");
   await ok(async () => { const r = await world({ text: { identifier: "SMD-10", title: BRIEFED.title, description: BRIEFED.description } }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "another issue's text, answered for this one, is not taken for its text");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10", assignee: { id: "u1" } }), node()] }).check(); return r.ok; }, "the board's row for this ticket is the one read, not another labelled ticket's");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10" })] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a board holding only other tickets is this one gone from it");

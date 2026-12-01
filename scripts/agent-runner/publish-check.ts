@@ -340,6 +340,8 @@ export async function selfCheck(): Promise<number> {
 
     const actedOf = (v: ReturnType<typeof renewVerdict>) => !v.ok && (v as { acted?: boolean }).acted === true;
     ok(actedOf(taken) && actedOf(more) && actedOf(ended) && actedOf(held), "another claim on the work, or the claim ended, is someone's act (cut 3b-2b)");
+    const unreadable = renewVerdict(renewed({ revived: { lapsedAt: "t", others: [], unreadable: true, more: 0 } }));
+    ok(!unreadable.ok && (unreadable as { handToPerson: boolean }).handToPerson && !actedOf(unreadable) && !(unreadable as { reason: string }).reason.includes("another claim was made"), "a revival whose meanwhile claims couldn't be read is final, but nobody's act, and doesn't say another claim was made");
     ok(!actedOf(final) && !actedOf(refused) && !actedOf(asClaimed) && !actedOf(asReleased) && !actedOf(retry) && !actedOf(err), "a refusal, a final unattributed, an unexpected reply or an outage is nobody's act");
   });
 
