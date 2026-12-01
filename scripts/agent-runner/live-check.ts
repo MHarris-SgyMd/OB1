@@ -140,7 +140,7 @@ function passedRun(root: string, name: string): RunResult {
 }
 
 /** What a stub publish saw: its input, the deps the live run bound it to, and what its bound check before publishing was called with. */
-type PublishSeen = { input: PublishInput | null; deps?: PublishDeps | null; precheck: Parameters<LivePublish["precheck"]>[0] | null };
+type PublishSeen = { input: PublishInput | null; deps?: PublishDeps | null; precheck: Parameters<LivePublish["precheck"]>[0] | null; stepAtPublish?: string };
 
 /** A GitHub App client stub for publish.ts's real sequence: the push and the draft PR answer as told, and record what they were asked. */
 function stubGitHub(o: { push?: "ok" | "final"; pr?: "ok" | "final" } = {}, asked: string[] = []): GitHubClient {
@@ -163,6 +163,11 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
     async publish(input, deps) {
       seen.input = input;
       seen.deps = deps;
+      try {
+        seen.stepAtPublish = readRecord(input.dir).step;
+      } catch {
+        // A run with no record on disk: nothing to see.
+      }
       await input.precheck();
       if (res === "throw") throw new Error("a bug in the publish wiring");
       return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
@@ -392,6 +397,39 @@ export async function selfCheck(): Promise<number> {
       updateRecord(run.dir, (rr) => { rr.outcome = outcome; rr.endedAt = "t1"; });
       return run;
     };
+    await section("a run's step says publish before anything goes to GitHub, so step 0 never hands a publishing run back blind (cut 3b-3a review pass 1)", async () => {
+      const p = publishing("step-mark", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
+      await liveRun(p.input);
+      ok(p.pubSeen.stepAtPublish === "publish", `the record's step was ${p.pubSeen.stepAtPublish ?? "unread"} when the publish began`);
+    });
+
+    await section("the hand-back is written ahead: owed whole, with its outcome, before any of it is tried (cut 3b-3a review pass 1)", async () => {
+      const watch = (m: ReturnType<typeof makeInput>, dir: string): { atRelease: () => RunRecord | null } => {
+        let seen: RunRecord | null = null;
+        const real = m.input.deps.fetch;
+        m.input.deps.fetch = async (u, init) => {
+          if (u.includes("/release")) seen ??= readRecord(dir);
+          return real(u, init);
+        };
+        return { atRelease: () => seen };
+      };
+      for (const [what, outcome, kinds] of [["a pass", null, "release,move,label,comment"], ["a work failure", "work-failure", "release,move,label,comment"], ["an environment failure", "env-failure", "release,move,comment"]] as const) {
+        const m = makeInput(join(root, `ahead-${what}`), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+        const run = outcome === null ? passedRun(root, `ahead-run-${what}`) : runOf(`ahead-run-${what}`, outcome);
+        m.input.deps.run = async () => run;
+        const w = watch(m, run.dir);
+        await liveRun(m.input);
+        const at = w.atRelease();
+        ok(at !== null && at.outcome === (outcome ?? "passed") && at.owed.map((o) => o.kind).join() === kinds, `${what}: when its release goes out, the record already holds its outcome and owes ${kinds}`);
+        ok(readRecord(run.dir).owed.length === 0 && isFinished(readRecord(run.dir)), `${what}: once each lands, nothing is owed`);
+      }
+      const half = makeInput(join(root, "ahead-half"), { brain: "stable", claim: "claimed", release: "released" }, { updateFail: "all" }, null, { claimId: undefined });
+      const halfRun = runOf("ahead-half-run", "work-failure");
+      half.input.deps.run = async () => halfRun;
+      await liveRun(half.input);
+      ok(readRecord(halfRun.dir).owed.map((o) => o.kind).sort().join() === "label,move", "what didn't land stays owed, the rest comes off");
+    });
+
     /** A passing run asked to publish over publish.ts's real sequence, its GitHub stubbed: `asked` records the push and the PR. */
     const realPublishing = (name: string, renew: FetchScenario["renew"]) => {
       const dir = join(root, `real-${name}`);

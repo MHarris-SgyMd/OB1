@@ -286,17 +286,21 @@ export function writeToken(dir: string, t: StoredToken): void {
 }
 
 /**
- * Whether a claim's token file is there, read without following a link (cut 3b-3a). Step 0's reconcile reads it so: a
- * run that died still holds its claim, its token kept; one that ended released it first, its token deleted once the
- * release landed.
+ * What is at a claim's token path, read without following a link (cut 3b-3a): a file, nothing, or something odd (a
+ * link, a directory). Step 0's reconcile reads it so: a run that died still holds its claim, its token kept; one that
+ * ended released it first, its token deleted once the release landed. Something odd there is never taken for a release
+ * that landed: the claim is read as held, and its token as one that can't be read.
  */
-export function hasToken(dir: string, id: string): boolean {
+export function tokenState(dir: string, id: string): "file" | "none" | "odd" {
   try {
-    return lstatSync(tokenFile(dir, id)).isFile();
-  } catch {
-    return false;
+    return lstatSync(tokenFile(dir, id)).isFile() ? "file" : "odd";
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "none" : "odd";
   }
 }
+
+/** Whether a claim's token file is there (tokenState's `file`). */
+export const hasToken = (dir: string, id: string): boolean => tokenState(dir, id) === "file";
 
 /** Read a claim's token file, never through a link; throws if it isn't there or isn't a token. */
 export function readToken(dir: string, id: string): StoredToken {

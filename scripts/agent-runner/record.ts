@@ -86,10 +86,17 @@ export type RunRecord = {
   pgid: number | null;
   /**
    * Set by step 0's reconcile (cut 3b-3a) when it found the run dead, its record still open: the step it had reached,
-   * when it was found, and whether it left the ticket as it was (`left`: a person had moved or relabelled it since). Its
-   * hand-back comment, retried if owed, is said from it. A record without the field was never found dead.
+   * and when it was found. Its hand-back comment, retried if owed, is said from it. A record without the field was
+   * never found dead.
    */
-  died?: { step: Step; at: string; left?: boolean };
+  died?: { step: Step; at: string };
+  /**
+   * What step 0's reconcile's guarded hand-back came to when the ticket allowed only part of it, or none (cut 3b-3a):
+   * moved to Backlog alone (it was no longer labelled `agent-ready`), relabelled alone (it was no longer In Progress),
+   * or left as a person left it. A retried comment says it (live.ts Relabelled). A record without the field had its
+   * hand-back land whole, or still owes it.
+   */
+  handed?: "moved" | "labelled" | "left";
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

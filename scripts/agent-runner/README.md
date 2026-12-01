@@ -270,21 +270,23 @@ Before a publish, the runner reads the ticket and its work again (`precheck.ts`,
 
 ## Step 0's reconcile (`reconcile.ts`)
 
-Every tick, under the lock and before any new run, the runner reads every run record that isn't finished (an outcome set and nothing owed) and settles what it can (cut 3b-3a; docs, "Reconciling open runs"). Its self-check is `reconcile-check.ts`. Cut 3b-3d calls it from `live-run.ts`; until then nothing does.
+Every tick, under the lock and before any new run, the runner reads every run record that isn't finished (an outcome set and nothing owed), or still holds a claim, and settles what it can (cut 3b-3a; docs, "Reconciling open runs"). Its self-check is `reconcile-check.ts`. Cut 3b-3d calls it from `live-run.ts` (its `claude` the pinned Claude Code's path); until then nothing does.
 
-* **Leftover sessions.** A session's command line names its settings in its run's record directory, and a session leads its own process group, so the reconcile finds a dead run's leftover sessions by the run's directory and ends each with its group: SIGTERM, then SIGKILL after five seconds. Under the lock no run is live, so any such session is a leftover. A process that only reads a record (a person's `less`) carries no `--settings`, and is never a target.
-* **A run that died** (no outcome, no PR, its claim's token still kept): its clone and review checkout deleted (a user flag the agent set is cleared first, and a clone that still can't be deleted is left and said so), its claim released, and the ticket handed back with a comment. It is a work failure once its worker had started, and an environment failure otherwise (the label kept). Its record keeps the step it reached (`died`).
-* **A run that stopped before its claim** is settled `no-op`. One whose claim was released but whose record never settled had begun its hand-back, so it is settled (`passed` if its gate passed, else a work failure) with no write to Linear again.
+* **The hand-back is written ahead.** The live run records its whole hand-back as owed (the release, the Linear write, the comment), with its outcome, before it tries any of it, and each step comes off once it lands. So a runner that stops partway leaves exactly what is still owed, and the reconcile finishes it. The reconcile writes a dead run's hand-back ahead the same way.
+* **Leftover processes.** A session's command line starts with the pinned Claude Code and names its settings in its run's record directory, so the reconcile finds a dead run's leftover sessions by it, and every process descended from one, its tool commands among them (Claude Code runs each in a process group of its own). Each is ended with the group it leads, or alone: SIGTERM, then SIGKILL after five seconds. Under the lock no run is live, so any such process is a leftover. A process that only names a record (a person's `less`, a shell wrapping a command) is never a target, nor is the runner itself or pid 1. While the process table can't be read, or a leftover refuses every signal, no dead run is handed back that tick.
+* **A run that died** (no outcome, no PR, its claim's token still kept): its clone and review checkout are deleted (a user flag the agent set is cleared and write access given back first; a clone that still can't be deleted is left and said so). Its outcome (a work failure once its worker had started, else an environment failure, the label kept), the step it reached (`died`) and its hand-back are written ahead, then done.
+* **A run that stopped during its publish** (step `publish`, no PR) is left for cut 3b-3b: its branch or PR may be on GitHub.
+* **A run settled before its hand-back began** (its token kept, no release owed) is handed back as its outcome says.
+* **A run that stopped before its claim** is settled `no-op`. A record whose claim was released but which never settled (one from before the write-ahead) gets the guarded Linear write alone, and a comment only if it changed the ticket.
 * **Owed steps** are retried, the release first and the comment last:
-  * a release, with the reason the record kept; the token is deleted once it lands, or once the claim had already ended;
-  * a move to Backlog, only while the ticket is still In Progress; a move to In Progress, only while it hasn't started;
-  * a relabel, only while the ticket is still labelled `agent-ready`;
-  * a comment, rebuilt from the record in the runner's own words: a dead run's, a published run's PR link, or the hand-back's, a stopped publish said from `stop`.
+  * a release, with the reason the record kept; the token is deleted once it lands, or once the claim had already ended. A token that can't be read, or holds another claim's, is never sent;
+  * the hand-back's move to Backlog and relabel, as one write: the move only while the ticket is still In Progress, the relabel only while it is still labelled `agent-ready`;
+  * a published run's move to In Progress, only while the ticket hasn't started, is still labelled `agent-ready` and isn't labelled for a person;
+  * a comment, rebuilt from the record in the runner's own words (a dead run's, a published run's PR link, or the hand-back's), saying what the Linear write came to.
 
-  A step the ticket's state makes moot is dropped, said in the record's notes. An owed publish (cut 3b-3c) and an owed capture stay owed.
-* **A published run** has only these owed steps retried. Reading its PR is cut 3b-3b.
-
-A pass not asked to publish settles its own record as `passed`, so it reads finished and is never taken for a run that died after its gate.
+  A step the ticket's state makes moot is dropped, said in the record's notes, and one on a ticket Linear has no more (deleted, or moved to another team) is dropped too. An owed publish (cut 3b-3c) and an owed capture stay owed.
+* **A claim token no record names** (a runner that stopped between its claim and its record) is released, its ticket moved back to Backlog if it is still In Progress, its label kept, with a comment only if that move lands. None is taken for one while a record can't be read.
+* **A published run** has only its owed steps retried. Reading its PR is cut 3b-3b.
 
 ## The GitHub App (`github.ts`)
 
