@@ -39296,6 +39296,19 @@ if (want("51")) {
         return { sep, ms, ok: got.tier === "restricted" && got.labels.join() === label };
       });
       assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
+      // SMD-4767, as the hook's suite reads it: once a hex rule had read a run of 16 or more hex digits, a run of white
+      // space was quadratic (50 KB about 2 s). After such a run, 64 KB of spaces, tabs or mixed white space is read by
+      // each hex rule in under 50 ms, and sensitivityOf reads it whole, standard, in under 0.5 s.
+      const ws4767 = [" ", "\t", " \t \n\r\f\v ", " \t" + String.fromCharCode(0xa0, 0x2003)].map((u) => "key " + u.repeat(65_536 / u.length) + " end");
+      const hex4767 = SECRET_SHAPES.filter(([name]) => /hex token/.test(name));
+      sensitivityOf("seen 0123456789abcdef ok");
+      const slow4767: string[] = [];
+      for (const [name, re] of hex4767) {
+        re.test("0123456789abcdef");
+        ws4767.forEach((t, i) => { const t0 = performance.now(); re.test(t); const ms = performance.now() - t0; if (ms >= 50) slow4767.push(`${name.slice(0, 12)} shape ${i}: ${Math.round(ms)} ms`); });
+      }
+      ws4767.forEach((t, i) => { const t0 = performance.now(); const tier = sensitivityOf(t).tier; const ms = performance.now() - t0; if (ms >= 500 || tier !== "standard") slow4767.push(`whole shape ${i}: ${Math.round(ms)} ms, ${tier}`); });
+      assert(hex4767.length === 2 && slow4767.length === 0, `after a run of 16 hex digits, 64 KB of spaces, tabs or mixed white space is read by each hex rule in under 50 ms and by sensitivityOf, standard, in under 0.5 s (SMD-4767) (${slow4767.join("; ") || "all were"})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;

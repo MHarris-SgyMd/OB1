@@ -1073,6 +1073,21 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     return { ms, ok: !r.includes("zq8pw") };
   });
   assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
+  // SMD-4767: once a hex rule had read a run of 16 or more hex digits, Bun's JIT stopped skipping to the places a match
+  // can start, and at each place in a run of white space the rule's lookbehinds read back over the run: 50 KB took about
+  // 2 s, 400 KB minutes. Each rule now looks for a hex digit before it reads back. After such a run, 64 KB of spaces,
+  // tabs or mixed white space (one-byte characters, or with a no-break and an em space) is read by each hex rule in
+  // under 50 ms, and scanned whole in under 0.5 s.
+  const ws4767 = [" ", "\t", " \t \n\r\f\v ", " \t" + String.fromCharCode(0xa0, 0x2003)].map((u) => "key " + u.repeat(65_536 / u.length) + " end");
+  const hex4767 = SECRET_PATTERNS.filter(([name]) => /hex token/.test(name));
+  scanForSecrets("seen 0123456789abcdef ok", { every: true, softWrap: true });
+  const slow4767 = [];
+  for (const [name, re] of hex4767) {
+    re.test("0123456789abcdef");
+    ws4767.forEach((t, i) => { const t0 = performance.now(); re.test(t); const ms = performance.now() - t0; if (ms >= 50) slow4767.push(`${name.slice(0, 12)} shape ${i}: ${Math.round(ms)} ms`); });
+  }
+  ws4767.forEach((t, i) => { const t0 = performance.now(); const r = redactSecrets(t, { softWrap: true }); const ms = performance.now() - t0; if (ms >= 500 || r.text !== t) slow4767.push(`whole shape ${i}: ${Math.round(ms)} ms`); });
+  assert(hex4767.length === 2 && slow4767.length === 0, `after a run of 16 hex digits, 64 KB of spaces, tabs or mixed white space is read by each hex rule in under 50 ms and scanned whole in under 0.5 s (SMD-4767) (${slow4767.join("; ") || "all were"})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
