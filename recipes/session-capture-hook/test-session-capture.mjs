@@ -1012,16 +1012,16 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     NSEC.slice(0, 30) + "b" + NSEC.slice(31)];
   assert(near4592.every((t) => scanForSecrets(`seen ${t} ok`).length === 0),
     `a SHA-512 or SHA-384 digest in its spellings, a hex run of 100 or 130, a Nostr public key, a key one short and one with a character outside bech32 are clean (SMD-4592) (${JSON.stringify(near4592.map((t) => scanForSecrets(`seen ${t} ok`).map((f) => f.reason)))})`);
-  // SMD-4663: 384,000 characters of words joined by `.`, `-`, `+` or `_`, then a secret. Each rule was tried at every word
-  // of the run and read to its end: the URL rule took 5 to 10 s, and the assignment rule passed JSC's backtracking limit
-  // and found nothing.
+  // SMD-4663: 384,000 characters of words joined by `.`, `-`, `+` or `_`, then a secret. Each rule was tried at every
+  // word of the run and read to its end: the URL rule took several seconds, and the assignment rule passed JSC's
+  // backtracking limit and found nothing.
   const run4663 = (sep) => Array.from({ length: 80_000 }, (_, i) => ["alpha", "beta", "io", "x9", "README"][i % 5]).join(sep);
-  const long4663 = [[".", " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18], ["-", " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18],
-    ["+", " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18], ["_", " API_KEY=abcd1234efgh5678ijkl", "credential assignment", 20, 0]].map(([sep, tail, reason, from, to]) => {
+  const long4663 = [...[".", "-", "+"].map((sep) => [sep, " postgres://user:zqpw1234@db.example.test/x", "url with a password", 26, 18]),
+    ["_", " API_KEY=abcd1234efgh5678ijkl", "credential assignment", 20, 0]].map(([sep, tail, reason, from, to]) => {
     const t = run4663(sep) + tail, t0 = performance.now(), f = scanForSecrets(t), ms = Math.round(performance.now() - t0);
     return { sep, ms, ok: f.some((x) => x.reason === reason && x.at === t.length - from && x.end === t.length - to) };
   });
-  assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . - + or _ is found, each text read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
+  assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . - + or _ is found at its offsets, each text read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
   // The scheme, read back, and the name, read without a loop over its prefix, start where they did: a scheme is a letter,
   // then letters, digits, `+`, `.` or `-`, with no word character before it; a name begins a word or follows `_`, and a
   // prefixed `token` follows a word and `_`.
@@ -1035,11 +1035,12 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
     `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
   // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more words before its
-  // `_TOKEN` (`SVC_A_B_C_TOKEN`) passed JSC's backtracking limit at about 155,000 such lines, and a key after them was missed.
+  // `_TOKEN` (`SVC_A_B_C_TOKEN`) passed JSC's backtracking limit at about 155,000 such lines, and a key after them was
+  // missed.
   // Review pass 2: read as one word and `_token`, a prefixed token passed the limit after about 56,000 lines of
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
   const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
-  assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found (SMD-4663)`);
+  assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found at its offset (SMD-4663)`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
