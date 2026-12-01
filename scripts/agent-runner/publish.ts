@@ -68,15 +68,21 @@ export type PrBodyInput = {
 /** GitHub's cap on a PR title, in characters. */
 export const TITLE_CAP = 256;
 
+/** The PR title's category, fixed for every run (the maintainer, 2026-12-01): the runner can't know a ticket's own. */
+export const TITLE_PREFIX = "[agent]";
+
 /**
- * The PR title, from the ticket's own id and title: the maintainer's text, which the brief already checked for a
- * character that doesn't show (brief.ts ticketProblem), and never the agent's. Capped at GitHub's 256 characters.
+ * The PR title, in the house shape `[category] Short description (SMD-NNNN)` (CLAUDE.md): the fixed `[agent]`, the
+ * ticket's own title and its id. The title is the maintainer's text, which the brief already checked for a character
+ * that doesn't show (brief.ts ticketProblem), and never the agent's. Capped at GitHub's 256 characters, the ticket's
+ * title cut so the id is always kept.
  */
 export function prTitle(identifier: string, title: string): string {
-  const head = `${identifier}: `;
+  const head = `${TITLE_PREFIX} `;
+  const tail = ` (${identifier})`;
   const cps = [...title.replace(/\s+/g, " ").trim()];
-  const room = TITLE_CAP - head.length;
-  return head + (cps.length > room ? `${cps.slice(0, room - 1).join("")}…` : cps.join(""));
+  const room = TITLE_CAP - head.length - tail.length;
+  return head + (cps.length > room ? `${cps.slice(0, room - 1).join("")}…` : cps.join("")) + tail;
 }
 
 /**

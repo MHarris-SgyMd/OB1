@@ -348,7 +348,7 @@ export async function selfCheck(): Promise<number> {
       const ups = updates(p.gqlCalls);
       ok(ups.length === 1 && ups[0]?.stateId === "st-ip" && !p.gqlCalls.some((c) => c.query.includes("commentCreate")), "the ticket moved to In Progress alone: no Backlog hand-back, and no hand-back comment (publish comments the PR link)");
       const i = p.pubSeen.input;
-      ok(i !== null && i.commit === "c".repeat(40) && i.branch === "agent/smd-9-x" && i.title === "SMD-9: t" && i.baseBranch === "main" && i.leaseDaySeconds === 86400 && i.leaseWeekSeconds === 604800 && i.claimId === "claim-1", "publish is given the gated commit, the branch, the ticket's own title, the base, and the day and week leases");
+      ok(i !== null && i.commit === "c".repeat(40) && i.branch === "agent/smd-9-x" && i.title === "[agent] t (SMD-9)" && i.baseBranch === "main" && i.leaseDaySeconds === 86400 && i.leaseWeekSeconds === 604800 && i.claimId === "claim-1", "publish is given the gated commit, the branch, the ticket's own title, the base, and the day and week leases");
       ok(i !== null && i.body.includes("Agent runner — automated draft") && i.body.includes("f.txt | 1 +") && i.body.includes("### Worker report"), "the body is the runner's: its facts, the diff's stat and the fenced worker report");
       const pc = p.pubSeen.precheck;
       ok(pc !== null && pc.leftIn === "In Progress" && pc.briefed.identifier === "SMD-9" && pc.own.claimId === "claim-1" && pc.own.branch === "agent/smd-9-x" && pc.own.head === "c".repeat(40) && pc.own.bot === "ob1-agent-runner[bot]" && pc.own.since === p.run.record.startedAt, "the check before publishing is bound to where the move left the ticket and to the run's own claim, branch, commit, PR and start");

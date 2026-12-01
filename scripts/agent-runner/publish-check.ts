@@ -291,11 +291,11 @@ export async function selfCheck(): Promise<number> {
     ok(big.length <= BODY_CAP && big.includes("Model output omitted") && !big.includes("zzzz"), "four sections over the cap together are dropped whole, under the cap");
   });
 
-  await section("prTitle: the ticket's own id and title, its spaces folded, capped at GitHub's 256 (cut 3b-2b)", () => {
-    ok(prTitle("SMD-9", "Fix the thing") === "SMD-9: Fix the thing", "the id, a colon, the title");
-    ok(prTitle("SMD-9", "  Fix\n\tthe   thing ") === "SMD-9: Fix the thing", "runs of whitespace fold to one space");
+  await section("prTitle: `[agent]`, the ticket's own title and its id, its spaces folded, capped at GitHub's 256 (cut 3b-2b)", () => {
+    ok(prTitle("SMD-9", "Fix the thing") === "[agent] Fix the thing (SMD-9)", "the fixed category, the title, the id in parentheses");
+    ok(prTitle("SMD-9", "  Fix\n\tthe   thing ") === "[agent] Fix the thing (SMD-9)", "runs of whitespace fold to one space");
     const long = prTitle("SMD-9", "é".repeat(400));
-    ok([...long].length === TITLE_CAP && long.endsWith("…") && long.startsWith("SMD-9: "), "a long title is cut to 256 characters, marked");
+    ok([...long].length === TITLE_CAP && long.startsWith("[agent] ") && long.endsWith("… (SMD-9)"), "a long title is cut to 256 characters, marked, keeping the id");
   });
 
   await section("renewVerdict: maps each renew reply to publish / owed / hand-to-a-person", () => {
