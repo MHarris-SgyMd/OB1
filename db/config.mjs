@@ -1306,7 +1306,7 @@ export function parseRetagKey(key) {
  * at the stack's release; and the recorded key kept only where this tree could
  * run it — another model at this version — its model set back for api and the
  * coordinator both, as the api tags each capture under it too. `quote` makes a
- * model one shell word; `show` prints a key or model read from the store.
+ * model one shell word; `show` makes the recorded key and the model printable.
  *
  * @param {string} named
  * @param {string} model

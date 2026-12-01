@@ -632,8 +632,9 @@
  * limit has passed (review pass 3, walkthrough).
  * Of re-tag (SMD-2298 PR 4b-3): deploy/README.md's words (PR 4b-5) —
  * preflight reads its holds, its set-downs and its run of the retag pass, and
- * deploy/.env.example documents OB1_SLEEP_RETAG, since PR 4b-4; N12's cap a period's hour, which consolidation's and the subject sweep's
- * long calls have, and a tags call is short.
+ * deploy/.env.example documents OB1_SLEEP_RETAG, since PR 4b-4; N12's cap a
+ * period's hour, which consolidation's and the subject sweep's long calls
+ * have, and a tags call is short.
  */
 
 import type { SQL } from "bun";

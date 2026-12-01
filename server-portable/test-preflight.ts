@@ -2550,11 +2550,11 @@ else {
    * follower's fresh heartbeat for the key (PR 4a-2), is a run going, unless
    * the key's follower row is stale or ended (a follower gone); the sleep
    * scheduler's run of it is read since PR 4b-4, a fresh scheduler row naming
-   * the key the run; otherwise pending rows wait for a run, one
-   * that stopped or a rebuild's requeue; an earlier key's pool with no live
-   * lease and no follower running it is no worker's. With nothing unfinished, a
-   * backlog waiting is said, with the follower that takes it where one is
-   * stamped.
+   * the key the run; otherwise pending rows wait for a run, one that stopped
+   * or a rebuild's requeue; an earlier key's pool with no live lease and no
+   * follower running it is no worker's. With nothing unfinished, a backlog
+   * waiting is said, with the follower or the sleep scheduler that takes it
+   * where one is stamped.
    */
   const TAG_MODEL = "tag-model";
   const RENV = { ...SQL_ENV, OB1_METADATA_MODEL: TAG_MODEL };
@@ -2597,8 +2597,7 @@ else {
          `a held word on the row with no key recorded is no hold: the scheduler's first period records its key (review pass 2; ${row(rtSchedWordWaiting.out, "retag pass")})`);
   // With no key recorded, the scheduler's first period records the key it runs, which the api's may not be: said, and no
   // hand run named, which would record the api's and hold it (review pass 2, walkthrough). An older version recorded:
-  // the captures line's switch is the sleep row's, the scheduler held. Under a model name a follower is refused under,
-  // a stopped follower's row gets the one-shot run, not its start (review pass 2: the rows sent each other).
+  // the captures line's switch is the sleep row's, the scheduler held.
   await sleepRow({ retagJob: RT_X });
   const rtSchedOtherFirst = await run(RENV);
   const RT_P0 = retagKey(TAG_MODEL, METADATA_PROMPT_VERSION - 1);
@@ -2614,10 +2613,12 @@ else {
   assert(/which needs --switch-key/.test(row(rtOlderFollowed.out, "retag pass")) && !/the follower running this key/.test(row(rtOlderFollowed.out, "retag pass")),
          `a follower of an older key running beside its backlog under this server's key: the switch, not the follower (review pass 3; ${row(rtOlderFollowed.out, "retag pass")})`);
   await claims`DELETE FROM ob1_config WHERE key IN ('retag_key', 'heartbeat:sleep')`;
-  await claims`INSERT INTO ob1_config (key, value, updated_at) VALUES ('heartbeat:retag:other-tag-model@p1', ${JSON.stringify({ v: 1, job: RT_X, every_s: 60, running: false, outcome: "stopped", ended: true })}, now() - interval '30 seconds')`;
+  // Under a model name a follower is refused under, a stopped follower's row gets the one-shot run, not its start (review
+  // pass 2: the rows sent each other).
+  await claims`INSERT INTO ob1_config (key, value, updated_at) VALUES (${`heartbeat:${RT_X}`}, ${JSON.stringify({ v: 1, job: RT_X, every_s: 60, running: false, outcome: "stopped", ended: true })}, now() - interval '30 seconds')`;
   const rtUnfitGone = await run({ ...SQL_ENV, OB1_METADATA_MODEL: "tag model" });
   const rtFitGone = await run(RENV);
-  await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:retag:other-tag-model@p1'`;
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT_X}`}`;
   const olderKeyFix = rtSchedOlder.out.split("\n").map((l, i, ls) => /retag pass\s+ob1_config\.retag_key is /.test(l) ? (ls[i + 1] ?? "") : "").join("");
   assert(row(rtSchedOtherFirst.out, "retag pass").includes(`its first recording ${RT_X} — not ${RT}, this server's: recreate api and the coordinator together (up -d api coordinator), or the captures stand behind it`)
       && !/bun retag\.ts/.test(row(rtSchedOtherFirst.out, "retag pass"))
@@ -2625,7 +2626,7 @@ else {
       && olderKeyFix.includes(`The sleep scheduler holds re-tag (key) while ${RT_P0} is recorded: the sleep row says the ways out.`) && !/--switch-key/.test(olderKeyFix)
       && /— cd db && bun retag\.ts --url \$DATABASE_URL re-tags them\s*$/m.test(row(rtUnfitGone.out, "retag pass"))
       && /— its follower is not running: start it again as the workers row says/.test(row(rtFitGone.out, "retag pass")),
-         `no key recorded, the scheduler's own first recorded; an older key's switch the sleep row's; under an unfit name a one-shot run, not a follower's start (review pass 2; ${row(rtSchedOtherFirst.out, "retag pass")} | ${olderKeyFix.trim()} | ${row(rtUnfitGone.out, "retag pass")} | ${row(rtFitGone.out, "retag pass")})`);
+         `no key recorded, the scheduler's own first recorded; an older key's switch the sleep row's; under an unfit name a one-shot run, not a follower's start, and under a fit one the start (review pass 2; ${row(rtSchedOtherFirst.out, "retag pass")} | ${olderKeyFix.trim()} | ${row(rtUnfitGone.out, "retag pass")} | ${row(rtFitGone.out, "retag pass")})`);
   assert(/— the follower running this key \(stamped 1\d s ago\) pools them at its next poll\s*$/m.test(row(rtSchedStoppedFollower.out, "retag pass")),
          `beside a stopped scheduler, a hand follower running the key takes the backlog at its next poll, named before the scheduler's restart (review pass 1; ${row(rtSchedStoppedFollower.out, "retag pass")})`);
   // A run under the recorded key stopped: one re-tagged (still behind its text: due again), one pending, the fallback never pooled.
@@ -2656,9 +2657,9 @@ else {
   const RT_UNFIT = retagKey("tag model", METADATA_PROMPT_VERSION);
   await claims`UPDATE ob1_config SET value = ${RT_UNFIT} WHERE key = 'retag_key'`;
   await claims.unsafe(`SELECT enqueue_thoughts('${RT_UNFIT}', ARRAY['${ids[1]}']::uuid[])`);
-  await claims`INSERT INTO ob1_config (key, value, updated_at) VALUES ('heartbeat:retag:other-tag-model@p1', ${JSON.stringify({ v: 1, job: RT_X, every_s: 60, running: false, outcome: "stopped", ended: true })}, now() - interval '30 seconds')`;
+  await claims`INSERT INTO ob1_config (key, value, updated_at) VALUES (${`heartbeat:${RT_X}`}, ${JSON.stringify({ v: 1, job: RT_X, every_s: 60, running: false, outcome: "stopped", ended: true })}, now() - interval '30 seconds')`;
   const rtUnfitPending = await run({ ...SQL_ENV, OB1_METADATA_MODEL: "tag model" });
-  await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:retag:other-tag-model@p1'`;
+  await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT_X}`}`;
   await claims`DELETE FROM thought_work_claims WHERE work_type = ${RT_UNFIT}`;
   await claims`UPDATE ob1_config SET value = ${RT} WHERE key = 'retag_key'`;
   const keyFix = (out: string, key: string) => {
@@ -2675,7 +2676,7 @@ else {
       && new RegExp(`^\\s*!\\s+retag pass\\s+${rx(RT)}: .* — the sleep scheduler runs this key \\(stamped 1\\d s ago; held out: retag \\(key\\)\\)\\s*$`, "m").test(rtSchedHeld.out)
       && fix(rtSchedHeld.out, "retag pass").includes(`→ The scheduler holds re-tag (key): ob1_config.retag_key records ${RT_X}, not ${RT}, the key the scheduler runs, and it re-tags nothing until that is settled — the sleep row says the ways out.`)
       && !/holds re-tag/.test(fix(rtSchedHeldLifted.out, "retag pass")) && !/^\s*!\s+retag pass/m.test(rtSchedHeldLifted.out),
-         `pending rows under the key a running scheduler carries are its, no hand run; held, said, the sleep row's ways out (PR 4b-4; ${row(rtSchedPending.out, "retag pass")} | ${row(rtSchedHeld.out, "retag pass")} | ${fix(rtSchedHeld.out, "retag pass").trim()})`);
+         `pending rows under the key a running scheduler carries are its, no hand run; held, said, the sleep row's ways out; a held word the record has put right, no hold said (PR 4b-4; ${row(rtSchedPending.out, "retag pass")} | ${row(rtSchedHeld.out, "retag pass")} | ${fix(rtSchedHeld.out, "retag pass").trim()})`);
   // A stopped scheduler that takes re-tag once started, beside a hand follower's stopped row under the key (review pass 1):
   // the scheduler re-tags the pool once started, the follower's row retired as the workers row says — not "start it
   // again", which the workers row's retire contradicted and the scheduler refuses beside.
@@ -2759,7 +2760,7 @@ else {
   // "start it again as the workers row says", which points back here (review pass 3).
   await claims`UPDATE ob1_config SET value = ${RT_P0} WHERE key = 'retag_key'`;
   await claims`UPDATE thought_work_claims SET work_type = ${RT_P0} WHERE work_type = ${RT}`;
-  await claims`INSERT INTO ob1_config (key, value, updated_at) VALUES (${`heartbeat:${RT_P0}`}, ${JSON.stringify({ v: 1, job: RT_P0, every_s: 60, running: false, outcome: "stopped", ended: true })}, now() - interval '30 seconds')`;
+  await retagBeat(RT_P0)({ ended: true, outcome: "stopped" }, "30 seconds");
   const rtOlderLive = await run(RENV);
   await claims`DELETE FROM ob1_config WHERE key = ${`heartbeat:${RT_P0}`}`;
   await claims`UPDATE thought_work_claims SET work_type = ${RT} WHERE work_type = ${RT_P0}`;

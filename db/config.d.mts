@@ -247,7 +247,7 @@ export const RETAG_KEY_PREFIX: "retag:";
 export function retagKey(model: string, promptVersion: number): string;
 /** `retag:<model>@p<version>` → the model and prompt version it names; null for any other shape. */
 export function parseRetagKey(key: string): { model: string; promptVersion: number } | null;
-/** The ways out of the sleep scheduler's re-tag hold (`key`), for its log and preflight's sleep row alike: `named` recorded, `model` and `version` this configuration's; `quote` makes a model one shell word, `show` prints a stored key (SMD-2298 PR 4b-4). */
+/** The ways out of the sleep scheduler's re-tag hold (`key`), for its log and preflight's sleep row alike: `named` recorded, `model` and `version` this configuration's; `quote` makes a model one shell word, `show` makes the recorded key and the model printable (SMD-2298 PR 4b-4). */
 export function retagHoldWays(named: string, model: string, version: number, quote: (s: string) => string, show?: (s: string) => string): string;
 /** The LEFT JOIN of thought `t`'s tags row `d` (artifact_kind and produced_by `metadata`). */
 export const RETAG_TAGS_ROW_SQL: string;
