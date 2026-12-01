@@ -1375,9 +1375,11 @@ and MCP alike:
 **Who stamps** (SMD-4596 PR 4). Three clients, each where it knows the state:
 
 - **A session's hook stamps `work`** when a prompt arrives, where the claims hook
-  is pasted (`recipes/session-capture-hook/`, 1.13.0): a prompt means work has
-  resumed. It stamps nothing at a turn's end, since a turn can end while the
-  session waits on its own run.
+  is pasted (`recipes/session-capture-hook/`, 1.13.0) and the worktree holds one
+  live claim: a prompt means work has resumed. With several claims in one
+  worktree it stamps none, since a prompt does not say which it is about, and
+  the agent stamps each. It stamps nothing at a turn's end, since a turn can end
+  while the session waits on its own run.
 - **The agent stamps `maintainer`** when it hands back and the next move is the
   maintainer's, with a `note` saying what is asked and, for a pull request
   stacked on another, the work it waits behind (CLAUDE.md and AGENTS.md, "Claim

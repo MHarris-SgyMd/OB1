@@ -10,6 +10,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, renameSync, openSync, closeSync, statSync, lstatSync, fstatSync, fchmodSync, realpathSync, constants as fsConstants } from "node:fs";
 import { join, basename, isAbsolute, dirname } from "node:path";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { UUID, oneLine, shownUrl } from "./util.mjs";
 import { CONFIG_PATH, LOG_PATH, SELF, STATE_DIR, ensureDirs, log, useStateRoot } from "./state.mjs";
 import { SDK_ERROR_RE, resultText, rpc, textOfResult } from "./rpc.mjs";
@@ -34,7 +35,9 @@ import { CONNECTOR_RE } from "./config.mjs";
 //
 // A claim also says whose move it is, by a stamp (set_claim_waiting, SMD-4596,
 // migration 158). With the `--claims` hook pasted, a prompt stamps `work` on
-// each claim the hook's record shows live: a prompt means work has resumed.
+// the worktree's one claim the hook's record shows live: a prompt means work
+// has resumed. A worktree with several such claims (a stack of pull requests)
+// is stamped by its agent alone: a prompt does not say which claim it is about.
 // The agent stamps `maintainer` itself when it hands back, and the hook stamps
 // nothing at a turn's end. A stamp is not a renewal, and writes no marker.
 
@@ -59,7 +62,7 @@ function writeClaimState(id, st) {
 const lstatOf = (p) => { try { return lstatSync(p); } catch { return null; } };
 
 // ── Stamps (SMD-4596) ────────────────────────────────────────────────────────
-/** One prompt's stamps share this much time, the claude-code hook's own 10 s; a stamp it runs out on is dropped, and the next prompt's is a new one. */
+/** A prompt's stamp has this much time, the claude-code hook's own 10 s; one with no answer by then is dropped, and the next prompt's is a new one. */
 export const STAMP_BUDGET_MS = 10_000;
 /** A stamp the brain answered, landed or refused, is not sent again for this long, unless the agent's own `maintainer` stamp passed the claims hook since. */
 export const STAMP_EVERY_MS = 10 * 60_000;
@@ -81,6 +84,20 @@ function noteNoStampTool(why) {
   try { mkdirSync(CLAIM_STATE_DIR(), { recursive: true, mode: 0o700 }); writeFileSync(noStampToolPath(), JSON.stringify({ at: Date.now() }), { mode: 0o600 }); } catch { return; /* not remembered: the next prompt asks again, and says nothing new */ }
   if (first) log(`claims: no stamps on this brain — ${why}; renewals go on as before, and a stamp asks again every ${NO_STAMP_TOOL_MS / 3_600_000} hours, in silence until the brain answers one`);
 }
+/**
+ * A worktree with several live claims is stamped by its agent, not the hook, and the log says so once in
+ * NO_STAMP_TOOL_MS: the memory of having said it, a file to a worktree, named by a digest of the worktree's path (no
+ * claim id, and no path), in the first brain's state, where a skipped claim is logged too.
+ */
+const severalPath = (root) => join(CLAIM_STATE_DIR(), `several-claims-${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`);
+function noteSeveral(root, n, now) {
+  let at;
+  try { at = JSON.parse(readFileSync(severalPath(root), "utf8"))?.at; } catch { at = undefined; }
+  if (Number.isFinite(at) && at <= now && now - at < NO_STAMP_TOOL_MS) return;
+  try { mkdirSync(CLAIM_STATE_DIR(), { recursive: true, mode: 0o700 }); writeFileSync(severalPath(root), JSON.stringify({ at: now }), { mode: 0o600 }); } catch { /* said again at the next prompt */ }
+  log(`claims: no stamp at a prompt in this worktree — it holds ${n} live claims, and a prompt does not say which it is about: the agent stamps each itself (the claim rule, step 5). Said once in ${NO_STAMP_TOOL_MS / 3_600_000} hours; with one live claim the hook stamps it again`);
+}
+const forgetSeveral = (root) => { try { unlinkSync(severalPath(root)); } catch { /* none */ } };
 /** The brain answered a stamp: the memory goes, and the log says stamping began if there was one. */
 function noteStampTool() {
   if (!existsSync(noStampToolPath())) return;
@@ -306,18 +323,24 @@ const unmarked = (f) => !existsSync(markerPath(f.path, "blocked")) && !existsSyn
 /** Live by the hook's record: the expiry its last renewal gave is still to come. */
 const liveByRecord = (st, now) => isTime(st.expiresAt) && Date.parse(st.expiresAt) > now;
 /**
- * Whether a prompt stamps a claim `work` now. Only a claim the hook's record
- * shows live — its last renewal, the hook's or the agent's own, landed, and
- * the expiry it gave is still to come — with no marker beside its token file:
- * a claim the hook would check before it renews (lapsed), could not renew
- * (the brain or its registry away), or holds back (blocked, ended) is not the
- * stamp's to touch. Not on a brain remembered as having no such tool. And not
- * again within STAMP_EVERY_MS of an answer, or STAMP_RETRY_MS of an attempt:
- * the agent's own `maintainer` stamp, seen by the claims hook, clears both.
+ * Whether a claim is one a prompt could stamp: the hook's record shows it
+ * live — its last renewal, the hook's or the agent's own, landed, and the
+ * expiry it gave is still to come — with no marker beside its token file. A
+ * claim the hook would check before it renews (lapsed), could not renew (the
+ * brain or its registry away), or holds back (blocked, ended) is not the
+ * stamp's to touch, and does not count among a worktree's live claims.
  */
-function stampDue(f, st, now) {
+function stampable(f, st, now) {
   if (!unmarked(f) || !liveByRecord(st, now)) return false;
-  if (!(Number.isFinite(st.ok) && st.ok >= (st.at ?? 0))) return false;
+  return Number.isFinite(st.ok) && st.ok >= (st.at ?? 0);
+}
+/**
+ * Whether a prompt stamps the worktree's one stampable claim `work` now. Not
+ * on a brain remembered as having no such tool. And not again within
+ * STAMP_EVERY_MS of an answer, or STAMP_RETRY_MS of an attempt: the agent's
+ * own `maintainer` stamp, seen by the claims hook, clears both.
+ */
+function stampDue(st, now) {
   if (now - (st.stampAt ?? 0) < STAMP_RETRY_MS) return false;
   if (Number.isFinite(st.stampDone) && now - st.stampDone < STAMP_EVERY_MS) return false;
   return !stampToolAway(now);
@@ -335,12 +358,11 @@ function stampStill(f, st, now) {
 }
 
 /** Send one chosen stamp and record what came of it. Never a marker, and nothing of the token. */
-async function stampOne(b, f, deadline) {
+async function stampOne(b, f, timeoutMs) {
   useStateRoot(b.root);
   const now = Date.now();
   if (!stampStill(f, readClaimState(f.claim.id), now)) return;
-  if (deadline - now < 50) { log(`claims: stamp dropped: ${claimLabel(f.claim)} — this prompt's time for stamps ran out; the next prompt stamps again`); return; }
-  const o = await stampClaim(b.cfg, f.claim, deadline - now);
+  const o = await stampClaim(b.cfg, f.claim, timeoutMs);
   useStateRoot(b.root);
   if (o.noTool) { noteNoStampTool(o.noTool); return; }
   if (o.done) {
@@ -603,17 +625,19 @@ function noteAgentClaimCall(hook, brains) {
  * every time. With `detach` the calls go to a child, told the claims by id (an
  * id is no secret, a path might be), as the capture's do. Returns the outcomes.
  *
- * With `stamp` (a prompt, under the claims hook), each claim stampDue passes
- * is stamped `work` too (SMD-4596), before the renewals, so the stamp lands
- * soon after the prompt; `stampOnly` is the child's form of it, the ids its
- * parent chose. The stamps of one run share `stampBudgetMs`. A stamp is in no
- * outcome: its fate is the log's, and it changes no exit code.
+ * With `stamp` (a prompt, under the claims hook), the worktree's ONE
+ * stampable claim is stamped `work` too (SMD-4596), when stampDue passes it,
+ * before the renewals, so the stamp lands soon after the prompt. With several
+ * stampable claims none is stamped: a prompt does not say which it is about,
+ * and the log says so once (noteSeveral). `stampOnly` is the child's form,
+ * the id its parent chose. A stamp has `stampBudgetMs` to be answered in. A
+ * stamp is in no outcome: its fate is the log's, and it changes no exit code.
  */
 export async function renewClaims(cwd, brains, { force = false, now: atOnce = false, detach = false, only, stamp = false, stampOnly, stampBudgetMs = STAMP_BUDGET_MS } = {}) {
   const root = worktreeRoot(cwd);
   if (!root) return [];
   const now = Date.now();
-  const work = [], stamps = [], outcomes = [];
+  const work = [], stamps = [], live = [], outcomes = [];
   const skip = (line) => { outcomes.push({ skipped: true, line }); if (force || atOnce) { useStateRoot(brains[0].root); log(`claims: ${line}`); } };
   const files = claimFiles(root);
   // An id asked for by hand that no file holds is said, not passed over (review pass 3).
@@ -630,16 +654,26 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     useStateRoot(brain.root);
     const st = readClaimState(f.claim.id);
     let next = st;
-    // The child sends what its parent chose and stamped; a run of its own chooses, and stamps the attempt before its call.
-    if (stampIt && (stampOnly ? stampStill(f, st, now) : stampDue(f, st, now))) {
-      if (!stampOnly) next = { ...next, stampAt: now };
-      stamps.push({ brain, f });
-    }
+    // The child sends what its parent chose and stamped; a run of its own counts the claims it could stamp, and chooses below.
+    if (stampIt && stampOnly && stampStill(f, st, now)) stamps.push({ brain, f });
+    if (stampIt && !stampOnly && stampable(f, st, now)) live.push({ brain, f });
     if (renewIt && (atOnce || now - (st.at ?? 0) >= (force ? CHECKPOINT_RENEW_MS : renewEveryMs(f.claim.lease ?? DEFAULT_LEASE_S)))) {
       next = { ...next, at: now };
       work.push({ brain, f });
     }
     if (next !== st) writeClaimState(f.claim.id, next);
+  }
+  // A prompt's own choice: the one live claim, if it is due, stamped as an attempt before its call. Several: none, said once.
+  if (stamp && !stampOnly) {
+    useStateRoot(brains[0].root);
+    if (live.length > 1) noteSeveral(root, live.length, now);
+    else forgetSeveral(root);
+    if (live.length === 1) {
+      const { brain, f } = live[0];
+      useStateRoot(brain.root);
+      const st = readClaimState(f.claim.id);
+      if (stampDue(st, now)) { writeClaimState(f.claim.id, { ...st, stampAt: now }); stamps.push(live[0]); }
+    }
   }
   if (!work.length && !stamps.length) return outcomes;
   if (detach) {
@@ -652,10 +686,9 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     closeSync(fd);
     return [...outcomes, { detached: child.pid }];
   }
-  // The stamps first, inside one budget from here: a stamp that waited behind a slow renewal could land after the agent's own.
-  const deadline = Date.now() + stampBudgetMs;
+  // The stamp first: one that waited behind a slow renewal could land after the agent's own.
   for (const { brain, f } of stamps) {
-    try { await stampOne(brain, f, deadline); } catch (e) { useStateRoot(brain.root); log(`claims: stamp dropped: ${claimLabel(f.claim)} — ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
+    try { await stampOne(brain, f, stampBudgetMs); } catch (e) { useStateRoot(brain.root); log(`claims: stamp dropped: ${claimLabel(f.claim)} — ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
   }
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim));
   return outcomes;
@@ -682,7 +715,7 @@ async function checkClaims(brain, tag) {
   if (!names.includes("renew_claim")) { console.error(`session-capture: ${tag}the claim key cannot call renew_claim — ${names.includes("list_claims") || names.includes("capture_thought") ? "give claim_key the write key your agents claim with" : "this brain's server is from before SMD-3598: upgrade it"}`); return 1; }
   // Whether a prompt's stamp will land (SMD-4596): said either way, since a brain from before the tool is no fault.
   const stamps = names.includes("set_claim_waiting")
-    ? "With the claims hook pasted, a prompt also stamps each live one in work (set_claim_waiting)."
+    ? "With the claims hook pasted, a prompt also stamps a worktree's one live claim in work (set_claim_waiting); with several live claims in one worktree it stamps none, and the agent stamps each."
     : "This brain has no set_claim_waiting (it is from before SMD-4596), so a prompt stamps nothing yet: stamps begin by themselves once it has the tool.";
   console.log(`${tag}claim key (${cfg.claimKeySource}): ok for connector ${cfg.connector} — it can renew claims. ${stamps} The claims renewed are those whose tokens a session's worktree keeps in ${CLAIMS_DIRNAME}/ with "server": "${cfg.connector}"; the key must be the very key the agent claims with (its connector's own: a server takes one key per name)`);
   return 0;

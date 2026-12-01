@@ -230,7 +230,7 @@ The rise keeps a row with no key from standing below every row that has one for 
 
 **Who stamps** (PR 4). The list ranks by stamps, so three clients write them, each where it knows the state:
 
-- The session hook stamps a claim in work when a prompt arrives, where the claims hook is pasted (`recipes/session-capture-hook/`, 1.13.0).
+- The session hook stamps a claim in work when a prompt arrives, where the claims hook is pasted (`recipes/session-capture-hook/`, 1.13.0) and the worktree holds one live claim. With several claims in one worktree, a stack of pull requests, it stamps none: a prompt does not say which claim it is about, and stamping all would take the ones that still wait off the review list. The agent stamps each.
 - The agent stamps its claim waiting on the maintainer when it hands back with the next move the maintainer's, by the claim rule (CLAUDE.md and AGENTS.md, "Claim your work", step 5). Its note says what is asked, and a stacked pull request names the work it waits behind.
 - The agent runner stamps its claim waiting on the maintainer when it publishes its draft pull request, over REST, best-effort.
 

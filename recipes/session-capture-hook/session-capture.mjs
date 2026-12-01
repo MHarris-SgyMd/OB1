@@ -64,7 +64,7 @@
  *   bun session-capture.mjs --print-hook claude-code --event Stop --min-interval 20   # the coarser checkpoint: a turn, at most every 20 min
  *   bun session-capture.mjs --check                      # config + endpoint (warned if on a pre-v2.0.0 stack's legacy root or tier route) + key scope; writes nothing
  *   bun session-capture.mjs --dry-run <transcript.jsonl> # print what WOULD be sent; sends nothing (--event PreCompact --trigger auto previews a checkpoint's)
- *   bun session-capture.mjs --print-hook claude-code --claims   # the claims hook: renews a worktree's work claims while a session works (SMD-3602), and stamps each in work at a prompt (SMD-4596)
+ *   bun session-capture.mjs --print-hook claude-code --claims   # the claims hook: renews a worktree's work claims while a session works (SMD-3602), and stamps a worktree's one live claim in work at a prompt (SMD-4596)
  *   bun session-capture.mjs --renew-claims [--cwd <dir>] [--claim <id>]  # renew the claims this worktree keeps tokens for, now
  *   bun session-capture.mjs --copy-forget <id> --from <name> [--client-key <uuid>] [--brain <name>] [--yes]  # copy a forget the hook missed (SMD-4411); says what it would do until --yes
  *   bun session-capture.mjs                              # as the hook: hook JSON on stdin
@@ -81,7 +81,7 @@
  * A brain's `claim_key` (or `claim_key_file`) is the key agents claim work
  * with, which renews the claims whose tokens a worktree keeps in
  * `.work-claims/` (SMD-3602); with the claims hook pasted, a prompt also stamps
- * each live one in work (SMD-4596).
+ * a worktree's one live claim in work (SMD-4596).
  * State and log: ${XDG_STATE_HOME:-~/.local/state}/open-brain/session-capture/
  * (the first brain's; each brain after it under brains/<name>/, its own queue,
  * chains and log: a brain away delays no other).
