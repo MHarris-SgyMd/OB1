@@ -7787,13 +7787,18 @@ built images.
 the brain's `/health`, or says the brain's keyed `/health` gave no readable
 answer, the project's `egress` network has likely come up with IP
 forwarding off: netavark leaves an internal network's `forwarding = 0`
-sysctl drop-in behind when the network is removed
+sysctl file behind when the network is removed
 ([netavark#1497](https://github.com/containers/netavark/issues/1497)), and a
 later network reusing the bridge name inherits it. The kit's own `--down`
-leaves three or four behind. `--down`, run the cleanup script posted on
-SMD-2929 (it is not in this repo) inside the podman VM (it removes the
-drop-ins no network owns, and any `forwarding = 0` one on an outward
-network's bridge, turning forwarding back on), then `--up` again.
+leaves three or four behind. `--down`, run
+`bun ../scripts/podman-forwarding.ts clean` (from `evals/`, as the kit is
+run; it writes inside the podman machine: it removes the files of bridge
+names no network holds, and a `forwarding = 0` one on an outward network's
+bridge, turning forwarding back on), then `--up` again.
+`bun ../scripts/podman-forwarding.ts check --project ob1-orch-<tool>` (the
+kit's project, `ob1-orch-n8n` for n8n) reads whether that project's outward
+networks forward (`deploy/README.md`, "A fresh network that forwards
+nothing").
 
 **The result — n8n and Activepieces pass the POC; Windmill passes C1, C1s, C3
 and C4 but not C2**, because the criteria posted before the run ask for the capture to
