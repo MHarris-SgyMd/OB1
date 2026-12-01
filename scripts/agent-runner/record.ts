@@ -206,7 +206,23 @@ export function writeRecord(dir: string, record: RunRecord): void {
     throw e;
   }
   closeSync(fd);
-  renameSync(tmp, file);
+  try {
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  // The rename itself is made durable: the directory synced, where the system allows it.
+  try {
+    const dfd = openSync(dir, constants.O_RDONLY);
+    try {
+      fsyncSync(dfd);
+    } finally {
+      closeSync(dfd);
+    }
+  } catch {
+    // A directory that can't be opened or synced here: the rename stands, as the system keeps it.
+  }
 }
 
 /** Reads a run's record. Throws if it isn't there or isn't a record. */
@@ -228,16 +244,16 @@ export function updateRecord(dir: string, change: (r: RunRecord) => void): RunRe
  * Every run directory under a state, newest first (the names sort by time). A record that won't parse is skipped, its
  * name returned for the caller to note. What isn't a run (a file such as `.DS_Store`, or a directory with no
  * `record.json`, as a run that stopped between making its directory and writing its first record leaves) is neither.
- * `read` is false when the runs directory itself can't be read (it is true, with no runs, when there is none yet): a
- * caller that acts on a run's absence (step 0's orphan sweep) must not take an unread directory for an empty one.
+ * Only a path that isn't there is passed over: one that can't be read (permissions, an I/O error) is unreadable, never
+ * taken for absent. `exists` is false when the runs directory isn't there or can't be read: a caller that acts on a
+ * run's absence (step 0's orphan sweep) must not take either for an empty directory.
  */
-export function listRuns(state: string): { runs: string[]; unreadable: string[]; read: boolean; exists: boolean } {
+export function listRuns(state: string): { runs: string[]; unreadable: string[]; exists: boolean } {
   let names: string[];
   try {
     names = readdirSync(runsDir(state)).sort().reverse();
-  } catch (e) {
-    const missing = (e as NodeJS.ErrnoException)?.code === "ENOENT";
-    return { runs: [], unreadable: [], read: missing, exists: false };
+  } catch {
+    return { runs: [], unreadable: [], exists: false };
   }
   const runs: string[] = [];
   const unreadable: string[] = [];
@@ -247,7 +263,8 @@ export function listRuns(state: string): { runs: string[]; unreadable: string[];
       // A link is never a run: step 0 deletes a dead run's clone, and must not follow one out of `runs/`.
       if (!lstatSync(dir).isDirectory()) continue;
       lstatSync(recordFile(dir));
-    } catch {
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable.push(name);
       continue;
     }
     try {
@@ -257,7 +274,7 @@ export function listRuns(state: string): { runs: string[]; unreadable: string[];
       unreadable.push(name);
     }
   }
-  return { runs, unreadable, read: true, exists: true };
+  return { runs, unreadable, exists: true };
 }
 
 /** A record is finished when it ended (an outcome is set) and nothing is owed; step 0 reconciles the rest (cut 3). */

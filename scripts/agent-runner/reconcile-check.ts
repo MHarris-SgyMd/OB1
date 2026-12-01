@@ -21,7 +21,7 @@ const CFG = { team: "SMD", repo: "owner/name", restUrl: "http://127.0.0.1:8010/a
 const IN_PROGRESS = { name: "In Progress", type: "started" };
 const CLAUDE = "/opt/claude/2.1.319/claude";
 
-type FetchScenario = { brain?: "stable" | "down"; release?: "released" | "already" | "ended" | "unattributed" | "error" };
+type FetchScenario = { brain?: "stable" | "down"; release?: "released" | "already" | "already-own" | "already-closed" | "ended" | "unattributed" | "error" };
 function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { url: string; body: string }[] } {
   const calls: { url: string; body: string }[] = [];
   const fetch: Fetch = async (url, init) => {
@@ -38,6 +38,12 @@ function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { ur
       if (r === "error") throw new Error("ETIMEDOUT");
       if (r === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, message: "retry shortly" });
       if (r === "ended") return resp(409, { code: "CLAIM_RELEASED", message: "the claim has ended" });
+      // The brain's row for a claim already released names who released it and why: the runner's own reason when its
+      // earlier release's answer was lost (`already-own`), board-sync's when the ticket closed (`already-closed`).
+      const reason = (JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { reason?: string }).reason;
+      const row = (why: string) => ({ id: "claim-1", issue: "SMD-9", piece: null, holder: "agent-runner", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t", releasedAt: "t", releasedBy: "x", releasedByKind: "agent", releaseReason: why, state: "released" });
+      if (r === "already-own") return resp(200, { outcome: "already_released", claim: row(String(reason)), message: r });
+      if (r === "already-closed") return resp(200, { outcome: "already_released", claim: row("SMD-9 closed: Done"), message: r });
       return resp(200, { outcome: r === "already" ? "already_released" : "released", claim: null, message: r });
     }
     return resp(404, { message: `unrouted: ${url}` });
@@ -311,11 +317,35 @@ export async function selfCheck(): Promise<number> {
       const t = deps(w, { release: "ended" });
       const res = await reconcile(t.d);
       const rec = readRecord(w.dir);
-      ok(t.seq.join(",") === "brain,release" && isFinished(rec) && !hasToken(claimsDir(w.runnerDir), "claim-1") && rec.notes.some((x) => x.includes("already ended")) && res.reports[0].did.some((x) => x.includes("left as it is")), "a dead run whose claim was taken over (or whose ticket closed): no move, relabel or comment, and the record says why");
+      ok(t.seq.join(",") === "brain,release" && isFinished(rec) && !hasToken(claimsDir(w.runnerDir), "claim-1") && rec.notes.some((x) => x.includes("already been ended")) && res.reports[0].did.some((x) => x.includes("left as it is")), "a dead run whose claim was taken over (or whose ticket closed): no move, relabel or comment, and the record says why");
       const owing = world(settled("work-failure", [{ kind: "release", why: "x", at: "t", reason: "r" }, { kind: "move", why: "x", at: "t", to: "Backlog" }, { kind: "label", why: "y", at: "t" }, { kind: "comment", why: "z", at: "t" }]));
       const to = deps(owing, { release: "ended" });
       await reconcile(to.d);
       ok(to.seq.join(",") === "brain,release" && isFinished(readRecord(owing.dir)), "an owed hand-back after an ended claim: dropped too");
+    });
+
+    await section("the runner's own earlier release, its answer lost, is its own: the hand-back goes on", async () => {
+      const w = world(work);
+      const t = deps(w, { release: "already-own" });
+      await reconcile(t.d);
+      ok(t.seq.join(",") === "brain,release,read,update:st-bl:labels,comment" && isFinished(readRecord(w.dir)) && !hasToken(claimsDir(w.runnerDir), "claim-1"), "already released with the runner's own reason: its release had landed, and the ticket is moved, relabelled and commented");
+      const owing = world(settled("work-failure", [{ kind: "release", why: "x", at: "t", reason: "the run's own reason" }, { kind: "move", why: "x", at: "t", to: "Backlog" }, { kind: "label", why: "y", at: "t" }, { kind: "comment", why: "z", at: "t" }]));
+      const to = deps(owing, { release: "already-own" });
+      await reconcile(to.d);
+      ok(to.seq.includes("update:st-bl:labels") && to.seq.includes("comment") && isFinished(readRecord(owing.dir)), "an owed hand-back whose release had landed before a stop: finished, not dropped");
+      const closed = world(work);
+      const tc = deps(closed, { release: "already-closed" });
+      await reconcile(tc.d);
+      ok(tc.seq.join(",") === "brain,release" && isFinished(readRecord(closed.dir)), "already released by board-sync (the ticket closed): the hand-back dropped");
+    });
+
+    await section("a ticket already where the hand-back puts it: the runner's own write landed before a stop", async () => {
+      const w = world(settled("work-failure", [{ kind: "move", why: "x", at: "t", to: "Backlog" }, { kind: "label", why: "y", at: "t" }, { kind: "comment", why: "z", at: "t" }]), false);
+      const t = deps(w, {}, { state: { name: "Backlog", type: "backlog" }, labels: [HANDED, "other"] });
+      await reconcile(t.d);
+      const rec = readRecord(w.dir);
+      const body = commentBody(t.gqlCalls);
+      ok(!t.seq.some((x) => x.startsWith("update")) && rec.handed === undefined && body.includes("The ticket is labelled for a person.") && !body.includes("Someone moved"), "no write, and the comment says it is handed back, never that a person moved it");
     });
 
     await section("while leftovers can't be ended, no dead run is handed back", async () => {
@@ -511,6 +541,14 @@ export async function selfCheck(): Promise<number> {
       const tb = deps(back, {}, { state: { name: "Backlog", type: "backlog" } });
       await reconcile(tb.d);
       ok(tb.seq.join(",") === "brain,release,read" && comments(tb.gqlCalls) === 0, "one whose ticket isn't In Progress: released alone, nothing said");
+      const flaky = world(settled("passed"), false);
+      writeToken(claimsDir(flaky.runnerDir), { id: "orphan-8", token: `wc_${"4".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
+      const tf1 = deps(flaky, {}, { updateOk: false });
+      await reconcile(tf1.d);
+      ok(hasToken(claimsDir(flaky.runnerDir), "orphan-8") && tf1.seq.includes("release"), "its release landed but Linear refused the move: the token is kept, so the move isn't lost");
+      const tf2 = deps(flaky, { release: "already-own" });
+      await reconcile(tf2.d);
+      ok(!hasToken(claimsDir(flaky.runnerDir), "orphan-8") && tf2.seq.includes("update:st-bl:-") && comments(tf2.gqlCalls) === 1, "the next tick finds its own release landed, moves the ticket, says so once, and drops the token");
       const taken = world(settled("passed"), false);
       writeToken(claimsDir(taken.runnerDir), { id: "orphan-4", token: `wc_${"f".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
       const tt = deps(taken, { release: "ended" });

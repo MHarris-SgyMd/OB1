@@ -30,7 +30,7 @@ const HANDED = "label-handed-back";
 type FetchScenario = {
   brain?: "stable" | "canary" | "down";
   claim?: "claimed" | "closed" | "held" | "error";
-  release?: "released" | "unattributed" | "error";
+  release?: "released" | "unattributed" | "error" | "closed-meanwhile";
   /** The renewal before a publish (cut 3b-2b), answered for publish.ts's real sequence; the week's renewal after it is always clean. */
   renew?: "clean" | "taken-over" | "refused";
 };
@@ -57,6 +57,7 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
     if (url.includes("/release") && method === "POST") {
       if (s.release === "error") throw new Error("ETIMEDOUT");
       if (s.release === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, message: "retry shortly" });
+      if (s.release === "closed-meanwhile") return resp(200, { outcome: "already_released", claim: { id: "claim-1", issue: "SMD-9", piece: null, holder: "board-sync", holderKind: "operator", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t", releasedAt: "t", releasedBy: "board-sync", releasedByKind: "operator", releaseReason: "SMD-9 closed: Done", state: "released" }, message: "already released" });
       return resp(200, { outcome: "released", claim: null, message: "released" });
     }
     if (url.endsWith("/v1/claims") && method === "POST") {
@@ -447,6 +448,32 @@ export async function selfCheck(): Promise<number> {
       const er = await liveRun(errored.input);
       const erec = readRecord(eRun.dir);
       ok(er.outcome === "work-failure" && erec.outcome === "work-failure" && isFinished(erec) && commentBody(errored.gqlCalls).includes("errored before it finished"), "a run that threw: its own record settled, written ahead and finished, so step 0 neither hands it back again nor says it stopped");
+    });
+
+    await section("a claim the brain had already ended, and records that can't be written before a publish (cut 3b-3a review pass 3)", async () => {
+      const m = makeInput(join(root, "closed-meanwhile"), { brain: "stable", claim: "claimed", release: "closed-meanwhile" }, {}, null, { claimId: undefined });
+      const run = runOf("closed-meanwhile-run", "work-failure");
+      m.input.deps.run = async () => run;
+      const r = await liveRun(m.input);
+      const rec = readRecord(run.dir);
+      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(join(join(root, "closed-meanwhile"), "claims", "claim-1.json")) && !r.handedBack, "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why");
+      if (process.getuid?.() !== 0) {
+        const mark = publishing("mark-fails", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
+        chmodSync(mark.run.dir, 0o500);
+        await liveRun(mark.input);
+        chmodSync(mark.run.dir, 0o700);
+        ok(mark.pubSeen.input === null, "a record that can't say its step is the publish: nothing goes to GitHub");
+        const closedRo = publishing("closed-ro", { handToPerson: true, closed: true, step: "precheck", reason: "closed" });
+        const realPublish = closedRo.input.deps.publish!.publish!;
+        closedRo.input.deps.publish!.publish = async (i, dd) => {
+          const res = await realPublish(i, dd);
+          chmodSync(closedRo.run.dir, 0o500);
+          return res;
+        };
+        await liveRun(closedRo.input);
+        chmodSync(closedRo.run.dir, 0o700);
+        ok(!closedRo.fetchCalls.some((f) => f.url.includes("/release")), "a ticket closed before its publish, its record unwritable then: nothing released, the claim left for step 0");
+      }
     });
 
     await section("the hand-back is written ahead: owed whole, with its outcome, before any of it is tried (cut 3b-3a review pass 1)", async () => {

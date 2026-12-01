@@ -26,7 +26,7 @@
  * real publish wiring (the App's client, the reads before a publish) is live-run.ts's `--publish` (cut 3b-2b-2).
  */
 
-import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, writeToken, type ClaimReply } from "./claims.ts";
+import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, releaseOf, writeToken, type ClaimReply } from "./claims.ts";
 import { comment, handBack, IN_PROGRESS, moveToInProgress } from "./board.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
@@ -250,7 +250,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 
   // Steps 4-10 — the whole local run on the real claim. run() records failures as outcomes and doesn't throw but for a
   // catastrophic I/O error (its record unwritable); catch that too, so the claim is never left orphaned (SMD-4087's
-  // Verify) before cut 3's reconcile exists — hand back as a work failure and release.
+  // Verify): hand back as a work failure and release.
   let result: RunResult;
   try {
     result = await d.run({ ...input.runInput, claimId });
@@ -313,7 +313,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       const closedReason = cut(`agent-runner: ${ident} was closed or deleted before publishing (run ${result.record.run}); nothing was pushed, and the ticket is left as it was`);
       const ahead = handBackAhead(claimId, ident, null, closedReason, false);
       if (!settleEnd(result.dir, "no-op", ahead, res)) {
-        owed.push(`the run's record couldn't be written, so its claim wasn't released now: step 0 releases it`);
+        owed.push(`the run's record couldn't be written, so its claim wasn't released now: it is left held for step 0`);
         return { stage: "ran", claimId, outcome: "no-op", ran: true, handedBack: false, commented: false, released: "owed", owed, notes, prUrl: null, detail: "not published: the ticket was closed before publishing; the run's record couldn't be written" };
       }
       const done = await doHandBack(d, ready.base, input.cfg, result.dir, claimId, token, ident, null, ahead, null, owed);
@@ -353,7 +353,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   const ahead = handBackAhead(claimId, ident, kind, reason);
   const wrote = unpublished !== null || result.outcome === null ? settleEnd(result.dir, outcome, ahead, stoppedRes, unpublished !== null) : settle(result.dir, (r) => { r.owed.push(...ahead); });
   if (!wrote) {
-    owed.push(`the run's record couldn't be written, so nothing was handed back now: step 0 hands it back`);
+    owed.push(`the run's record couldn't be written, so nothing was handed back now: its claim is left held for step 0`);
     return { stage: "ran", claimId, outcome, ran: true, handedBack: false, commented: false, released: "owed", owed, notes, prUrl: null, detail: "the run's record couldn't be written" };
   }
   const done = await doHandBack(d, ready.base, input.cfg, result.dir, claimId, token, ident, kind, ahead, (relabelled, released) => {
@@ -388,25 +388,35 @@ function handBackAhead(claimId: string, ident: string, kind: "work" | "env" | "l
 /**
  * Do a hand-back whose steps are written ahead (handBackAhead) in the record at `dir`: the release first, then the
  * Linear write, then the comment, each taken off the record as it lands, so a stop between two leaves exactly the rest
- * owed. `body` says the comment, told whether the Linear write landed and whether the claim was released. What didn't
- * land is said in `owed` for the live result, and stays owed in the record.
+ * owed (a move and a relabel come off in one write, as they land in one). `body` says the comment, told whether the
+ * Linear write landed and whether the claim was released. What didn't land is said in `owed` for the live result, and
+ * stays owed in the record. A claim the brain had already ended some other way (board-sync after its ticket closed, an
+ * operator, a take-over: claims.ts releaseOf) takes the rest of the hand-back with it, the ticket left as it is.
  */
 async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, claimId: string, token: string, ident: string, kind: "work" | "env" | "label" | null, ahead: OwedStep[], body: ((relabelled: boolean, released: boolean) => string) | null, owed: string[]): Promise<{ released: "released" | "owed"; handedBack: boolean; commented: boolean }> {
-  const landed = (k: OwedStep["kind"]): void => {
-    settle(dir, (r) => { r.owed = r.owed.filter((o) => !(o.kind === k && ahead.some((a) => a.kind === o.kind && a.why === o.why && a.at === o.at))); });
+  const landed = (...ks: OwedStep["kind"][]): void => {
+    settle(dir, (r) => { r.owed = r.owed.filter((o) => !(ks.includes(o.kind) && ahead.some((a) => a.kind === o.kind && a.why === o.why && a.at === o.at))); });
   };
   const step = ahead.find((a) => a.kind === "release");
-  const rel = await releaseClaim(d.fetch, base, d.brainKey, { id: claimId, token, reason: step?.reason ?? `agent-runner run on ${ident}` });
-  const released = settleRelease(rel, d.runnerDir, claimId, owed);
+  const reason = step?.reason ?? `agent-runner run on ${ident}`;
+  const rel = await releaseClaim(d.fetch, base, d.brainKey, { id: claimId, token, reason });
+  const whose = releaseOf(rel, reason);
+  if (whose !== null) deleteToken(claimsDir(d.runnerDir), claimId);
+  if (whose === "ended") {
+    landed("release", "move", "label", "comment");
+    settle(dir, (r) => { r.notes.push(`the claim had already been ended (board-sync after ${ident} closed, an operator, or a take-over), so the hand-back was dropped: the ticket is left as it is`); });
+    owed.push(`the claim had already been ended, so ${ident} is left as it is`);
+    return { released: "released", handedBack: false, commented: false };
+  }
+  const released: "released" | "owed" = whose === "released" ? "released" : "owed";
   if (released === "released") landed("release");
+  else owed.push(`release claim ${claimId}: ${claimWhy(rel)}`);
   let back: { ok: boolean } = { ok: true };
   if (kind !== null) {
     const b = await handBack(d.gql, cfg, { identifier: ident, kind, readyLabelId: d.readyLabelId, handedBackLabelId: d.handedBackLabelId });
     back = b;
-    if (b.ok) {
-      landed("move");
-      landed("label");
-    } else owed.push(`hand ${ident} back (${kind}): ${b.detail}`);
+    if (b.ok) landed("move", "label");
+    else owed.push(`hand ${ident} back (${kind}): ${b.detail}`);
   }
   let commented = false;
   if (body !== null) {

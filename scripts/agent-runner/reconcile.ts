@@ -10,12 +10,13 @@
  *     as its outcome says;
  *   - a run that stopped during its publish is left for the published-run reconcile (cut 3b-3b): its branch or PR may
  *     be on GitHub;
- *   - a run that stopped before its claim is settled with nothing to hand back, and a record whose claim was released
- *     but which never settled (a record from before the hand-back was written ahead) gets the guarded hand-back alone;
+ *   - a run whose record never named its claim is settled with nothing to hand back (its claim's token is then an
+ *     orphan's, below), and a record whose claim was released but which never said how it ended is settled with
+ *     nothing written to Linear;
  *   - the steps a run owes (a release, the hand-back's Linear write, a comment) are retried, each guarded so a late
  *     retry never undoes what a person did meanwhile;
  *   - a claim's token that no record names (a runner that stopped between its claim and its record) is released, the
- *     ticket moved back to Backlog if it is still In Progress.
+ *     ticket moved back to Backlog if it is still In Progress, the token kept until that move is settled.
  *
  * A dead run's hand-back is written into its record ahead, with its outcome, before any of it is tried, as live.ts
  * writes its own: a stop partway leaves exactly what is still owed. A published run's PR (cut 3b-3b) and an owed
@@ -25,8 +26,8 @@
  */
 
 import { existsSync, realpathSync } from "node:fs";
-import { brainReady, claimsDir, deleteToken, listTokens, readToken, releaseClaim, tokenState, type ClaimReply } from "./claims.ts";
-import { comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } from "./board.ts";
+import { brainReady, claimsDir, deleteToken, listTokens, readToken, releaseClaim, releaseOf, tokenState, type ClaimReply } from "./claims.ts";
+import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } from "./board.ts";
 import { cut, handbackComment, labelSentence, owedStep, stopWords, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
 import { bundleFile, clonePath, isFinished, listRuns, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
@@ -427,7 +428,7 @@ function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: str
  * `released`: it landed now, or had before (its token gone); `ended`: the brain had ended it already (taken over after
  * it lapsed, or released because its ticket closed), so the work may be someone else's now; `owed`: not now.
  */
-async function release(d: ReconcileDeps, claimId: string, reason: string, brain: Brain, did: string[]): Promise<"released" | "ended" | "owed"> {
+async function release(d: ReconcileDeps, claimId: string, reason: string, brain: Brain, did: string[], keepToken = false): Promise<"released" | "ended" | "owed"> {
   const dir = claimsDir(d.runnerDir);
   if (tokenState(dir, claimId) === "none") {
     did.push("its claim's token is gone, so its release had landed");
@@ -449,11 +450,13 @@ async function release(d: ReconcileDeps, claimId: string, reason: string, brain:
   }
   const reply: ClaimReply = await releaseClaim(d.fetch, b.base, d.brainKey, { id: claimId, token, reason });
   // An ended claim (released by board-sync or an operator, or taken over after it lapsed) needs no release.
-  if (reply.kind === "released" || reply.kind === "ended") {
-    deleteToken(dir, claimId);
-    const ended = reply.kind === "ended" || reply.alreadyEnded;
-    did.push(ended ? "its claim had already ended" : "released its claim");
-    return ended ? "ended" : "released";
+  // Whose end it was (claims.ts releaseOf): the runner's own earlier release, its answer lost, comes back as already
+  // released with this very reason, and is its own; any other already-ended claim may be someone else's now.
+  const whose = releaseOf(reply, reason);
+  if (whose !== null) {
+    if (!keepToken) deleteToken(dir, claimId);
+    did.push(whose === "ended" ? "its claim had already been ended (by board-sync, an operator or a take-over)" : reply.kind === "released" && reply.alreadyEnded ? "its claim's earlier release had landed" : "released its claim");
+    return whose;
   }
   did.push(`release owed: ${reply.kind === "unattributed" ? (reply.retryable ? "the registry can't attribute the key yet" : "an operator must act (the registry can't attribute the key)") : "detail" in reply ? maskTokens(reply.detail).slice(0, 160) : reply.kind}`);
   return "owed";
@@ -474,6 +477,14 @@ async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, la
     }
     did.push(`hand-back owed: ${t.detail}`);
     return { came: null, note: null };
+  }
+  // Already where the hand-back puts it (in Backlog; labelled for a person, `agent-ready` off): the runner's own write
+  // landed just before a stop, its record not yet told. Done, not a person's act.
+  const inBacklog = t.state.name === BACKLOG.name && t.state.type === BACKLOG.type;
+  const relabelled = t.labelIds.includes(d.handedBackLabelId) && !t.labelIds.includes(d.readyLabelId);
+  if ((move || label) && (!move || inBacklog) && (!label || relabelled)) {
+    did.push(`${ticket} is already handed back`);
+    return { came: true, note: null };
   }
   const moveDue = move && t.state.name === IN_PROGRESS.name && t.state.type === IN_PROGRESS.type;
   const labelDue = label && t.labelIds.includes(d.readyLabelId);
@@ -510,7 +521,7 @@ async function retryOwed(d: ReconcileDeps, dir: string, r: RunRecord, brain: Bra
     // ticket closed. Nothing more is written to its ticket.
     if (got === "ended") {
       const ticket = r.ticket;
-      r = drop((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment", (rec) => { rec.notes.push(`step 0: ${ticket}'s claim had already ended (taken over, or its ticket closed), so its hand-back was dropped: the ticket is left as it is`); });
+      r = drop((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment", (rec) => { rec.notes.push(`step 0: ${ticket}'s claim had already been ended (board-sync after the ticket closed, an operator, or a take-over), so its hand-back was dropped: the ticket is left as it is`); });
       did.push("its hand-back dropped: the ticket is left as it is");
     }
   }
@@ -576,10 +587,18 @@ async function orphans(d: ReconcileDeps, dir: string, named: Set<string>, brain:
     try {
       // Released first: its ticket is touched only once the claim was the runner's to release, never one the brain
       // had already ended (taken over, or its ticket closed).
-      const got = await release(d, t.id, cut(`agent-runner: a claim on ${t.ticket} that no run record names (the runner stopped before its run began); released by a later tick`), brain, did);
+      // The token is kept until the ticket's move is settled, so a Linear outage after the release is tried again next
+      // tick (its release then answers as the runner's own, by its reason).
+      const got = await release(d, t.id, cut(`agent-runner: a claim on ${t.ticket} that no run record names (the runner stopped before its run began); released by a later tick`), brain, did, true);
+      if (got === "ended") deleteToken(dir, t.id);
       if (got === "released") {
         const w = await handBackWrite(d, t.ticket, true, false, did);
-        if (w.came === true) {
+        if (w.came === null) {
+          reports.push({ run: `claim ${t.id}`, ticket: t.ticket, kind: "orphan", did: [...did, "its token kept: the move is tried again next tick"], owed: 1 });
+          continue;
+        }
+        deleteToken(dir, t.id);
+        if (w.came === true && !did.some((x) => x.endsWith("is already handed back"))) {
           const cm = await comment(d.gql, t.ticket, `**Agent runner — a claim without a run.**\n\nThe runner claimed ${t.ticket} and stopped before its run began (a crash, a sleep or a reboot). A later tick released the claim and moved the ticket back to Backlog, its label kept so a later run can take it.`);
           did.push(cm.ok ? "commented" : `comment not sent: ${cm.detail}`);
         }
