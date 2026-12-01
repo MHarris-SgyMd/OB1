@@ -10,7 +10,7 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
@@ -147,6 +147,15 @@ export async function selfCheck(): Promise<number> {
       return !r.ok && r.problem.includes("making the bare repo") && r.problem.includes("init boom");
     }, "a failed init is a problem");
     await ok(() => {
+      // SMD-4743: a link planted where RUNNER_MADE goes is refused, never written through.
+      const bare = join(tmp, "link.git");
+      mkdirSync(bare, { recursive: true });
+      const target = join(tmp, "link-target");
+      symlinkSync(target, join(bare, RUNNER_MADE));
+      const r = ensureBareRepo(stubGit().git, bare, "/some/checkout");
+      return !r.ok && r.problem.includes(RUNNER_MADE) && r.problem.includes("ELOOP") && !existsSync(target);
+    }, "a symbolic link at the bare repo's RUNNER_MADE is a problem (the open refuses the link), and the link's target stays unwritten");
+    await ok(() => {
       const { git } = stubGit({ fetchCode: 1 });
       const r = ensureBareRepo(git, join(tmp, "c.git"), "/some/checkout");
       return !r.ok && r.problem.includes("fetch main");
@@ -196,6 +205,15 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, bare, "/some/checkout", false);
       return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("refs/heads/wip") && !calls.some((c) => c.includes("update-ref") || c.includes("gc") || c.includes("fetch")) && !existsSync(join(bare, SWEEP_PENDING));
     }, "with sweep off (--plan), a due sweep is a refusal naming what it would delete: nothing deleted, pruned or fetched, and no marker");
+    await ok(() => {
+      // SMD-4743: a link planted at the sweep's own marker is refused too, before any ref is deleted.
+      const bare = made("link-sweep.git");
+      const target = join(tmp, "link-sweep-target");
+      symlinkSync(target, join(bare, SWEEP_PENDING));
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
+      const r = sweepBareRepo(git, bare);
+      return !r.ok && r.problem.includes(SWEEP_PENDING) && r.problem.includes("ELOOP") && !existsSync(target) && !calls.some((c) => c.includes("update-ref"));
+    }, "a symbolic link at SWEEP_PENDING stops the sweep before any ref is deleted, and the link's target stays unwritten");
     await ok(() => {
       const { git } = stubGit();
       const r = ensureBareRepo(git, made("j.git"), "/some/checkout", false);

@@ -409,7 +409,7 @@ export function logLine(at: string, d: Decision): string {
   return `${JSON.stringify({ at, id: d.id, tool: d.tool, decision: d.deny ? "deny" : "pass", why: d.why })}\n`;
 }
 
-/** Appends a line to the log: never through a link, created owner-only. */
+/** Appends to a log or record file: never through a link, created owner-only. The guard's log and session.ts's stream and stderr records share it (SMD-4743). */
 export function appendLog(path: string, line: string): void {
   const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {

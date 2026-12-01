@@ -22,7 +22,7 @@
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { closeSync, constants, existsSync, openSync, readFileSync, readdirSync, writeSync } from "node:fs";
-import { TOOLS, isObject, shownText, type Role } from "./guard.ts";
+import { TOOLS, appendLog, isObject, shownText, type Role } from "./guard.ts";
 import { guardLog, pathsProblem, sessionArgs, sessionEnv, settingsFile, type SessionLimits, type SessionPaths } from "./profile.ts";
 
 /** The pinned Claude Code: the runner's copy, its recorded checksum, and the version its init event must show. */
@@ -210,16 +210,6 @@ export function readNoFollow(path: string): string {
 /** Claude Code's settings files, which the runner's config directory must not hold: only the profile configures a session. */
 export const CONFIG_SETTINGS = ["settings.json", "settings.local.json"];
 
-/** Appends to a record file, never through a link. */
-function appendNoFollow(path: string, text: string): void {
-  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-  try {
-    writeSync(fd, text);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** What a result that came before any init says of itself: its subtype, its startup failure reason and its first error, each as untrusted text. */
 function startupWhy(ev: Record<string, unknown>): string {
   const reason = typeof ev.startup_failure_reason === "string" ? `, ${shownText(ev.startup_failure_reason, 80)}` : "";
@@ -303,7 +293,7 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
   const take = async (line: string): Promise<void> => {
     if (line.trim() === "") return;
     try {
-      appendNoFollow(streamFile, `${line}\n`);
+      appendLog(streamFile, `${line}\n`);
     } catch {
       // the record is the runner's own; a failed append doesn't stop the watch
     }
@@ -365,7 +355,7 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
   outcome.signal = signal;
   outcome.stderr = stderr;
   try {
-    if (stderr) appendNoFollow(`${spec.paths.record}/stderr-${spec.role}.log`, stderr);
+    if (stderr) appendLog(`${spec.paths.record}/stderr-${spec.role}.log`, stderr);
   } catch {
     // as above
   }
