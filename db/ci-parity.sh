@@ -4,10 +4,10 @@
 # Postgres; beside them, all from the start, test-live.ts's six shards, each on
 # a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade and
 # test-preflight on another as CI's are, test-schema's two widths in a lane of
-# their own (SMD-3715), and in two more (OB1_PARITY_FREE_WORKERS sets 1 to 9)
-# the suites and self-checks that need no database and every directory's
-# typecheck, each row taken by whichever reaches it first (SMD-1932, SMD-1870,
-# SMD-2903, SMD-3638, SMD-4440).
+# their own (SMD-3715), and in two more by default (OB1_PARITY_FREE_WORKERS
+# sets 1 to 9) the suites and self-checks that need no database and every
+# directory's typecheck, each row taken by whichever reaches it first
+# (SMD-1932, SMD-1870, SMD-2903, SMD-3638, SMD-4440).
 # Each row says how long it took, and one still running at its time limit, 600 s
 # unless OB1_PARITY_ROW_LIMIT says otherwise, is stopped and fails (SMD-3647);
 # a suite's row then says the section it was in and what it had passed
@@ -43,7 +43,7 @@ ROOT="$PWD"
 # applies to none of its rows. Left set, it would drop that shard from a row's
 # name, and a live lane is held to its row's name (SMD-3688 review pass 4).
 # CLAIMS, WALKED and RAN are the database-free workers' own (claimed): one
-# exported by the caller would send the shared lane's first row into claimed,
+# exported by the caller would send the database lane's first row into claimed,
 # where an unset WALKED ends the script with exit 0 and nothing reported, the
 # lanes already started running on unseen (SMD-4440 review pass 1).
 unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD CLAIMS WALKED RAN
@@ -245,8 +245,8 @@ install() {
 # database-free lane's workers walk one list of rows, and the first to reach a
 # row takes it, by a mkdir only one can make; so a worker that is free sooner
 # takes the next row, and the lane stays balanced as its rows' times change,
-# where a fixed split drifted (SMD-3715, then this ticket). WALKED counts the
-# rows a worker reached and RAN those it took, for main()'s count. Outside
+# where a fixed split drifted (SMD-3715, then SMD-4440). WALKED counts the
+# rows a worker reached and RAN those it took, for free_count. Outside
 # that lane CLAIMS is unset and every row is the caller's.
 #
 # A worker whose claims' directory has gone stops at once, writing nothing: the
@@ -370,7 +370,7 @@ schema_rows() {
 # rows in.
 free_rows() {
   FAILED=0 NOW_FILE="$1" LAST_ROW='' CLAIMS="$2" WALKED=0 RAN=0
-  # Suites and self-checks that need no database, then the typechecks, slowest
+  # Suites and self-checks that need no database, and the typechecks, slowest
   # first by their median times in nine runs before SMD-4440. They are here
   # because CI runs them and this script exists to be CI's local equivalent —
   # leaving them out let two stale tool-count assertions reach a pull request
@@ -476,16 +476,17 @@ free_rows() {
 # free_count: every database-free row ran once (SMD-4440). The rows are
 # FREE_ROWS, free_rows' row lines as the run began; each worker wrote how many
 # it walked and how many it took. A worker with no count was cut short or could
-# not write it; one that walked other than every row skipped a claim, as a row
-# run some other way would, so every worker ran it; and, when every worker's
-# own count held, taken rows summing to other than the rows mean a claim let
-# two workers run one row, or none run it. Each fails the run, under a heading
-# of its own after the workers' blocks.
+# not write it; one that walked fewer rows skipped a claim, as a row run
+# without claimed would (every worker then runs that row), and one that walked
+# more met a row FREE_ROWS did not count; and, when every
+# worker's own count held, taken rows summing to other than the rows mean a
+# claim let two workers run one row, or none run it. Each fails the run, under
+# a heading of its own after the workers' blocks.
 free_count() {
   local rows=$FREE_ROWS w took=0 a b said=''
   for w in $FREE_IDS; do
     # stderr first, so a count file that is not there says nothing of its own
-    if ! read -r a b 2> /dev/null < "$LANES/free-$w.now.rows"; then
+    if ! read -r a b 2>/dev/null < "$LANES/free-$w.now.rows"; then
       said="$said  ✗ worker $w left no count of its rows: cut short, its claims' directory gone, or its file not written
 "
     elif [ "$a" != "$rows" ]; then
@@ -511,9 +512,10 @@ free_count() {
 # on a runner of its own (SMD-3691); here one after the other on one, each
 # shard dropping the schema before its first database section, which costs
 # nothing while the lane's length stays inside the run's longest lane's. Since
-# SMD-4440 shared the database-free rows out it is the nearest to setting it:
-# about 470 s against the longest test-live shard's 510 with two workers
-# beside it, and past that shard in all three runs with three (SMD-4717).
+# SMD-4440 shared the database-free rows out, it is the lane nearest to
+# setting a run's length: about 470 s against the longest test-live shard's
+# 510 with two workers beside it, and past that shard in all three runs with
+# three (SMD-4717).
 # The script runs itself again under a with-postgres.sh of its own with
 # --pair, and that run does only this — so a run needs podman or docker even
 # when DATABASE_URL is given, and without one this lane fails with
@@ -622,8 +624,8 @@ stop_tree() {
 }
 # The database-free workers' claims' directory is renamed away first, in one
 # step, so a worker still walking finds no directory to claim a row in: an
-# rm -rf alone could empty it while a worker made a claim in it again, and that
-# worker ran on, a row it re-claimed twice (SMD-4440 review pass 2).
+# rm -rf alone could empty it, a worker then claim in it again a row another
+# had taken, and run on, so that row ran twice (SMD-4440 review pass 2).
 #
 # A worker that claimed its row an instant before the rename writes that row's
 # .now file as the rm runs, and the rm then finds the directory not empty: so a
@@ -632,8 +634,8 @@ stop_tree() {
 # pass 3).
 drop_lanes() {
   [ -n "$LANES" ] || return 0
-  mv "$LANES/free-claims" "$LANES/free-claims.gone" 2> /dev/null
-  rm -rf "$LANES" 2> /dev/null || { sleep 1; rm -rf "$LANES"; }
+  mv "$LANES/free-claims" "$LANES/free-claims.gone" 2>/dev/null
+  rm -rf "$LANES" 2>/dev/null || { sleep 1; rm -rf "$LANES"; }
 }
 stop_lanes() {
   local pid
@@ -679,10 +681,10 @@ wait_lane() {
   echo "  $3, beside the database lane from $LANES_AT s in:"
   cat "$LANES/$2.out"
   # A database-free worker the others left nothing to, by its own count: one
-  # cut short has none, and free_count says so (SMD-4440 review passes 2, 3)
+  # cut short has none, and free_count says so (SMD-4440 review passes 2, 3).
   local ran
   case "$2" in
-    free-*) read -r _ ran 2> /dev/null < "$LANES/$2.now.rows" && [ "$ran" = 0 ] && echo "      no row: the other workers took them all" ;;
+    free-*) read -r _ ran 2>/dev/null < "$LANES/$2.now.rows" && [ "$ran" = 0 ] && echo "      no row: the other workers took them all" ;;
   esac
   return 0
 }
@@ -754,7 +756,7 @@ main() {
   for shard in $LIVE_SHARDS; do
     pid=$1; shift
     wait_lane "$pid" "live-$shard" "test-live.ts's $shard shard, on a Postgres of its own"
-    LIVE_PIDS=${LIVE_PIDS# $pid}
+    LIVE_PIDS=${LIVE_PIDS# "$pid"}
   done
   wait_lane "$PAIR_PID" pair "test-upgrade and test-preflight, on a Postgres of their own"
   PAIR_PID=''
@@ -765,7 +767,7 @@ main() {
   for w in $FREE_IDS; do
     pid=$1; shift
     wait_lane "$pid" "free-$w" "The database-free lane's worker $w of $FREE_WORKERS"
-    FREE_PIDS=${FREE_PIDS# $pid}
+    FREE_PIDS=${FREE_PIDS# "$pid"}
   done
   free_count
   echo
