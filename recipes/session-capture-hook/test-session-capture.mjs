@@ -1041,6 +1041,38 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
   const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
   assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found at its offset (SMD-4663)`);
+  // SMD-4713: a value runs to the next space or quote, so it took in the next name when nothing stood between, and the
+  // search went on after it: the name was blanked and its value sent. The value gives its trailing
+  // name back to the next search, whether its `:` or `=` is in the value or follows a quote or spaces, or white space
+  // follows, as after a flag's or a bearer token's name.
+  const CA = "[redacted:credential assignment]";
+  const glued4713 = [
+    ["api_key = MY_SVC_9_api_key= zq8pw1234abcdefg end", `api_key = ${CA} ${CA} end`],
+    ["api_key = MY_SVC_9_api_key: 'zq8pw1234abcdefg'", `api_key = ${CA}: '${CA}'`],
+    ["api_key=0123456789abcdefx_api_key = zq8pw1234abcdefg", `api_key=${CA} = ${CA}`],
+    ["api_key=0123456789abcdefx_api_key\" = zq8pw1234abcdefg", `api_key=${CA}" = ${CA}`],
+    ["api_key=0123456789abcdef_api_key=0123456789abcdeg_api_key= zq8pw1234abcdefg", `api_key=${CA} ${CA}`],
+    ["api_key=0123456789abcdef-x-brain-key= zq8pw1234abcdefg", `api_key=${CA} ${CA}`],
+    ["api_key=0123456789abcdef_access-token = zq8pw1234abcdefg", `api_key=${CA} = ${CA}`],
+    ["api_key=0123456789abcdef_api_key=\nzq8pw1234abcdefg", `api_key=${CA}\n${CA}`],
+    ["api_key=0123456789abcdef_api_key\n= zq8pw1234abcdefg", `api_key=${CA}\n= ${CA}`],
+    ["password=s3cretpw.MY_PASSWORD= zq8pw12 end", "password=[redacted:password assignment] [redacted:password assignment] end"],
+    ["--api-key abcdef0123456789(--token zq8pw1234abcdefg12 end", "--api-key [redacted:credential flag] [redacted:credential flag] end"],
+    ["--password hunter22(--password zq8pw12 end", "--password [redacted:password flag] [redacted:password flag] end"],
+    ["Bearer abcdefghij0123456789xyz.Bearer zq8pw1234abcdefghij12 end", "Bearer [redacted:bearer token] [redacted:bearer token] end"],
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => redactSecrets(t, { softWrap }).text === want) }));
+  // A name glued after a letter or digit is still no name, as on main.
+  const notName4713 = redactSecrets("api_key=0123456789abcdefxapi_key= zq8pw1234abcdefg").text === `api_key=${CA} zq8pw1234abcdefg`;
+  assert(glued4713.every((x) => x.ok) && notName4713, `a value that takes in the next name gives it back, and the next value is blanked: with its \`:\` or \`=\` in the value, after a quote or spaces, its value or its \`=\` on the next line; three in a chain; a hyphened name; a password's name after \`.\`; a flag after \`(\`; a bearer token after \`.\`; a name glued after a letter is still none (SMD-4713) (${JSON.stringify(glued4713.filter((x) => !x.ok).map((x) => x.t))}, ${notName4713})`);
+  // A value is read at most twice: 400 KB of one value ending in a name, or of names chained in one value, and 100 KB of
+  // glued pairs, are blanked in under 0.5 s. Review pass 1: a search begun again one character past each match passed
+  // the suite, and took 5.5 s on the chain.
+  const long4713 = ["api_key=" + "a1_".repeat(136_000) + "api_key= zq8pw1234abcdefg end", "api_key=".repeat(50_000) + "zq8pw1234abcdefg end",
+    "api_key=0123456789abcdef_api_key = zq8pw1234abcdefg\n".repeat(1_950)].map((t) => {
+    const t0 = performance.now(), r = redactSecrets(t, { softWrap: true }).text, ms = Math.round(performance.now() - t0);
+    return { ms, ok: !r.includes("zq8pw") };
+  });
+  assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
