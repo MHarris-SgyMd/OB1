@@ -23,7 +23,15 @@ export const OUTCOMES = ["published", "work-failure", "env-failure", "handed-ove
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before publishing): step 0 retries it each tick (cut 3). */
-export type OwedStep = { kind: "release" | "comment" | "label" | "move" | "capture" | "publish"; why: string; at: string };
+export type OwedStep = {
+  kind: "release" | "comment" | "label" | "move" | "capture" | "publish";
+  why: string;
+  at: string;
+  /** For a `move`: the state it goes to (cut 3b-2b). */
+  to?: "In Progress" | "Backlog";
+  /** For a `release`: the reason to release with, whole (cut 3b-2b). */
+  reason?: string;
+};
 
 /** The gate's verdict, as the record keeps it: whether it passed and which checks failed (gate.ts computes it). */
 export type GateSummary = { pass: boolean; failed: string[]; ciCheckFiles: string[] };
@@ -55,6 +63,19 @@ export type RunRecord = {
   claimId: string | null;
   /** The draft PR's number once published (cut 3), else null. */
   pr: number | null;
+  /**
+   * Whether the run's branch reached GitHub with no draft PR from it confirmed, when its publish stopped (cut 3b-2b):
+   * `yes`, the push landed; `maybe`, the push threw or failed in a way a retry could mend. Such a branch blocks the
+   * ticket's next run until a person opens a PR from it or deletes it, as the hand-back comment says; the record keeps
+   * it for whoever reads the run. A record without the field never pushed, or published (its `pr` set).
+   */
+  pushed?: "yes" | "maybe";
+  /**
+   * Where a publish that didn't open its PR stopped (cut 3b-2b, publish.ts `PublishResult`): its step, whether no retry
+   * mends it (`final`), whether someone acted (`acted`), and whether its push landed. An owed comment is rebuilt from it
+   * in the runner's own words. A record without the field never stopped a publish.
+   */
+  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean };
   /** The worker session's process group, for the signal handling and reconcile (step 0). */
   pgid: number | null;
   /** The step the run last reached. */

@@ -109,6 +109,16 @@ export async function selfCheck(): Promise<number> {
     ok(JSON.stringify(mutationInput(s.calls)) === JSON.stringify({ stateId: "st-bl" }), "the input sets Backlog and does not touch the labels (agent-ready kept)");
   });
 
+  await section("handBack on a hand-over relabels alone and leaves the state (cut 3b-2b)", async () => {
+    const s = stub({ issue: { id: "uuid-1", labelIds: [READY, "other"] } });
+    const r = await handBack(s.gql, CFG, { identifier: "SMD-9", kind: "label", readyLabelId: READY, handedBackLabelId: HANDED });
+    const input = mutationInput(s.calls) ?? {};
+    ok(r.ok === true && !("stateId" in input) && JSON.stringify(input.labelIds) === JSON.stringify(["other", HANDED]), "agent-ready off and agent-handed-back on, with no state in the input");
+    const noBacklog = stub({ states: [], issue: { id: "uuid-1", labelIds: [READY] } });
+    const r2 = await handBack(noBacklog.gql, CFG, { identifier: "SMD-9", kind: "label", readyLabelId: READY, handedBackLabelId: HANDED });
+    ok(r2.ok === true && !noBacklog.calls.some((c) => c.query.includes("workflowStates")), "it reads no state, so a Backlog it can't resolve doesn't stop the relabel");
+  });
+
   await section("handBack does not add agent-handed-back twice or keep agent-ready", async () => {
     const s = stub({ issue: { id: "uuid-1", labelIds: [READY, HANDED] } });
     await handBack(s.gql, CFG, { identifier: "SMD-9", kind: "work", readyLabelId: READY, handedBackLabelId: HANDED });
