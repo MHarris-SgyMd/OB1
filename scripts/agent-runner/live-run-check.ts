@@ -2,8 +2,11 @@
  * live-run-check.ts — the offline self-check of the executor's new logic (SMD-4087 cut 2c-3): the Verify and named-id
  * parsers, the brief-ticket builder on a stubbed Linear client, and the bare repository: its provisioning on a stubbed
  * git and, since SMD-4574, its sweep, its lock, the refs it may hold, and on real git an old bare repository's sweep, a
- * new one's, and the per-run clones taking `main` alone. No network, no session, no spend, so CI runs it
- * (`bun scripts/agent-runner/live-run.ts --self-check`). The execute layer's own coverage is added with it.
+ * new one's, and the per-run clones taking `main` alone. Since cut 3b-2b-2, `--publish`: what it takes from the config
+ * and the App's key, the run's branch on GitHub, the team's Linear git automation, the reads together, the publish main
+ * hands the live run, and main itself, driven on stubs with a state directory of the check's own, to its refusals before
+ * any request and before the claim and to --plan's lines. No network, no session, no spend, so CI runs it
+ * (`bun scripts/agent-runner/live-run.ts --self-check`).
  */
 
 import { generateKeyPairSync } from "node:crypto";
@@ -440,7 +443,7 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(keyPath, `${k}\n`, { mode: 0o600 });
       await ok(() => said(publishSetup(full, runnerDir)).includes("2048 bits"), `${what}, which signs but GitHub refuses, is refused as install refuses it`);
     }
-    const pem = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } }).privateKey.trim();
+    const pem = keyOf("rsa");
     writeFileSync(keyPath, `${pem}\n`, { mode: 0o600 });
     await ok(() => { const r = publishSetup(full, runnerDir); return r.ok && r.setup.pem === pem && r.setup.app.appId === "5981420" && r.setup.app.installationId === "187225336" && r.setup.app.repo === "owner/name" && r.setup.app.botLogin === "ob1-agent-runner[bot]"; }, "the App named whole, its bot user's id and its key: the App as the publish uses it, the key trimmed");
     chmodSync(keyPath, 0o644);
@@ -448,6 +451,7 @@ export async function selfCheck(): Promise<number> {
     chmodSync(keyPath, 0o600);
 
     console.log("the run's branch on GitHub, read before the claim");
+    // The run's branch: the name main gives SMD-9, titled "Fix it", in the cases that drive it below.
     const BRANCH = "agent/smd-9-fix-it";
     const SHA = "c".repeat(40);
     const runner = (reply: { code: number; stdout: string; stderr?: string }): { run: Runner; calls: { cmd: string[]; cwd?: string }[] } => {
@@ -499,25 +503,28 @@ export async function selfCheck(): Promise<number> {
     console.log("the reads before the claim, together");
     const app = { appId: "5981420", installationId: "187225336", repo: "MHarris-SgyMd/OB1", botLogin: "ob1-agent-runner[bot]" };
     const none = runner({ code: 0, stdout: "" });
-    const clean = await readsBeforeClaim(none.run, automationGql(teamsOf([])).gql, full, BRANCH, app);
+    const beforeClaim = (run: Runner, rules: AutomationRule[] = []): ReturnType<typeof readsBeforeClaim> => readsBeforeClaim(run, automationGql(teamsOf(rules)).gql, full, BRANCH, app);
+    const clean = await beforeClaim(none.run);
     await ok(() => "refused" in clean && clean.refused.length === 0 && clean.lines.some((l) => l.includes(`${BRANCH} is not on GitHub`)) && clean.lines.some((l) => l.includes("no rule of the SMD team")) && clean.lines.some((l) => l.includes("ob1-agent-runner[bot]") && l.includes("into main")), "nothing in the way: no refusal, and the plan's lines say what a publish does");
-    const there = await readsBeforeClaim(hit.run, automationGql(teamsOf([])).gql, full, BRANCH, app);
+    const there = await beforeClaim(hit.run);
     await ok(() => "refused" in there && there.refused.length === 1 && there.refused[0].includes(BRANCH) && there.refused[0].includes(SHA) && !there.refused[0].includes("open a PR") && there.lines.some((l) => l.includes("NO —") && l.includes(BRANCH)), "the run's branch already on GitHub: refused, naming it and its commit");
-    const inWay = await readsBeforeClaim(runner({ code: 0, stdout: `${SHA}\trefs/heads/agent\n` }).run, automationGql(teamsOf([])).gql, full, BRANCH, app);
+    const inWay = await beforeClaim(runner({ code: 0, stdout: `${SHA}\trefs/heads/agent\n` }).run);
     await ok(() => "refused" in inWay && inWay.refused.length === 1 && inWay.refused[0].startsWith("agent on GitHub") && inWay.refused[0].includes(`in the way of ${BRANCH}`), "a branch in its way: refused, naming both");
-    const moved = await readsBeforeClaim(none.run, automationGql(teamsOf([rule("draft", "In Review")])).gql, full, BRANCH, app);
+    const moved = await beforeClaim(none.run, [rule("draft", "In Review")]);
     await ok(() => "refused" in moved && moved.refused.length === 1 && moved.refused[0].includes("draft → In Review") && moved.refused[0].includes("SMD team"), "a rule that moves the ticket when its PR opens: refused, naming the move");
-    const movedAndUnread = await readsBeforeClaim(none.run, automationGql(teamsOf([rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true })])).gql, full, BRANCH, app);
+    const movedAndUnread = await beforeClaim(none.run, [rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true })]);
     await ok(() => "refused" in movedAndUnread && movedAndUnread.refused.length === 1 && movedAndUnread.refused[0].includes("start → Done") && movedAndUnread.refused[0].includes("(?i)main"), "a move and a pattern it can't read: both said in the one refusal");
-    const garbled = await readsBeforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run, automationGql(teamsOf([])).gql, full, BRANCH, app);
+    const garbled = await beforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run);
     await ok(() => "refused" in garbled && garbled.refused[0].includes("(at an unread commit)") && !garbled.refused[0].includes(`zz${SHA}`), "a line whose commit isn't a commit id: the branch is still refused, its commit said unread");
-    const failedRead = await readsBeforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run, automationGql(teamsOf([])).gql, full, BRANCH, app);
+    const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run);
     await ok(() => "failed" in failedRead && failedRead.failed.includes("no network"), "a read that fails: failed, with its words");
 
     console.log("--publish in main, before any request");
     writeFileSync(join(runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });
     writeFileSync(join(runnerDir, "linear.key"), `lin_api_${"k".repeat(40)}\n`, { mode: 0o600 });
-    const writeConfig = (extra: Record<string, string>): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: "84f71912-b718-4b55-83a8-2df54580172c", mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
+    const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
+    const appConfig = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner" };
+    const writeConfig = (extra: Record<string, string>): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
     const drive = async (argv: string[]): Promise<{ code: number; err: string; fetches: number; spawns: number }> => {
       let fetches = 0;
       let spawns = 0;
@@ -541,13 +548,13 @@ export async function selfCheck(): Promise<number> {
     await ok(() => noPin.code === 2 && noPin.err.includes("--execute needs --claude") && badSha.code === 2 && badSha.err.includes("64 hex") && noPin.fetches + badSha.fetches === 0, "--execute without the pinned Claude Code, or with a malformed hash, is refused before any request");
     const noAppRun = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED]);
     await ok(() => noAppRun.code === 2 && noAppRun.err.includes("names none") && noAppRun.fetches === 0 && noAppRun.spawns === 0, "--execute --publish with no App: refused before any request");
-    writeConfig({ githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner" });
+    writeConfig(appConfig);
     const noBot = await drive(["--ticket", "SMD-9", "--plan", "--publish"]);
     await ok(() => noBot.code === 2 && noBot.err.includes("githubAppBotUserId") && noBot.fetches === 0, "--publish with the App but not its bot user's id: refused before any request, --plan too");
     writeFileSync(join(runnerDir, "github.token"), "not a token\n", { mode: 0o600 });
     const plain = await drive(["--ticket", "SMD-9", "--plan"]);
     await ok(() => plain.code === 1 && plain.err.includes("reading the board failed") && plain.fetches === 1, "a run not asked to publish doesn't read the GitHub token: a malformed one doesn't refuse it");
-    writeConfig({ githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" });
+    writeConfig({ ...appConfig, githubAppBotUserId: "362792923" });
     const badToken = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED]);
     await ok(() => badToken.code === 2 && badToken.err.includes("github") && badToken.err.includes("right shape") && !badToken.err.includes("not a token") && badToken.fetches === 0, "a publish reads it, and a malformed one refuses, without its value");
     rmSync(join(runnerDir, "github.token"));
@@ -558,7 +565,6 @@ export async function selfCheck(): Promise<number> {
     // Linear answers the board (one ticket, labelled agent-ready), the ticket's text and the team's rules; git answers
     // ls-remote. Every case here stops before the lock, so the runner's own state directory is never touched.
     const T0 = "2026-11-01T00:00:00.000Z";
-    const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
     const boardIssue = {
       identifier: "SMD-9", title: "Fix it", priority: 2, createdAt: T0, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
       inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -595,12 +601,11 @@ export async function selfCheck(): Promise<number> {
       };
       return { code: await main(io), err: errs.join("\n"), sent, spawned, made, home };
     };
-    const OURS = "agent/smd-9-fix-it";
-    const there2 = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${OURS}\n` });
-    await ok(() => there2.code === 2 && there2.err.includes(OURS) && there2.err.includes(SHA) && there2.sent.every((u) => u.startsWith("https://api.linear.app/")), "the run's branch already on GitHub: refused, naming it, with no claim asked of the brain");
+    const there2 = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${BRANCH}\n` });
+    await ok(() => there2.code === 2 && there2.err.includes(BRANCH) && there2.err.includes(SHA) && there2.sent.every((u) => u.startsWith("https://api.linear.app/")), "the run's branch already on GitHub: refused, naming it, with no claim asked of the brain");
     await ok(() => there2.spawned.length === 1 && there2.spawned[0].includes("ls-remote") && there2.spawned[0].at(-1) === "https://github.com/MHarris-SgyMd/OB1.git" && there2.made, "the branches are read with ls-remote, in an empty HOME main made for git");
-    const both = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${OURS}\n`, rules: [rule("start", "In Review")] });
-    await ok(() => both.code === 2 && both.err.includes(OURS) && both.err.includes("start → In Review"), "both in the way: both said at once, not one per try");
+    const both = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${BRANCH}\n`, rules: [rule("start", "In Review")] });
+    await ok(() => both.code === 2 && both.err.includes(BRANCH) && both.err.includes("start → In Review"), "both in the way: both said at once, not one per try");
     const moved2 = await liveDrive({ rules: [rule("draft", "In Review")] });
     await ok(() => moved2.code === 2 && moved2.err.includes("draft → In Review") && moved2.sent.every((u) => u.startsWith("https://api.linear.app/")), "a Linear rule that moves the ticket when its draft PR opens: refused before the claim");
     const failed2 = await liveDrive({ lsCode: 128 });
@@ -620,7 +625,7 @@ export async function selfCheck(): Promise<number> {
     const planOut: string[] = [];
     const planned = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planOut, rules: [rule("draft", "In Review")] });
     const planText = planOut.join("\n");
-    await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${OURS} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
+    await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     const planFailOut: string[] = [];
     const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });
@@ -630,24 +635,22 @@ export async function selfCheck(): Promise<number> {
     mkdirSync(bareless, { mode: 0o700 });
     const earlyOut: string[] = [];
     const early = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: bareless, git: stubGit().git, out: earlyOut });
-    await ok(() => early.code === 1 && early.err.includes("no bare repo") && earlyOut.join("\n").includes(`${OURS} is not on GitHub`) && !existsSync(join(bareless, "repo.git")), "a plan stopped for want of a bare repository still says what its publish reads found, and makes none");
+    await ok(() => early.code === 1 && early.err.includes("no bare repo") && earlyOut.join("\n").includes(`${BRANCH} is not on GitHub`) && !existsSync(join(bareless, "repo.git")), "a plan stopped for want of a bare repository still says what its publish reads found, and makes none");
     const oddOut: string[] = [];
-    await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: oddOut, lsRemote: `${SHA}\trefs/heads/${OURS}/\u202ex\u001b[31m\n` });
+    await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: oddOut, lsRemote: `${SHA}\trefs/heads/${BRANCH}/\u202ex\u001b[31m\n` });
     await ok(() => oddOut.join("\n").includes("is in the way of") && !oddOut.join("\n").includes("\u202e") && !oddOut.join("\n").includes("\u001b"), "the name of a branch in the way is shown printable");
 
     console.log("the publish main hands the live run");
     const pubReads: { gql: number } = { gql: 0 };
     const readsGql = (async () => { pubReads.gql++; throw new Error("the stub board is down"); }) as unknown as Gql;
     const scan = (t: string): string[] => (t.includes("x") ? ["x"] : []);
-    const pemSetup = { app, pem };
-    const lp = livePublishFor(pemSetup, { run: none.run, fetch: async () => json({}, 500), brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
+    const lp = livePublishFor({ app, pem }, { run: none.run, fetch: async () => json({}, 500), brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
     await ok(() => lp.baseBranch === "main" && lp.botLogin === "ob1-agent-runner[bot]" && lp.scanSecrets === scan, "into main, as the App's bot, with the hook's scanner");
     await ok(async () => { try { await lp.precheck({ briefed: { identifier: "SMD-9", title: "t", description: "" }, leftIn: "In Progress", own: { claimId: "c", branch: BRANCH, head: SHA, bot: app.botLogin, since: T0 } }); return false; } catch (e) { return pubReads.gql === 1 && (e as Error).message.includes("board is down"); } }, "its check is precheck.ts's, over the readers main gives it (Linear here)");
     await ok(async () => { const r = await lp.github.pushBranch({ branch: BRANCH, commit: "abc" }); return !r.ok && r.final === true && r.detail.includes("full commit id"); }, "its client is the App's (github.ts appClient), which refuses a commit that isn't a full id before any request");
     // A key that signs, so the client gets as far as asking GitHub for a token, through the fetch main gave it.
-    const signing = pem;
     const asked: { url: string; body: string }[] = [];
-    const viaReads = livePublishFor({ app: { ...app, repo: "owner/name" }, pem: signing }, { run: none.run, fetch: async (u, init) => { asked.push({ url: u, body: String(init?.body ?? "") }); return json({ message: "no" }, 500); }, brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
+    const viaReads = livePublishFor({ app: { ...app, repo: "owner/name" }, pem }, { run: none.run, fetch: async (u, init) => { asked.push({ url: u, body: String(init?.body ?? "") }); return json({ message: "no" }, 500); }, brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
     await ok(async () => { const r = await viaReads.github.openDraftPr({ title: "t", head: BRANCH, base: "main", body: "b" }); return !r.ok && asked.length === 1 && asked[0].url === "https://api.github.com/app/installations/187225336/access_tokens" && JSON.parse(asked[0].body).repositories?.[0] === "name"; }, "its client asks GitHub through the readers' fetch (the no-redirect one main gives), for a token on the App's repo alone");
   } finally {
     rmSync(pubRoot, { recursive: true, force: true });

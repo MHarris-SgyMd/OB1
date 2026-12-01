@@ -338,7 +338,7 @@ export type PublishResult = {
   acted: boolean;
   /** Where the sequence stopped: the check before publishing, the confirming renewal, the push, the draft PR, `done` once the PR is open, or (said by the live run's wiring, never by publish) `error` for a throw of its own. The caller says it in its own words; `reason` may carry other people's text (a claim label, a branch name) and goes to the run's record alone. */
   step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
-  /** False unless `step` is `push`: there, the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
+  /** True only at `step` `push`, when the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
   unsent: boolean;
   reason: string;
 };
@@ -427,7 +427,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // a throw (a dropped connection) as well as a returned failure: either leaves the publish owed to retry (a failure
   // marked `final` goes to a person instead), the claim still held at the day lease the step-8 renewal confirmed
   // (`leaseRenewed` true) — never a thrown rejection.
-  let push: { ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true };
+  let push: Awaited<ReturnType<GitHubClient["pushBranch"]>>;
   try {
     push = await deps.github.pushBranch({ branch: input.branch, commit: input.commit });
   } catch (e) {

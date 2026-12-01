@@ -53,19 +53,6 @@ export const botLogin = (slug: string): string => `${slug}[bot]`;
  * own. The user id is the bot user's (GET /users/<slug>[bot]), not the App's id; `setup.ts check-github-app` checks it.
  */
 export const botIdentity = (slug: string, botUserId: string): { name: string; email: string } => ({ name: botLogin(slug), email: `${botUserId}+${botLogin(slug)}@users.noreply.github.com` });
-/** Whether a PEM is an RSA private key of 2048 bits or more that can sign a JWT (RS256), so a key that fits the shape but not the maths, isn't RSA, or is short, is caught at install, and by live-run.ts before a publish. Whether it is this App's key, only check-github-app can tell. */
-export function canSign(pem: string): boolean {
-  try {
-    const key = createPrivateKey(pem);
-    // GitHub's App keys are RSA, and the JWT is RS256: an EC key would sign, and GitHub would refuse what it signed.
-    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) return false;
-    createSign("RSA-SHA256").update("probe").sign(key);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * An installation token's shape, read as an opaque string: `ghs_` and what follows. Since 2026 GitHub mints the
  * stateless `ghs_<app id>_<JWT>` form, about 520 characters with `_`, `.` and `-` in it, and says to treat it as
@@ -91,6 +78,23 @@ export function appJwt(appId: string, pem: string, nowMs: number): string {
   const signer = createSign("RSA-SHA256");
   signer.update(`${head}.${claims}`);
   return `${head}.${claims}.${b64url(signer.sign(pem))}`;
+}
+
+/**
+ * Whether a PEM is an RSA private key of 2048 bits or more that can sign a JWT (RS256), so a key that fits the shape but
+ * not the maths, isn't RSA, or is short, is caught at install, and by live-run.ts before a publish. Whether it is this
+ * App's key, only check-github-app can tell.
+ */
+export function canSign(pem: string): boolean {
+  try {
+    const key = createPrivateKey(pem);
+    // GitHub's App keys are RSA, and the JWT is RS256: an EC key would sign, and GitHub would refuse what it signed.
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) return false;
+    createSign("RSA-SHA256").update("probe").sign(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

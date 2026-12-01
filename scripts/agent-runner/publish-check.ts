@@ -466,7 +466,7 @@ export async function selfCheck(): Promise<number> {
       ok(!r.published && !r.pushed && r.leaseRenewed, "not published, not pushed, but the claim was confirmed");
       ok(r.owed.some((o) => o.kind === "publish") && !r.handToPerson, "the push failure is owed to retry, not a person's");
       ok(!m.seq.includes("pr"), "it did not open a PR");
-      ok(r.unsent === false, "a push that may have reached git isn't said unsent");
+      ok(r.unsent === false, "a push that ran and failed, which may have landed, isn't said unsent");
       const mu = makePublish(root, { push: false, unsent: true });
       const u = await publish(mu.input, mu.deps);
       ok(!u.pushed && u.unsent && u.step === "push" && u.owed.some((o) => o.kind === "publish"), "one the client says never started is said unsent: nothing reached GitHub");

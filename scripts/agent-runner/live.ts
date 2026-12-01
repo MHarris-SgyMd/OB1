@@ -290,7 +290,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     // environment failure: with the label kept, a lasting outage would rerun the ticket at every tick (docs, 3b-2b). A
     // push that landed, or one that may have (it threw, or failed in a way a retry could mend, once the push had run), is
     // said so: its branch blocks the ticket's next run until a person deletes it (a PR from it publishes the work, and
-    // leaves it there). A push that stopped before the push ran (`unsent`: no token) reached nothing.
+    // leaves it there). A push that stopped before it ran (`unsent`: no token, or the bare repository's config unread)
+    // reached nothing.
     const pushed: Unpublished["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : "no";
     unpublished = { words: stopWords(res), pushed, over: res.handToPerson && res.acted, released: false };
     stoppedRes = res;
@@ -339,9 +340,9 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 /**
  * A publish that stopped short of a PR, in the runner's words: whether its branch reached GitHub by then (`yes`; `maybe`
  * when the push threw or failed in a way a retry could mend, once the push had run; `no`, a push refused for good or
- * one that never started, `unsent`), whether the run was handed over (`over`: a
- * person or another holder acted, so the ticket is relabelled for a person and its state left as it is) rather than
- * handed back to Backlog, and whether its claim's release landed before the comment was written.
+ * one that never started, `unsent`), whether the run was handed over (`over`: a person or another holder acted, so the
+ * ticket is relabelled for a person and its state left as it is) rather than handed back to Backlog, and whether its
+ * claim's release landed before the comment was written.
  */
 export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean };
 

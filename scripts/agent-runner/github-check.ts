@@ -340,8 +340,8 @@ export async function selfCheck(): Promise<number> {
       const noConfig = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async () => ({ code: 128, stdout: "", stderr: "not a git repository" }), bareRepo: source, home, remote: target, now: () => NOW });
       const c = await noConfig.pushBranch({ branch: BRANCH, commit: tip });
       ok(!c.ok && c.unsent === true, "the bare repository's config unread: not pushed, and said so");
-      const refused = join(root, "unsent-target-missing.git");
-      const ran = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: localGit, bareRepo: source, home, remote: refused, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+      const missing = join(root, "unsent-target-missing.git");
+      const ran = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: localGit, bareRepo: source, home, remote: missing, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
       ok(!ran.ok && ran.unsent === undefined, "a push git ran, that failed, isn't said unsent: it may have landed");
       const configThrows = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async () => { throw new Error("spawn failed"); }, bareRepo: source, home, remote: target, now: () => NOW });
       const t = await configThrows.pushBranch({ branch: BRANCH, commit: tip });

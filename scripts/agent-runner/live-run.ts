@@ -23,7 +23,7 @@
  *
  *   bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
  *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]
- *   bun scripts/agent-runner/live-run.ts --self-check     # the brief-ticket builder and the plan on fixtures, offline
+ *   bun scripts/agent-runner/live-run.ts --self-check     # the executor's logic on fixtures and stubs, offline
  *
  * It reuses dry-run.ts's loaders (the config, the keys, the hermetic fetch, the Linear client) and facts.ts's hermetic
  * git, so the one thing new here is the glue: the ticket's full fields from Linear, the bare repository, and (in the
@@ -93,11 +93,12 @@ export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup:
     return { ok: false, problem: (e as Error).message };
   }
   if (pem === null) return { ok: false, problem: `--publish needs the App's key at ${keyPath} (setup.ts install github-app)` };
-  if (!PEM_SHAPE.test(pem.trim())) return { ok: false, problem: `${keyPath} isn't a PEM private key as install writes one: install it again (setup.ts install github-app)` };
+  const key = pem.trim();
+  if (!PEM_SHAPE.test(key)) return { ok: false, problem: `${keyPath} isn't a PEM private key as install writes one: install it again (setup.ts install github-app)` };
   // A key that can't sign GitHub's way (RSA, 2048 bits or more) would be found only at the push, after the whole run:
   // `install github-app`'s own check, here, locally, sending nothing.
-  if (!canSign(pem.trim())) return { ok: false, problem: `${keyPath} can't sign the App's token request as GitHub takes it (an RSA key of 2048 bits or more): install it again (setup.ts install github-app)` };
-  return { ok: true, setup: { app: { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, pem: pem.trim() } };
+  if (!canSign(key)) return { ok: false, problem: `${keyPath} can't sign the App's token request as GitHub takes it (an RSA key of 2048 bits or more): install it again (setup.ts install github-app)` };
+  return { ok: true, setup: { app: { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, pem: key } };
 }
 
 /**
@@ -114,11 +115,12 @@ export async function remoteBranch(run: Runner, repo: string, branch: string): P
   // Read line by line, not by facts.ts's parser, which refuses the whole listing for one line it can't read: one branch
   // with an odd name anywhere in the repository would then stop every publish. A line is `<id>\t<ref>`, cut at its
   // tab and only its line end trimmed, so a name that differs from the run's only in trailing white space isn't it.
+  const heads = "refs/heads/";
   for (const line of r.stdout.split("\n")) {
     const tab = line.indexOf("\t");
     const ref = tab < 0 ? "" : line.slice(tab + 1).replace(/\r$/, "");
-    if (!ref.startsWith("refs/heads/")) continue;
-    const name = ref.slice("refs/heads/".length);
+    if (!ref.startsWith(heads)) continue;
+    const name = ref.slice(heads.length);
     const sha = line.slice(0, tab);
     if (name === branch || name.startsWith(`${branch}/`) || branch.startsWith(`${name}/`)) return { name, sha: /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : "an unread commit" };
   }
@@ -196,34 +198,35 @@ export async function readAutomation(gql: Gql, teamKey: string): Promise<Automat
 /**
  * Where the team's rules move a ticket when its PR into `base` opens, other than to In Progress (which leaves the
  * runner's ticket where it is): `draft → In Review`, one per move. A rule limited to branches matching `base` overrides
- * the team's default for its event, as Linear applies them; a regular expression (RE2) JavaScript can't read is a
- * problem, since the runner can't tell whether it applies. Linear links the runner's PR to its ticket, since the branch
+ * the team's default for its event, as Linear applies them; a regular expression the runner can't read as RE2 is a
+ * problem, since it can't tell whether it applies. Linear links the runner's PR to its ticket, since the branch
  * and the title both carry the ticket's id; its personal automation (assign the ticket to the PR's author) is a
  * member's own, and the App's bot is no member.
  */
 export function automationMoves(rules: AutomationRule[], base: string): { moves: string[]; problem: string | null } {
-  const moves: string[] = [];
   // Every rule is read, so every move and every pattern it can't read is said at once, not one per try.
+  const moves: string[] = [];
   const problems: string[] = [];
   for (const event of PR_OPEN_EVENTS) {
     const ofEvent = rules.filter((r) => r.event === event);
     const matching: AutomationRule[] = [];
     for (const r of ofEvent) {
       if (!r.targetBranch) continue;
+      const pattern = r.targetBranch.branchPattern;
       if (!r.targetBranch.isRegex) {
-        if (r.targetBranch.branchPattern === base) matching.push(r);
+        if (pattern === base) matching.push(r);
         continue;
       }
       let re: RegExp;
       try {
         // RE2 reads a `]` straight after `[` or `[^` as a literal in the class; JavaScript reads `[]` as an empty class
         // and `[^]` as any character. Either could flip whether the rule applies, so neither is read.
-        if (classReadApart(r.targetBranch.branchPattern)) throw new Error("a class RE2 and JavaScript read apart");
+        if (classReadApart(pattern)) throw new Error("a class RE2 and JavaScript read apart");
         // Linear's patterns are RE2. With the `u` flag, JavaScript refuses the RE2 it would otherwise read as something
         // else (`\z`, `\Q…\E`, `[[:alpha:]]`, `\pL`): read silently, a rule that applies to main would look as if it didn't.
-        re = new RegExp(r.targetBranch.branchPattern, "u");
+        re = new RegExp(pattern, "u");
       } catch {
-        problems.push(`a ${event} rule is limited to the branches matching "${shownText(r.targetBranch.branchPattern, 80)}", which the runner can't read as RE2, so it can't tell whether it applies to ${base}`);
+        problems.push(`a ${event} rule is limited to the branches matching "${shownText(pattern, 80)}", which the runner can't read as RE2, so it can't tell whether it applies to ${base}`);
         continue;
       }
       if (re.test(base)) matching.push(r);
@@ -691,12 +694,13 @@ export type Io = {
 /**
  * The executor from its arguments to an exit code. The checks are dry-run.ts's (Bun's start, the risky environment, the
  * runner's private directory, the config and the keys), then the ticket is taken and the bare repo provisioned. --plan
- * prints and stops; --execute checks the probe stamp, assembles the real deps, and runs liveRun. With --publish, the App
+ * prints and stops; --execute (its pinned Claude Code's flags checked before any request) checks the probe stamp,
+ * assembles the real deps, and runs liveRun. With --publish, the App
  * (`publishSetup`) is checked with the config, and before the claim the run's branch is looked for on GitHub and the
  * team's Linear git automation read: the run's branch already there or a branch in its way, a rule that moves a ticket
  * off In Progress when its PR opens, or one it can't read, refuses --execute, every reason at once, and is a NO line in
- * the plan. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for
- * anything refused. Every temporary directory it made is removed when it returns.
+ * the plan. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for anything refused.
+ * Every temporary directory it made is removed when it returns.
  */
 export async function main(io: Io): Promise<number> {
   const made: string[] = [];
@@ -725,8 +729,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   const publishing = opts["--publish"] === true;
   // --execute's pinned Claude Code, as given: checked before any request (the file, the key and the stamp come later).
   const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
+  const pinnedNeeded = "--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)";
   if (mode === "execute") {
-    if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
+    if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse(pinnedNeeded);
     if (!/^[0-9a-f]{64}$/.test(sha256)) return refuse("--sha256 must be 64 hex characters");
   }
   const ticketId = opts["--ticket"];
@@ -837,8 +842,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
       return 0;
     }
 
-    // --execute: the real run (the ticket is agent-ready, checked above), only with the pinned Claude Code.
-    if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
+    // --execute: the real run (the ticket is agent-ready, checked above), only with the pinned Claude Code (its flags
+    // checked before any request; checked again here for their types).
+    if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse(pinnedNeeded);
     let claudePath: string;
     try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
     const keyFile = join(io.runnerDir, "anthropic.key");
