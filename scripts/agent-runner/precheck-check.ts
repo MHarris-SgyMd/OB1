@@ -184,6 +184,15 @@ export async function selfCheck(): Promise<number> {
     return r.ok && !r2.ok && r2.reason.includes("description is not");
   }, "a ticket with no description (Linear's null) matches a brief that carried none, and not one that carried text");
   await ok(async () => { const r = await world({ text: null }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "a ticket whose text can't be read again is handed to a person");
+  await ok(async () => {
+    const actedOf = (r: Awaited<ReturnType<typeof prePublishCheck>>) => !r.ok && "acted" in r && r.acted === true;
+    const unread = await world({ text: null }).check();
+    const assigned = await world({ nodes: [node({ assignee: { id: "u1" } })] }).check();
+    const rewritten = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: "rewritten" } }).check();
+    const gone = await world({ nodes: [] }).check();
+    const branch = await world({ branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check();
+    return !actedOf(unread) && actedOf(assigned) && actedOf(rewritten) && actedOf(gone) && actedOf(branch);
+  }, "a reason that is someone's act (assigned, rewritten, off the board, another branch) says acted; a read the check couldn't complete doesn't (cut 3b-2b)");
   await ok(async () => { const r = await world({ text: { identifier: "SMD-10", title: BRIEFED.title, description: BRIEFED.description } }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "another issue's text, answered for this one, is not taken for its text");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10", assignee: { id: "u1" } }), node()] }).check(); return r.ok; }, "the board's row for this ticket is the one read, not another labelled ticket's");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10" })] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a board holding only other tickets is this one gone from it");

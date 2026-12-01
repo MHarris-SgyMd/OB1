@@ -337,6 +337,10 @@ export async function selfCheck(): Promise<number> {
 
     const asReleased = renewVerdict({ kind: "released", claim: null, alreadyEnded: false, detail: "rel" });
     ok(!asReleased.ok && (asReleased as { handToPerson: boolean }).handToPerson, "an unexpected 'released' reply to a renew hands to a person");
+
+    const actedOf = (v: ReturnType<typeof renewVerdict>) => !v.ok && (v as { acted?: boolean }).acted === true;
+    ok(actedOf(taken) && actedOf(more) && actedOf(ended) && actedOf(held), "another claim on the work, or the claim ended, is someone's act (cut 3b-2b)");
+    ok(!actedOf(final) && !actedOf(refused) && !actedOf(asClaimed) && !actedOf(asReleased) && !actedOf(retry) && !actedOf(err), "a refusal, a final unattributed, an unexpected reply or an outage is nobody's act");
   });
 
   await section("prLinkComment: names the PR, no model text", () => {
@@ -393,6 +397,10 @@ export async function selfCheck(): Promise<number> {
       shut.input.precheck = async () => ({ ok: false, reason: "SMD-1234 was closed (Done)", closed: true });
       const sr = await publish(shut.input, shut.deps);
       ok(sr.handToPerson && sr.closed && !shut.seq.includes("renew"), "a ticket the check read closed is said closed, and not renewed");
+      const actedM = makePublish(root, { precheck: false });
+      actedM.input.precheck = async () => ({ ok: false, reason: "it was assigned to someone", acted: true });
+      const ar = await publish(actedM.input, actedM.deps);
+      ok(ar.handToPerson && ar.acted && !r.acted, "the check's word that someone acted is passed on, and a reason without it is no act (cut 3b-2b)");
       // A check's reason can carry other people's text: the result carries it scrubbed and capped, whatever the check did.
       const hostile = makePublish(root, { precheck: false });
       const token = `wc_${"c".repeat(64)}`;

@@ -58,10 +58,16 @@ export type RunRecord = {
   /**
    * Whether the run's branch reached GitHub with no draft PR from it, when its publish stopped (cut 3b-2b): `yes`, the
    * push landed; `maybe`, the push threw or failed in a way a retry could mend. Such a branch blocks the ticket's next
-   * run until a person opens a PR from it or deletes it, and step 0's reconcile (cut 3b-3) reads it. A record without
-   * the field never pushed.
+   * run until a person opens a PR from it or deletes it, as the hand-back comment says; the record keeps it for whoever
+   * reads the run. A record without the field never pushed.
    */
   pushed?: "yes" | "maybe";
+  /**
+   * Where a publish that didn't open its PR stopped (cut 3b-2b, publish.ts `PublishResult`): its step, whether no retry
+   * mends it (`final`), whether someone acted (`acted`), and whether its push landed. An owed comment is rebuilt from it
+   * in the runner's own words. A record without the field never stopped a publish.
+   */
+  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean };
   /** The worker session's process group, for the signal handling and reconcile (step 0). */
   pgid: number | null;
   /** The step the run last reached. */
