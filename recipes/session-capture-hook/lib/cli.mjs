@@ -69,7 +69,8 @@ export function fanOutHookJson({ connector = "open-brain", runtime } = {}) {
 /**
  * The claims hook's settings JSON (SMD-3602): `--claims` on every tool's
  * PostToolUse and PostToolUseFailure and on each prompt, async, so a renewal
- * never holds the session. PostToolUseFailure is where Claude Code hands the
+ * never holds the session. The prompt's entry is also where a claim is
+ * stamped in work (SMD-4596). PostToolUseFailure is where Claude Code hands the
  * agent's own refused claim calls (SMD-3874). The flag keeps it apart from the
  * fan-out's PostToolUse, which would otherwise copy a write twice, and from
  * the capture.
@@ -183,7 +184,7 @@ export async function main(argv) {
     if (has(args, "--claims")) {
       if (h !== "claude-code") { console.error(`--claims is Claude Code's: ${HARNESS[h].label} has no async hook. Its agent renews with renew_claim itself, and its session hook renews at each event it fires`); return 2; }
       for (const f of ["--event", "--min-interval", "--trigger", "--fan-out", "--connector"]) if (has(args, f)) { console.error(`${f} is not --claims's; --claims prints the claims hook alone`); return 2; }
-      console.error(`# Paste into ${HARNESS[h].settings} — this prints the hook, it installs nothing. It renews the claims whose tokens a session's worktree keeps in ${CLAIMS_DIRNAME}/, through the config's claim_key. A claims hook pasted before 1.7.3 has no PostToolUseFailure entry, so it never saw the agent's own refused claim calls (SMD-3874): add that entry, or replace all three if the printed command differs from yours.`);
+      console.error(`# Paste into ${HARNESS[h].settings} — this prints the hook, it installs nothing. It renews the claims whose tokens a session's worktree keeps in ${CLAIMS_DIRNAME}/, through the config's claim_key, and at each prompt stamps each live one in work (SMD-4596; a hook pasted before needs no change). A claims hook pasted before 1.7.3 has no PostToolUseFailure entry, so it never saw the agent's own refused claim calls (SMD-3874): add that entry, or replace all three if the printed command differs from yours.`);
       console.log(JSON.stringify(claimsHookJson(), null, 2));
       return 0;
     }
@@ -249,11 +250,16 @@ export async function main(argv) {
     const ids = given.map((s) => s.toLowerCase());
     // A --claim that is no claim id is refused unechoed: a token given there by mistake is not printed or logged (review pass 4).
     if (ids.some((id) => !UUID_ONLY_RE.test(id))) { console.error("session-capture: --claim takes a claim id (a uuid) — the value given is not one, and is not shown"); return 2; }
+    // --stamp is the hook's child's alone (SMD-4596): the claims its parent chose at a prompt to stamp `work`. A stamp
+    // by hand would say work resumed when no prompt came, so it is refused, and its value, like --claim's, never shown.
+    const stampIds = flagAll(args, "--stamp").map((s) => s.toLowerCase());
+    if (stampIds.length && (!has(args, "--from-hook") || stampIds.some((id) => !UUID_ONLY_RE.test(id)))) { console.error("session-capture: --stamp is not a by-hand flag — the hook stamps a claim in work when a prompt arrives, and the agent stamps with set_claim_waiting"); return 2; }
     let brains;
     try { brains = loadBrains(); } catch (e) { console.error(`session-capture: ${e.message}`); return 2; }
     const cwd = flag(args, "--cwd") || process.cwd();
     const dir = isAbsolute(cwd) ? cwd : join(process.cwd(), cwd);
-    const outcomes = await renewClaims(dir, brains, { now: true, ...(ids.length ? { only: ids } : {}) });
+    // With --stamp and no --claim, nothing is renewed: the child renews only what its parent found due.
+    const outcomes = await renewClaims(dir, brains, { now: true, ...(ids.length || stampIds.length ? { only: ids } : {}), ...(stampIds.length ? { stampOnly: stampIds } : {}) });
     // The hook's child writes to the log already; a run by hand prints, terminal or not (review pass 4: an agent's shell is no terminal).
     if (!has(args, "--from-hook")) {
       if (!outcomes.length) console.log(`no claims to renew: ${worktreeRoot(dir) ? `no token files in ${join(worktreeRoot(dir), CLAIMS_DIRNAME)}/` : "not inside a git worktree"}`);
@@ -491,10 +497,13 @@ export async function main(argv) {
   // The claims hook (SMD-3602): renew what is due, nothing captured or copied.
   // Exit 0 once the config loads: a renewal's fate is the log's. On an event
   // the hook captures on, a command given --claims by hand still captures, the
-  // renewal after it (review pass 1: it silently captured nothing).
+  // renewal after it (review pass 1: it silently captured nothing). A prompt
+  // also stamps each live claim `work` (SMD-4596): a prompt means work has
+  // resumed. No other event stamps: a turn can end while the session waits on
+  // its own run, which is not the maintainer's move.
   if (claimsOnly) {
     try { noteAgentClaimCall(hook, brains); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
-    try { await renewClaims(hook.cwd, brains, { detach: !sync }); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
+    try { await renewClaims(hook.cwd, brains, { detach: !sync, stamp: event === "UserPromptSubmit" }); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
     return 0;
   }
   // A write tool's result (SMD-3314): copied to the other brains, nothing captured.

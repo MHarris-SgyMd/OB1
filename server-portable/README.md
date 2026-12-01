@@ -1372,6 +1372,24 @@ and MCP alike:
   the claim still reads `parked`, and the stamp shows as `waiting.under`. A
   lapsed claim not yet released takes a stamp. Never a token in any answer.
 
+**Who stamps** (SMD-4596 PR 4). Three clients, each where it knows the state:
+
+- **A session's hook stamps `work`** when a prompt arrives, where the claims hook
+  is pasted (`recipes/session-capture-hook/`, 1.13.0): a prompt means work has
+  resumed. It stamps nothing at a turn's end, since a turn can end while the
+  session waits on its own run.
+- **The agent stamps `maintainer`** when it hands back and the next move is the
+  maintainer's, with a `note` saying what is asked and, for a pull request
+  stacked on another, the work it waits behind (CLAUDE.md and AGENTS.md, "Claim
+  your work", step 5). An agent whose client has no such hook stamps `work`
+  itself when it resumes.
+- **The agent runner stamps `maintainer`** over REST when it publishes its draft
+  pull request (`scripts/agent-runner/publish.ts`), best-effort.
+
+A brain whose release predates the stamps has no `set_claim_waiting`. Each
+client then skips the stamp and carries on, and starts stamping by itself once
+the brain has it. `parked` and `lifted` stay the operator's.
+
 **A claim's `waiting`** is `{state, source, since, by, byKind, note, behind, under}`
 on every claim `list_claims` lists and on `set_claim_waiting`'s answer:
 

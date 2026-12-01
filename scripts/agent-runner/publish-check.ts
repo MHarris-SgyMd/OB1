@@ -11,6 +11,9 @@
  *     number, sets the week lease, and comments — and each failure (a throwing precheck or GitHub client, a renew that
  *     can't land, a push or PR failure, a failing week renewal, a failed comment) comes back as the right result, never
  *     thrown. A push or PR refusal the client calls final hands the ticket to a person, with nothing owed.
+ *   - the stamp (SMD-4596): once the PR is open and the week's lease set, the claim is stamped waiting on the maintainer,
+ *     once, with the key in a header and the draft named in the note; a stamp refused, a brain with no such route and a
+ *     network failure each leave the publish as it was and are one line in the record, the token never.
  *
  *   bun scripts/agent-runner/publish-check.ts --self-check
  */
@@ -21,7 +24,7 @@ import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { buildPrBody, fenceFor, prLinkComment, publish, renewVerdict, BODY_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
+import { buildPrBody, fenceFor, prLinkComment, publish, renewVerdict, stampLine, stampNote, BODY_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 
 const DAY = 86_400;
@@ -61,13 +64,35 @@ const CLAIM_ROW = { id: "claim-1", issue: "SMD-1234", piece: null, holder: "agen
  * one; the step-9 (week) renewal, reached only after a clean step 8, is always clean.
  */
 type RenewScenario = "clean" | "closed" | "taken-over" | "unattributed-retry" | "unattributed-final" | "error" | "week-error";
-function stubFetch(s: RenewScenario, seq: string[] = []): { fetch: Fetch; calls: string[]; leases: number[] } {
+/** How the stub answers the stamp (`POST …/waiting`): as the REST core does for each case, or a transport failure. */
+type StampScenario = "stamped" | "unchanged" | "released" | "not-yours" | "unattributed" | "no-route" | "other-404" | "fault" | "odd-200" | "network" | "echo";
+type StampCall = { url: string; method: string; key: string | null; body: Record<string, unknown> };
+function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = "stamped"): { fetch: Fetch; calls: string[]; leases: number[]; stamps: StampCall[] } {
   const calls: string[] = [];
   const leases: number[] = [];
+  const stamps: StampCall[] = [];
   let renewN = 0;
   const resp = (status: number, b: unknown): Response => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
   const fetch: Fetch = async (url, init) => {
     calls.push(url);
+    if (url.endsWith("/waiting")) {
+      const i = (init ?? {}) as RequestInit;
+      const sent = JSON.parse(String(i.body ?? "{}")) as Record<string, unknown>;
+      stamps.push({ url, method: String(i.method), key: (i.headers as Record<string, string> | undefined)?.["x-brain-key"] ?? null, body: sent });
+      seq.push("stamp");
+      const waiting = { state: "maintainer", source: "stamp", note: sent.note };
+      if (stamp === "network") throw new Error(`ECONNRESET while sending ${String(sent.token)}`);
+      if (stamp === "unchanged") return resp(200, { outcome: "unchanged", claim: { ...CLAIM_ROW, waiting } });
+      if (stamp === "released") return resp(409, { code: "CLAIM_RELEASED", retryable: false, id: "claim-1", takenOver: false });
+      if (stamp === "not-yours") return resp(403, { code: "CLAIM_NOT_YOURS", retryable: false, id: "claim-1", ownKey: false });
+      if (stamp === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away" });
+      if (stamp === "no-route") return resp(404, { code: "NO_ROUTE" }); // the REST core's answer to a path it has no route for (rest/app.ts notFound)
+      if (stamp === "other-404") return resp(404, { code: "CLAIM_NOT_FOUND", retryable: false, id: "claim-1" });
+      if (stamp === "fault") return resp(500, { code: "FAILED", message: "set_claim_waiting failed: migration 158 is not applied" });
+      if (stamp === "odd-200") return resp(200, { claim: CLAIM_ROW });
+      if (stamp === "echo") return resp(400, { code: "REFUSED_CLAIM_INPUT", message: `could not stamp with ${String(sent.token)}` });
+      return resp(200, { outcome: "stamped", claim: { ...CLAIM_ROW, waiting } });
+    }
     try {
       const parsed = JSON.parse(String((init as RequestInit | undefined)?.body ?? "{}"));
       if (typeof parsed.lease_seconds === "number") leases.push(parsed.lease_seconds);
@@ -87,7 +112,7 @@ function stubFetch(s: RenewScenario, seq: string[] = []): { fetch: Fetch; calls:
     if (s === "taken-over") return resp(200, { claim: CLAIM_ROW, lapsed: { at: "t0", claimedSince: [{ id: "c2", holder: "someone", holderKind: "agent", ownKey: false, expiresAt: "t9" }], moreSince: 0 } });
     return resp(200, { claim: CLAIM_ROW });
   };
-  return { fetch, calls, leases };
+  return { fetch, calls, leases, stamps };
 }
 
 /** A stubbed Linear client for the PR-link comment (board.comment reads the issue then creates the comment). */
@@ -130,14 +155,14 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
 /** Make a PublishInput over a fresh record, and the deps, for a scenario. */
 function makePublish(
   state: string,
-  opts: { renew?: RenewScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
-): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[] } {
+  opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
+): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[]; stamps: StampCall[] } {
   const n = runSeq++;
   const run = `2026-01-02T03-04-05-${String(n).padStart(3, "0")}Z`;
   startRecord(state, { run, ticket: "SMD-1234", base: "abc1234", branch: "agent/smd-1234-fix-the-thing" });
   const dir = runDir(state, run);
   const seq: string[] = [];
-  const f = stubFetch(opts.renew ?? "clean", seq);
+  const f = stubFetch(opts.renew ?? "clean", seq, opts.stamp ?? "stamped");
   const g = stubGql(opts.comment ?? true, seq);
   const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final }, seq);
   const deps: PublishDeps = { github: gh.client, fetch: f.fetch, base: "http://127.0.0.1:8010/api", brainKey: `bk${"0".repeat(60)}`, runnerDir: state, gql: g.gql, now: () => new Date("2026-01-02T03:04:05Z") };
@@ -160,7 +185,7 @@ function makePublish(
     body: "the pre-built body",
     precheck,
   };
-  return { input, deps, dir, seq, pushes: gh.pushes, prs: gh.prs, fetchCalls: f.calls, gqlCalls: g.calls, leases: f.leases };
+  return { input, deps, dir, seq, pushes: gh.pushes, prs: gh.prs, fetchCalls: f.calls, gqlCalls: g.calls, leases: f.leases, stamps: f.stamps };
 }
 
 export async function selfCheck(): Promise<number> {
@@ -327,6 +352,91 @@ export async function selfCheck(): Promise<number> {
       ok(m.seq.filter((s) => s === "renew").length === 2, "two renewals: the day-lease confirm, then the week lease after the PR");
       ok(m.leases.length === 2 && m.leases[0] === DAY && m.leases[1] === WEEK, "step 8 renews with the day lease, step 9 with the week lease");
       ok(m.seq.indexOf("renew") < m.seq.indexOf("push") && m.seq.indexOf("push") < m.seq.indexOf("pr") && m.seq.indexOf("pr") < m.seq.indexOf("comment"), "the order is renew, push, PR, comment");
+    });
+
+    // ── The stamp (SMD-4596) ──────────────────────────────────────────────────────────────────────────────────────
+    /** What a publish came to, but for the stamp: the fields a stamp must never move. */
+    const outcomeOf = (r: Awaited<ReturnType<typeof publish>>): string => JSON.stringify({ ...r, stamped: null });
+    const recordText = (dir: string): string => JSON.stringify(readRecord(dir));
+    const stampNotes = (dir: string): string[] => readRecord(dir).notes.filter((n) => n.includes("stamped waiting on the maintainer"));
+    const baseline = makePublish(root, {});
+    const baseResult = await publish(baseline.input, baseline.deps);
+
+    await section("publish: the claim is stamped waiting on the maintainer, once, after the PR opens and the week's lease is set", async () => {
+      const m = baseline;
+      ok(m.stamps.length === 1 && m.seq.filter((s) => s === "stamp").length === 1, `one stamp is sent (${m.stamps.length})`);
+      ok(m.stamps[0]?.url === `http://127.0.0.1:8010/api/v1/claims/${m.input.claimId}/waiting` && m.stamps[0]?.method === "POST", "to POST /v1/claims/{id}/waiting on the brain the runner claims through, the claim's id in the path");
+      ok(m.stamps[0]?.key === m.deps.brainKey && !m.stamps[0]?.url.includes(m.deps.brainKey), "with the runner's key in the x-brain-key header, never the URL");
+      ok(JSON.stringify(m.stamps[0]?.body) === JSON.stringify({ state: "maintainer", token: m.input.token, note: "draft PR #777 for review" }), "its body the state maintainer, the claim's token, and a note naming the draft: nothing else");
+      ok(stampNote(777) === "draft PR #777 for review", "the note is the runner's own words and the PR's number");
+      const renews = m.seq.map((s, i) => (s === "renew" ? i : -1)).filter((i) => i >= 0);
+      ok(m.seq.indexOf("pr") < m.seq.indexOf("stamp") && renews[1] < m.seq.indexOf("stamp") && m.seq.indexOf("stamp") < m.seq.indexOf("comment"), `the stamp comes after the draft PR and the week's renewal, before the comment (${m.seq.join(", ")})`);
+      ok(baseResult.stamped === true && baseResult.published, "the result says it was stamped");
+      ok(stampNotes(m.dir).length === 1 && stampNotes(m.dir)[0] === "the claim was stamped waiting on the maintainer", "and the run's record says so in one line");
+    });
+
+    await section("publish: a stamp the brain already holds is a stamp", async () => {
+      const m = makePublish(root, { stamp: "unchanged" });
+      const r = await publish(m.input, m.deps);
+      ok(r.stamped && outcomeOf(r) === outcomeOf(baseResult) && stampNotes(m.dir)[0]?.includes("it already read so"), "an unchanged answer counts as stamped, and the record says the claim already read so");
+    });
+
+    for (const [scenario, what, said] of [
+      ["released", "a stamp refused CLAIM_RELEASED", "refused CLAIM_RELEASED"],
+      ["not-yours", "a stamp refused CLAIM_NOT_YOURS", "refused CLAIM_NOT_YOURS"],
+      ["unattributed", "a stamp refused CLAIM_UNATTRIBUTED", "refused CLAIM_UNATTRIBUTED"],
+      ["no-route", "a brain with no such route (404 NO_ROUTE)", "the brain has no such route yet"],
+      ["other-404", "a 404 that is the claim's, not the route's", "refused CLAIM_NOT_FOUND"],
+      ["fault", "a fault (500)", "the brain answered 500 FAILED"],
+      ["odd-200", "a 200 in a shape the runner doesn't know", "answered 200 in a shape"],
+      ["network", "a network failure", "set_claim_waiting failed: ECONNRESET"],
+    ] as const) {
+      await section(`publish: ${what} — the publish stands as it was, and the record says so in one line`, async () => {
+        const m = makePublish(root, { stamp: scenario });
+        let threw = false;
+        let r;
+        try {
+          r = await publish(m.input, m.deps);
+        } catch {
+          threw = true;
+        }
+        ok(!threw && r && r.stamped === false, "publish returned a result, not stamped");
+        ok(r && outcomeOf(r) === outcomeOf(baseResult), "every other field of the result is what a publish with the stamp landed gives: published, the PR, the lease, the comment, nothing owed, no person");
+        ok(m.stamps.length === 1, `the stamp is sent once and not again (${m.stamps.length})`);
+        const notes = stampNotes(m.dir);
+        ok(notes.length === 1 && notes[0].startsWith("the claim was not stamped waiting on the maintainer (the publish stands") && notes[0].includes(said) && !notes[0].includes("\n"), `the record holds one line saying why (${notes[0] ?? "none"})`);
+        ok(readRecord(m.dir).pr === 777 && readRecord(m.dir).owed.length === 0 && readToken(claimsDir(root), m.input.claimId).lease_seconds === WEEK, "the record keeps the PR number and owes nothing, and the token file keeps the week's lease");
+        ok(m.seq.includes("comment") && m.seq.indexOf("stamp") < m.seq.indexOf("comment"), "the PR link is still commented on the ticket, after it");
+        ok(!recordText(m.dir).includes(m.input.token) && !recordText(m.dir).includes(m.deps.brainKey), "neither the token nor the key is in the record");
+      });
+    }
+
+    await section("publish: a brain that echoes the token in a stamp's refusal — masked in the record", async () => {
+      const m = makePublish(root, { stamp: "echo" });
+      const r = await publish(m.input, m.deps);
+      const notes = stampNotes(m.dir);
+      ok(r.published && !r.stamped && notes.length === 1 && notes[0].includes("refused REFUSED_CLAIM_INPUT") && notes[0].includes("wc_…"), "the refusal is recorded with the token masked");
+      ok(!recordText(m.dir).includes("a".repeat(64)), "no run of the token's digits is in the record");
+      const net = makePublish(root, { stamp: "network" });
+      await publish(net.input, net.deps);
+      ok(!recordText(net.dir).includes("a".repeat(64)) && stampNotes(net.dir)[0]?.includes("wc_…"), "nor when a thrown transport error carries it");
+      ok(stampLine({ kind: "error", detail: `x ${"y".repeat(900)}` }).length <= 400, "a long detail is cut: the line stays a line");
+      const own = stampLine({ kind: "refused", code: "CLAIM_NOT_YOURS", detail: `held under wc_${"c".repeat(64)}` });
+      ok(!own.includes("c".repeat(64)) && own.includes("refused CLAIM_NOT_YOURS"), "stampLine masks a token in a reply's detail itself, whatever the client masked");
+    });
+
+    await section("publish: no stamp before a publish that did not happen", async () => {
+      for (const [what, opts] of [
+        ["a failed precheck", { precheck: false }], ["a renewal that can't land", { renew: "error" }], ["a closed ticket", { renew: "closed" }],
+        ["a failed push", { push: false }], ["a failed draft PR", { pr: false }], ["a throwing draft PR", { prThrows: true }],
+      ] as const) {
+        const m = makePublish(root, opts as Parameters<typeof makePublish>[1]);
+        const r = await publish(m.input, m.deps);
+        ok(!r.published && !r.stamped && m.stamps.length === 0 && stampNotes(m.dir).length === 0, `${what}: nothing is stamped, and the record has no stamp line`);
+      }
+      const week = makePublish(root, { renew: "week-error" });
+      const wr = await publish(week.input, week.deps);
+      ok(wr.published && week.stamps.length === 1 && wr.stamped, "a week's renewal that failed still stamps: the PR is open and the token file holds the week's lease");
     });
 
     await section("publish: the PR title is masked of tokens before it reaches GitHub", async () => {

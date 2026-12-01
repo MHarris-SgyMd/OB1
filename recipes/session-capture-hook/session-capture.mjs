@@ -64,7 +64,7 @@
  *   bun session-capture.mjs --print-hook claude-code --event Stop --min-interval 20   # the coarser checkpoint: a turn, at most every 20 min
  *   bun session-capture.mjs --check                      # config + endpoint (warned if on a pre-v2.0.0 stack's legacy root or tier route) + key scope; writes nothing
  *   bun session-capture.mjs --dry-run <transcript.jsonl> # print what WOULD be sent; sends nothing (--event PreCompact --trigger auto previews a checkpoint's)
- *   bun session-capture.mjs --print-hook claude-code --claims   # the claims hook: renews a worktree's work claims while a session works (SMD-3602)
+ *   bun session-capture.mjs --print-hook claude-code --claims   # the claims hook: renews a worktree's work claims while a session works (SMD-3602), and stamps each in work at a prompt (SMD-4596)
  *   bun session-capture.mjs --renew-claims [--cwd <dir>] [--claim <id>]  # renew the claims this worktree keeps tokens for, now
  *   bun session-capture.mjs --copy-forget <id> --from <name> [--client-key <uuid>] [--brain <name>] [--yes]  # copy a forget the hook missed (SMD-4411); says what it would do until --yes
  *   bun session-capture.mjs                              # as the hook: hook JSON on stdin
@@ -80,7 +80,8 @@
  *   { "brains": [{ "name": "stable", "url": "…/mcp", "key_file": "…" }, { "name": "canary", … }] }
  * A brain's `claim_key` (or `claim_key_file`) is the key agents claim work
  * with, which renews the claims whose tokens a worktree keeps in
- * `.work-claims/` (SMD-3602).
+ * `.work-claims/` (SMD-3602); with the claims hook pasted, a prompt also stamps
+ * each live one in work (SMD-4596).
  * State and log: ${XDG_STATE_HOME:-~/.local/state}/open-brain/session-capture/
  * (the first brain's; each brain after it under brains/<name>/, its own queue,
  * chains and log: a brain away delays no other).
@@ -93,7 +94,7 @@ import { CONFIG_PATH, SELF, STATE_BASE, STATE_DIR, readState, useSelf, useStateR
 import { SECRET_MODES, SECRET_PATTERNS, describeRedactions, redactSecrets, redactionMarker, scanForSecrets, secretMode } from "./lib/secrets.mjs";
 import { CaptureError, REFUSAL_RE, SDK_ERROR_RE, parseRpcBody, providerMends, resultText, rpc, verdictOf } from "./lib/rpc.mjs";
 import { endpointOf, loadBrains, loadConfig, splitUserinfo } from "./lib/config.mjs";
-import { CLAIMS_DIRNAME, claimFiles, renewClaim, renewClaims, renewEveryMs, worktreeRoot } from "./lib/claims.mjs";
+import { CLAIMS_DIRNAME, NO_STAMP_TOOL_MS, STAMP_BUDGET_MS, STAMP_EVERY_MS, STAMP_RETRY_MS, claimFiles, renewClaim, renewClaims, renewEveryMs, stampClaim, worktreeRoot } from "./lib/claims.mjs";
 import { DEFAULT_EVENTS, EVENTS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, TRIGGERS, TRIGGER_EVENTS, VERSION_RE, checkpointOf, eventSpec } from "./lib/hook.mjs";
 import { LIMITS, NOT_TICKETS, assistantExcerpt, cleanEpisode, episodeChain, gateFindings, headerTickets, provenanceOf, redactEpisode, renderSummary, scanSummary, segment, stripInjected, ticketsIn } from "./lib/episode.mjs";
 import { parseClaudeCode, parseCodex, sniffHarness, summariseTranscript } from "./lib/transcript.mjs";
@@ -103,7 +104,7 @@ import { FANOUT_TOOLS, drainWrites, dropCopiesOf, enqueueWrite, fanOutPlan, lost
 import { claimsHookJson, fanOutHookJson, hookJson, main } from "./lib/cli.mjs";
 // The exports that moved to lib/ (SMD-4338), re-exported so every name this file exported before is still its own: the suite,
 // the agent runner, server-portable's suite and db/test-live.ts import from here.
-export { CLAIMS_DIRNAME, CONFIG_PATH, CaptureError, DEFAULT_EVENTS, EVENTS, FANOUT_TOOLS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, LIMITS, NOT_TICKETS, REFUSAL_RE, RUN_MAX, SDK_ERROR_RE, SECRET_MODES, SECRET_PATTERNS, STATE_BASE, STATE_DIR, TRIGGERS, TRIGGER_EVENTS, VERSION_RE, aheadOf, assistantExcerpt, checkpointOf, claimFiles, claimsHookJson, cleanEpisode, describeRedactions, drainWrites, dropCopiesOf, egressRefusalForModel, endpointOf, enqueueWrite, episodeChain, eventSpec, fanOutHookJson, fanOutPlan, gateFindings, headerTickets, hookJson, landedAfter, landedBefore, loadBrains, loadConfig, lostForget, main, modelStatusLine, modelSummary, newerInFlight, parseClaudeCode, parseCodex, parseRpcBody, pendingWrites, pointerFor, postCapture, postPending, postWrite, prepare, provenanceOf, providerMends, queueForget, readState, redactEpisode, redactSecrets, redactionMarker, renderSummary, renewClaim, renewClaims, renewEveryMs, resultIsError, resultText, rpc, scanForSecrets, scanSummary, secretMode, segment, shellWord, shownUrl, sniffHarness, splitUserinfo, stripInjected, summariseTranscript, ticketsIn, useStateRoot, verdictOf, worktreeRoot };
+export { CLAIMS_DIRNAME, NO_STAMP_TOOL_MS, STAMP_BUDGET_MS, STAMP_EVERY_MS, STAMP_RETRY_MS, stampClaim, CONFIG_PATH, CaptureError, DEFAULT_EVENTS, EVENTS, FANOUT_TOOLS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, LIMITS, NOT_TICKETS, REFUSAL_RE, RUN_MAX, SDK_ERROR_RE, SECRET_MODES, SECRET_PATTERNS, STATE_BASE, STATE_DIR, TRIGGERS, TRIGGER_EVENTS, VERSION_RE, aheadOf, assistantExcerpt, checkpointOf, claimFiles, claimsHookJson, cleanEpisode, describeRedactions, drainWrites, dropCopiesOf, egressRefusalForModel, endpointOf, enqueueWrite, episodeChain, eventSpec, fanOutHookJson, fanOutPlan, gateFindings, headerTickets, hookJson, landedAfter, landedBefore, loadBrains, loadConfig, lostForget, main, modelStatusLine, modelSummary, newerInFlight, parseClaudeCode, parseCodex, parseRpcBody, pendingWrites, pointerFor, postCapture, postPending, postWrite, prepare, provenanceOf, providerMends, queueForget, readState, redactEpisode, redactSecrets, redactionMarker, renderSummary, renewClaim, renewClaims, renewEveryMs, resultIsError, resultText, rpc, scanForSecrets, scanSummary, secretMode, segment, shellWord, shownUrl, sniffHarness, splitUserinfo, stripInjected, summariseTranscript, ticketsIn, useStateRoot, verdictOf, worktreeRoot };
 
 // This file, by its own url: the path its detached children re-run and its guard compares (lib/state.mjs, SELF).
 useSelf(fileURLToPath(import.meta.url));
