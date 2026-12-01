@@ -352,6 +352,7 @@ free_rows() {
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-tier-sh.ts
   nodb .                 deploy/test-canary-upgrade.ts
+  nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-server.ts
   nodb server-portable    test-auth.ts
   nodb server-portable    test-rest.ts
