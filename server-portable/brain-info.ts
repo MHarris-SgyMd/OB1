@@ -358,6 +358,14 @@ export interface WorkerHeartbeat {
   /** The sleep scheduler's own re-embed key (`reembed:<model>@<dim>`), on its row only; absent on a row from a scheduler that runs no re-embed — v1.9.0's — or whose width or model name forms no key a row carries (SMD-2679 PR 4b-2, SMD-3486). */
   reembedJob?: string;
   /**
+   * The sleep scheduler's own re-tag key (`retag:<model>@p<version>`), on its
+   * row only (SMD-2298 PR 4b-2; written since PR 4b-3, where it runs re-tag);
+   * absent on a row from a scheduler that runs no re-tag — one before 4b-3, or
+   * under --retag off — or whose metadata model's name forms no key a row
+   * carries (retagKeyUnfit).
+   */
+  retagJob?: string;
+  /**
    * board-sync held by Linear's rate limit (SMD-4133): no pass, so no request,
    * until `until` (a UTC instant), by the reset time Linear sent (`linear`) or
    * a backoff when it sent none (`backoff`). On a live board-sync row alone;
@@ -463,10 +471,26 @@ export function reembedKeyUnfit(model: string, dim: number): "width" | "model" |
   if (!(Number.isSafeInteger(dim) && dim > 0 && dim < 1e9)) return "width";
   return REEMBED_OWN_KEY.test(`reembed:${model}@${dim}`) && HEARTBEAT_KEY.test(`heartbeat:reembed:${model}@${dim}`) ? null : "model";
 }
+/** A metadata model's own re-tag key, `retag:<model>@p<version>`, nothing after: the model and the tag prompt's version. */
+const RETAG_OWN_KEY = new RegExp(`^retag:(${NAME_CHARS}{1,200})@p(0|[1-9][0-9]{0,8})$`);
+/**
+ * Why a metadata model and the tag prompt's version form no re-tag key the
+ * heartbeat rows carry — the version, or the model's name — or null where
+ * they do: reembedKeyUnfit's rule for re-tag (SMD-2298 PR 4b-2). A hand
+ * follower's row, `heartbeat:retag:<model>@p<version>`, is the shorter
+ * bound — `<model>@p<version>` at most 120 characters — so the scheduler,
+ * which runs re-tag since PR 4b-3, sees and refuses beside any follower of the
+ * key it runs. The version is the code's own whole number
+ * (METADATA_PROMPT_VERSION), never configured.
+ */
+export function retagKeyUnfit(model: string, promptVersion: number): "version" | "model" | null {
+  if (!(Number.isSafeInteger(promptVersion) && promptVersion >= 0 && promptVersion < 1e9)) return "version";
+  return RETAG_OWN_KEY.test(`retag:${model}@p${promptVersion}`) && HEARTBEAT_KEY.test(`heartbeat:retag:${model}@p${promptVersion}`) ? null : "model";
+}
 /** The sleep scheduler's own row, if it has one, fresh or not. */
 export const sleepBeatOf = (beats: readonly WorkerHeartbeat[]): WorkerHeartbeat | undefined => beats.find((b) => b.worker === "sleep");
-/** The fresh re-embed followers run by hand: the scheduler refuses beside any of them. */
-export const handFollowersOf = (beats: readonly WorkerHeartbeat[]): WorkerHeartbeat[] => beats.filter((b) => b.worker === "reembed" && freshBeat(b));
+/** The fresh hand followers of a pass the scheduler runs, re-embed or re-tag (SMD-2298 PR 4b-2): it refuses beside any of them — re-tag's where it runs re-tag (PR 4b-3), its row carrying retagJob. */
+export const handFollowersOf = (beats: readonly WorkerHeartbeat[], worker: "reembed" | "retag"): WorkerHeartbeat[] => beats.filter((b) => b.worker === worker && freshBeat(b));
 /**
  * A model switch the scheduler set aside, against the record as it stands:
  * made since its word — the record its model, or none, which the scheduler
@@ -502,10 +526,10 @@ export function reembedRunner(beats: readonly WorkerHeartbeat[] | null | undefin
     // Only a forged row names another model than the one it runs; names outside the alphabet are judged by the record alone (review pass 7).
     if (!set.unprintable && set.configured !== schedModel) return { by: "nobody" };
     // Made since its word — the record its model, or none — it clears.
-    return recordDiffers ? { by: "aside", beat: sleep } : { by: "scheduler", beat: sleep, down: null, clears: sleep.running ? "poll" : "sleep", conflicts: handFollowersOf(beats) };
+    return recordDiffers ? { by: "aside", beat: sleep } : { by: "scheduler", beat: sleep, down: null, clears: sleep.running ? "poll" : "sleep", conflicts: handFollowersOf(beats, "reembed") };
   }
   if (recordDiffers) return { by: "aside", beat: sleep };
-  return { by: "scheduler", beat: sleep, down: set ? set.kind : null, clears: null, conflicts: handFollowersOf(beats) };
+  return { by: "scheduler", beat: sleep, down: set ? set.kind : null, clears: null, conflicts: handFollowersOf(beats, "reembed") };
 }
 
 /** Why a sleep stopped on its budget: its clock spent, or a pass's statement cancelled past statement_timeout (SMD-2679). */
@@ -624,7 +648,7 @@ export type SleepHoldWhy = (typeof SLEEP_HOLD_WHY)[number];
  * them: the subject sweep the fourth, beside consolidation (SMD-3306 PR 6b-2;
  * read since PR 6b-1, as SMD-3379 PR 1c-2's readers were before it), and the
  * re-tag pass, read for a re-tag follower's own `waitingMidPass` ahead of the
- * scheduler's (SMD-2298 PR 4a-2; PR 4b runs it).
+ * scheduler's (SMD-2298 PR 4a-2; the scheduler runs it since PR 4b-3).
  */
 export const SLEEP_PASSES = ["reembed", "extract", "consolidate", "subjects", "retag"] as const;
 /** A pass the sleep scheduler runs (SLEEP_PASSES). */
@@ -1019,6 +1043,8 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       : undefined;
     // Its own re-embed key (SMD-2679 PR 4b-2), a model's own key or left off.
     const reembedJob = worker === "sleep" && typeof v!.reembedJob === "string" && REEMBED_OWN_KEY.test(v!.reembedJob) ? v!.reembedJob : undefined;
+    // Its own re-tag key (SMD-2298 PR 4b-2), a metadata model's own key or left off.
+    const retagJob = worker === "sleep" && typeof v!.retagJob === "string" && RETAG_OWN_KEY.test(v!.retagJob) ? v!.retagJob : undefined;
     heartbeats.push({
       key: r.key as string,
       worker: worker!,
@@ -1043,6 +1069,7 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ...(budget ? { budget } : {}),
       ...(aside ? { aside } : {}),
       ...(reembedJob ? { reembedJob } : {}),
+      ...(retagJob ? { retagJob } : {}),
       ...(paused ? { paused } : {}),
       ...(holds ? { holds } : {}),
       ...(limited ? { limited } : {}),
@@ -2821,7 +2848,7 @@ export function subjectRepoLine(db: Pick<DatabaseSummary, "subjectRepo" | "unrea
   const repo = cut(JSON.stringify(r.repo).slice(1, -1), 160);
   return r.refused === null
     ? `${repo} (${when}): a bare pr: or version: key is scoped to it${r.links ? ", and a pr: key whose GitHub link names another repository to that one" : " — migration 155 is not applied, so a GitHub link names no other repository"}`
-    : `${repo}, REFUSED, so no bare pr: or version: key can be written (${when}): ${cut(r.refused, 300)}. An operator key sets it again, or clears it, with SELECT set_subject_repo(<repo or NULL>, <its actor envelope>) (over REST and MCP in SMD-3887 PR 3b-2)`;
+    : `${repo}, REFUSED, so no bare pr: or version: key can be written (${when}): ${cut(r.refused, 300)}. An operator key sets it again, or clears it, through set_subject_repo${r.links ? "" : ", once migration 155 is applied (the operation refuses before it)"}`;
 }
 
 /**

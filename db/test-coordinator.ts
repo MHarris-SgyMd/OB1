@@ -122,6 +122,11 @@ const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c
   const dumped = CHILDREN.sleep.args({ OB1_SLEEP_DUMP_DIR: "/var/lib/ob1/no such dir", OB1_SLEEP_STATEMENT_TIMEOUT: "0" });
   ok(dumped.slice(-2).join("|") === "--dump-dir|/var/lib/ob1/no such dir" && dumped[dumped.indexOf("--statement-timeout") + 1] === "0",
     "sleep: --dump-dir only when set, the path one argument with its space; a 0 kept, not the default");
+  // Re-tag's opt-out (SMD-2298 PR 4b-3): handed as it is, sleep the judge of the word; unset or blank, no flag, re-tag on.
+  const retagOff = CHILDREN.sleep.args({ OB1_SLEEP_RETAG: "off" });
+  ok(retagOff.slice(-2).join("|") === "--retag|off" && CHILDREN.sleep.args({ OB1_SLEEP_RETAG: "maybe" }).slice(-2).join("|") === "--retag|maybe"
+      && !args("sleep").includes("--retag") && !args("sleep", { OB1_SLEEP_RETAG: "" }).includes("--retag") && CHILDREN.sleep.own.includes("OB1_SLEEP_RETAG") && !CHILDREN.sleep.digits.includes("OB1_SLEEP_RETAG" as never),
+    `sleep: OB1_SLEEP_RETAG handed as --retag, a word sleep refuses unless on or off; unset or blank, none (${retagOff.join(" ")})`);
   ok(CHILDREN.sleep.requireKey && CHILDREN.extract.requireKey && CHILDREN.consolidate.requireKey && !CHILDREN["board-sync"].requireKey,
     "the key guard on the three that name themselves by OB1_WORKER_KEY, not on board-sync");
   ok(CHILDREN.sleep.digits.length === 10 && CHILDREN.extract.digits.join() === "OB1_EXTRACT_FOLLOW,OB1_EXTRACT_WORKERS", "every number setting guarded digits only");

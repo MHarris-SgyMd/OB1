@@ -48,6 +48,12 @@ export const APP_PERMISSIONS: Record<string, string> = { ...TOKEN_PERMISSIONS, m
 /** The login the App's PRs carry. */
 export const botLogin = (slug: string): string => `${slug}[bot]`;
 /**
+ * The commit identity the sessions use once the App is configured: its bot user's login and the noreply address GitHub
+ * attributes to that user (`<user id>+<slug>[bot]@users.noreply.github.com`), so the commits the App pushes show as its
+ * own. The user id is the bot user's (GET /users/<slug>[bot]), not the App's id; `setup.ts check-github-app` checks it.
+ */
+export const botIdentity = (slug: string, botUserId: string): { name: string; email: string } => ({ name: botLogin(slug), email: `${botUserId}+${botLogin(slug)}@users.noreply.github.com` });
+/**
  * An installation token's shape, read as an opaque string: `ghs_` and what follows. Since 2026 GitHub mints the
  * stateless `ghs_<app id>_<JWT>` form, about 520 characters with `_`, `.` and `-` in it, and says to treat it as
  * opaque; the legacy form was 40. Bounded, and with nothing that could end a header line.
@@ -275,14 +281,16 @@ export async function installationToken(fetchImpl: Fetch, app: App, pem: string,
 }
 
 /**
- * The config keys the runner's bare repository may carry: what `git clone --bare` writes (`extensions.refstorage` with
- * the reftable format, Git 3.0's planned default), the two run.ts sets, and `git maintenance register`'s strategy. A
- * push reads the repository's config, and a key outside this list (a proxy or TLS setting, a URL rewrite, a remote named
- * by the URL pushed to, an include, a credential helper, a command, an extension such as `worktreeConfig` that brings in
+ * The config keys the runner's bare repository may carry: what `git init --bare` writes (`extensions.refstorage` with
+ * the reftable format, Git 3.0's planned default), the `remote.origin.url` a repository made by `git clone --bare`
+ * before SMD-4574 carries until its first sweep removes it (live-run.ts sweepBareRepo; a bare clone writes no
+ * `remote.origin.fetch`, so none is allowed), the two run.ts sets, and `git maintenance register`'s strategy. A push
+ * reads the repository's config, and a key outside this list (a proxy or TLS setting, a URL rewrite, a remote named by
+ * the URL pushed to, an include, a credential helper, a command, an extension such as `worktreeConfig` that brings in
  * another file) could send the token elsewhere or run code. The runner writes none, so one there means tampering. An
  * allowlist, since a denylist missed `config.worktree` and `remote.<url>.url` (review pass 3).
  */
-export const REPO_CONFIG_ALLOWED = /^(core\.(repositoryformatversion|filemode|bare|ignorecase|precomposeunicode|logallrefupdates|symlinks)|remote\.origin\.(url|fetch)|gc\.auto|maintenance\.(auto|strategy)|extensions\.(objectformat|refstorage))$/i;
+export const REPO_CONFIG_ALLOWED = /^(core\.(repositoryformatversion|filemode|bare|ignorecase|precomposeunicode|logallrefupdates|symlinks)|remote\.origin\.url|gc\.auto|maintenance\.(auto|strategy)|extensions\.(objectformat|refstorage))$/i;
 
 /** The keys of `git config --show-scope --name-only --list` the push may not run with: any outside the allowlist, in any scope but the command line's (this call passes none of its own beyond the self-check's). */
 export function repoConfigProblems(listing: string): string[] {
