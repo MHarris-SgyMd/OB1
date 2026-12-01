@@ -17,10 +17,11 @@ import { createRestClient, DEFAULT_REST_URL } from "../rest-client/index.ts";
 import { loadPlugins, type LoadedPlugin } from "../server-portable/core/plugins.ts";
 import { listenHostFrom, routable } from "../server-portable/auth.ts";
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "../server-portable/shutdown.ts";
-import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, startTelemetry } from "../server-portable/telemetry.ts";
-import { observeListenStreams } from "../server-portable/tracing.ts";
+import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, sayListenPass, startTelemetry } from "../server-portable/telemetry.ts";
+import { observeListenPass, observeListenStreams } from "../server-portable/tracing.ts";
 import { createMcpApp, edgeFrom, REST_TIMEOUT_MS } from "./app.ts";
 import { createListenStreams } from "./listen-streams.ts";
+import { createListenPass } from "./listen-pass.ts";
 import { createExchanger, exchangeSettings } from "./exchange.ts";
 import { originProblem } from "../server-portable/oauth-edge.ts";
 
@@ -93,6 +94,14 @@ if (import.meta.main && !edge.origin && env.OB1_AUTH_SECRET_MCP?.trim()) {
 const exchanger = exchange ? createExchanger(exchange) : null;
 /** The listen streams this server holds open, where it holds any (listen-streams.ts, SMD-4347): the app counts them, and the stop closes them. */
 const listenStreams = createListenStreams();
+/**
+ * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each
+ * caller that holds one still stands, and the streams of those that do not are ended; left without an answer, it
+ * asks on until it has one, a stream held or not. Made only where the server holds streams; its timer keeps no
+ * process alive, and is stopped as the stop's drain ends. Each of its lines goes to stderr, and as a log record
+ * where log records are sent.
+ */
+const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); } }) : null;
 const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });
 
 let bunServer: Stoppable | undefined;
@@ -107,7 +116,11 @@ if (import.meta.main) {
   // beside the next server's until the old series went stale (review pass 1).
   void startTelemetry(SERVICE_NAME).then((set) => {
     if (set && listenStreams.hold && !observeListenStreams(() => (stop.drainEnded ? 0 : listenStreams.count))) console.warn("telemetry: the count of open listen streams (ob1.mcp.listen_streams) could not be made, and is not sent (SMD-4458)");
+    // …and how long its pass has had no answer (SMD-4493), which keyed /health cannot show while the REST core is away.
+    // From the end of the stop's drain it reads 0, as the count does: no pass is made after it.
+    if (set && listenPass && !observeListenPass(() => (stop.drainEnded ? 0 : listenPass.unansweredS()))) console.warn("telemetry: how long the listen pass has had no answer (ob1.mcp.listen_pass.unanswered) could not be made, and is not sent (SMD-4493)");
   });
+  listenPass?.start();
   const grace = drainBoundFrom(env.OB1_STOP_GRACE);
   if (grace.problem) console.warn(grace.problem);
   // As server-portable's index.ts stopped, and the REST core stops (SMD-2250): the server's own requests in flight, and the tool calls a request no longer counts
@@ -122,7 +135,7 @@ if (import.meta.main) {
     // flush, or at its cut. Given only where the server holds any, so a server that holds none stops as it always has.
     // As the drain ends, each stream still open has its end recorded, as the stop's (SMD-4459): then, and not at its
     // close, so that the flush sends it.
-    ...(listenStreams.hold ? { heldCount: () => listenStreams.count, closeHeld: () => listenStreams.close(), onDrainEnd: () => { stop.drainEnded = true; listenStreams.stopped(); } } : {}),
+    ...(listenStreams.hold ? { heldCount: () => listenStreams.count, closeHeld: () => listenStreams.close(), onDrainEnd: () => { stop.drainEnded = true; listenPass?.stop(); listenStreams.stopped(); } } : {}),
     // The telemetry still batched goes under a bound of its own, said on its own; cut short, what each signal still
     // held is said by count (as the REST core's, SMD-2902).
     mark: markTelemetry,

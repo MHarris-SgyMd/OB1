@@ -334,6 +334,7 @@ free_rows() {
   nodb .                 deploy/federated/test-broker.ts
   nodb .                 scripts/ci-step-times.ts --self-check
   nodb .                 scripts/suite-sections.ts --self-check
+  nodb .                 scripts/podman-forwarding.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
   nodb .                 scripts/agent-runner/probes.ts --self-check
   nodb .                 scripts/agent-runner/gate-check.ts --self-check
@@ -347,8 +348,10 @@ free_rows() {
   nodb .                 scripts/agent-runner/live-run.ts --self-check
   nodb .                 scripts/agent-runner/publish-check.ts --self-check
   nodb .                 scripts/agent-runner/github-check.ts --self-check
+  nodb .                 scripts/agent-runner/precheck-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-tier-sh.ts
+  nodb .                 deploy/test-canary-upgrade.ts
   nodb server-portable    test-server.ts
   nodb server-portable    test-auth.ts
   nodb server-portable    test-rest.ts
@@ -370,6 +373,7 @@ free_rows() {
   nodb evals              eval-transitive-freshness.ts --self-check
   nodb evals              eval-stated-status.ts --self-check
   nodb evals              eval-priority.ts --self-check
+  nodb evals              eval-priority-gates.ts --self-check
   nodb evals              eval-inferred-priority.ts --self-check
   nodb evals              eval-claim-validity.ts --self-check
   nodb evals              board-replay.ts --self-check
@@ -610,6 +614,7 @@ main() {
   # told; this one is the throwaway with-postgres.sh started, as CI's is.
   OB1_FIXTURE_RESET=1 run evals eval-projection-replay.ts --fixture-check
   OB1_FIXTURE_RESET=1 run evals eval-priority.ts --seeded
+  OB1_FIXTURE_RESET=1 run evals eval-priority-gates.ts --seeded
   run server-portable    test-egress.ts
   run server-portable    test-audit.ts
   run server-portable    test-update-delete.ts

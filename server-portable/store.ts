@@ -1663,6 +1663,46 @@ export function normaliseSetCap(r: unknown): SetCapResult {
   throw new Error(`set_work_claim_cap answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
 }
 
+/**
+ * set_subject_repo's answer (153's setter, 155's mapping; SMD-3887 PR 3b-2). `changed` false: the repository given was
+ * the one standing. `repo` the setting now (null: none, keys unscoped), `previous` the one it replaced; `mapped` the keys
+ * moved to a scoped twin written for them and `closedAlone` those closed beside a scoped twin that stood already (a
+ * remap's among both), `remapped` how many of those were scoped to the previous repository, `unscopable` the keys too
+ * long once scoped and left bare, `keys` the distinct keys they moved to, `thoughts` the thoughts they stand on.
+ * Refused: NOT_OPERATOR (`kind` what the key is), BAD_REPO (in 153's words: the schema keeps it unreachable),
+ * REMAP_NEEDS_REPO (a remap with no repository) and TOO_MANY_KEYS (the keys and their targets past the cap; `targets`
+ * null where the bound on the keys alone refused).
+ */
+export type SetSubjectRepoResult =
+  | {
+      ok: true; changed: boolean; repo: string | null; previous: string | null; setAt: string | null; setBy: string | null;
+      mapped: number; closedAlone: number; unscopable: number; remapped: number; keys: number; thoughts: number;
+    }
+  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | { ok: false; error: "BAD_REPO" | "REMAP_NEEDS_REPO"; message: string }
+  | { ok: false; error: "TOO_MANY_KEYS"; keys: number; targets: number | null; max: number; message: string };
+
+/** set_subject_repo's jsonb (153, 155) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
+export function normaliseSetSubjectRepo(r: unknown): SetSubjectRepoResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const count = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
+  if (o?.ok === true && typeof o.changed === "boolean") {
+    const n = [o.mapped, o.closed_alone, o.unscopable, o.remapped, o.keys, o.thoughts].map(count);
+    if (n.every((x) => x !== null) && (o.repo === null || typeof o.repo === "string") && (o.previous === null || typeof o.previous === "string")) {
+      const [mapped, closedAlone, unscopable, remapped, keys, thoughts] = n as number[];
+      return { ok: true, changed: o.changed, repo: word(o.repo), previous: word(o.previous), setAt: isoTimestampOrNull(o.set_at), setBy: word(o.set_by),
+               mapped, closedAlone, unscopable, remapped, keys, thoughts };
+    }
+  }
+  if (o?.ok === false && o.error === "NOT_OPERATOR") return { ok: false, error: "NOT_OPERATOR", kind: word(o.kind), message: word(o.message) ?? "" };
+  if (o?.ok === false && (o.error === "BAD_REPO" || o.error === "REMAP_NEEDS_REPO") && typeof o.message === "string") return { ok: false, error: o.error, message: o.message };
+  if (o?.ok === false && o.error === "TOO_MANY_KEYS" && count(o.keys) !== null && count(o.max) !== null && (o.targets === null || count(o.targets) !== null)) {
+    return { ok: false, error: "TOO_MANY_KEYS", keys: count(o.keys)!, targets: o.targets === null ? null : count(o.targets), max: count(o.max)!, message: word(o.message) ?? "" };
+  }
+  throw new Error(`set_subject_repo answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
+}
+
 /** A claim release_holder_claims ended, as list_work_claims identifies it: its id, ticket and piece (null for a whole-ticket claim). */
 export type ReleasedClaim = { id: string; issue: string; piece: string | null };
 
@@ -1994,6 +2034,47 @@ export function normaliseEffectivePriority(r: unknown, what: string): EffectiveP
 
 /** A live or lapsed claim an agenda item names (115): the holder's key name, the piece, and when its lease ends or ended. */
 export type AgendaClaim = { holder: string; piece: string | null; label: string | null; at: string };
+/** The open item an agenda row gates (migration 156, SMD-4594): its key, its counted level (1 to 5), its due time and the links between them. */
+export type AgendaGate = { key: string; level: number; dueAt: string | null; hops: number };
+/** What moved an agenda row above a better score (migration 156). */
+export const AGENDA_MOVES = ["due", "gates"] as const;
+export type AgendaMove = (typeof AGENDA_MOVES)[number];
+/**
+ * A blocked item the agenda names (migration 157, SMD-4594): what it is, its score and level, its own `blockers`, and
+ * `startable`, the first of the agenda's rows at the end of its chains of blockers, each with its place and how many
+ * links back it is. `startableTotal` counts all such rows; `roots` every open blocker behind it that nothing blocks,
+ * a row or not (claimed, started, waiting, out of the scope, another system's, or a ticket the brain does not hold).
+ * `counted` is the level compared with the floor: `level` when it states one, else the level it inherits
+ * (`inheritedFrom`) or the unknown weight (review pass 1: such an item was named with no level to show for it).
+ */
+export type AgendaBlockedItem = {
+  kind: "ticket" | "item";
+  key: string;
+  source: string;
+  title: string;
+  project: string | null;
+  status: string | null;
+  statusType: string | null;
+  effective: number;
+  level: number | null;
+  inheritedFrom: (PriorityItem & { level: number; hops: number }) | null;
+  counted: number;
+  dueAt: string | null;
+  overdue: boolean;
+  claimed: AgendaClaim[];
+  blockers: string[];
+  startable: { key: string; rank: number; hops: number }[];
+  startableTotal: number;
+  roots: number;
+  /** Its own blockers that no order of work finishes, each on a blocks ring or behind one (review pass 2): starting a root does not free it. */
+  noWayOut: string[];
+};
+/**
+ * The blocked items at or above the first listed row's level (migration 157): `floor` is the level that row counted
+ * (null when no row is listed, and every blocked item counts), `total` how many there are, `items` the first of them,
+ * the higher level first.
+ */
+export type AgendaBlockedAbove = { floor: number | null; total: number; items: AgendaBlockedItem[] };
 /** The agenda's orders (migration 129, SMD-4192). */
 export const AGENDA_ORDERS = ["priority", "due"] as const;
 export type AgendaOrder = (typeof AGENDA_ORDERS)[number];
@@ -2025,6 +2106,21 @@ export type AgendaItem = {
   urgency: number;
   overdue: boolean;
   unblocks: number;
+  /**
+   * What it gates (migration 156, SMD-4594): the one open item behind it the order read, the highest counted level and
+   * then the soonest due time among them, and how many links on it is. Null for none, and from a brain before 156.
+   */
+  gates: AgendaGate | null;
+  /**
+   * The place its score alone gave it (137's order: effective, the sooner due time, the count). The list does not
+   * follow `effective` (docs/priority.md, D6), and `movedBy` says why a row stands above a better one. Null from a brain before 156.
+   */
+  scoreRank: number | null;
+  /**
+   * What put it above a row whose score's place is better, compared with every row below it in the whole list: `gates`,
+   * what it gates; `due`, its own due time, read before the unblocks step. Both, either or neither. Empty from a brain before 156.
+   */
+  movedBy: AgendaMove[];
   terms: PriorityTerm[];
   winner: PriorityAssertion | null;
   claimed: AgendaClaim[];
@@ -2044,6 +2140,12 @@ export type AgendaResult = {
   total: number;
   unknown: number;
   leftOut: { blocked: number; claimed: number; started: number; waiting: number };
+  /**
+   * The blocked items at or above the first listed row's level, each with the startable tickets behind it (157,
+   * SMD-4594): a blocks link takes an item off the list, so without this a blocked High is only one of
+   * `leftOut.blocked`. Null with include_blocked (they are rows then), and from a brain before 157.
+   */
+  blockedAbove: AgendaBlockedAbove | null;
   boardSync: { at: string; outcome: unknown } | null;
   /** False when the role may not read work_claims (the claims group is soft): no claim was filtered or named. */
   claimsRead: boolean;
@@ -2079,6 +2181,63 @@ const claimsOf = (v: unknown, what: string): AgendaClaim[] => {
   });
 };
 
+const placeOf = (n: number, what: string): number => {
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return n;
+};
+/** 156's `moved_by`: null or absent is none (a brain before 156); anything but a list of the known moves throws. */
+const movedOf = (v: unknown, what: string): AgendaMove[] => {
+  if (v === null || v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((m) => (AGENDA_MOVES as readonly unknown[]).includes(m))) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return AGENDA_MOVES.filter((m) => v.includes(m));
+};
+/** 156's `gates`: null or absent is null (none, or a brain before 156); any other shape throws. */
+const gateOf = (v: unknown, what: string): AgendaGate | null => {
+  if (v === null || v === undefined) return null;
+  const o = typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  const due = o?.due_at ?? null;
+  if (!o || typeof o.key !== "string" || !Number.isInteger(o.level) || (o.level as number) < 1 || (o.level as number) > 5 || !Number.isInteger(o.hops) || (o.hops as number) < 1
+      || (due !== null && typeof due !== "string" && !(due instanceof Date))) {
+    throw new Error(`${what} answered what an agenda item gates in a shape this server cannot read`);
+  }
+  return { key: o.key, level: o.level as number, dueAt: due === null ? null : isoTimestamp(due as string | Date), hops: o.hops as number };
+};
+
+/** 157's `blocked_above`: null or absent is null (include_blocked, or a brain before 157); any other shape throws. */
+const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => {
+  if (v === null || v === undefined) return null;
+  const bad = () => new Error(`${what} answered the agenda's blocked items in a shape this server cannot read`);
+  const num = (x: unknown): number => (typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" ? Number(x) : NaN);
+  const count = (x: unknown, least = 0): number => { const n = num(x); if (!Number.isInteger(n) || n < least) throw bad(); return n; };
+  const o = typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  if (!o || !Array.isArray(o.items) || (o.floor !== null && !Number.isFinite(num(o.floor)))) throw bad();
+  const items = (o.items as unknown[]).map((it): AgendaBlockedItem => {
+    const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
+    const due = i?.due_at ?? null;
+    if (!i || (i.kind !== "ticket" && i.kind !== "item") || typeof i.key !== "string" || typeof i.source !== "string" || !Number.isFinite(num(i.effective))
+        || (i.level !== null && i.level !== undefined && !Number.isInteger(num(i.level))) || !Number.isFinite(num(i.counted)) || (due !== null && typeof due !== "string" && !(due instanceof Date))
+        || !Array.isArray(i.blockers) || !(i.blockers as unknown[]).every((b) => typeof b === "string") || !Array.isArray(i.startable)
+        || !Array.isArray(i.no_way_out) || !(i.no_way_out as unknown[]).every((b) => typeof b === "string")) throw bad();
+    const inh = i.inherited_from === null || i.inherited_from === undefined ? null : typeof i.inherited_from === "object" ? (i.inherited_from as Record<string, unknown>) : undefined;
+    if (inh === undefined || (inh && (typeof inh.kind !== "string" || typeof inh.key !== "string" || !Number.isFinite(num(inh.level)) || !Number.isInteger(num(inh.hops))))) throw bad();
+    const startable = (i.startable as unknown[]).map((st) => {
+      const r = st !== null && typeof st === "object" ? (st as Record<string, unknown>) : undefined;
+      if (!r || typeof r.key !== "string") throw bad();
+      return { key: r.key, rank: count(r.rank, 1), hops: count(r.hops, 1) };
+    });
+    return {
+      kind: i.kind, key: i.key, source: i.source, title: typeof i.title === "string" ? i.title : "", project: typeof i.project === "string" ? i.project : null,
+      status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
+      effective: num(i.effective), level: i.level === null || i.level === undefined ? null : num(i.level),
+      inheritedFrom: inh ? { kind: inh.kind as PriorityItem["kind"], key: inh.key as string, level: num(inh.level), hops: num(inh.hops) } : null, counted: num(i.counted),
+      dueAt: due === null ? null : isoTimestamp(due as string | Date),
+      overdue: i.overdue === true, claimed: claimsOf(i.claimed, what), blockers: i.blockers as string[],
+      startable, startableTotal: count(i.startable_total), roots: count(i.roots), noWayOut: i.no_way_out as string[],
+    };
+  });
+  return { floor: o.floor === null ? null : num(o.floor), total: count(o.total), items };
+};
+
 /** migration 124's agenda answer; anything else throws, naming the call and nothing of the answer. */
 export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
@@ -2109,7 +2268,10 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
       status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
       owner: typeof i.owner === "string" ? i.owner : null,
       effective: e.effective, level: e.level, inheritedFrom: e.inheritedFrom && { ...e.inheritedFrom, unreviewed: null }, fromItem: fromItemTerm(e.terms), dueAt: e.dueAt, dueFrom: e.dueFrom, urgency: e.urgency,
-      overdue: e.overdue, unblocks: e.unblocks, terms: e.terms, winner: e.winner,
+      overdue: e.overdue, unblocks: e.unblocks, gates: gateOf(i.gates, what),
+      scoreRank: i.score_rank === null || i.score_rank === undefined ? null : placeOf(num(i.score_rank), what),
+      movedBy: movedOf(i.moved_by, what),
+      terms: e.terms, winner: e.winner,
       claimed: claimsOf(i.claimed, what), lapsedClaim: claimsOf(i.lapsed_claim, what), blockers: i.blockers as string[],
       unreviewed: null,
     };
@@ -2117,6 +2279,7 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   return {
     items, total: num(o.total), unknown: num(o.unknown),
     leftOut: { blocked: num(lo.blocked), claimed: num(lo.claimed), started: num(lo.started), waiting: num(lo.waiting) },
+    blockedAbove: blockedAboveOf(o.blocked_above, what),
     boardSync: bs && (typeof bs.at === "string" || bs.at instanceof Date) ? { at: isoTimestamp(bs.at as string | Date), outcome: bs.outcome ?? null } : null,
     claimsRead: o.claims_read as boolean,
     claimsLive: o.claims_live === null ? null : num(o.claims_live),
@@ -2983,6 +3146,14 @@ export interface ThoughtStore {
    */
   setWorkClaimCap(opts: { cap: number | null; actor?: Actor }): Promise<SetCapResult>;
   /**
+   * The operator names the repository the brain's bare pr: and version: subject keys stand in, or clears it (153's
+   * set_subject_repo, 155's mapping; SMD-3887 PR 3b-2): a repository maps every standing bare key to its scoped twin, a
+   * pr: key to the repository its own GitHub link names first; `remapPrevious` also moves the keys scoped to the setting
+   * it replaces. The function decides who may — a key the registry classifies operator, by its agent id — and checks the
+   * repository in 153's words. A database before 155 throws.
+   */
+  setSubjectRepo(opts: { repo: string | null; remapPrevious: boolean; actor?: Actor }): Promise<SetSubjectRepoResult>;
+  /**
    * An operator ends every live claim one holder holds, in one call (migration 145's release_holder_claims, SMD-3606
    * PR 3): the holder's key name and a reason, each released claim kept as history. The function decides who may — a key
    * the registry classifies operator, by its agent id. A database before 144 throws.
@@ -3419,7 +3590,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, jobSink: false, close: false,
 };
 
