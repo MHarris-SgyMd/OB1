@@ -38,14 +38,14 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
-import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, parseLsRemote, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
+import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { TICKET_ID, type Ticket } from "./select.ts";
 import { branchFor } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
-import { APP_KEY_FILE, PEM_SHAPE, appClient, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { APP_KEY_FILE, PEM_SHAPE, appClient, appJwt, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { IN_PROGRESS } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
@@ -93,6 +93,12 @@ export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup:
   }
   if (pem === null) return { ok: false, problem: `--publish needs the App's key at ${keyPath} (setup.ts install github-app)` };
   if (!PEM_SHAPE.test(pem.trim())) return { ok: false, problem: `${keyPath} isn't a PEM private key as install writes one: install it again (setup.ts install github-app)` };
+  // A key that can't sign would be found only at the push, after the whole run: sign once here, locally, sending nothing.
+  try {
+    appJwt(cfg.githubAppId, pem.trim(), Date.now());
+  } catch {
+    return { ok: false, problem: `${keyPath} can't sign the App's token request: install it again (setup.ts install github-app)` };
+  }
   return { ok: true, setup: { app: { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, pem: pem.trim() } };
 }
 
@@ -107,8 +113,17 @@ export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup:
 export async function remoteBranch(run: Runner, repo: string, branch: string): Promise<{ name: string; sha: string } | null> {
   const r = await run(["git", ...GIT_SAFE, "ls-remote", "--heads", `https://github.com/${repo}.git`], { cwd: "/" });
   if (r.code !== 0) throw new Error(`git ls-remote exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
-  const hit = parseLsRemote(r.stdout).find((b) => b.name === branch || b.name.startsWith(`${branch}/`) || branch.startsWith(`${b.name}/`));
-  return hit ? { name: hit.name, sha: hit.sha ?? "an unread commit" } : null;
+  // Read line by line, not by facts.ts's parser, which refuses the whole listing for one line it can't read: one branch
+  // with an odd name anywhere in the repository would then stop every publish. A line is `<id>\t<ref>`, cut at its
+  // tab and only its line end trimmed, so a name that differs from the run's only in trailing white space isn't it.
+  for (const line of r.stdout.split("\n")) {
+    const tab = line.indexOf("\t");
+    const ref = tab < 0 ? "" : line.slice(tab + 1).replace(/\r$/, "");
+    if (!ref.startsWith("refs/heads/")) continue;
+    const name = ref.slice("refs/heads/".length);
+    if (name === branch || name.startsWith(`${branch}/`) || branch.startsWith(`${name}/`)) return { name, sha: line.slice(0, tab) || "an unread commit" };
+  }
+  return null;
 }
 
 /**
@@ -140,8 +155,8 @@ export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branc
   }
   // Not "open a PR from it": that would leave the branch there, and every later run refused alike.
   const branchSaid = onGitHub === null ? null : onGitHub.name === branch
-    ? `${branch} is already on GitHub (at ${onGitHub.sha}): an earlier run's, which this run's push couldn't fast-forward. Once its work is done with, delete it`
-    : `${shownText(onGitHub.name, 120)} on GitHub (at ${onGitHub.sha}) is in the way of ${branch}: git can't hold both. Once its work is done with, delete it`;
+    ? `${branch} is already on GitHub (at ${shownText(onGitHub.sha, 70)}): an earlier run's, which this run's push couldn't fast-forward. Once its work is done with, delete it`
+    : `${shownText(onGitHub.name, 120)} on GitHub (at ${shownText(onGitHub.sha, 70)}) is in the way of ${branch}: git can't hold both. Once its work is done with, delete it`;
   const linear = automationMoves(rules, PUBLISH_BASE);
   const linearSaid = linear.problem ?? (linear.moves.length ? `the ${cfg.team} team's Linear git automation moves a ticket when its PR opens (${linear.moves.join(", ")}), so the runner's own draft PR would move its ticket, and a retried publish's check would take that for a person's act. Set those rules to In Progress, or to no state for ${PUBLISH_BASE} (the team's settings, Workflows & automations)` : null);
   return {
@@ -197,7 +212,11 @@ export function automationMoves(rules: AutomationRule[], base: string): { moves:
         continue;
       }
       let re: RegExp;
+      // RE2 reads a `]` straight after `[` or `[^` as a literal in the class; JavaScript reads `[]` as an empty class and
+      // `[^]` as any character. Either could flip whether the rule applies, so neither is read.
+      const unread = /\[\^?\]/.test(r.targetBranch.branchPattern);
       try {
+        if (unread) throw new Error("a class RE2 and JavaScript read apart");
         // Linear's patterns are RE2. With the `u` flag, JavaScript refuses the RE2 it would otherwise read as something
         // else (`\z`, `\Q…\E`, `[[:alpha:]]`, `\pL`): read silently, a rule that applies to main would look as if it didn't.
         re = new RegExp(r.targetBranch.branchPattern, "u");
@@ -760,7 +779,12 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (!lock.ok) return refuse(lock.problem);
   try {
     const bare = ensureBareRepo(io.git, bareRepo, cfg.mainCheckout, mode === "execute");
-    if (!bare.ok) { io.err(`live-run: ${mask(bare.problem)}`); return 1; }
+    if (!bare.ok) {
+      // A plan stopped here still says what its publish reads found.
+      if (mode === "plan" && publishLines.length) io.out(mask(publishLines.join("\n")));
+      io.err(`live-run: ${mask(bare.problem)}`);
+      return 1;
+    }
     // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
     if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`);
     const bot = runBot(cfg);

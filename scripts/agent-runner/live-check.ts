@@ -165,7 +165,7 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
       seen.deps = deps;
       await input.precheck();
       if (res === "throw") throw new Error("a bug in the publish wiring");
-      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, commented: false, owed: [], handToPerson: false, closed: false, acted: false, step: "precheck", reason: "stub", ...res };
+      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
     },
     async precheck(input) {
       seen.precheck = input;
@@ -528,6 +528,9 @@ export async function selfCheck(): Promise<number> {
       ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push didn't complete") && commentBody(p.gqlCalls).includes("until the runner retries publishes"), "handed back, saying the push couldn't be done now and why the ticket comes back");
       ok(!r.owed.some((o) => o.startsWith("publish")) && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "no publish is left owed: the ticket is a person's now");
       ok(commentBody(p.gqlCalls).includes("may have reached this repo") && releaseBody(p.fetchCalls).includes("may have reached GitHub") && readRecord(p.run.dir).pushed === "maybe", "a push that didn't finish may have landed: the comment, the release and the record say so");
+      const u = publishing("unsent", { step: "push", unsent: true, owed: [{ kind: "publish", why: "the push failed: no token", at: "t" }], reason: "the push failed: no token" });
+      const ru = await liveRun(u.input);
+      ok(ru.outcome === "work-failure" && commentBody(u.gqlCalls).includes("the push couldn't start, so nothing reached GitHub") && commentBody(u.gqlCalls).includes("it was not pushed") && !commentBody(u.gqlCalls).includes("may have reached") && !releaseBody(u.fetchCalls).includes("may have reached") && readRecord(u.run.dir).pushed === undefined, "a push that stopped before git ran (no token) reached nothing: neither the comment nor the release says it may have, and the record holds no push");
     });
 
     await section("a branch pushed with no draft PR: the comment and the release say it was pushed (cut 3b-2b)", async () => {
@@ -627,7 +630,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
       const steps: PublishResult["step"][] = ["precheck", "renew", "push", "pr", "done"];
-      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, step, reason: "" })));
+      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
       ok(words.every((w) => w.length > 0 && w.length <= 200) && new Set(words).size >= 9, "each step, final or not, has its own words, none over 200 characters");
       const p = publishing("long", { pushed: true, handToPerson: false, step: "pr", reason: "x" });
       p.run.record.branch = `agent/smd-9-${"a".repeat(300)}`;

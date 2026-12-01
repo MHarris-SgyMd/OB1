@@ -421,13 +421,14 @@ export function appClient(d: AppClientDeps): GitHubClient {
         // Every scope git would read for the push (local, worktree, and any other), not the local file alone.
         keys = await d.git(["-C", d.bareRepo, "config", "--show-scope", "--name-only", "--list"], gitEnv(d.home));
       } catch (e) {
-        return { ok: false, detail: `reading the bare repository's config threw: ${errSaid(e)}` };
+        return { ok: false, unsent: true, detail: `reading the bare repository's config threw: ${errSaid(e)}` };
       }
-      if (keys.code !== 0) return { ok: false, detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
+      if (keys.code !== 0) return { ok: false, unsent: true, detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
       const risky = repoConfigProblems(keys.stdout);
       if (risky.length) return { ok: false, final: true, detail: `refusing to push from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
       const t = await mintToken();
-      if (!t.ok) return { ok: false, detail: t.detail };
+      // No token, no push: git never ran, so nothing can have reached GitHub (live.ts says the branch wasn't pushed).
+      if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
       try {
         const cmd = pushCommand({ bareRepo: d.bareRepo, remote, branch, commit, token: t.token, home: d.home });
         const raw = await d.git(cmd.argv, cmd.env);

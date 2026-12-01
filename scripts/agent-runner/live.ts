@@ -290,7 +290,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     // environment failure: with the label kept, a lasting outage would rerun the ticket at every tick (docs, 3b-2b). A
     // push that landed, or one that may have (it threw, or failed in a way a retry could mend), is said so: its branch
     // blocks the ticket's next run until a person opens a PR from it or deletes it.
-    const pushed: Unpublished["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson ? "maybe" : "no";
+    // A push that stopped before git ran (no token) reached nothing; any other short of a pushed branch may have landed.
+    const pushed: Unpublished["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : "no";
     unpublished = { words: stopWords(res), pushed, over: res.handToPerson && res.acted, released: false };
     stoppedRes = res;
     settle(result.dir, (r) => { if (pushed !== "no") r.pushed = pushed; });
@@ -402,7 +403,9 @@ export function stopWords(res: PublishResult): string {
     case "renew":
       return final ? (res.acted ? "another claim holds the work, or the claim was ended, before publishing" : "the claim's renewal before publishing didn't confirm it: the brain refused it, or couldn't say who claimed the work meanwhile") : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
-      return final ? "the push was refused (by GitHub, or by the runner's own checks)" : `the push didn't complete, and may have reached GitHub: ${later}`;
+      if (final) return "the push was refused (by GitHub, or by the runner's own checks)";
+      // Stopped before git ran (no token, the bare repository's config unread): nothing can have reached GitHub.
+      return res.unsent ? `the push couldn't start, so nothing reached GitHub: ${later}` : `the push didn't complete, and may have reached GitHub: ${later}`;
     case "pr":
       return final ? "the branch was pushed, but the draft PR was refused" : `the branch was pushed, but the draft PR couldn't be confirmed: ${later}`;
     case "done":
@@ -439,6 +442,6 @@ async function publishPassed(pub: LivePublish, d: LiveDeps, base: string, input:
       precheck: () => pub.precheck({ briefed, leftIn, own }),
     }, deps);
   } catch (e) {
-    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
+    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
   }
 }
