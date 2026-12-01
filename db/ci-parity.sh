@@ -4,9 +4,9 @@
 # Postgres; beside them, all from the start, test-live.ts's six shards, each on
 # a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade and
 # test-preflight on another as CI's are, test-schema's two widths in a lane of
-# their own (SMD-3715), and in another the suites and self-checks that need no
-# database and every directory's typecheck (SMD-1932, SMD-1870, SMD-2903,
-# SMD-3638).
+# their own (SMD-3715), and in two more the suites and self-checks that need no
+# database and every directory's typecheck, each row taken by whichever of the
+# two reaches it first (SMD-1932, SMD-1870, SMD-2903, SMD-3638, SMD-4440).
 # Each row says how long it took, and one still running at its time limit, 600 s
 # unless OB1_PARITY_ROW_LIMIT says otherwise, is stopped and fails (SMD-3647);
 # a suite's row then says the section it was in and what it had passed
@@ -68,6 +68,18 @@ row() {
 ROW_LIMIT=${OB1_PARITY_ROW_LIMIT:-600}
 case "$ROW_LIMIT" in
   *[!0-9]* | 0*) echo "OB1_PARITY_ROW_LIMIT must be a whole number of seconds over 0 with no leading zero, not '$ROW_LIMIT'" >&2; exit 2 ;;
+esac
+# The database-free lane's workers (SMD-4440): FREE_WORKERS of them,
+# OB1_PARITY_FREE_WORKERS sets another, from 1 (the lane's rows one after
+# another, as before) to 9. Two, as measured: with two, each worker's rows
+# ended at about 370 s, inside the longest test-live shard, which set the run's
+# length; a third ended each at about 260 s but slowed the pair lane past that
+# shard, so the run ended no sooner. Each worker more is more load on every
+# lane's timing rows.
+FREE_WORKERS=${OB1_PARITY_FREE_WORKERS:-2}
+case "$FREE_WORKERS" in
+  [1-9]) ;;
+  *) echo "OB1_PARITY_FREE_WORKERS must be a whole number from 1 to 9, not '$FREE_WORKERS'" >&2; exit 2 ;;
 esac
 PARITY_TMP="${TMPDIR:-/tmp}"
 PARITY_TMP="${PARITY_TMP%/}"
@@ -223,6 +235,20 @@ install() {
   fi
 }
 
+# claimed: whether the row about to run is this lane's (SMD-4440). The
+# database-free lane's workers walk one list of rows, and the first to reach a
+# row takes it, by a mkdir only one can make; so a worker that is free sooner
+# takes the next row, and the lane stays balanced as its rows' times change,
+# where a fixed split drifted (SMD-3715, then this ticket). WALKED counts the
+# rows a worker reached and RAN those it took, for main()'s count. Outside
+# that lane CLAIMS is unset and every row is the caller's.
+claimed() {
+  [ -n "${CLAIMS:-}" ] || return 0
+  WALKED=$((WALKED + 1))
+  mkdir "$CLAIMS/$WALKED" 2>/dev/null || return 1
+  RAN=$((RAN + 1))
+}
+
 # suite MODE DIR SCRIPT [FLAG...]: one suite or self-check, run from DIR as its
 # CI step runs it. The exit code is the verdict, as it is CI's; a suite that
 # prints the house tally (`N assertions: N passed, N failed`) shows it, and a
@@ -233,6 +259,7 @@ install() {
 suite() {
   local mode="$1" dir="$2" script="$3"; shift 3
   local name out rc res given
+  claimed || return 0
   # What the line set before its verb (OB1_EMBEDDING_DIM=768 …): what is
   # exported now and was not when main() began, so two runs of one suite read
   # apart.
@@ -271,6 +298,7 @@ nodb() { suite nodb "$@"; }
 # one sync generates (SMD-2280 PR 2b; check 35 reads CI's step as its typecheck).
 typecheck() {
   local dir="$1" out how="tsc --noEmit" t0=$SECONDS rc took
+  claimed || return 0
   [ -f "$ROOT/$dir/svelte.config.js" ] && how="bun run check"
   at_row "$dir"
   out=$(cd "$ROOT/$dir" && if [ "$how" = "bun run check" ]; then limit "$ROW_LIMIT" bun run check; else limit "$ROW_LIMIT" bunx tsc --noEmit; fi 2>&1); rc=$?
@@ -295,12 +323,10 @@ typecheck() {
 # The schema lane (SMD-3715): the schema on PGlite, at the default width and
 # at 768, each as CI's db-schema job runs it. They were the database-free
 # lane's longest rows, and that lane set a run's length; apart, this lane
-# ends inside the longest test-live shard, as that one did until SMD-4366 cut
-# the rest shard in two: the database-free lane, ~470 s of rows against ~380 s
-# for the longest shard, sets a run's length again (SMD-4440). The widths stay
-# one after the other: a lane more is more load on every lane's timing rows, and
-# the run would end no sooner. Like the database-free lane's below, its FAILED
-# is its own. schema_rows NOWFILE: at_row's file.
+# ends inside the longest test-live shard. The widths stay one after the other:
+# a lane more is more load on every lane's timing rows, and the run would end
+# no sooner. Like each database-free worker's below, its FAILED is its own.
+# schema_rows NOWFILE: at_row's file.
 schema_rows() {
   FAILED=0 NOW_FILE="$1" LAST_ROW=''
   nodb db                 test-schema.ts
@@ -310,57 +336,91 @@ schema_rows() {
 }
 
 # The database-free lane (SMD-3638): every other row with no DATABASE_URL and
-# every typecheck, one after another in a background subshell beside the
-# database suites, its rows printed when the database lane is done. None of
-# these reads the shared Postgres, so the database suites see no other client;
-# what they share is the CPU, and with it the timing rows of every lane
-# (test-server's probe windows, test-live's polls) run under more load than in
-# series. Its FAILED is its own, so it returns its verdict and main() reads it
-# from wait. free_rows NOWFILE: at_row's file.
+# every typecheck, beside the database suites, its rows printed when the
+# database lane is done. None of these reads the shared Postgres, so the
+# database suites see no other client; what they share is the CPU, and with it
+# the timing rows of every lane (test-server's probe windows, test-live's
+# polls) run under more load than in series.
+# Its rows one after another came to set a run's length twice: SMD-3715 took
+# test-schema out, and by SMD-4440 the rest summed to ~730 s against ~520 s
+# for the longest test-live shard. So FREE_WORKERS background subshells each
+# walk this whole list, and each row runs in the first to reach it (claimed).
+# Slowest first, so the long rows start at once and the short ones fill the
+# workers' ends: a new slow row goes near the top, or a worker may start it
+# when the others are nearly done and run it alone. Each worker's FAILED is
+# its own, so it returns its verdict and main() reads it from wait; it writes
+# WALKED and RAN beside its at_row file, and main() holds them to every row
+# run once (free_count).
+# free_rows NOWFILE CLAIMS: at_row's file, and the directory the workers claim
+# rows in.
 free_rows() {
-  FAILED=0 NOW_FILE="$1" LAST_ROW=''
-  # Suites and self-checks that need no database, by CI job. They are here
+  FAILED=0 NOW_FILE="$1" LAST_ROW='' CLAIMS="$2" WALKED=0 RAN=0
+  # Suites and self-checks that need no database, then the typechecks, slowest
+  # first by their median times in nine runs before SMD-4440. They are here
   # because CI runs them and this script exists to be CI's local equivalent —
   # leaving them out let two stale tool-count assertions reach a pull request
   # while this reported all green.
-  nodb .                 scripts/check-consistency.ts
+  nodb .                 deploy/federated/test-broker.ts
+  nodb db                 test-slot-relay.ts
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
-  nodb dashboard          test-oauth.ts
-  nodb .                 deploy/forwarder.ts --self-check
+  nodb server-portable    test-server.ts
+  nodb .                 deploy/test-canary-upgrade.ts
+  nodb mcp-server         test-mcp.ts
+  nodb server-portable    test-thoughts.ts
+  nodb db                 test-connect.ts
+  nodb .                 scripts/agent-runner/run-check.ts --self-check
+  nodb db                 test-engines.ts
+  nodb server-portable    test-rest.ts
+  nodb .                 scripts/podman-forwarding.ts --self-check
+  typecheck db
+  nodb deploy/orchestration   runner.ts --self-check
+  nodb .                 scripts/agent-runner/gate-check.ts --self-check
+  nodb .                 scripts/check-consistency.ts
+  nodb db                 test-coordinator.ts
+  typecheck server-portable
+  nodb .                 scripts/agent-runner/probes.ts --self-check
+  nodb .                 scripts/agent-runner/setup.ts --self-check
+  nodb deploy/auth        provision.ts --self-check
+  typecheck rest-client
+  typecheck mcp-server
+  typecheck evals
+  typecheck dashboard
+  nodb server-portable    test-plugins.ts
+  nodb .                 deploy/test-tier-sh.ts
   nodb .                 deploy/instance.ts --self-check
+  nodb .                 scripts/agent-runner/live-run.ts --self-check
+  nodb .                 scripts/agent-runner/github-check.ts --self-check
+  nodb jev                test-jev.ts
+  nodb db                 test-cli.ts
+  typecheck scripts
+  nodb .                 deploy/forwarder.ts --self-check
+  nodb .                 scripts/agent-runner/bundle-check.ts --self-check
+  nodb rest-client        test-client.ts
+  nodb deploy/auth        target.ts --self-check
+  nodb integrations       test-auth.ts
+  nodb db                 bench-brains.ts --self-check
+  nodb db                 test-replay.ts
+  nodb db                 test-brain-compare.ts
+  nodb db                 test-worker-bootstrap.ts
+  typecheck jev
+  typecheck deploy/auth
+  typecheck compat/supabase-sql
+  nodb dashboard          test-oauth.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
-  nodb .                 deploy/federated/test-broker.ts
   nodb .                 scripts/ci-step-times.ts --self-check
   nodb .                 scripts/suite-sections.ts --self-check
-  nodb .                 scripts/podman-forwarding.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
-  nodb .                 scripts/agent-runner/probes.ts --self-check
-  nodb .                 scripts/agent-runner/gate-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
-  nodb .                 scripts/agent-runner/bundle-check.ts --self-check
-  nodb .                 scripts/agent-runner/run-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
   nodb .                 scripts/agent-runner/live-check.ts --self-check
-  nodb .                 scripts/agent-runner/setup.ts --self-check
-  nodb .                 scripts/agent-runner/live-run.ts --self-check
   nodb .                 scripts/agent-runner/publish-check.ts --self-check
-  nodb .                 scripts/agent-runner/github-check.ts --self-check
   nodb .                 scripts/agent-runner/precheck-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
-  nodb .                 deploy/test-tier-sh.ts
-  nodb .                 deploy/test-canary-upgrade.ts
-  nodb server-portable    test-server.ts
   nodb server-portable    test-auth.ts
-  nodb server-portable    test-rest.ts
-  nodb server-portable    test-plugins.ts
-  nodb server-portable    test-thoughts.ts
   nodb server-portable    test-jobs.ts
-  nodb rest-client        test-client.ts
-  nodb mcp-server         test-mcp.ts
-  nodb jev                test-jev.ts
   nodb evals              eval-thought-kinds.ts --self-check
   nodb evals              eval-calibration.ts --self-check
   nodb evals              eval-write-path.ts --self-check
@@ -380,46 +440,47 @@ free_rows() {
   nodb evals              eval-plan-context.ts --self-check
   nodb evals              eval-little.ts --self-check
   nodb deploy/orchestration   provision.ts --self-check
-  nodb deploy/orchestration   runner.ts --self-check
   nodb evals              eval-orchestration.ts --self-check
   nodb evals              eval-auth.ts --self-check
   nodb deploy/auth        store.ts --self-check
-  nodb deploy/auth        provision.ts --self-check
   nodb deploy/auth        limits.ts --self-check
-  nodb deploy/auth        target.ts --self-check
   nodb deploy/auth        admin.ts --self-check
-  nodb integrations       test-auth.ts
   nodb db                 sync-linear.ts --self-check
   nodb db                 ingest-linear.ts --self-check
   nodb db                 ingest-markdown.ts --self-check
   nodb db                 ingest-items.ts --self-check
   nodb db                 ingest-records.ts --self-check
   nodb db                 bench-live.ts --self-check
-  nodb db                 bench-brains.ts --self-check
   nodb db                 claim-report.ts --self-check
-  nodb db                 test-replay.ts
-  nodb db                 test-brain-compare.ts
-  nodb db                 test-cli.ts
-  nodb db                 test-connect.ts
-  nodb db                 test-engines.ts
-  nodb db                 test-worker-bootstrap.ts
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
-  nodb db                 test-coordinator.ts
-  nodb db                 test-slot-relay.ts
-
-  typecheck scripts
-  typecheck server-portable
-  typecheck rest-client
-  typecheck mcp-server
-  typecheck db
-  typecheck evals
-  typecheck jev
-  typecheck deploy/auth
-  typecheck compat/supabase-sql
-  typecheck dashboard
   at_row ''
+  printf '%s %s\n' "$WALKED" "$RAN" > "$NOW_FILE.rows"
   return "$FAILED"
+}
+# free_count: every database-free row ran once (SMD-4440). The rows are
+# free_rows' `nodb` and `typecheck` lines, counted in this file as LIVE_SHARDS
+# is read; each worker wrote how many it walked and how many it took. A worker
+# that wrote no count was cut short; one that walked other than every row
+# skipped a claim, as a row run some other way would, so every worker ran it;
+# and taken rows summing to other than the rows mean a claim let two workers
+# run one row, or none run it. Each fails the run.
+free_count() {
+  local rows w took=0 a b
+  rows=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^  (nodb|typecheck) ')
+  for w in $FREE_IDS; do
+    if ! read -r a b < "$LANES/free-$w.now.rows" 2> /dev/null; then
+      echo "  ✗ the database-free lane's worker $w ended without its count of rows"; FAILED=1
+    elif [ "$a" != "$rows" ]; then
+      echo "  ✗ the database-free lane's worker $w reached $a of its $rows rows by their claims"; FAILED=1
+    else
+      took=$((took + b))
+    fi
+  done
+  if [ "$took" != "$rows" ]; then
+    echo "  ✗ the database-free lane's workers ran $took rows between them, of its $rows"; FAILED=1
+  fi
+  return 0
 }
 
 # The pair lane (SMD-3638): test-upgrade.ts, then test-preflight.ts's two
@@ -428,10 +489,10 @@ free_rows() {
 # SMD-3195, SMD-3468), and the rest runs in a job of its own, preflight-rest,
 # on a runner of its own (SMD-3691); here one after the other on one, each
 # shard dropping the schema before its first database section, which costs
-# nothing while the lane's length stays inside the run's longest lane's: the
-# database-free lane's since SMD-4366 (463-497 s over ten runs against this
-# lane's 323-465, which passed the longest test-live shard's ~380 s in three
-# of them; SMD-4440).
+# nothing while the lane's length stays inside the run's longest lane's. Since
+# SMD-4440 shared the database-free rows out it is the nearest to setting it:
+# about 470 s against the longest test-live shard's 510 with two workers
+# beside it, and past that shard in two runs of three with three (SMD-4717).
 # The script runs itself again under a with-postgres.sh of its own with
 # --pair, and that run does only this — so a run needs podman or docker even
 # when DATABASE_URL is given, and without one this lane fails with
@@ -506,10 +567,10 @@ LIVE_SHARDS=$(sed -n 's/^ *OB1_LIVE_SHARD=\([a-z][a-z]*\) run db test-live\.ts$/
 # so `tail -f` can follow a lane: NAME.out its rows so far, NAME.now the row in
 # hand, since when, and the row before (SMD-3647).
 start_lanes() {
-  local shard
+  local shard w
   LANES=$(mktemp -d "$PARITY_TMP/ci-parity-lanes.XXXXXX")
   LANES_AT=$SECONDS
-  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's, schema.out test-schema's, free.out the database-free lane's rows"
+  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's, schema.out test-schema's, free-<n>.out the rows each database-free worker took"
   for shard in $LIVE_SHARDS; do
     "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now" < /dev/null > "$LANES/live-$shard.out" 2>&1 &
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
@@ -518,8 +579,11 @@ start_lanes() {
   PAIR_PID=$! LANE_NAMES="$LANE_NAMES $!:pair"
   schema_rows "$LANES/schema.now" > "$LANES/schema.out" 2>&1 &
   SCHEMA_PID=$! LANE_NAMES="$LANE_NAMES $!:schema"
-  free_rows "$LANES/free.now" > "$LANES/free.out" 2>&1 &
-  FREE_PID=$! LANE_NAMES="$LANE_NAMES $!:database-free"
+  mkdir "$LANES/free-claims"
+  for w in $FREE_IDS; do
+    free_rows "$LANES/free-$w.now" "$LANES/free-claims" > "$LANES/free-$w.out" 2>&1 &
+    FREE_PIDS="$FREE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:database-free-$w"
+  done
 }
 stop_tree() {
   local child
@@ -529,14 +593,14 @@ stop_tree() {
 drop_lanes() { [ -z "$LANES" ] || rm -rf "$LANES"; }
 stop_lanes() {
   local pid
-  for pid in $FREE_PID $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
+  for pid in $FREE_PIDS $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
   # Each with-postgres.sh removes its container as it exits, ignoring signals
   # while it does; all are waited for within one 30 s deadline, so none
   # outlives the script and a stuck removal cannot hold the prompt (SMD-3688).
   # bash reaps an exited lane itself, so ps no longer shows it and wait
   # returns at once.
   local deadline=$((SECONDS + 30)) name
-  for pid in $FREE_PID $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do
+  for pid in $FREE_PIDS $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do
     while ps -p "$pid" > /dev/null 2>&1 && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
     if ps -p "$pid" > /dev/null 2>&1; then
       name=lane
@@ -574,7 +638,8 @@ wait_lane() {
 
 main() {
   FAILED=0
-  FREE_PID='' SCHEMA_PID='' PAIR_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
+  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
+  FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
   BASE_ENV=$(env | LC_ALL=C sort)
   # A closed terminal's hangup reaches every process of this script's group,
   # the lanes and their with-postgres.sh runs among them, and limit's trap
@@ -641,8 +706,14 @@ main() {
   PAIR_PID=''
   wait_lane "$SCHEMA_PID" schema "test-schema at its two widths, on PGlite"
   SCHEMA_PID=''
-  wait_lane "$FREE_PID" free "The database-free lane"
-  FREE_PID=''
+  local w
+  set -- $FREE_PIDS
+  for w in $FREE_IDS; do
+    pid=$1; shift
+    wait_lane "$pid" "free-$w" "The database-free lane's worker $w of $FREE_WORKERS"
+    FREE_PIDS=${FREE_PIDS# $pid}
+  done
+  free_count
   echo
   [ "$FAILED" -eq 0 ] && echo "  all suites passed in $SECONDS s" || echo "  FAILURES above ($SECONDS s), a failing row's full output in the file named under it"
   return "$FAILED"
