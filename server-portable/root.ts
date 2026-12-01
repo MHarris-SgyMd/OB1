@@ -241,6 +241,12 @@ export type Env = {
    */
   OB1_SUBJECT_REASONING?: string;
   /**
+   * `off` keeps re-tag out of the sleep scheduler (SMD-2298 PR 4b-3): the coordinator hands it to sleep.ts as --retag;
+   * the server reads it for preflight's sleep, workers and retag pass rows, which say what a scheduler started under it
+   * does (PR 4b-4). Unset, re-tag runs in the periods.
+   */
+  OB1_SLEEP_RETAG?: string;
+  /**
    * 1/on/true/yes: a capture asks the metadata model for the priority and due
    * time its text states, in one more call beside the tags', and states them
    * inferred (tier 4) on the thought or the items it proposed (SMD-3670). Off

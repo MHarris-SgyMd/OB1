@@ -6903,7 +6903,7 @@ stopped one by the configuration its restart takes),
 `retagJob` is its own re-tag key (`retag:<model>@p<version>`, bounded as
 re-embed's is: the name in the alphabet, `<model>@p<version>` at most 120
 characters; kept by the parse since SMD-2298 PR 4b-2, written by a
-scheduler that runs re-tag since PR 4b-3, and acted on by preflight from PR
+scheduler that runs re-tag since PR 4b-3, and acted on by preflight since PR
 4b-4 — a row without one is from a scheduler that runs no re-tag: before 4b-3,
 under --retag off, or under a metadata model's name no row carries),
 and `aside` carries re-embed set aside on a model switch —
