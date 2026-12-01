@@ -476,7 +476,8 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     ordersRead = "held";
     const begunSoFar = ordersAsked.length;
     const straggler = askOrdered(four);
-    while (ordersAsked.length === begunSoFar) await new Promise((resolve) => setTimeout(resolve, 1));
+    // Until the held read has begun, two seconds at the most: a route that never began it fails the row below, and does not hang the suite.
+    for (let waited = 0; ordersAsked.length === begunSoFar && waited < 2000; waited++) await new Promise((resolve) => setTimeout(resolve, 1));
     const laterFailed = await askOrdered(four);
     const linesInOutage = faults.length;
     letGo();
@@ -492,7 +493,7 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     ordersRead = "held to fail";
     const begunBeforeFailure = ordersAsked.length;
     const lateFailure = askOrdered(four);
-    while (ordersAsked.length === begunBeforeFailure) await new Promise((resolve) => setTimeout(resolve, 1));
+    for (let waited = 0; ordersAsked.length === begunBeforeFailure && waited < 2000; waited++) await new Promise((resolve) => setTimeout(resolve, 1));
     const laterRead = await askOrdered(four);
     letGo();
     const failedLate = await lateFailure;
@@ -503,8 +504,8 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     // A fault whose words cannot be read is a read that failed like any other: the answer is the 200 it was, and the line says so.
     ordersRead = "odd";
     const odd = await askOrdered(four);
-    assert(odd.status === 200 && odd.body.ordersRead === false && same(orderOf(odd.body), orderOf(unread1.body)) && faults[faults.length - 1].includes("could not be read (a fault whose words could not be read)"),
-      `something thrown whose words cannot be read is a read that failed: each standing, no order, and a line that says so (${odd.status}, ${String(odd.body.ordersRead)}; ${faults[faults.length - 1].slice(0, 110)})`);
+    assert(odd.status === 200 && odd.body.ordersRead === false && same(orderOf(odd.body), orderOf(unread1.body)) && (faults[faults.length - 1] ?? "").includes("could not be read (a fault whose words could not be read)"),
+      `something thrown whose words cannot be read is a read that failed: each standing, no order, and a line that says so (${odd.status}, ${String(odd.body.ordersRead)}; ${(faults[faults.length - 1] ?? "no line").slice(0, 110)})`);
     ordersRead = "read";
     // No caller asked of reads no order and says nothing of them; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
     const askedBefore = ordersAsked.length;

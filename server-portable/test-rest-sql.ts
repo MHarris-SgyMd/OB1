@@ -4252,7 +4252,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
       `of two orders on a name at one instant the read gives the lower id, and the function refuses a third naming the same one as the order in the way (${tiedRead[0]?.id === tied[0]}, ${tiedSoon.status} ${tiedSoon.body.orderId === tied[0]})`);
 
     // A name that holds a NUL, on a real database: the store's read fails on it whole, which is why the route leaves it out, and beside it an ordered name is answered its order.
-    const nul = `[30] n${String.fromCharCode(0)}ul`;
+    const nul = `[30] n${c(0)}ul`;
     const nulRead = await (await db()).latestListenOrders([OTHER, nul]).then(() => "read", (e: unknown) => `failed: ${String((e as { errno?: unknown }).errno ?? (e as Error).message).slice(0, 60)}`);
     const nulAnswer = await standing([{ name: OTHER, digest: hashKey(KEYS.writer) }, { name: nul, digest: hashKey(KEYS.reader) }]);
     assert(nulRead.startsWith("failed") && nulAnswer.status === 200 && nulAnswer.ordersRead === true && nulAnswer.callers.length === 2 && nulAnswer.callers[0].order?.id === otherOrder.id && nulAnswer.callers[1].order === undefined,
@@ -4261,7 +4261,6 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     // The schema against this database's own character classes, the stack's Postgres and not PGlite's: of every single character of the BMP as a whole reason, those the
     // database's cleaner leaves nothing of are the ones the operation's schema refuses, and no other.
     const blankInDb = new Set((await sql`SELECT g AS code FROM generate_series(1, 65535) g WHERE (g < 55296 OR g > 57343) AND ob1_work_claim_text(chr(g), 500, 'a reason') IS NULL`).map((r: Record<string, unknown>) => Number(r.code)));
-    const { SPECS } = await import("./core/schemas.ts");
     const orderInput = z.object(SPECS.end_listen_streams.inputSchema).strict();
     const disagree: number[] = [];
     for (let code = 1; code < 65536; code++) {

@@ -25148,7 +25148,7 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
   const least = Number((await one<{ s: number }>(`SELECT ob1_listen_order_least_seconds() AS s`)).s);
   const indexDef = String((await one<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('listen_stream_orders_by_name')) AS d`)).d);
   assert(meta.d === false && meta.v === "v" && /[Mm]igration 158 \/ SMD-4493/.test(meta.c ?? "") && lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && least === 1200 && /\(name, ordered_at DESC, id\)/.test(indexDef),
-    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 158's comment, 158 its last definer and the only one of the name; the least time between two orders 1,200 s; the index by name, newest first, that the pass's read probes (${meta.d}/${meta.v}/${lastDefinerOf("order_listen_streams_end")}/${await functionsNamed("order_listen_streams_end")}/${least})`);
+    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 158's comment, 158 its last definer and the only one of the name; the least time between two orders 1,200 s; the index by name, newest first, that the pass's read probes (${meta.d}/${meta.v}/${lastDefinerOf("order_listen_streams_end")}/${await functionsNamed("order_listen_streams_end")}/${least}; ${indexDef})`);
 
   // Who may: an operator key by its agent id; an agent's key, a name alone, an unclassified key, an unknown id, and an agent's id under an operator's name refused NOT_OPERATOR saying what it is; no envelope raises. What it takes: a name, at most 512 characters, and a reason, at most 500 and not blank once cleaned. Nothing written.
   const byAgent = await order("[143] laptop", "nope", AG);
