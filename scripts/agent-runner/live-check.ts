@@ -11,7 +11,7 @@
  *   bun scripts/agent-runner/live-check.ts --self-check
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
@@ -19,7 +19,7 @@ import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, isFinished, readRecord, runDir, startRecord, updateRecord, type Outcome, type RunRecord } from "./record.ts";
+import { bundleFile, diffFile, isFinished, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -104,7 +104,11 @@ function stubGql(s: GqlScenario, seq: string[] = []): { gql: Gql; calls: { query
  * is the run's directory: one from `runDirWith` holds what a run that imported its branch keeps, and the default
  * holds nothing, as after a run that kept no bundle.
  */
-function fakeResult(outcome: Outcome | null, dir = "/obr-no-such-run-dir"): RunResult {
+/** Where a fake run's record goes when its test names no directory: every run has a record (run() makes it), and the live run writes its hand-back ahead into it (cut 3b-3a review pass 2). Removed at the end of the self-check. */
+const FAKE_ROOT = join(tmpdir(), `obr-live-fake-${process.pid}`);
+let fakeN = 0;
+
+function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fakeN}`)): RunResult {
   const record: RunRecord = {
     run: "2026-01-02T03-04-05-000Z", ticket: "SMD-9", base: "base0", branch: "agent/smd-9-x", head: outcome === "env-failure" ? null : "c".repeat(40), claimId: "claim-1", pr: null, pgid: null,
     step: outcome === null ? "gate" : outcome === "env-failure" ? "prepare" : "work", outcome,
@@ -113,6 +117,8 @@ function fakeResult(outcome: Outcome | null, dir = "/obr-no-such-run-dir"): RunR
     gate: outcome === null ? { pass: true, failed: [], ciCheckFiles: [] } : outcome === "work-failure" ? { pass: false, failed: ["branch"], ciCheckFiles: [] } : null,
     notes: [],
   };
+  mkdirSync(dir, { recursive: true });
+  if (!existsSync(recordFile(dir))) writeRecord(dir, record);
   return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [] } : null };
 }
 
@@ -401,6 +407,46 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("step-mark", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
       await liveRun(p.input);
       ok(p.pubSeen.stepAtPublish === "publish", `the record's step was ${p.pubSeen.stepAtPublish ?? "unread"} when the publish began`);
+    });
+
+    await section("each written-ahead step comes off as it lands, a record that can't be written gets none of it, and the closed and errored paths write ahead too (cut 3b-3a review pass 2)", async () => {
+      const m = makeInput(join(root, "steps"), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const run = runOf("steps-run", "work-failure");
+      m.input.deps.run = async () => run;
+      let atComment: RunRecord | null = null;
+      const realGql = m.input.deps.gql;
+      m.input.deps.gql = (async (q: string, v: Record<string, unknown>) => {
+        if (q.includes("commentCreate")) atComment ??= readRecord(run.dir);
+        return realGql(q, v);
+      }) as Gql;
+      await liveRun(m.input);
+      const c = atComment as RunRecord | null;
+      ok(c !== null && c.owed.map((o) => o.kind).join() === "comment", "when its comment goes out, the release and the Linear write that landed are already off the record: a stop then leaves the comment alone owed");
+      const ro = makeInput(join(root, "unwritable"), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const roRun = runOf("unwritable-run", "work-failure");
+      ro.input.deps.run = async () => roRun;
+      chmodSync(roRun.dir, 0o500);
+      const rr = await liveRun(ro.input);
+      chmodSync(roRun.dir, 0o700);
+      ok(process.getuid?.() === 0 || (!ro.fetchCalls.some((f) => f.url.includes("/release")) && rr.released === "owed" && ro.gqlCalls.filter((g) => g.query.includes("issueUpdate")).length === 1 && !ro.gqlCalls.some((g) => g.query.includes("commentCreate")) && rr.owed.some((o) => o.includes("couldn't be written"))), "a record that can't be written: nothing released, moved back or said now (the one Linear write is the move to In Progress at the claim), its claim left for step 0");
+      const closed = publishing("closed-ahead", { handToPerson: true, closed: true, step: "precheck", reason: "closed" });
+      let atRel: RunRecord | null = null;
+      const realFetch = closed.input.deps.fetch;
+      closed.input.deps.fetch = async (u, init) => {
+        if (u.includes("/release")) atRel ??= readRecord(closed.run.dir);
+        return realFetch(u, init);
+      };
+      await liveRun(closed.input);
+      const cr = atRel as RunRecord | null;
+      ok(cr !== null && cr.outcome === "no-op" && cr.owed.map((o) => o.kind).join() === "release" && isFinished(readRecord(closed.run.dir)), "a ticket closed before its publish: its outcome and release written ahead, then finished");
+      const errored = makeInput(join(root, "errored"), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const eRun = passedRun(root, "errored-run");
+      updateRecord(eRun.dir, (r) => { r.claimId = "claim-1"; r.step = "work"; });
+      (errored.input.runInput as { state: string }).state = join(root, "errored-run");
+      errored.input.deps.run = async () => { throw new Error("the record couldn't be read back"); };
+      const er = await liveRun(errored.input);
+      const erec = readRecord(eRun.dir);
+      ok(er.outcome === "work-failure" && erec.outcome === "work-failure" && isFinished(erec) && commentBody(errored.gqlCalls).includes("errored before it finished"), "a run that threw: its own record settled, written ahead and finished, so step 0 neither hands it back again nor says it stopped");
     });
 
     await section("the hand-back is written ahead: owed whole, with its outcome, before any of it is tried (cut 3b-3a review pass 1)", async () => {
@@ -766,6 +812,7 @@ export async function selfCheck(): Promise<number> {
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
+    rmSync(FAKE_ROOT, { recursive: true, force: true });
   }
 
   console.log(`${passed} passed, ${failed} failed`);

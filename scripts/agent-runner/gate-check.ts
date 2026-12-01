@@ -10,7 +10,7 @@
  *   bun scripts/agent-runner/gate-check.ts --self-check
  */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -64,7 +64,16 @@ export async function selfCheck(): Promise<number> {
       await ok(() => !isFinished(readRecord(join(state, "runs", "R1"))) && isFinished({ ...readRecord(join(state, "runs", "R1")), outcome: "published", owed: [] }) && !isFinished({ ...readRecord(join(state, "runs", "R1")), outcome: "published", owed: [{ kind: "release", why: "x", at: "t" }] }), "isFinished needs an outcome and nothing owed");
       startRecord(state, { run: "R2", ticket: "SMD-9", base: "b", branch: "agent/smd-9-y" });
       writeFileSync(join(state, "runs", "notarun"), "x");
-      await ok(() => { const l = listRuns(state); return JSON.stringify(l.runs) === JSON.stringify(["R2", "R1"]) && l.unreadable.includes("notarun"); }, "listRuns lists runs newest first and flags an unreadable entry");
+      mkdirSync(join(state, "runs", "R0-empty"), { recursive: true });
+      mkdirSync(join(state, "runs", "R3-torn"), { recursive: true });
+      writeFileSync(join(state, "runs", "R3-torn", "record.json"), "");
+      await ok(() => { const l = listRuns(state); return JSON.stringify(l.runs) === JSON.stringify(["R2", "R1"]) && JSON.stringify(l.unreadable) === JSON.stringify(["R3-torn"]) && l.read && l.exists; }, "listRuns lists runs newest first and flags a record that won't parse; a file, or a run directory with no record yet, isn't a run");
+      mkdirSync(join(fixture, "elsewhere-run"), { recursive: true });
+      writeFileSync(join(fixture, "elsewhere-run", "record.json"), JSON.stringify({ run: "elsewhere" }));
+      symlinkSync(join(fixture, "elsewhere-run"), join(state, "runs", "R4-link"));
+      await ok(() => !listRuns(state).runs.includes("R4-link") && !listRuns(state).unreadable.includes("R4-link"), "a link in runs/ is never a run, so step 0 never follows one out to delete a clone there");
+      await ok(() => { const l = listRuns(join(fixture, "no-state-here")); return l.runs.length === 0 && l.read && !l.exists; }, "no runs directory yet: read, and empty");
+      await ok(() => { updateRecord(join(state, "runs", "R1"), (x) => { x.notes.push("n"); }); return readdirSync(join(state, "runs", "R1")).every((f) => !f.endsWith(".tmp")); }, "a record write leaves no temp file behind (it is written beside, then renamed over)");
       const nf = join(fixture, "nofollow.txt");
       writeNoFollow(nf, "whole");
       await ok(() => readNoFollow(nf) === "whole", "writeNoFollow/readNoFollow round-trip");

@@ -6,7 +6,7 @@
  * real signal is ever sent.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, hasToken, tokenState, writeToken } from "./claims.ts";
@@ -184,6 +184,12 @@ export async function selfCheck(): Promise<number> {
       ok(notLeader.pids.length === 0 && notLeader.groups.length === 0, "the runner itself is never a target, even where it leads no group, nor its group");
       const childInSelf = strayProcesses([{ pid: 500, ppid: 1, pgid: 500, command: sess() }, { pid: 90, ppid: 500, pgid: 90, command: "x" }], runs, CLAUDE, { pid: 7, pgid: 90 });
       ok(!childInSelf.groups.includes(90) && childInSelf.groups.includes(500), "a descendant leading the runner's own group is never ended as a group");
+      const real = join(root, "pin-real-claude");
+      writeFileSync(real, "x");
+      const link = join(root, "pin-link-claude");
+      symlinkSync(real, link);
+      const viaReal = strayProcesses([{ pid: 900, ppid: 1, pgid: 900, command: `${realpathSync(real)} --settings /state/runs/r1/record/w.json` }], runs, [link, realpathSync(link)], { pid: 100, pgid: 100 });
+      ok(JSON.stringify(viaReal.groups) === "[900]", "a pin given as a link matches a session started by its real path, when both forms are given");
       ok(JSON.stringify(parsePs("  500   1  500 /claude --settings x\nnot a line\n 7 1 7 sh\n")) === JSON.stringify([{ pid: 500, ppid: 1, pgid: 500, command: "/claude --settings x" }, { pid: 7, ppid: 1, pgid: 7, command: "sh" }]), "ps's listing is read line by line, a line it can't read skipped");
     });
 
@@ -197,6 +203,9 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(k.sent) === JSON.stringify(["SIGTERM -500", "SIGKILL -500"]), "one still there after the grace period is killed");
       const refused = await endStrays(stubProcs(procs, { refuse: true }).p, "/s/runs", CLAUDE);
       ok(refused.ended.length === 0 && JSON.stringify(refused.refused) === JSON.stringify(["group 500"]), "one that refuses every signal is said refused, never ended");
+      const gone: ProcessDeps = { ...stubProcs(procs).p, kill: (pid, signal) => { if (signal === 0) throw new Error("ESRCH"); throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" }); } };
+      const g = await endStrays(gone, "/s/runs", CLAUDE);
+      ok(JSON.stringify(g.ended) === JSON.stringify(["group 500"]) && g.refused.length === 0, "one gone between the listing and the signal is ended, not refused (it holds no tick up)");
       const bad = await endStrays(stubProcs({ problem: "ps exited 1" }).p, "/s/runs", CLAUDE);
       ok(bad.problem === "ps exited 1" && bad.ended.length === 0, "a process table that can't be read is a problem, and nothing is signalled");
     });
@@ -219,6 +228,18 @@ export async function selfCheck(): Promise<number> {
       ok(body.includes("stopped without finishing") && body.includes("step `work`") && body.includes("The ticket is labelled for a person."), "the comment says it stopped at its step, and the ticket is labelled for a person");
       ok(t.sent.includes("SIGTERM -500") && res.ended.includes("group 500"), "its leftover session was ended first");
       ok(res.reports.length === 1 && res.reports[0].kind === "died" && res.reports[0].owed === 0, "reported as died, nothing owed");
+    });
+
+    await section("a pin given as a link still finds a session started by its real path", async () => {
+      const w = world(work);
+      const realPin = join(root, "pin2-real");
+      writeFileSync(realPin, "x");
+      const linkPin = join(root, "pin2-link");
+      symlinkSync(realPin, linkPin);
+      const t = deps(w, {}, {}, [{ pid: 910, ppid: 1, pgid: 910, command: `${realpathSync(realPin)} --settings ${realpathSync(runsDir(w.state))}/${w.run}/record/w.json` }]);
+      t.d.claude = linkPin;
+      await reconcile(t.d);
+      ok(t.sent.includes("SIGTERM -910"), "the reconcile matches both forms of the pin and of the runs directory");
     });
 
     await section("a run that died before its worker started: an environment failure, its label kept", async () => {
@@ -285,6 +306,18 @@ export async function selfCheck(): Promise<number> {
       ok(!to.seq.includes("release") && readRecord(other.dir).owed.some((o) => o.kind === "release"), "a token file holding another claim's token is never sent: the release stays owed");
     });
 
+    await section("a claim the brain had already ended: the work may be someone else's, so its ticket is left alone", async () => {
+      const w = world(work);
+      const t = deps(w, { release: "ended" });
+      const res = await reconcile(t.d);
+      const rec = readRecord(w.dir);
+      ok(t.seq.join(",") === "brain,release" && isFinished(rec) && !hasToken(claimsDir(w.runnerDir), "claim-1") && rec.notes.some((x) => x.includes("already ended")) && res.reports[0].did.some((x) => x.includes("left as it is")), "a dead run whose claim was taken over (or whose ticket closed): no move, relabel or comment, and the record says why");
+      const owing = world(settled("work-failure", [{ kind: "release", why: "x", at: "t", reason: "r" }, { kind: "move", why: "x", at: "t", to: "Backlog" }, { kind: "label", why: "y", at: "t" }, { kind: "comment", why: "z", at: "t" }]));
+      const to = deps(owing, { release: "ended" });
+      await reconcile(to.d);
+      ok(to.seq.join(",") === "brain,release" && isFinished(readRecord(owing.dir)), "an owed hand-back after an ended claim: dropped too");
+    });
+
     await section("while leftovers can't be ended, no dead run is handed back", async () => {
       const w = world(work);
       mkdirSync(clonePath(w.dir), { recursive: true });
@@ -299,6 +332,13 @@ export async function selfCheck(): Promise<number> {
       const t3 = deps(owing, {}, {}, { problem: "ps exited 1" });
       await reconcile(t3.d);
       ok(isFinished(readRecord(owing.dir)) && t3.seq.includes("comment"), "a settled run's owed steps are retried all the same");
+    });
+
+    await section("a run that died after passing its gate is handed back as a pass", async () => {
+      const w = world((r) => { r.step = "gate"; r.gate = { pass: true, failed: [], ciCheckFiles: [] }; });
+      const t = deps(w);
+      await reconcile(t.d);
+      ok(readRecord(w.dir).outcome === "passed" && t.seq.includes("update:st-bl:labels"), "settled passed, handed back for a person to publish from its bundle");
     });
 
     await section("a run that stopped during its publish is left for the published-run reconcile", async () => {
@@ -342,7 +382,7 @@ export async function selfCheck(): Promise<number> {
       const stuck = world((r) => { r.step = "review"; }, false);
       const t3 = deps(stuck);
       await reconcile(t3.d);
-      ok(t3.seq.includes("update:st-bl:labels") && comments(t3.gqlCalls) === 1 && isFinished(readRecord(stuck.dir)), "its claim released but its ticket still In Progress, labelled agent-ready: handed back, with a comment saying so");
+      ok(!t3.seq.some((x) => x.startsWith("update")) && comments(t3.gqlCalls) === 0 && isFinished(readRecord(stuck.dir)) && readRecord(stuck.dir).notes.some((x) => x.includes("can't be told")), "its claim released, how it ended unknown (a hand-over, a closed ticket and a failure look alike): settled with nothing written to Linear, said in its notes");
       const failedGate = world((r) => { r.step = "gate"; r.gate = { pass: false, failed: ["x"], ciCheckFiles: [] }; }, false);
       await reconcile(deps(failedGate, {}, { state: { name: "Backlog", type: "backlog" } }).d);
       ok(readRecord(failedGate.dir).outcome === "work-failure", "one that hadn't passed its gate settles a work failure");
@@ -384,6 +424,19 @@ export async function selfCheck(): Promise<number> {
         const rg = readRecord(g.dir);
         ok(isFinished(rg) && rg.handed === "left" && !tg.seq.some((s) => s.startsWith("update")), `a ticket Linear has no more (${how === "gone" ? "deleted" : "moved to another team"}): its hand-back dropped, never retried forever`);
       }
+      const typed = owing([{ kind: "move", why: "x", at: "t", to: "Backlog" }]);
+      const tty = deps(typed, {}, { state: { name: "In Progress", type: "unstarted" } });
+      await reconcile(tty.d);
+      ok(!tty.seq.some((x) => x.startsWith("update")), "a state named In Progress of another type isn't the runner's In Progress: no move");
+      const noToken = owing([{ kind: "release", why: "x", at: "t", reason: "r" }]);
+      const tnt = deps(noToken);
+      await reconcile(tnt.d);
+      ok(isFinished(readRecord(noToken.dir)) && !tnt.seq.includes("release"), "an owed release whose token is gone had landed: dropped, nothing sent");
+      const goneComment = owing([{ kind: "comment", why: "x", at: "t" }]);
+      const tgc = deps(goneComment, {}, { commentOk: false, readFail: "gone" });
+      await reconcile(tgc.d);
+      const rgc = readRecord(goneComment.dir);
+      ok(isFinished(rgc) && rgc.notes.some((x) => x.includes("owed comment") && x.includes("dropped")), "an owed comment on a ticket Linear has no more: dropped, never retried forever");
       const later = owing([{ kind: "publish", why: "x", at: "t" }, { kind: "capture", why: "y", at: "t" }]);
       const t3 = deps(later);
       await reconcile(t3.d);
@@ -419,6 +472,8 @@ export async function selfCheck(): Promise<number> {
       await reconcile(t.d);
       const body = commentBody(t.gqlCalls);
       ok(isFinished(readRecord(over.dir)) && body.includes("passed the gate, but it was not published") && body.includes("changed since the run began") && body.includes("labelled the ticket for a person"), "a hand-over's comment says what stopped its publish, and that the ticket was relabelled");
+      const overOwing = readRecord(world(settled("handed-over", [{ kind: "release", why: "x", at: "t" }], (r) => { r.step = "publish"; r.stop = { step: "precheck", final: true, acted: true, pushed: false, unsent: false }; }), false).dir);
+      ok(commentFor("/nonexistent", overOwing, "owner/name").includes("the release is owed, and retried"), "a hand-over's comment while its release is owed says so");
       const stillOwed = world(settled("work-failure", [{ kind: "label", why: "x", at: "t" }, { kind: "comment", why: "x", at: "t" }], (r) => { r.step = "publish"; r.stop = { step: "push", final: false, acted: false, pushed: false, unsent: true }; }), false);
       const t2 = deps(stillOwed, {}, { updateOk: false });
       await reconcile(t2.d);
@@ -450,12 +505,39 @@ export async function selfCheck(): Promise<number> {
       writeToken(claimsDir(w.runnerDir), { id: "orphan-1", token: `wc_${"c".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
       const t = deps(w);
       const res = await reconcile(t.d);
-      ok(t.seq.join(",") === "read,update:st-bl:-,comment,brain,release" && !hasToken(claimsDir(w.runnerDir), "orphan-1") && res.reports.some((p) => p.kind === "orphan" && p.ticket === "SMD-12"), `its ticket, still In Progress, goes back to Backlog (its label kept) with a comment, and the claim is released (${t.seq.join(",")})`);
+      ok(t.seq.join(",") === "brain,release,read,update:st-bl:-,comment" && !hasToken(claimsDir(w.runnerDir), "orphan-1") && res.reports.some((p) => p.kind === "orphan" && p.ticket === "SMD-12"), `its claim is released first, then its ticket, still In Progress, goes back to Backlog (its label kept) with a comment (${t.seq.join(",")})`);
       const back = world(settled("passed"), false);
       writeToken(claimsDir(back.runnerDir), { id: "orphan-2", token: `wc_${"d".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
       const tb = deps(back, {}, { state: { name: "Backlog", type: "backlog" } });
       await reconcile(tb.d);
-      ok(tb.seq.join(",") === "read,brain,release" && comments(tb.gqlCalls) === 0, "one whose ticket isn't In Progress: released alone, nothing said");
+      ok(tb.seq.join(",") === "brain,release,read" && comments(tb.gqlCalls) === 0, "one whose ticket isn't In Progress: released alone, nothing said");
+      const taken = world(settled("passed"), false);
+      writeToken(claimsDir(taken.runnerDir), { id: "orphan-4", token: `wc_${"f".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
+      const tt = deps(taken, { release: "ended" });
+      await reconcile(tt.d);
+      ok(tt.seq.join(",") === "brain,release" && !hasToken(claimsDir(taken.runnerDir), "orphan-4"), "one the brain had already ended (taken over, or its ticket closed): its token dropped, its ticket never touched");
+      const strays = world(settled("passed"), false);
+      writeToken(claimsDir(strays.runnerDir), { id: "orphan-5", token: `wc_${"1".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
+      writeFileSync(join(runsDir(strays.state), ".DS_Store"), "x");
+      mkdirSync(join(runsDir(strays.state), "run-no-record-yet"), { recursive: true });
+      const ts = deps(strays);
+      await reconcile(ts.d);
+      ok(!hasToken(claimsDir(strays.runnerDir), "orphan-5"), "a stray file, or a run directory with no record yet, doesn't stop the sweep");
+      const elsewhere = { state: join(root, "no-such-state"), runnerDir: join(root, "orphan-runner") };
+      mkdirSync(elsewhere.runnerDir, { recursive: true, mode: 0o700 });
+      writeToken(claimsDir(elsewhere.runnerDir), { id: "orphan-6", token: `wc_${"2".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
+      const te = deps(elsewhere);
+      await reconcile(te.d);
+      ok(hasToken(claimsDir(elsewhere.runnerDir), "orphan-6") && te.seq.length === 0, "no runs directory at all (a runner whose records live elsewhere): no token is taken for an orphan");
+      if (process.getuid?.() !== 0) {
+        const locked = world(settled("passed"), false);
+        writeToken(claimsDir(locked.runnerDir), { id: "orphan-7", token: `wc_${"3".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
+        chmodSync(runsDir(locked.state), 0o000);
+        const tlk = deps(locked);
+        await reconcile(tlk.d);
+        chmodSync(runsDir(locked.state), 0o700);
+        ok(hasToken(claimsDir(locked.runnerDir), "orphan-7") && tlk.seq.length === 0, "a runs directory that can't be read: no token is taken for an orphan (a published run's claim among them)");
+      }
       const blind = world(settled("passed"), false);
       writeToken(claimsDir(blind.runnerDir), { id: "orphan-3", token: `wc_${"e".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
       mkdirSync(join(runsDir(blind.state), "run-garbled"), { recursive: true });
