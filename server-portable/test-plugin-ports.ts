@@ -1973,11 +1973,12 @@ console.log("\n[professional-crm] its contacts, their interactions and opportuni
     const interactionsAfter = (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM plugin_professional_crm.contact_interactions WHERE contact_id = ${caraAfter!.id}::uuid`)).n;
     assert(interactionsAfter === interactionsBefore && (await contactNamed("Cara Diaz"))?.notes === caraAfter?.notes, "…and a mention logs no interaction, nor moves anyone's notes the second time");
 
-    routing = said({ people: [{ name: "Quentin Moss", relationship_type: "friend", role: "angel" }], domain: "personal" });
+    routing = said({ people: [{ name: "quentin MOSS", relationship_type: "friend", role: "angel" }], domain: "personal" });
     const again2 = await c("route_capture", { text: "Quentin Moss turns out to be a friend of a friend." });
     const quentinNow = await contactNamed("Quentin Moss");
-    assert(again2.status === 200 && JSON.stringify(quentinNow?.tags) === '["professional_contact"]' && quentinNow?.title === "investor",
-      `a found contact with a relationship tag gains no second one, and keeps its title (${JSON.stringify([quentinNow?.tags, quentinNow?.title])})`);
+    assert(again2.status === 200 && ((again2.body.people ?? []) as Body[])[0]?.action === "found" && (await contactsNamed("Quentin Moss")) === 1 &&
+           JSON.stringify(quentinNow?.tags) === '["professional_contact"]' && quentinNow?.title === "investor",
+      `a name in another case is the contact's (found, not added); a found contact with a relationship tag gains no second one, and keeps its title (${JSON.stringify([quentinNow?.tags, quentinNow?.title])})`);
 
     // ── A name near a contact's is held for a person ──
     routing = said({ people: [{ name: "Rob Smith", relationship_type: "friend", role: null }], action_items: [], domain: "personal" });
