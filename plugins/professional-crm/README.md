@@ -1,6 +1,6 @@
 # Professional CRM Plugin
 
-The people in a professional network, each touchpoint with them, the opportunities they bring, and the brain's thoughts linked to them, kept in the brain itself (SMD-2311). An agent can say who to follow up with, who is going cold, and what to know before a meeting. It is the learning path's [Extension 5](../../extensions/professional-crm/), which was a standalone MCP server with its own keys until it became this plugin.
+The people in a professional network, each touchpoint with them, the opportunities they bring, and the brain's thoughts linked to them, kept in the brain itself (SMD-2311). An agent can say who to follow up with, who is going cold, and what to know before a meeting. It is the learning path's [Extension 5](../../extensions/professional-crm/), which was a standalone MCP server with its own keys until it became this plugin. Since SMD-3320 it also routes a captured note: the Schema-Aware Routing recipe, folded in as `route_capture`.
 
 ## What it does
 
@@ -25,6 +25,7 @@ Four tables of its own, in the schema `plugin_professional_crm`, made by `migrat
 | Link a thought to a contact | `professional_crm_link_thought` | `POST /v1/plugins/professional-crm/contacts/{contact_id}/thoughts` | `write` | `contact_id`, `thought_id`; `time_zone` | `{ contact, line, ingested, already_linked }` |
 | Meeting prep | `professional_crm_prep_context` | `GET /v1/plugins/professional-crm/contacts/{contact_id}/prep` | `read` | `contact_id`; `interaction_limit`, 1 to 100, default 10; `time_zone` | `{ contact, relationship, recent_interactions, pending_follow_ups, opportunities, linked_thoughts }` |
 | Contacts going cold | `professional_crm_stale_contacts` | `GET /v1/plugins/professional-crm/stale-contacts` | `read` | `days_threshold`, 1 to 3650, default 30; `time_zone`; `limit`, 1 to 200, default 20 | `{ threshold_days, contacts, truncated }` |
+| Capture a note and route it | `professional_crm_route_capture` | `POST /v1/plugins/professional-crm/captures` | `write` | `text`; `trust`, `time_zone` optional | `{ thought_id, existed, domain, people, action_items }` |
 
 - **Names.** The old server's tools were `crm_add_contact` and so on. The plugin's own name prefixes its tools now, so they are `professional_crm_add_contact`, and the operations are named without the old `crm_`. `list_opportunities` and `update_opportunity` are new: the old server could neither find an opportunity that named no contact nor move one on to won.
 - **Formats.** Dates are `YYYY-MM-DD` from the year 0001, and timestamps are ISO text in UTC. `occurred_at` is a moment with its offset (`2026-11-03T15:00:00Z`, `…-05:00`). An email must be an email address, and a LinkedIn URL a URL starting `http://` or `https://`; anything else belongs in notes. Text is trimmed and holds no NUL. Tags are kept lower-case, each once, in the order given.
@@ -41,6 +42,15 @@ Four tables of its own, in the schema `plugin_professional_crm`, made by `migrat
   - Linking it again appends nothing while its own line is in the notes (`already_linked`, answering the line as it was appended, which the link keeps); other text naming the thought, or a line pasted in by hand with no link made, does not count. If the notes were rewritten without it, linking appends it again. Two links of it at once append it once.
   - The notes stop at 100,000 characters: an add or a change takes them that long, and a link that would pass it is refused (`NOTES_FULL`). Characters are counted as characters, an emoji as one, and a cut never halves one. Blank notes are none.
   - Besides the plugin's own row, the core logs the `fetch` as a click-through, as it logs any (SMD-3212).
+- **Routing a note** (SMD-3320, the Schema-Aware Routing recipe folded in). `route_capture` captures the note through the brain as the caller, with `source: professional-crm` and its domain (work, family, personal, health, finance or home) as `metadata.crm_domain`, then routes what the brain's classifier model reads in it. The model is asked through `ctx.model`, so the egress gate judges it: under `deny`, `OB1_EGRESS_ALLOW` needs `plugin:professional-crm`.
+  - **Each person named** is looked for among the contacts by name, in any case and spacing. If one is found, the thought is linked to them, as `link_thought` links one, and the contact gains a title (the role the model read) or a tag (the relationship: family, friend, colleague, student, manager, professional_contact, contractor, service_provider or other) only where it had none. If none is found, they are added as a contact with that title and tag, and linked.
+  - **A name near a contact's** is `pending`: the same first name of three letters or more, or one first name inside the other (Rob and Robert). Nothing is added or linked, and `similar_to` names the contact, so a person decides; then `link_thought` or `add_contact`. A shared last name alone is not near.
+  - **Each first-person to-do** ("I need to…", "remind me to…") is kept as an open item through the brain (SMD-3665), proposed, for a write key to confirm; the agenda lists it. Its row is the thought and the to-do's text, so the same to-do of the same thought is the same item. A to-do someone else wants is not one.
+  - **No interaction is logged.** A mention is not a touchpoint: logging one would move the contact's `last_contacted` and count as following up what was promised. The recipe wrote an `interactions` row per person, its link from person to thought; here that is the linked thought.
+  - **The same note again** is a re-capture of its thought (`existed`): its people are found and its link already made, and its to-dos are the items already there. A model that reads it differently the second time may name others.
+  - At most 20 people and 20 to-dos a note, each to-do at most 800 characters; the note at most 20,000.
+  - A note holding what looks like a national id, a card or account number, a key, a token or a password is refused `422 RESTRICTED_CONTENT` before any model sees it. The model down is `503 PROVIDER_UNAVAILABLE`; the egress gate holding it `422 ROUTING_REFUSED`; another refusal of the model's `422 ROUTING_FAILED`. Nothing is captured then. The core refusing the capture is `CORE_REFUSED`, 503 when worth retrying.
+  - The recipe kept its own five tables (`people` with aliases, `interactions`, `action_items`, `pending_confirmations` and a `thoughts` of its own), embedded with a model of its own, and its model and embedding calls were stubs to fill in. All of that goes: the contacts are the CRM's, the thought is the brain's, and the to-dos are open items.
 - **Refusals.**
   - A contact that is not there: `404 NO_SUCH_CONTACT`, saying where the ids are.
   - An opportunity that is not there: `404 NO_SUCH_OPPORTUNITY`.
@@ -50,7 +60,7 @@ Four tables of its own, in the schema `plugin_professional_crm`, made by `migrat
   - A link that would take the notes past 100,000 characters: `422 NOTES_FULL`, with the `length` they would have been.
   - A time zone the database does not know by that name: `400 UNKNOWN_TIME_ZONE`.
   - Any input out of its form or range: `400`, before anything is stored.
-- **MCP hints.** Every tool is closed-world, and a read is read-only. `update_contact`, `update_opportunity` and `log_interaction` (which may set or clear the follow-up date) overwrite what was there, so they are marked destructive; the adds and the link are not.
+- **MCP hints.** Every tool is closed-world, and a read is read-only. `update_contact`, `update_opportunity` and `log_interaction` (which may set or clear the follow-up date) overwrite what was there, so they are marked destructive; the adds, the link and the route are not.
 
 **`user_id`.** Each table keeps upstream's multi-user `user_id` column, nullable, and nothing writes or reads it. Daemonic Brain is one operator's brain (SMD-1716), so every key that may read sees every row (decided 2026-11-02). `DEFAULT_USER_ID` is gone.
 

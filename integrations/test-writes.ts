@@ -514,8 +514,9 @@ for (const sample of ["integrations/telegram-capture/README.md", "integrations/s
 // whichever server compared it; the arms above assert the one literal for every server driven, and this holds the
 // spelling at its source — the auth.ts copy the principal servers import (test-auth.ts holds the copies byte-identical).
 spells("integrations/_shared/auth.ts", /found = \{ name: "MCP_ACCESS_KEY", scope: "write"/, " names the legacy single key MCP_ACCESS_KEY");
-// The two that own their database say they bypass the functions, in the file and in the README.
-for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "recipes/vercel-neon-telegram/README.md"], ["recipes/schema-aware-routing/index.ts", "recipes/schema-aware-routing/README.md"]]) {
+// The one that owns its database says it bypasses the functions, in the file and in the README (schema-aware-routing's
+// own project went with its fold into professional-crm, SMD-3320).
+for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "recipes/vercel-neon-telegram/README.md"]]) {
   spells(file, /ob1-fork \(SMD-1524\):[^\n]*raw (?:INSERT|insert), by design/, " says its raw insert is by design — a database of its own");
   spells(readme, /no content fingerprint/, " says what its rows lack");
 }
@@ -525,7 +526,7 @@ const DRIVEN = [BIO]; // repo-learning-coach's brain.ts retired (SMD-2923); agen
 const TEXT_ONLY = ["recipes/provenance-chains/mcp-tools.ts"];
 const DRIVEN_1524 = ["recipes/editorial-policy/auditor/index.ts", BIO]; // readwise-capture is the readwise plugin since SMD-2690
 const TEXT_ONLY_1524 = ["recipes/adaptive-capture-classification/capture-with-gating.ts"];
-const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts", "recipes/schema-aware-routing/index.ts"];
+const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts"];
 const DRIVEN_1544 = [BIO];
 const DRIVEN_1541: string[] = []; // change 69's servers that held a key, agent-memory-api and smart-ingest, are plugins since SMD-2690, naming their caller through the core
 // Every vendored .ts, read once; each ticket's rule tests the same texts. The suites beside the install in
