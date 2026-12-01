@@ -24,7 +24,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createPrivateKey, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -50,7 +50,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { KEY_FILES, KEY_SHAPES, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, RUNNER_DIR } from "./dry-run.ts";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
-import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
+import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, canSign, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
@@ -113,19 +113,6 @@ export function verifyOne(dir: string, which: Which): { ok: boolean; detail: str
 /** A PEM as GitHub's download or a clipboard may carry it: a BOM, CRLF line ends and trailing spaces taken out. */
 export function normalizePem(value: string): string {
   return value.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
-}
-
-/** Whether a PEM is an RSA private key of 2048 bits or more that can sign a JWT (RS256), so a key that fits the shape but not the maths, isn't RSA, or is short, is caught at install. Whether it is this App's key, only check-github-app can tell. */
-export function canSign(pem: string): boolean {
-  try {
-    const key = createPrivateKey(pem);
-    // GitHub's App keys are RSA, and the JWT is RS256: an EC key would sign, and GitHub would refuse what it signed.
-    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) return false;
-    createSign("RSA-SHA256").update("probe").sign(key);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** Install a secret value into its 0600 file, by its shape, read back through the runner's own check. The value is never printed. */
