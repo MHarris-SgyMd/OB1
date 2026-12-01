@@ -2777,7 +2777,7 @@ if (configFailed) {
                    -- (partsStanding, the pass's own read): the stale ones, the pending ones at a text that has moved
                    -- with no rebuild since, which no lineage row marks, and how many of them a decide-mode run does
                    -- not take up as things are. Not bounded as this census is: it can read every part's row once
-                   -- (SMD-4560; 156's listing index leads with the status since, and this read's OR of the stale status
+                   -- (SMD-4560; 159's listing index leads with the status since, and this read's OR of the stale status
                    -- and a sub-select does not go through it: waitingPartsSql, measured), and bounds the pending parts it tests for a moved text and
                    -- the waiting parts it places; its cut column says whether either bound was reached. Where the store
                    -- stands and this role may read it.

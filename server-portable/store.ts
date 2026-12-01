@@ -3254,19 +3254,19 @@ export interface ThoughtStore {
 
   /**
    * The settled parts in one status (null: every status), oldest judged first, each with its two quotes as its
-   * thoughts hold them now: migration 156's listing, through the one read db/consolidate.ts --parts makes too
-   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 156, and
+   * thoughts hold them now: migration 159's listing, through the one read db/consolidate.ts --parts makes too
+   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 159, and
    * ListCursorRefused for a cursor whose time Postgres cannot read; the tool names the migration.
    */
   listSettledParts(opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage>;
 
   /**
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
-   * of each in the order its text says them and how many stand in all: migration 157's read (parts-on.ts; SMD-4446
+   * of each in the order its text says them and how many stand in all: migration 160's read (parts-on.ts; SMD-4446
    * PR 3c). A part stands on its thought while the text says the statement: a text unmoved since the part was judged is
    * not judged again, and one that has moved is asked for whole words. The reads use it to SHOW a
    * thought's parts: it labels, and ranks nothing. Empty when nothing is given or none holds a part. Throws on a
-   * schema before 157 or for a role that may not read the parts: the label's reader (core/settled.ts) takes that
+   * schema before 160 or for a role that may not read the parts: the label's reader (core/settled.ts) takes that
    * as not read, and the read it labels goes on.
    */
   settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>>;

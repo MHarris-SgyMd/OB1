@@ -1719,13 +1719,13 @@ export class SqlStore implements ThoughtStore {
   }
 
   async listSettledParts(opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage> {
-    // Migration 156, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
+    // Migration 159, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
     // columns by name, and a cursor whose time Postgres cannot read refused as the caller's.
     return listParts(this.sql, opts);
   }
 
   async settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>> {
-    // Migration 157, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
+    // Migration 160, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
     return partsOn(this.sql, idList(ids), per);
   }
