@@ -4906,6 +4906,13 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
          rowB.user_accepted === false && rowB.user_correction === "meeting" && rowB.text === null && rowB.thought_id === null,
     `declined with a correction: nothing captured, idea's threshold up a step to 0.77, the correction recorded and the text dropped (${JSON.stringify(dec.body)})`);
 
+  // ── A confidence exactly at the threshold is auto-classified ──
+  await sql`INSERT INTO plugin_adaptive_capture.capture_thresholds (item_type, threshold, sample_count) VALUES ('decision', 0.8, 0)`;
+  classifying = said({ type: "decision", title: "On the line", confidence: 8 });
+  const atLine = await ac("classify", { text: "we decided to ship on Friday" });
+  assert(atLine.status === 200 && atLine.body.classified?.confidence === 8 && atLine.body.threshold === 0.8 && atLine.body.auto_classify === true,
+    `a confidence of 8 against a threshold of 0.8 is auto-classified: the gate is reached, not passed (${JSON.stringify(atLine.body).slice(0, 200)})`);
+
   // ── A type the caller names ──
   classifyCalls.length = 0;
   classifying = said({ type: "journal", title: "Standup notes", tags: ["standup"], confidence: 3 });
@@ -5032,7 +5039,7 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   // ── Each type's threshold and outcomes, every key's counted ──
   const ths = await ac("thresholds", {}, { as: KEYS.reader });
   const rows = ((ths.body.types ?? []) as Body[]).map((t) => [t.item_type, t.threshold, t.sample_count, t.classified, t.accepted, t.declined, t.open].join(":"));
-  assert(ths.status === 200 && rows.join(" ") === "idea:0.77:1:5:0:1:4 journal:0.77:1:1:0:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
+  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.77:1:1:0:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
     `thresholds, for a read key: each type in order, a type with no completion at 0.75 and no samples, its outcomes counted (${rows.join(" ")})`);
   assert(AC.defang("<Capture>") === "<_capture>" && AC.TYPES.length === 8 && AC.wellFormed("a\uD800b\uDC00c😀") === "a�b�c😀",
     "the plugin's own helpers, as exported: a lone surrogate either way round is U+FFFD, a pair is kept");
