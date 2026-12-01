@@ -165,7 +165,7 @@ export const CHILDREN: Record<ChildName, Child> = {
   },
   sleep: {
     name: "sleep", uid: 1104, script: "sleep.ts",
-    own: [...WORKER_OWN, ...SLEEP_DIGITS, "OB1_SLEEP_DUMP_DIR"],
+    own: [...WORKER_OWN, ...SLEEP_DIGITS, "OB1_SLEEP_DUMP_DIR", "OB1_SLEEP_RETAG"],
     requireKey: true, digits: SLEEP_DIGITS,
     args: (env) => [
       "--follow",
@@ -180,6 +180,9 @@ export const CHILDREN: Record<ChildName, Child> = {
       "--work-mem", or(env, "OB1_SLEEP_WORK_MEM", "4"),
       "--maintenance-work-mem", or(env, "OB1_SLEEP_MAINTENANCE_WORK_MEM", "64"),
       ...(env.OB1_SLEEP_DUMP_DIR ? ["--dump-dir", env.OB1_SLEEP_DUMP_DIR] : []),
+      // Re-tag in the periods, on unless set off (SMD-2298 PR 4b-3): a word other than on or off sleep refuses (2), as it
+      // refuses a flag's bad value, and one starting with -- its flag scanner does.
+      ...(env.OB1_SLEEP_RETAG ? ["--retag", env.OB1_SLEEP_RETAG] : []),
     ],
   },
 };

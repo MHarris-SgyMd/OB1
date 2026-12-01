@@ -99,7 +99,7 @@ function linearIssue(b: BoardMeta, title: string, body: string, blocks: string[]
 }
 
 /** A board item; `blocks` its own blocks relations, `blockedBy` another issue's blocks on it, as Linear returns each side. */
-const board = (key: string, b: BoardMeta, title: string, body: string, ageDays: number, facts: Facts, blocks: string[] = [], blockedBy: string[] = []): Item => {
+export const board = (key: string, b: BoardMeta, title: string, body: string, ageDays: number, facts: Facts, blocks: string[] = [], blockedBy: string[] = []): Item => {
   const issue = linearIssue(b, title, body, blocks, blockedBy);
   return { key, text: renderIssue(issue), writer: "board-sync", ageDays, issue, facts };
 };

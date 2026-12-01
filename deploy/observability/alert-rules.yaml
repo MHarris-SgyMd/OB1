@@ -130,3 +130,28 @@ groups:
         annotations:
           summary: "The collector has refused, failed to queue or could not store telemetry for 10 minutes ({{ humanize $values.A.Value }} items a second)"
           description: "Loki refuses every record once the disk under lgtm-data passes 90% full. The dashboard's Telemetry the collector could not store says which signal. deploy/README.md, The observability profile, Alerts."
+      - uid: ob1-listen-pass-unanswered
+        title: The listen pass is not answered
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: max by (service_name, deployment_environment_name) (ob1_mcp_listen_pass_unanswered_seconds)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [180] }
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: "{{ $labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $values.A.Value }}"
+          description: "The listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
