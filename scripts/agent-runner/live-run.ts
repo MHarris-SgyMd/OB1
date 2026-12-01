@@ -32,9 +32,9 @@
  * sessions commit as the App's bot user once the config names the App (`runBot`).
  */
 
-import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
-import { homedir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -793,7 +793,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   let gitRun: Runner | null = null;
   const publishLines: string[] = [];
   if (setup?.ok) {
-    gitHome = shortTmp();
+    // An empty directory under the OS's temp directory, as dry-run.ts makes its own: git needs no short path, and
+    // shortTmp's `/private/tmp` is macOS's alone.
+    gitHome = mkdtempSync(join(tmpdir(), "agent-runner-git-"));
     made.push(gitHome);
     gitRun = spawner(gitHome, io.spawnImpl);
     const before = await readsBeforeClaim(gitRun, gql, cfg, branch, setup.setup.app);
