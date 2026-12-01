@@ -169,7 +169,7 @@
       "label": "private key block"
     },
     {
-      "pattern": "\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s/:@]+:(?<v>(?!\\[)[^\\s/]{4,})@",
+      "pattern": ":\\/\\/(?<=\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s/:@]+:(?<v>(?!\\[)[^\\s/]{4,})@",
       "flags": "i",
       "label": "url with a password"
     },
@@ -189,7 +189,7 @@
       "label": "bearer token"
     },
     {
-      "pattern": "(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|(?:[A-Z0-9]+_)*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?)|(?:[A-Z0-9]+_)+token|bearer)\\b[\"']?\\s*[:=]\\s*(?<q>[\"'`\\u2018\\u201C\\u00AB])?(?<v>(?!\\$|<|%|\\{|\\[|process\\.env\\b|os\\.environ\\b|Deno\\.env\\b|import\\.meta\\.env\\b|[A-Za-z_]\\w*(?:\\.\\w+)+[,;)]?(?:\\s|$))(?=[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]*\\d)[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]{16,})",
+      "pattern": "(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|(?:[A-Z0-9]+_){1,8}token|bearer)\\b[\"']?\\s*[:=]\\s*(?<q>[\"'`\\u2018\\u201C\\u00AB])?(?<v>(?!\\$|<|%|\\{|\\[|process\\.env\\b|os\\.environ\\b|Deno\\.env\\b|import\\.meta\\.env\\b|[A-Za-z_]\\w*(?:\\.\\w+)+[,;)]?(?:\\s|$))(?=[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]*\\d)[^\\s\"'`\\u2018\\u2019\\u201C\\u201D\\u00AB\\u00BB]{16,})",
       "flags": "i",
       "label": "credential assignment"
     },
