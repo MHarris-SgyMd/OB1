@@ -44,8 +44,8 @@ ROOT="$PWD"
 # name, and a live lane is held to its row's name (SMD-3688 review pass 4).
 # CLAIMS, WALKED and RAN are the database-free workers' own (claimed): one
 # exported by the caller would send the shared lane's first row into claimed,
-# where an unset WALKED ends the script, exit 0 and nothing run (SMD-4440
-# review pass 1).
+# where an unset WALKED ends the script with exit 0 and nothing reported, the
+# lanes already started running on unseen (SMD-4440 review pass 1).
 unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD CLAIMS WALKED RAN
 # The suites run with the background slots off, as CI's suite jobs do: the
 # defaults (SMD-3379 PR 2b-2b) would hold every local stub's background calls in
@@ -63,9 +63,9 @@ row() {
 }
 
 # Every row has a time limit (SMD-3647): ROW_LIMIT seconds, CI's 600 for its
-# pair legs, over half as long again as the slowest honest row here under the
-# lanes' load (test-live's sweep shard, ~380 s); OB1_PARITY_ROW_LIMIT sets
-# another. A test-live shard that nears it is cut or its sections moved, in
+# pair legs. The slowest honest row here under the lanes' load, test-live's
+# sweep shard, took 501-534 s in SMD-4440's runs, so it is near the limit
+# (SMD-4472); OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears it is cut or its sections moved, in
 # test-live.ts's SHARDS, rather than the limit raised, which would hide the
 # next growth: the rest ran 515-578 s and was stopped in seven runs of twenty
 # before claims took [10] from it (SMD-4366).
@@ -464,28 +464,34 @@ free_rows() {
   return "$FAILED"
 }
 # free_count: every database-free row ran once (SMD-4440). The rows are
-# FREE_ROWS, free_rows' `nodb` and `typecheck` lines as the run began; each
-# worker wrote how many it walked and how many it took. A worker
-# that wrote no count was cut short; one that walked other than every row
-# skipped a claim, as a row run some other way would, so every worker ran it;
-# and taken rows summing to other than the rows mean a claim let two workers
-# run one row, or none run it. Each fails the run.
+# FREE_ROWS, free_rows' row lines as the run began; each worker wrote how many
+# it walked and how many it took. A worker with no count was cut short or could
+# not write it; one that walked other than every row skipped a claim, as a row
+# run some other way would, so every worker ran it; and, when every worker's
+# own count held, taken rows summing to other than the rows mean a claim let
+# two workers run one row, or none run it. Each fails the run, under a heading
+# of its own after the workers' blocks.
 free_count() {
-  local rows=$FREE_ROWS w took=0 a b
+  local rows=$FREE_ROWS w took=0 a b said=''
   for w in $FREE_IDS; do
     # stderr first, so a count file that is not there says nothing of its own
     if ! read -r a b 2> /dev/null < "$LANES/free-$w.now.rows"; then
-      echo "  ✗ the database-free lane's worker $w ended without its count of rows"; FAILED=1
+      said="$said  ✗ worker $w left no count of its rows: cut short, or its file could not be written
+"
     elif [ "$a" != "$rows" ]; then
-      echo "  ✗ the database-free lane's worker $w reached $a of its $rows rows by their claims"; FAILED=1
+      said="$said  ✗ worker $w reached $a of the lane's $rows rows by their claims
+"
     else
       took=$((took + b))
     fi
   done
-  if [ "$took" != "$rows" ]; then
-    echo "  ✗ the database-free lane's workers ran $took rows between them, of its $rows"; FAILED=1
+  if [ -z "$said" ] && [ "$took" != "$rows" ]; then
+    said="  ✗ the workers ran $took rows between them, of the lane's $rows
+"
   fi
-  return 0
+  [ -z "$said" ] && return 0
+  printf '\n  The database-free lane, its workers counted:\n%s' "$said"
+  FAILED=1
 }
 
 # The pair lane (SMD-3638): test-upgrade.ts, then test-preflight.ts's two
@@ -559,11 +565,15 @@ live_rows() {
 # LIVE_SHARDS (SMD-3688).
 LIVE_SHARDS=$(sed -n 's/^ *OB1_LIVE_SHARD=\([a-z][a-z]*\) run db test-live\.ts$/\1/p' "$ROOT/db/${0##*/}" | tr '\n' ' ')
 [ -n "$LIVE_SHARDS" ] || { echo "ci-parity.sh reads no OB1_LIVE_SHARD row in live_rows, so would start no test-live shard" >&2; exit 2; }
-# The database-free rows free_count holds the workers to: free_rows' `nodb` and
-# `typecheck` lines, read here at the start as bash read the function, so an
-# edit of this file during a run cannot fail it (SMD-4440 review pass 1).
-FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^  (nodb|typecheck) ')
-[ "$FREE_ROWS" -gt 0 ] || { echo "ci-parity.sh reads no nodb or typecheck row in free_rows, so could hold its workers to none" >&2; exit 2; }
+# The database-free rows free_count holds the workers to: free_rows' row lines,
+# read here at the start as bash read the function, so an edit of this file
+# during a run cannot fail it (SMD-4440 review pass 1). A row line is one check
+# 35 reads as one (its PARITY_VERB_LINE): any indent, assignments before the
+# verb, then run, nodb or typecheck (SMD-4440 review pass 2). A row bash never
+# reaches (dead code, an if not taken) still counts, so its run fails: every
+# worker reached one row fewer.
+FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(run|nodb|typecheck)([[:space:]]|$)')
+[ "$FREE_ROWS" -gt 0 ] || { echo "ci-parity.sh reads no row in free_rows, so could hold its workers to none" >&2; exit 2; }
 
 # The lanes beside the database lane: each writes to a file, printed when the
 # database lane is done, one block each, so no lane's rows interleave with
@@ -600,7 +610,15 @@ stop_tree() {
   for child in $(pgrep -P "$1"); do stop_tree "$child"; done
   kill "$1" 2>/dev/null
 }
-drop_lanes() { [ -z "$LANES" ] || rm -rf "$LANES"; }
+# The database-free workers' claims' directory is renamed away first, in one
+# step, so a worker still walking finds no directory to claim a row in: an
+# rm -rf alone could empty it while a worker made a claim in it again, and that
+# worker ran on, a row it re-claimed twice (SMD-4440 review pass 2).
+drop_lanes() {
+  [ -n "$LANES" ] || return 0
+  mv "$LANES/free-claims" "$LANES/free-claims.gone" 2> /dev/null
+  rm -rf "$LANES"
+}
 stop_lanes() {
   local pid
   for pid in $FREE_PIDS $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
@@ -644,6 +662,8 @@ wait_lane() {
   echo
   echo "  $3, beside the database lane from $LANES_AT s in:"
   cat "$LANES/$2.out"
+  # A database-free worker the others left nothing to (SMD-4440 review pass 2)
+  case "$2" in free-*) [ -s "$LANES/$2.out" ] || echo "      no row: the other workers took them all" ;; esac
 }
 
 main() {
@@ -658,10 +678,11 @@ main() {
   # sent to this script alone exits once the database lane's row in hand ends,
   # leaving the lanes to run on unreported, each row within its limit and each
   # container removed as its lane ends, bar the database-free workers: the exit
-  # removes their claims' directory, so no worker can claim another row and
-  # each starts none after the one in hand. The lanes' rows go with the lanes'
-  # directory, which the exit removes, and a row of theirs that fails keeps its
-  # output in PARITY_TMP all the same, its path printed only to that directory.
+  # renames their claims' directory away (drop_lanes), so no worker can claim
+  # another row, and each starts none after the one in hand. The lanes' rows go
+  # with the lanes' directory, which the exit removes, and a row of theirs that
+  # fails keeps its output in PARITY_TMP all the same, its path printed only to
+  # that directory.
   trap 'exit 129' HUP
   trap 'stop_lanes; exit 130' INT QUIT TERM
   trap drop_lanes EXIT
