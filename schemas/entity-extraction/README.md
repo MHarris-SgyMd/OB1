@@ -22,7 +22,7 @@ The `recipes/ob-graph/` manual graph this README used to compare itself with ret
 - Working Daemonic Brain setup (see [`docs/01-getting-started.md`](../../docs/01-getting-started.md))
 - A Postgres with the `thoughts` table, `match_thoughts` and `upsert_thought` — Daemonic Brain's stack, or a Supabase project
 - The `content_fingerprint` column on `thoughts` (`db/migrations/003`, applied by the core setup)
-- **Optional but recommended:** [`schemas/enhanced-thoughts/`](../enhanced-thoughts/) for the `type` / `sensitivity_tier` / `source_type` columns the extraction worker uses for gating
+- **Optional but recommended:** [`schemas/enhanced-thoughts/`](../enhanced-thoughts/) for the `type` / `sensitivity_tier` / `source_type` columns the retired extraction worker used for gating (SMD-3319)
 
 ## Credential Tracker
 
@@ -103,4 +103,4 @@ Solution: The trigger only fires on new inserts or updates. For pre-existing tho
 Solution: The trigger function reads `NEW.content_fingerprint` from the thoughts table. This column is `db/migrations/003`'s, applied by the core setup. If missing, run the core migrations (`bun db/migrate.ts`) first, then re-run this migration.
 
 **Issue: entities table has duplicate entries**
-Solution: The `UNIQUE (entity_type, normalized_name)` constraint prevents exact duplicates. If you see near-duplicates (e.g., "JavaScript" and "javascript"), these have different canonical names but the same normalized name should be caught. The extraction worker is responsible for consistent normalization.
+Solution: The `UNIQUE (entity_type, normalized_name)` constraint prevents exact duplicates. If you see near-duplicates (e.g., "JavaScript" and "javascript"), these have different canonical names but the same normalized name should be caught. Whatever fills the table is responsible for consistent normalization (the vendored worker that did retired, SMD-3319).

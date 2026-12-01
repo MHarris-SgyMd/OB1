@@ -24,7 +24,7 @@ That gives you the Karpathy-style "readable compiled understanding" layer withou
 3. Generates **topic wiki pages** from the core `thoughts` table.
 4. Optionally backfills **Gmail thread wiki pages**.
 
-Its first phase used to trigger the vendored entity-extraction worker. That worker retired (SMD-3319), and the phase with it: the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities`, which the entity-wiki and typed-edge recipes don't read (entity-wiki's move to the REST core is SMD-2143). The old `--skip-extraction`, `--require-extraction` and `--extract-limit` flags now stop the wrapper with that reason.
+Its first phase used to trigger the vendored entity-extraction worker. That worker retired (SMD-3319), and the phase with it: the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities` and migration 016's `thought_entities`, keyed to them, while the entity-wiki and typed-edge recipes join the community `entities` and `edges`, which nothing here fills now (entity-wiki's move to the REST core is SMD-2143). The old `--skip-extraction`, `--require-extraction` and `--extract-limit` flags now stop the wrapper with that reason.
 
 The result is a compiled wiki directory plus a manifest of what ran.
 
@@ -223,7 +223,7 @@ Other outputs are owned by the underlying recipes:
 
 - `data/wiki-synthesis-state.jsonl` for Gmail thread synthesis state
 - `public.thought_edges` for typed reasoning links
-- `public.entities`, `public.edges`, `public.thought_entities` for graph extraction
+- `public.entities`, `public.edges`, `public.thought_entities` read by the entity pages (not written by any phase: see What It Does)
 
 ## Important Design Rule
 
@@ -241,7 +241,6 @@ That is what prevents wiki drift.
 
 After a successful run you should have:
 
-- a refreshed entity graph fed by structured Daemonic Brain data
 - reasoning edges in `thought_edges`
 - per-entity wiki pages
 - topic synthesis pages
@@ -256,7 +255,7 @@ At that point you can browse the compiled layer like a wiki while keeping SQL as
 Solution: confirm `ANTHROPIC_API_KEY` is available and that the `typed-reasoning-edges` schema is installed on the target brain.
 
 **Issue: entity pages fail with missing relation/table errors**
-Solution: confirm the entity extraction schema has been applied and something has populated `entities`, `edges`, and `thought_entities`. Nothing in this repository does since its worker retired (SMD-3319); the brain's own extract pass writes `ob1_entities` instead.
+Solution: confirm the entity extraction schema has been applied and something has populated `entities` and `edges`. On a stack brain migration 016 already made `thought_entities` (keyed to the core's `ob1_entities`, which the brain's own extract pass, `db/extract-entities.ts`, fills), so this schema's is skipped; its `entities` and `edges` stay empty, since nothing in this repository fills them now that the vendored worker retired (SMD-3319).
 
 **Issue: Gmail wiki backfill fails**
 Solution: confirm your email thoughts use the expected Gmail metadata shape and that `thought_edges` exists.

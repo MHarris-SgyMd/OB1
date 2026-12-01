@@ -183,7 +183,7 @@ const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_share
 // configured — the clean "past the gate" signal this test wants; the shell's
 // keys must not reach them. The servers read their access keys per request, so
 // they can be set and unset from here; the rest is read once, at import.
-for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SMART_INGEST_URL"]) delete process.env[name]; // the URL knob (SMD-2110): a shell's non-http value would fail a server's start here for reasons of its own
+for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY"]) delete process.env[name];
 process.env.SUPABASE_SERVICE_ROLE_KEY = "stub";
 process.env.MCP_ACCESS_KEYS = KEYS;
 try {
@@ -412,7 +412,7 @@ for (const live of LIVE) {
   // URL); the process above set them, so they are removed here and the claim is what the start proves.
   // A NODE_PATH from the shell goes too: an integration's packages resolve from the install above it, a recipe's
   // through the committed link, or not at all (SMD-1991).
-  for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SMART_INGEST_URL", "NODE_PATH"]) delete env[name];
+  for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "NODE_PATH"]) delete env[name];
   Object.assign(env, live.env);
   // Bun's own start line (`Started development server:`, or `Started server:` in production) gives the port, 0 if
   // the child exits first; the child is up when that port answers at all (SMD-1799). `--no-install`: a package that
