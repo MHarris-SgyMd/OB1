@@ -1982,10 +1982,11 @@ stripped (`X-Forwarded-Prefix`).
   revocations, their lock wait capped at 250 ms and the read at a second, and
   are never the answer's failure: where they cannot be read (a database before
   158, a role without the server group's grant on `listen_stream_orders`, a
-  held table, a pooler in statement mode, which refuses the read's
-  transaction as it does the revocations') every pair is answered with its
+  held table) every pair is answered with its
   standing and no order, `ordersRead` is false, and the REST core says so in
-  one line as that begins and one as it ends. A name has no bound but the body's, 1 MiB, so 256
+  one line as that begins and one as it ends. (Behind a pooler in statement
+  mode the revocations' own read fails first, and the answer is the 503.) A
+  name that holds a NUL can have no order and is left out of the read. A name has no bound but the body's, 1 MiB, so 256
   names of some four thousand characters each are a 413 for all of them. A
   digest read as revoked also loses the REST core's cached answer, so its key's
   next request is looked up and refused then, not up to

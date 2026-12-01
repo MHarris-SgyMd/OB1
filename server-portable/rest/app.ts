@@ -640,13 +640,18 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     }
     const listed = callerDigests(keys);
     const orders = new Map<string, { id: string; at: string; ageSeconds: number }>();
-    // Whether the orders were read for this answer: absent where the REST core was given no read of them, or none was asked.
+    // Whether the orders were read for this answer: absent where the REST core was given no read of them, or no caller
+    // was asked of; true where no name asked of can have an order, with nothing read.
     let ordersRead: boolean | undefined;
     if (deps.orders && callers.length > 0) {
-      try {
-        // Each name once; and none that holds a NUL, which Postgres's text cannot, so that one such name asked of is
-        // not every name's orders unread: no order is made on it, the operation's schema refusing one.
-        for (const o of await deps.orders([...new Set(callers.map((p) => p.name))].filter((name) => !name.includes(String.fromCharCode(0))))) {
+      // Each name once; and none that holds a NUL. Postgres's text cannot hold one, so no order is on such a name,
+      // whoever wrote it, and one sent to the read would fail it for every name beside it.
+      const names = [...new Set(callers.map((p) => p.name))].filter((name) => !name.includes(String.fromCharCode(0)));
+      // No name left to ask of: nothing is read and there is no order to give, which is an answer and not an outage.
+      // The line that says the orders are unread is neither begun nor ended by it (review pass 3).
+      if (names.length === 0) ordersRead = true;
+      else try {
+        for (const o of await deps.orders(names)) {
           // A row that is no order, from a store that is not the SQL store's, is a read that failed.
           if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
           orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });

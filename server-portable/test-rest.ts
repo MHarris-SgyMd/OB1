@@ -435,13 +435,21 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const plain = await json(await ask({ callers: four }));
     assert(plain.status === 200 && !("ordersRead" in plain.body) && orderOf(plain.body).every((c) => c[2] === null),
       `a REST core given no read of the orders answers each standing, no order and no word of whether they were read (${plain.status}; ${JSON.stringify(Object.keys(plain.body))})`);
-    // No caller asked of reads no order and says nothing of them; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
-    ordersRead = "read";
-    // A name that holds a NUL, which Postgres's text cannot: it is left out of the read, so the names beside it are read, and it is answered with its standing and no order.
+    // A question whose names all hold a NUL, asked while the orders cannot be read: nothing is read, the answer says so of no outage (no name asked of can have an order),
+    // and the outage's line is neither ended by it nor begun again by the pass after it.
     const nul = `n${String.fromCharCode(0)}ul`;
+    const askedSoFar = ordersAsked.length, linesSoFar = faults.length;
+    const allNul = await askOrdered([{ name: nul, digest: W }, { name: `${nul}2`, digest: W }]);
+    const afterAllNul = await askOrdered(four);
+    assert(allNul.status === 200 && allNul.body.ordersRead === true && same(orderOf(allNul.body), [[nul, "revoked", null], [`${nul}2`, "revoked", null]]) && afterAllNul.body.ordersRead === false
+        && ordersAsked.length === askedSoFar + 1 && faults.length === linesSoFar,
+      `a question whose names all hold a NUL reads no order and is answered with each standing and no order, and while the orders cannot be read it neither ends the outage's line nor has the next pass write it again (${String(allNul.body.ordersRead)}, then ${String(afterAllNul.body.ordersRead)}; ${ordersAsked.length - askedSoFar} read(s), ${faults.length - linesSoFar} line(s))`);
+    ordersRead = "read";
+    // A name that holds a NUL beside one that does not: it is left out of the read, so the names beside it are read, and it is answered with its standing and no order.
     const withNul = await askOrdered([{ name: "r", digest: R }, { name: nul, digest: W }]);
     assert(withNul.status === 200 && withNul.body.ordersRead === true && same(ordersAsked[ordersAsked.length - 1], ["r"]) && same(orderOf(withNul.body), [["r", "stands", ORDER], [nul, "revoked", null]]),
       `a name that holds a NUL is left out of the orders' read, the names beside it read, and is answered with its standing and no order (asked ${JSON.stringify(ordersAsked[ordersAsked.length - 1])}; ${String(withNul.body.ordersRead)})`);
+    // No caller asked of reads no order and says nothing of them; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
     const askedBefore = ordersAsked.length;
     const none = await askOrdered([]);
     revokedRead = "thrown";

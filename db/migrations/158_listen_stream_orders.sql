@@ -60,7 +60,10 @@
 --     the table directly is held to the operator's agent id and to the clock,
 --     below, and to no least time.
 --   - Every order is kept. They are an operator's acts, each with its reason,
---     and a name's are 20 minutes apart at the least; nothing prunes them.
+--     and a name's are 20 minutes apart at the least; nothing prunes them, and
+--     nothing bounds their count: a name is not looked up, so an operator's key
+--     can make an order on each name it invents (review pass 3; a cap is the
+--     maintainer's to ask for, and none is built).
 --   - Two orders made at once on one name are serialized by an advisory lock on
 --     the name, taken before the latest is read; READ COMMITTED, as the claim
 --     family is, so the read after the lock sees the order that held it.
@@ -118,6 +121,8 @@ $qc$;
 -- ---------------------------------------------------------------------------
 -- 1. ob1_listen_order_least_seconds — the least time between two orders on one name
 -- ---------------------------------------------------------------------------
+-- STABLE, not IMMUTABLE as a constant would be: a later migration may move the value, and an IMMUTABLE function's
+-- may be folded into a plan or an index expression that outlives it (review pass 2).
 CREATE OR REPLACE FUNCTION ob1_listen_order_least_seconds()
 RETURNS integer
 LANGUAGE sql
@@ -275,4 +280,4 @@ BEGIN
 END
 $$;
 COMMENT ON FUNCTION order_listen_streams_end(text, text, jsonb) IS
-  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON, and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 158 / SMD-4493.';
+  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON (one past 500 characters once cleaned raises 22023, as a call without an actor envelope raises), and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 158 / SMD-4493.';

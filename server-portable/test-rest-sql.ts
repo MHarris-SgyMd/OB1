@@ -4244,8 +4244,35 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     assert(aheadRead.length === 1 && aheadRead[0].ageSeconds === 0 && aheadAnswer.ordersRead === true && aheadAnswer.callers[0]?.order?.ageSeconds === 0,
       `a row dated 50 s ahead of the clock reads an age of nought, and is answered as an order (${JSON.stringify(aheadRead.map((o) => o.ageSeconds))}; ordersRead ${String(aheadAnswer.ordersRead)})`);
 
+    // Two orders on one name at one instant, written past the function: the read and the function agree on which is the name's latest, the lower id.
+    const tied = (await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[30] tied', 'r', 'writer', ${writerId}::uuid, now() FROM generate_series(1, 2) RETURNING id::text AS id`).map((r: Record<string, unknown>) => String(r.id)).sort();
+    const tiedRead = await (await db()).latestListenOrders(["[30] tied"]);
+    const tiedSoon = await rest("POST", "/v1/listen-streams/orders", { name: "[30] tied", reason: "which is the last" });
+    assert(tied.length === 2 && tied[0] < tied[1] && tiedRead.length === 1 && tiedRead[0].id === tied[0] && tiedSoon.status === 409 && tiedSoon.body.orderId === tied[0],
+      `of two orders on a name at one instant the read gives the lower id, and the function refuses a third naming the same one as the order in the way (${tiedRead[0]?.id === tied[0]}, ${tiedSoon.status} ${tiedSoon.body.orderId === tied[0]})`);
+
+    // A name that holds a NUL, on a real database: the store's read fails on it whole, which is why the route leaves it out, and beside it an ordered name is answered its order.
+    const nul = `[30] n${String.fromCharCode(0)}ul`;
+    const nulRead = await (await db()).latestListenOrders([OTHER, nul]).then(() => "read", (e: unknown) => `failed: ${String((e as { errno?: unknown }).errno ?? (e as Error).message).slice(0, 60)}`);
+    const nulAnswer = await standing([{ name: OTHER, digest: hashKey(KEYS.writer) }, { name: nul, digest: hashKey(KEYS.reader) }]);
+    assert(nulRead.startsWith("failed") && nulAnswer.status === 200 && nulAnswer.ordersRead === true && nulAnswer.callers.length === 2 && nulAnswer.callers[0].order?.id === otherOrder.id && nulAnswer.callers[1].order === undefined,
+      `a name that holds a NUL fails the store's read (${nulRead}), and the route leaves it out: the name beside it is answered its order, the orders read (${nulAnswer.status}, ordersRead ${String(nulAnswer.ordersRead)})`);
+
+    // The schema against this database's own character classes, the stack's Postgres and not PGlite's: of every single character of the BMP as a whole reason, those the
+    // database's cleaner leaves nothing of are the ones the operation's schema refuses, and no other.
+    const blankInDb = new Set((await sql`SELECT g AS code FROM generate_series(1, 65535) g WHERE (g < 55296 OR g > 57343) AND ob1_work_claim_text(chr(g), 500, 'a reason') IS NULL`).map((r: Record<string, unknown>) => Number(r.code)));
+    const { SPECS } = await import("./core/schemas.ts");
+    const orderInput = z.object(SPECS.end_listen_streams.inputSchema).strict();
+    const disagree: number[] = [];
+    for (let code = 1; code < 65536; code++) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      if (orderInput.safeParse({ name: "x", reason: String.fromCharCode(code) }).success === blankInDb.has(code)) disagree.push(code);
+    }
+    assert(blankInDb.size >= 20 && blankInDb.has(0x200b) && !blankInDb.has(0x41) && disagree.length === 0,
+      `on this database, the single characters its cleaner leaves nothing of as a reason (${blankInDb.size}) are the ones the schema refuses, and no other (${disagree.length} differ${disagree.length ? `: ${disagree.slice(0, 8).map((d) => `U+${d.toString(16)}`).join(" ")}` : ""})`);
+
     // The read's two caps, each by itself: what the helper leaves set in its transaction, a stricter setting kept and a looser one capped, the connection as it was after; and a statement cut at the second.
-    const { capListenOrdersRead } = await import("./store-sql.ts");
+    const { capListenOrdersRead, SqlStore } = await import("./store-sql.ts");
     const settings = async (tx: typeof sql) => (await tx`SELECT current_setting('lock_timeout') AS lt, current_setting('statement_timeout') AS st`)[0] as { lt: string; st: string };
     const capsAfter = (lock: string, statement: string) => sql.begin(async (tx) => {
       if (lock) await tx.unsafe(`SET LOCAL lock_timeout = '${lock}'`);
@@ -4265,6 +4292,24 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     }).catch(() => {});
     assert(same(capped, { lt: "250ms", st: "1s" }) && same(stricter, { lt: "100ms", st: "300ms" }) && same(looser, { lt: "250ms", st: "1s" }) && same(after, before) && cut === "57014" && cutMs < 3500,
       `the read's caps: a lock wait of 250 ms and a statement of 1 s, a stricter setting of either kept and a looser one capped, the connection's own left as they were, and a statement cut at the second (${JSON.stringify(capped)}, ${JSON.stringify(stricter)}, ${JSON.stringify(looser)}; ${cut} after ${Math.round(cutMs)} ms)`);
+
+    // The read's cost: one probe of the index a name, whatever the name's history. A hundred orders on each of four names, written past the function; the store's read on a
+    // connection of its own, whose count of index entries read is flushed and looked at before and after. A read that visited each name's every order reads 400, and one
+    // that scanned the table none.
+    await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[30] busy ' || n, 'r', 'writer', ${writerId}::uuid, clock_timestamp() - make_interval(secs => g) FROM generate_series(1, 4) n, generate_series(1, 100) g`;
+    await sql`ANALYZE listen_stream_orders`;
+    const lone = new SqlStore(URL_, { max: 1 });
+    const loneConn = (lone as unknown as { sql: SQL }).sql;
+    const entriesRead = async () => {
+      await loneConn`SELECT pg_stat_force_next_flush()`;
+      return Number((await loneConn`SELECT COALESCE(idx_tup_read, 0)::bigint AS n FROM pg_stat_user_indexes WHERE indexrelname = 'listen_stream_orders_by_name'`)[0]?.n ?? -1);
+    };
+    const entriesBefore = await entriesRead();
+    const busyRead = await lone.latestListenOrders(["[30] busy 1", "[30] busy 2", "[30] busy 3", "[30] busy 4"]);
+    const entries = (await entriesRead()) - entriesBefore;
+    await lone.close();
+    assert(busyRead.length === 4 && busyRead.every((o) => o.ageSeconds >= 1 && o.ageSeconds < 60) && entries >= 4 && entries < 100,
+      `the read probes the index once a name: of four names with a hundred orders each it gives each name's newest, reading ${entries} index entries (4 at the least, under 100; ${busyRead.length} orders, ages ${busyRead.map((o) => Math.round(o.ageSeconds)).join(",")})`);
 
     // The orders' table held: the read ends at its cap and the route answers all the same, each standing and no order, saying the orders were not read; and as before once it is free.
     let held: Awaited<ReturnType<typeof standing>> | undefined, waited = 0;
