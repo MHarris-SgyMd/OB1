@@ -104,6 +104,18 @@ export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
   };
 }
 
+export const MORE_RELATIONS = "it has more relations than the runner reads, so an open blocker could be among the rest";
+export const NOT_READ_AGAIN = "its title and description couldn't be read again";
+/**
+ * Whether a reason is the runner's own limit or a read it couldn't complete, not anyone's act on the ticket: the text
+ * not read again, the history past what is read or holding a time that can't be read (the runner's own move to In
+ * Progress can push a full page over), and a claim list cut at its limit. More relations than the runner reads is an
+ * act: selection refuses such a ticket, so they were added during the run.
+ */
+export function readLimit(reason: string): boolean {
+  return reason === NOT_READ_AGAIN || reason.startsWith("its history runs past what") || reason.startsWith("its history holds a time") || reason.startsWith("not nobody's work: its claim list was cut at");
+}
+
 /** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed, deleted or archived one is said `closed` instead). */
 const offBoard = (id: string): string => `${id} is no longer on the board: unlabelled, or moved out of the initiative`;
 
@@ -118,11 +130,11 @@ export function ticketReasons(input: { briefed: Briefed; leftIn: LeftIn; row: Ti
   out.push(...labelReasons(row, input.rules));
   if (row.assigneeId) out.push("it was assigned to someone");
   if (row.delegateId) out.push("it was delegated to an agent");
-  if (!row.blockersComplete) out.push("it has more relations than the runner reads, so an open blocker could be among the rest");
+  if (!row.blockersComplete) out.push(MORE_RELATIONS);
   const open = row.blockers.filter((b) => !SETTLED_STATE_TYPES.includes(b.stateType));
   if (open.length) out.push(`it is blocked by ${open.map((b) => b.identifier).join(", ")}`);
   // The text itself, compared whole: Linear's history may fold or miss an edit, the text can't.
-  if (input.fresh === null) out.push("its title and description couldn't be read again");
+  if (input.fresh === null) out.push(NOT_READ_AGAIN);
   else {
     if (input.fresh.title !== briefed.title) out.push("its title is not the one the brief carried");
     if (input.fresh.description !== briefed.description) out.push("its description is not the one the brief carried");
@@ -195,17 +207,26 @@ export function entityNotFound(message: string): boolean {
 const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description trashed archivedAt state { name type } } }`;
 type IssueText = { issue: { identifier: string; title: string; description: string | null; trashed?: boolean | null; archivedAt?: string | null; state: { name: string; type: string } | null } | null };
 
+/**
+ * The check's answer: clean, or a reason, said `closed` for a ticket closed, deleted or archived, and `acted` when a
+ * person or another holder acted on the ticket or its work since the run began (the ticket moved, assigned, delegated,
+ * blocked, relabelled or edited; another claim, branch or PR on its work). A reason that is only the runner's own limit
+ * or a read it couldn't complete is neither.
+ */
+export type PrecheckAnswer = { ok: true } | { ok: false; reason: string; closed?: true; acted?: true };
+
 /** What `prePublishCheck` reads with: the Linear client and the "nobody's work" readers. */
 export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
 
 /**
  * The reads before a publish, as publish.ts's `precheck` takes them. The board and the ticket's text first: a ticket
  * found closed, deleted or archived answers `closed` (the caller then releases the claim and leaves the ticket as the
- * person left it), and any other reason the ticket gives answers at once, with no read of its work. Only then the work,
- * whose reasons answer too. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails
- * throws, which leaves the publish owed, save Linear's "not found" for a ticket off the board (it was deleted).
+ * person left it), and a reason the ticket gives that is someone's act answers at once (`acted`), with no read of its
+ * work. Only then the work, whose reasons answer too, with any read limit the ticket gave. A reason found is
+ * `{ ok: false }`, which hands the ticket to a person; a read that fails throws, which leaves the publish owed, save
+ * Linear's "not found" for a ticket off the board (it was deleted).
  */
-export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<{ ok: true } | { ok: false; reason: string; closed?: true }> {
+export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<PrecheckAnswer> {
   const id = input.briefed.identifier;
   const board = await readBoard(deps.gql, deps.cfg);
   const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
@@ -227,10 +248,12 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   // either is as final as closed (db/sync-linear.ts reads `trashed` alike).
   if (issue?.trashed === true) return { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true };
   if (issue?.archivedAt) return { ok: false, reason: sayReasons([`${id} was archived`]), closed: true };
-  if (row === null) return { ok: false, reason: sayReasons([offBoard(id)]) };
+  if (row === null) return { ok: false, reason: sayReasons([offBoard(id)]), acted: true };
   const fresh = issue ? { title: issue.title, description: issue.description ?? "" } : null;
   const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh, rules });
-  if (ticket.length) return { ok: false, reason: sayReasons(ticket) };
+  // A reason that is someone's act answers at once. One that is only a limit of the runner's reads the work as well,
+  // since another holder's claim there is an act the limit mustn't hide.
+  if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   // The run's own branch is looked up by name, whatever its claim's label says, so the run's own PR is always seen.
   const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [id], [input.own.branch]);
   // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not
@@ -238,5 +261,7 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   const claims = facts.claims(id);
   if (claimsNote !== null || "unreadable" in claims) throw new Error(`the ticket's claims couldn't be read: ${claimsNote ?? ("unreadable" in claims ? claims.unreadable : "")}`);
   const work = workReasonsFor(id, facts, input.own);
-  return work.length === 0 ? { ok: true } : { ok: false, reason: sayReasons(work) };
+  const all = [...ticket, ...work];
+  if (all.length === 0) return { ok: true };
+  return { ok: false, reason: sayReasons(all), ...(work.some((r) => !readLimit(r)) ? { acted: true as const } : {}) };
 }
