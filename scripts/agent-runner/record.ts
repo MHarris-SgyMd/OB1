@@ -64,7 +64,7 @@ export type RunRecord = {
   /** The draft PR's number once published (cut 3), else null. */
   pr: number | null;
   /**
-   * Whether the run's branch reached GitHub with no draft PR from it, when its publish stopped (cut 3b-2b): `yes`, the
+   * Whether the run's branch reached GitHub with no draft PR from it confirmed, when its publish stopped (cut 3b-2b): `yes`, the
    * push landed; `maybe`, the push threw or failed in a way a retry could mend. Such a branch blocks the ticket's next
    * run until a person opens a PR from it or deletes it, as the hand-back comment says; the record keeps it for whoever
    * reads the run. A record without the field never pushed, or published (its `pr` set).

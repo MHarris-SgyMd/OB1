@@ -429,7 +429,7 @@ export async function selfCheck(): Promise<number> {
     await section("a final stop that is nobody's act is handed back, not over: a refused renewal, a read the check couldn't complete (cut 3b-2b)", async () => {
       const refused = publishing("renew-refused", { handToPerson: true, acted: false, step: "renew", reason: "renew before publishing: FORBIDDEN: x" });
       const r1 = await liveRun(refused.input);
-      ok(r1.outcome === "work-failure" && r1.handedBack && commentBody(refused.gqlCalls).includes("the brain refused the claim's renewal before publishing") && !commentBody(refused.gqlCalls).includes("acted on the ticket"), "a refused renewal is handed back, said as the brain's refusal");
+      ok(r1.outcome === "work-failure" && r1.handedBack && commentBody(refused.gqlCalls).includes("the brain refused it, or couldn't say who claimed the work meanwhile") && !commentBody(refused.gqlCalls).includes("acted on the ticket"), "a refused renewal is handed back, said as the brain's refusal");
       const unread = publishing("precheck-unread", { handToPerson: true, acted: false, step: "precheck", reason: "pre-publish check failed: its title and description couldn't be read again" });
       const r2 = await liveRun(unread.input);
       ok(r2.outcome === "work-failure" && ((updates(unread.gqlCalls)[1]?.labelIds as string[]) ?? []).includes(HANDED) && commentBody(unread.gqlCalls).includes("couldn't confirm the ticket as the run left it"), "a check that couldn't read the ticket hands it back, labelled for a person");
@@ -473,7 +473,7 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("push-final", { handToPerson: true, step: "push", reason: "the push was refused" });
       const r = await liveRun(p.input);
       const rec = readRecord(p.run.dir);
-      ok(r.outcome === "work-failure" && rec.pushed === undefined && commentBody(p.gqlCalls).includes("it was not pushed") && commentBody(p.gqlCalls).includes("GitHub refused the push"), "no pushed field, and the comment says it was not pushed");
+      ok(r.outcome === "work-failure" && rec.pushed === undefined && commentBody(p.gqlCalls).includes("it was not pushed") && commentBody(p.gqlCalls).includes("the push was refused"), "no pushed field, and the comment says it was not pushed");
     });
 
     await section("a publish that stops on the runner's own error is said so, never as a person's change (cut 3b-2b)", async () => {
@@ -527,8 +527,8 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("pr-refused", { pushed: true, handToPerson: true, step: "pr", reason: "the branch was pushed but GitHub refused the draft PR: 422" });
       const r = await liveRun(p.input);
       const c = commentBody(p.gqlCalls);
-      ok(r.outcome === "work-failure" && c.includes("Branch `agent/smd-9-x` was pushed to this repo, but no draft PR was opened") && c.includes("open one from it, or delete the branch") && c.includes("GitHub refused the draft PR") && c.includes("ended at step `publish`"), "the comment names the pushed branch, what to do with it, the refusal, and the publish step");
-      ok(releaseBody(p.fetchCalls).includes("pushed to GitHub, no draft PR opened"), "the release says the branch is on GitHub");
+      ok(r.outcome === "work-failure" && c.includes("Branch `agent/smd-9-x` was pushed to this repo, but the runner couldn't confirm a draft PR from it") && c.includes("look for an open PR from it first") && c.includes("open one or delete the branch") && c.includes("the draft PR was refused") && c.includes("ended at step `publish`"), "the comment names the pushed branch, what to do with it, the refusal, and the publish step");
+      ok(releaseBody(p.fetchCalls).includes("pushed to GitHub, a draft PR from it unconfirmed"), "the release says the branch is on GitHub, and a PR from it unconfirmed");
     });
 
     await section("a publish that throws is a stopped publish, handed to a person (cut 3b-2b)", async () => {
@@ -598,6 +598,46 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(m.input);
       const rec = readRecord(run.dir);
       ok(r.released === "owed" && rec.owed.some((o) => o.kind === "release" && (o.reason ?? "").length > 0) && !isFinished(rec), "the owed release is in the record, with its reason, and the record isn't finished");
+    });
+
+    await section("a hand-back whose Linear write fails owes it whole, and its comment never says it landed (cut 3b-2b)", async () => {
+      const runOf = (name: string, outcome: Outcome) => {
+        const run = passedRun(root, name);
+        run.outcome = outcome;
+        run.publishable = null;
+        updateRecord(run.dir, (rr) => { rr.outcome = outcome; rr.endedAt = "t1"; });
+        return run;
+      };
+      const w = makeInput(join(root, "work-write-owed"), { brain: "stable", claim: "claimed", release: "released" }, { updateFail: "st-bl" }, "work-failure", { claimId: undefined });
+      const wr = runOf("work-write-owed-run", "work-failure");
+      w.input.deps.run = async () => wr;
+      const r = await liveRun(w.input);
+      const rw = readRecord(wr.dir);
+      const cw = commentBody(w.gqlCalls);
+      ok(!r.handedBack && rw.owed.some((o) => o.kind === "move" && o.to === "Backlog") && rw.owed.some((o) => o.kind === "label"), "a work hand-back owes its move and its relabel, both");
+      ok(!cw.includes("the ticket is labelled for a person") && !cw.includes("The ticket is labelled for a person") && cw.includes("that is owed, and retried"), "its comment says the relabel is owed, not that it landed");
+      const e = makeInput(join(root, "env-write-owed"), { brain: "stable", claim: "claimed", release: "released" }, { updateFail: "st-bl" }, "env-failure", { claimId: undefined });
+      const er = runOf("env-write-owed-run", "env-failure");
+      e.input.deps.run = async () => er;
+      await liveRun(e.input);
+      const re = readRecord(er.dir);
+      ok(re.owed.some((o) => o.kind === "move" && o.to === "Backlog") && !re.owed.some((o) => o.kind === "label"), "an env hand-back owes its move to Backlog alone, its label kept");
+      const h = publishing("over-write-owed", { handToPerson: true, acted: true, step: "precheck", reason: "pre-publish check failed" }, { updateFail: "all" });
+      await liveRun(h.input);
+      const ch = commentBody(h.gqlCalls);
+      ok(ch.includes("is to label the ticket for a person (that is owed, and retried)") && !ch.includes("labelled the ticket for a person"), "a hand-over's comment says its relabel is owed when it is");
+      const pb = publishing("pub-write-owed", { pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { updateFail: "st-bl" });
+      await liveRun(pb.input);
+      const cp = commentBody(pb.gqlCalls);
+      ok(!cp.includes("The ticket is labelled for a person") && cp.includes("that is owed, and retried"), "so does a stopped publish's");
+    });
+
+    await section("a draft PR whose answer was lost is never said not opened (cut 3b-2b)", async () => {
+      const p = publishing("pr-lost", { pushed: true, handToPerson: false, step: "pr", reason: "the branch was pushed but the draft PR couldn't be opened: the PR request failed" });
+      const r = await liveRun(p.input);
+      const c = commentBody(p.gqlCalls);
+      const rel = releaseBody(p.fetchCalls);
+      ok(r.outcome === "work-failure" && c.includes("couldn't confirm a draft PR from it") && c.includes("look for an open PR from it first") && !c.includes("no draft PR was opened") && rel.includes("a draft PR from it unconfirmed") && !rel.includes("no draft PR opened"), "the comment and the release say a PR from it is unconfirmed");
     });
 
     await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
