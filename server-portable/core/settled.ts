@@ -4,7 +4,7 @@
 // A settled part (151) is a statement of one thought that the other thought of a pair shows no longer holds, or is
 // done. A reviewer's accept makes it stand: the accept supersedes and demotes nothing, and a read of the thought says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
-// PR 3). One rule for every read, migration 157's: an accepted part stands on its thought while the thought's text
+// PR 3). One rule for every read, migration 160's: an accepted part stands on its thought while the thought's text
 // says the statement, both read as the part's identity reads a statement. A text unmoved since the part was judged is
 // not judged again (review pass 3), and one that has moved is asked for whole words, so a statement edited
 // out, or that an edit ran on into a letter or digit, is on no read, and a pending, stale or rejected part never is.
@@ -86,7 +86,7 @@ const WHOLE: Reading<SettledShown> = { per: PARTS_ON_FETCH, words: true, shape: 
 const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: mark };
 /**
  * This label's name where the log's said-once rule keeps its reasons (store.ts's labelUnreadOnce): a failed read is
- * said once a reason until a read succeeds. Every page read makes this read, so a brain before 157 or a role without
+ * said once a reason until a read succeeds. Every page read makes this read, so a brain before 160 or a role without
  * the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
  */
 const SETTLED_LABEL = "settled";
@@ -94,7 +94,7 @@ const SETTLED_LABEL = "settled";
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
- * Best-effort, as the relations label is: a brain before 157, a role without settled_parts, or a parts read that
+ * Best-effort, as the relations label is: a brain before 160, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
  * thought with none is absent. The
  * superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there

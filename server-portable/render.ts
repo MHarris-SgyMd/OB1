@@ -1585,7 +1585,7 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
 }
 
 /**
- * The hint a parts listing's fault carries in the tool's text: a brain short of 156 fails naming the listing, and the
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 159 fails naming the listing, and the
  * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
@@ -2761,7 +2761,7 @@ function claimedWords(claimed: readonly ClaimedOn[] | null | undefined, more = 0
 const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in your worktree's .work-claims/, or that your task names, is yours — renew a lapsed one with the token file's lease and read the renewal's reply, unless a .ended.json or .blocked.json sits beside its token file (a subagent tells its caller instead). Any other live claim holds its work, another session's of your own key included, or this one's if it lost its token: leave that work alone and tell the user its label or claim id. Any other lapsed claim, never released, may be work paused elsewhere unless its PR merged or closed (the branch in its label; with none, ask): ask the user before starting that work. A result without the line says nothing either way: check the brain's list_claims and the ticket's branches and PRs before starting work.";
 /** fetch's title where the settled parts were not read, and the note beside it (SMD-4446 PR 3c), as the claims' and the priorities' are said. */
 const SETTLED_UNREAD_TITLE = "[settled parts not read] ";
-const SETTLED_UNREAD_COMPAT = "Whether a statement of this thought is settled could not be read (for instance, a brain before migration 157, or a server role without SELECT on settled_parts): it may hold one.";
+const SETTLED_UNREAD_COMPAT = "Whether a statement of this thought is settled could not be read (for instance, a brain before migration 160, or a server role without SELECT on settled_parts): it may hold one.";
 /** Another thought's title marked where it is outside text: a related thought's (SMD-2726) and the thought that shows a settled part alike (review pass 3: one mark, where each had its own). */
 const otherMarked = <O extends { trust: string | null; title?: string }>(o: O): O => (o.trust === "ingested" && o.title !== undefined ? { ...o, title: `[ingested] ${o.title}` } : o);
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */

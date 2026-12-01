@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 157: the settled parts that stand on a thought — settled_parts_on,
+-- Migration 160: the settled parts that stand on a thought — settled_parts_on,
 --                the accepted parts whose statement a thought still says, each
 --                with the thought that shows it, and the index it reads
 --                (SMD-4446 PR 3c)
@@ -9,7 +9,7 @@
 --   A reviewer's accept of a settled part (151) says a statement in one
 --   thought no longer holds, or is done, while the thought stands. Nothing
 --   that reads the thought says so: fetch and search give its text as if
---   every statement in it held. The listing (156) is a reviewer's queue, by
+--   every statement in it held. The listing (159) is a reviewer's queue, by
 --   status and time; no read asks "which parts stand on these thoughts".
 --
 -- WHAT
@@ -27,7 +27,7 @@
 --      reshaped the read, the last two points of item 2: the plain substring
 --      it replaced read 1.6 ms, 28 ms and 0.33 ms on the same run.) While
 --      the table's statistics predate its accepted rows, the read goes
---      through 156's listing index on the status and filters on the holder
+--      through 159's listing index on the status and filters on the holder
 --      instead, so each call reads every accepted row. Review pass 3
 --      measured it on PostgreSQL 16 at the shape above, every part pending
 --      when the table was last analysed and 2,900 accepted since: 511
@@ -42,7 +42,7 @@
 --      holds one, the accepted parts that STAND on it, the first p_per of each
 --      thought (3 by default, 1 to 50) with how many stand on it in all.
 --      * A part stands on its holder while the holder's text says the
---        statement (156's ob1_part_quote_place). A text that has not moved
+--        statement (159's ob1_part_quote_place). A text that has not moved
 --        since the part was judged is not judged again: the pass found the
 --        statement there by its own rule. One that has moved is asked for
 --        whole words, no letter or digit on either side of the statement
@@ -54,7 +54,7 @@
 --        Text and statement are read as a part's
 --        identity reads a statement: case, runs of white space and white
 --        space at either end folded (016's fold, which 151's one-statement
---        index applies, as 156's listing reads a quote). A statement edited
+--        index applies, as 159's listing reads a quote). A statement edited
 --        out of its thought is on no read, and so is one an edit ran on into
 --        a letter or digit ("The count is 5" in "the count is 52"): the
 --        thought no longer says it. The part's row stays, and the listing
@@ -81,7 +81,7 @@
 --      * What is looked for is the run the pass stored. The pass takes an
 --        emphasis mark or a link's bracket at a run's edge in with the run
 --        (ownWords), so a run can begin or end on a mark that stands against
---        a letter (`_max is 3` from `x_max is 3`). 156's helper does not ask
+--        a letter (`_max is 3` from `x_max is 3`). 159's helper does not ask
 --        what stands beside such an end (PR 3a-1's review pass 2), so the
 --        part is found. Two runs the pass can take were found by no read,
 --        though their thought never moved: one cut where the pass stops
@@ -108,7 +108,7 @@
 --      * `total` is how many accepted parts stand on that thought, so a
 --        reader shown p_per knows how many more there are. Nothing lists
 --        the rest of one thought's yet: p_per admits 50, the read has no
---        cursor and the listing (156) takes no thought (review pass 3;
+--        cursor and the listing (159) takes no thought (review pass 3;
 --        SMD-4685).
 --      * A holder's text is folded for the places and fingerprinted once a
 --        read, however many parts it holds, and the other thought's text is
@@ -153,16 +153,16 @@
 --   settled_parts once under a SHARE lock on the table: a
 --   record_settled_part that arrives meanwhile waits for it while holding the
 --   supersession advisory lock, so a decision, a rebuild, a delete and a
---   forget wait with it for as long as the build takes (156's note; 151's
+--   forget wait with it for as long as the build takes (159's note; 151's
 --   review measured that queue). The table holds tens of rows on the dogfood
 --   brains, none of them accepted; a brain holding millions applies this file
 --   in a quiet hour. Nothing else runs at apply time, and no row is written.
 --   Nothing called the function before this file, so there is no older form
 --   to drop. MINOR under MAINTAINING.md's versioning: a new function, and with
---   it a new field on a read. test-schema [142], test-upgrade [20ct].
+--   it a new field on a read. test-schema [145], test-upgrade [20cw].
 --
 -- Prerequisites
---   016 (content_fingerprint_of), 151 (settled_parts) and 156
+--   016 (content_fingerprint_of), 151 (settled_parts) and 159
 --   (ob1_quote_place: where a text says a quote as whole words; and
 --   ob1_part_quote_place: where a part's quote stands in its thought's text,
 --   which the listing asks too). Applied by `bun db/migrate.ts`.
@@ -197,7 +197,7 @@ BEGIN
   ) m;
   IF v_missing IS NOT NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 157 needs 016, 151 and 156; this schema lacks ' || v_missing,
+      MESSAGE = 'migration 160 needs 016, 151 and 159; this schema lacks ' || v_missing,
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
       HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
@@ -267,7 +267,7 @@ BEGIN
   -- an accepted part, once, with its text folded as 016 folds one and its
   -- fingerprint, however many parts it holds. Only those thoughts: most pages
   -- hold none, and fold nothing. MATERIALIZED, so the fold and the hash are
-  -- made here and not again at each part that reads them (156 measured that
+  -- made here and not again at each part that reads them (159 measured that
   -- on its listing: 400 calls for a page of 20). The thought is a foreign key
   -- that cascades, so no part is without its holder.
   holders AS MATERIALIZED (
@@ -276,13 +276,13 @@ BEGIN
      WHERE h.id IN (SELECT m.holder_id FROM mine m)
   ),
   -- ob1:a-part-shows-while-its-thought-says-it — a CONTRACT SENTINEL: a part
-  -- stands on its holder while the holder's text holds the statement (156's
+  -- stands on its holder while the holder's text holds the statement (159's
   -- ob1_part_quote_place): a text that has not moved since the part was
   -- judged is not judged again, and one that has moved is asked for whole
   -- words (ob1_quote_place: no letter or digit on either side). Both are
   -- read as 016's fold reads
   -- them, the fold of the part's identity (settled_parts_one_statement) and of
-  -- 156's listing. A statement edited out is on no read, and so is one an edit
+  -- 159's listing. A statement edited out is on no read, and so is one an edit
   -- ran on into a letter or digit ("The count is 5" in "the count is 52": PR
   -- 3a-1's review pass 1, which found the substring read here and in the
   -- listing); one whose capitals or spacing alone changed still is, and so is
@@ -330,4 +330,4 @@ END
 $$;
 
 COMMENT ON FUNCTION settled_parts_on(uuid[], int) IS
-  'The accepted settled parts that stand on each thought of p_ids, the first p_per of each (3 by default, 1 to 50) in the order its text says them (157, SMD-4446). A part stands on its holder, the thought that holds the statement, while that text holds the statement, read as a part''s identity reads one (case, runs of white space and white space at either end folded): a text that has not moved since the part was judged is not judged again, and one that has moved is asked for whole words (ob1_part_quote_place; ob1_quote_place: no letter or digit on either side); a statement edited out of its thought, or that an edit ran on into a letter or digit, is on no read (one continued past a punctuation mark still stands), one that is in the text again is shown again, and a pending, stale or rejected part never is. Each row: the holder, the part''s id, the statement, the words that show it, the writer''s word and its group; the other thought of the pair, which holds those words (other_is older or newer, its id, capture time, metadata trust and first 500 characters); when the part was judged and when accepted; holder_edited, whether the holder''s text has moved since the part was judged; shown_by_in_text, whether the other thought''s text still holds the words that show it, read the same way; place, where the holder''s folded text first says the folded statement, from 1 (one scale for every part of a thought: an order, not an offset into the text as written); and total, how many accepted parts stand on that thought, a part being one pair''s judgement, so a statement several thoughts show settled counts once for each. Thoughts with none return no row. It ranks, demotes and supersedes nothing. SECURITY INVOKER: it reads settled_parts and thoughts as the caller. Reads only. Migration 157 / SMD-4446.';
+  'The accepted settled parts that stand on each thought of p_ids, the first p_per of each (3 by default, 1 to 50) in the order its text says them (160, SMD-4446). A part stands on its holder, the thought that holds the statement, while that text holds the statement, read as a part''s identity reads one (case, runs of white space and white space at either end folded): a text that has not moved since the part was judged is not judged again, and one that has moved is asked for whole words (ob1_part_quote_place; ob1_quote_place: no letter or digit on either side); a statement edited out of its thought, or that an edit ran on into a letter or digit, is on no read (one continued past a punctuation mark still stands), one that is in the text again is shown again, and a pending, stale or rejected part never is. Each row: the holder, the part''s id, the statement, the words that show it, the writer''s word and its group; the other thought of the pair, which holds those words (other_is older or newer, its id, capture time, metadata trust and first 500 characters); when the part was judged and when accepted; holder_edited, whether the holder''s text has moved since the part was judged; shown_by_in_text, whether the other thought''s text still holds the words that show it, read the same way; place, where the holder''s folded text first says the folded statement, from 1 (one scale for every part of a thought: an order, not an offset into the text as written); and total, how many accepted parts stand on that thought, a part being one pair''s judgement, so a statement several thoughts show settled counts once for each. Thoughts with none return no row. It ranks, demotes and supersedes nothing. SECURITY INVOKER: it reads settled_parts and thoughts as the caller. Reads only. Migration 160 / SMD-4446.';
