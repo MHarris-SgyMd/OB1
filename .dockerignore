@@ -87,7 +87,8 @@ db/*.ts
 !db/pass-stamp.ts
 # ...and priority-writers.ts, whether the pipeline and board-sync may state priorities (SMD-3666).
 !db/priority-writers.ts
-# ...and sensitivity.ts, the patterns weekly-digest holds a row back by (SMD-3318).
+# ...and sensitivity.ts, the patterns weekly-digest holds a row back by (SMD-3318),
+# which the server image carries too: plugin-sdk.ts's restrictedIn reads them (SMD-4721).
 !db/sensitivity.ts
 !evals/linear-corpus.ts
 # ...and the coordinator's (SMD-3476): the server image carries db/coordinator.ts

@@ -30,7 +30,7 @@ import { PLUGINS as REGISTRY } from "../plugins/registry.ts";
 import { keepsMark, listSource, shoppingItems } from "../plugins/meal-planning/index.ts";
 import { INGESTED_NOTICE } from "./core/filter.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
-import { hmacSha256Hex, keepItemPriority, keepRowItem } from "./plugin-sdk.ts";
+import { hmacSha256Hex, keepItemPriority, keepRowItem, restrictedIn } from "./plugin-sdk.ts";
 import { BODY_MAX, isoTime, LEASE_S, LIMITS } from "../plugins/readwise/index.ts";
 import { coreRefused as amCoreRefused, LIMITS as AM_LIMITS, rankMemory as amRank, unsafeReasons as amUnsafe } from "../plugins/agent-memory/index.ts";
 import * as SI from "../plugins/smart-ingest/index.ts";
@@ -4299,6 +4299,9 @@ console.log("\n[smart-ingest] extraction through ctx.model, decisions through se
   const restricted = await si("extract", { text: "Notes. The password: hunter2 for the router." });
   assert(restricted.status === 422 && restricted.body.code === "RESTRICTED_CONTENT" && restricted.body.pattern === "password_value" && (await jobCount()) === jobsBefore && extractionCalls.length === callsBefore,
     `a text holding a restricted value: 422 RESTRICTED_CONTENT naming the pattern, no job, no model call (${JSON.stringify(restricted.body)})`);
+  const anthropic = await si("extract", { text: `Deploy notes. Use sk-ant-api03-${"Q7".repeat(24)} for the staging bot.` });
+  assert(anthropic.status === 422 && anthropic.body.code === "RESTRICTED_CONTENT" && anthropic.body.pattern === "api_key" && (await jobCount()) === jobsBefore && extractionCalls.length === callsBefore,
+    `…an Anthropic key too, which the plugin's own list let through to the model before it read the core's patterns (SMD-4721) (${JSON.stringify(anthropic.body)})`);
   const jobOf = async (b: Body) => one<{ status: string; error_message: string | null } | undefined>(sql`SELECT status, error_message FROM plugin_smart_ingest.ingestion_jobs WHERE id = ${b.job_id ?? "0"}::bigint`);
   extraction = () => Response.json({ choices: [{ message: { content: "not json at all" } }] });
   const notJson = await si("extract", { text: doc([]).text });
@@ -4680,8 +4683,8 @@ console.log("\n[smart-ingest] extraction through ctx.model, decisions through se
   assert(split.length === 2 && split[0].length === SI.LIMITS.chunkChars - 1 && split.every((c) => wellFormedText(c)), `…and a word cut where it must be is never cut inside a character (${split.map((c) => c.length).join()})`);
   assert(SI.importanceOf("") === 3 && SI.importanceOf(" ") === 3 && SI.importanceOf("4.5") === 5 && SI.tagsOf(["İ".repeat(64)])[0].length <= SI.LIMITS.tag,
     "importanceOf: a blank string is no number, a number in a string rounded; tagsOf: a tag lower-cased within its bound");
-  assert(SI.restrictedIn("routing 12345678901") === "bank_account" && SI.restrictedIn(`12345678901 ${"x ".repeat(150)}account`) === null,
-    "restrictedIn: an account number and its word within 200 characters, not across a page");
+  assert(restrictedIn("routing 12345678901") === "bank_account" && restrictedIn(`12345678901 ${"x ".repeat(150)}account`) === null,
+    "restrictedIn: an account number and its word near each other on a line, not across a page");
   const words = Array.from({ length: 12_001 }, (_, n) => `w${n}`).join(" ");
   const chunked = SI.chunksOf(words);
   assert(chunked.length === 3 && chunked[0].split(" ").length === SI.LIMITS.chunkWords && chunked.join(" ") === words, `chunksOf: 5,000 words a chunk, nothing lost (${chunked.map((c) => c.split(" ").length).join()})`);
@@ -4710,15 +4713,27 @@ console.log("\n[smart-ingest] extraction through ctx.model, decisions through se
   const fullWord = "x".repeat(SI.LIMITS.chunkChars);
   assert(SI.chunksOf(fiveThousand).length === 1 && SI.chunksOf(fullWord).join() === fullWord && SI.chunksOf(`${fullWord} y`).join("|") === `${fullWord}|y`,
     "chunksOf: 5,000 words, and 50,000 characters, are one chunk; a full word and one more are two, neither empty");
-  assert(SI.restrictedIn("passport AB1234567 renewed") === "passport_pattern" && SI.restrictedIn("12345678901 is my account") === "bank_account",
+  assert(restrictedIn("passport AB1234567 renewed") === "passport_pattern" && restrictedIn("12345678901 is my account") === "bank_account",
     "restrictedIn: a passport number; an account number before its word");
   const bare = SI.thoughtsOf({ thoughts: [{ content: "a thought with no passage given at all", importance: 0, tags: [1, "a", null, "  ", "A"] }, { content: "another one, rated below anything", importance: -2 }] }) ?? [];
   assert(bare[0]?.source_snippet === "" && bare[0]?.importance === 1 && bare[1]?.importance === 1 && bare[0]?.tags.join() === "a",
     `thoughtsOf: no passage is none, an importance under 1 is 1, tags that are no text or blank dropped (${JSON.stringify(bare)})`);
   assert(SI.thoughtsOf({ thoughts: "none" }) === null && SI.thoughtsOf({}) === null && (SI.thoughtsOf({ thoughts: Array.from({ length: 30 }, (_, n) => ({ content: `thought ${n}` })) }) ?? []).length === 20,
     "…no list is null, and at most 20 a chunk");
-  assert(SI.restrictedIn("call 555-12-3456") === "ssn_pattern" && SI.restrictedIn("key sk-abcdefghijklmnop") === "api_key" && SI.restrictedIn("card 4111 1111 1111 1111") === "credit_card"
-    && SI.restrictedIn("Met Sarah on Friday about GraphQL.") === null, "restrictedIn: an id, a key or a card number named; plain notes none");
+  assert(restrictedIn("call 555-12-3456") === "ssn_pattern" && restrictedIn("key sk-abcdefghijklmnop") === "api_key" && restrictedIn("card 4111 1111 1111 1111") === "credit_card"
+    && restrictedIn("Met Sarah on Friday about GraphQL.") === null, "restrictedIn: an id, a key or a card number named; plain notes none");
+  // SMD-4721: the plugin's own list had drifted from the core's both ways — these four keys reached the model, and
+  // these two plain notes were refused. The SDK's check is the core's, so each now reads as db/sensitivity.ts does.
+  const drifted: [string, string | null][] = [
+    [`key sk-ant-api03-${"a".repeat(40)}`, "api_key"],
+    [`key sk-proj-${"a".repeat(40)}`, "api_key"],
+    ["token xoxb-123456789012-abcdefghijkl", "api_key"],
+    ["-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA", "private key block"],
+    ["order number 123456789 shipped", null],
+    ["build CI20261201 passed", null],
+  ];
+  const misread = drifted.filter(([s, want]) => restrictedIn(s) !== want).map(([s]) => s.slice(0, 24));
+  assert(misread.length === 0, `restrictedIn: the keys the old list let through are refused, the notes it refused are not, each by its core label (misread: ${misread.join("; ") || "none"})`);
 
   // ── The README's copy block: the standalone server's jobs become the plugin's ──
   const readme = readFileSync(join(import.meta.dir, "../plugins/smart-ingest/README.md"), "utf8");
