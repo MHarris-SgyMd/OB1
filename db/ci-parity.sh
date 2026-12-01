@@ -521,13 +521,23 @@ free_count() {
 #   the two share here as on CI, where both suites' headers scope it to their
 #   own database or name it for the suite;
 # - the preflight-rest lane: the rest shard on a Postgres of its own.
-# Until SMD-4717 the three rows ran one after another on one Postgres, 440-650
-# s in SMD-4440's runs, and so set a run's length past the longest test-live
-# shard's 502-534 s.
+# Until SMD-4717 the three rows ran one after another on one Postgres, 418-650
+# s in SMD-4440's runs, against 501-534 s for the longest test-live shard, and
+# set a run's length in some (all three runs with three database-free
+# workers).
 # Each lane runs the script again under a with-postgres.sh of its own, with
 # --pair or --preflight-rest, and that run does only its rows — so a run needs
 # podman or docker even when DATABASE_URL is given, and without one these lanes
 # fail with with-postgres.sh's "No working container runtime found".
+# ran_row NAME: the row just run was NAME's, or the lane fails, as live_rows
+# holds its shard's: check 35 reads lines, and a row bash never reaches (dead
+# code, after a return) would pass it and run nothing (SMD-4717 review pass 1).
+ran_row() {
+  case "${LAST_ROW:-}" in
+    "$1 "*) ;;
+    *) echo "ci-parity.sh ran no $1 row here (its last: ${LAST_ROW:-none})" >&2; FAILED=1 ;;
+  esac
+}
 # pair_rows LANES: the pair lane, in the lanes' directory; test-upgrade's row
 # at_row's pair.now, the first shard's in pair-first.now and pair-first.out,
 # which this prints after test-upgrade's row.
@@ -539,26 +549,35 @@ pair_rows() {
   out=$(cd "$ROOT/db" && limit "$ROW_LIMIT" bun --eval 'const s = new Bun.SQL(process.env.DATABASE_URL); await s.unsafe("CREATE DATABASE ob1preflight"); await s.close()' 2>&1); rc=$?
   if [ "$rc" -ne 0 ]; then
     row bad "CREATE DATABASE ob1preflight" "exit $rc$(cut_off "$rc"), so neither row ran"
-    printf '%s\n' "$out" | sed 's/^/      /'
+    excerpt "$out" "$([ "$rc" -eq 124 ] && echo stopped)"
+    keep_output "CREATE DATABASE ob1preflight" "$out"
     return 1
   fi
   BASE_ENV=$(env | LC_ALL=C sort)
   pair_first "$1/pair-first.now" > "$1/pair-first.out" 2>&1 &
   first=$!
   run db                 test-upgrade.ts
+  ran_row db/test-upgrade.ts
+  # Done, so a wait_lane now names only the first shard's row in hand.
+  at_row ''
   wait "$first" || FAILED=1
   cat "$1/pair-first.out"
-  at_row ''
   return "$FAILED"
 }
 # pair_first NOWFILE: the first shard, in pair_rows' background, on
-# ob1preflight. Its DATABASE_URL is in its BASE_ENV, so its row's name, like the
-# rest shard's, names only its shard.
+# ob1preflight, or it fails: nothing else would tell the two suites on one
+# database apart from a flake (SMD-4717 review pass 1). Its DATABASE_URL is in
+# its BASE_ENV, so its row's name, like the rest shard's, names only its shard.
 pair_first() {
   FAILED=0 NOW_FILE="$1" LAST_ROW=''
   export DATABASE_URL="${DATABASE_URL%/*}/ob1preflight"
+  case "$DATABASE_URL" in
+    */ob1preflight) ;;
+    *) echo "ci-parity.sh would run the first shard on ${DATABASE_URL##*/}, not ob1preflight" >&2; return 1 ;;
+  esac
   BASE_ENV=$(env | LC_ALL=C sort)
   OB1_PREFLIGHT_SHARD=first run server-portable test-preflight.ts
+  ran_row "OB1_PREFLIGHT_SHARD=first server-portable/test-preflight.ts"
   at_row ''
   return "$FAILED"
 }
@@ -567,6 +586,7 @@ rest_rows() {
   FAILED=0 NOW_FILE="$1" LAST_ROW=''
   BASE_ENV=$(env | LC_ALL=C sort)
   OB1_PREFLIGHT_SHARD=rest run server-portable test-preflight.ts
+  ran_row "OB1_PREFLIGHT_SHARD=rest server-portable/test-preflight.ts"
   at_row ''
   return "$FAILED"
 }
@@ -705,21 +725,23 @@ stop_lanes() {
 # wait_lane PID NAME TITLE [SIDE]: wait for a lane, read its verdict, print its
 # rows. A lane still going says which row it has in hand, for how long, and the
 # row before it; or that its rows are done, or none begun: NAME's rows, then
-# SIDE's, those the lane runs beside them (the pair lane's first shard).
+# SIDE's, those the lane runs beside them (the pair lane's first shard), said
+# to be beside them.
 wait_lane() {
-  local at row last now
+  local at row last now side=''
   if kill -0 "$1" 2>/dev/null; then
     printf '  … %s, beside the database lane since %s s in, is still going:\n' "$3" "$LANES_AT"
     for now in "$2" ${4:-}; do
       at='' row='' last=''
       [ -f "$LANES/$now.now" ] && { read -r at; read -r row; read -r last; } < "$LANES/$now.now"
       if [ -n "$row" ]; then
-        printf '      %s, %s s into its %s s limit%s\n' "$row" "$(($(date +%s) - at))" "$ROW_LIMIT" "${last:+, after $last}"
+        printf '      %s%s, %s s into its %s s limit%s\n' "$side" "$row" "$(($(date +%s) - at))" "$ROW_LIMIT" "${last:+, after $last}"
       elif [ -n "$last" ]; then
-        echo "      every row done, the last $last"
+        echo "      ${side}every row done, the last $last"
       else
-        echo "      no row begun yet"
+        echo "      ${side}no row begun yet"
       fi
+      side='beside it: '
     done
   fi
   wait "$1" || FAILED=1
