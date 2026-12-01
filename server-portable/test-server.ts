@@ -7778,14 +7778,16 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
 
   // 158's refusals, each as the code renew_claim and the operator tools answer; a raise (22023) keeps the database's words.
   asked.length = 0;
+  // A throw is read as a refusal named for it, so a mapping that goes missing fails this row by name and the rows after it still run (review pass 1).
+  const named = <T,>(p: Promise<T>): Promise<T> => p.catch((e: unknown) => ({ ok: false, refusal: { code: `threw: ${(e as Error).message.slice(0, 60)}` } }) as never);
   const notUuid = await setClaimWaiting(core(answer("stamped", stampJ)) as never, P, input({ id: TOKEN, token: TOKEN }));
   const reached = asked.length;
-  const notFound = await setClaimWaiting(core(answer("refused", null, "CLAIM_NOT_FOUND", `no claim ${ID}`, null)) as never, P, input({ token: TOKEN }));
-  const ended = await setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_RELEASED", "ended", claimJ({ state: "released", released_at: "2026-11-30T12:00:00+00:00", released_by: "codex", release_reason: "lapsed; taken over" }))) as never, P, input({ token: TOKEN }));
-  const notYours = await setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_NOT_YOURS", "held by codex", claimJ({ holder: "codex" }))) as never, P, input({ token: TOKEN }));
-  const notOp = await setClaimWaiting(core(answer("refused", unknownJ, "NOT_OPERATOR", "only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is agent")) as never, P, input({ state: "parked" }));
+  const notFound = await named(setClaimWaiting(core(answer("refused", null, "CLAIM_NOT_FOUND", `no claim ${ID}`, null)) as never, P, input({ token: TOKEN })));
+  const ended = await named(setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_RELEASED", "ended", claimJ({ state: "released", released_at: "2026-11-30T12:00:00+00:00", released_by: "codex", release_reason: "lapsed; taken over" }))) as never, P, input({ token: TOKEN })));
+  const notYours = await named(setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_NOT_YOURS", "held by codex", claimJ({ holder: "codex" }))) as never, P, input({ token: TOKEN })));
+  const notOp = await named(setClaimWaiting(core(answer("refused", unknownJ, "NOT_OPERATOR", "only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is agent")) as never, P, input({ state: "parked" })));
   const raisedMsg = "only a claim waiting on the maintainer waits behind other work; the state given is work";
-  const raised = await setClaimWaiting(core(new ClaimRefused("argument", "behind", raisedMsg)) as never, P, input({ state: "work", token: TOKEN, behind_piece: "PR 1" }));
+  const raised = await named(setClaimWaiting(core(new ClaimRefused("argument", "behind", raisedMsg)) as never, P, input({ state: "work", token: TOKEN, behind_piece: "PR 1" })));
   let fault = "";
   try { await setClaimWaiting(core(Object.assign(new Error("function set_work_claim_waiting(uuid, text, text, text, text, text, jsonb) does not exist"), { errno: "42883" })) as never, P, input({ token: TOKEN })); } catch (e) { fault = (e as Error).message; }
   assert(!notUuid.ok && notUuid.refusal.code === "CLAIM_NOT_FOUND" && reached === 0

@@ -1978,16 +1978,30 @@ console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, m
 
   const admin = new SQL({ url: URL_, max: 1 });
   try {
-    // A server newer than its brain: 158's reader is renamed away for the two reads, then back.
-    await admin`ALTER FUNCTION ob1_work_claim_waiting(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting_away`;
-    let behind: Awaited<ReturnType<typeof list>> | undefined, behindLabel: Awaited<ReturnType<typeof store.unreleasedClaimsOn>> | undefined, err = "";
-    try { behind = await list(); behindLabel = await store.unreleasedClaimsOn(["SMD-9341"], 100); } catch (e) { err = (e as Error).message; }
-    finally { await admin`ALTER FUNCTION ob1_work_claim_waiting_away(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting`; }
-    assert(err === "" && behind?.waitingUnread === "before_158" && behind.claims.length === 2 && behind.claims.every((c) => "waiting" in c && c.waiting === null) && behind.claims.find((c) => c.id === weekId)?.renewals === 0
-        && behindLabel?.length === 2 && behindLabel.every((c) => c.waiting === null),
-      `on a brain before 158 the listing and the label's read still answer, every state null and the listing saying before_158 (${err || JSON.stringify([behind?.waitingUnread, behind?.claims.map((c) => c.waiting), behindLabel?.map((c) => c.waiting)])})`);
-    const back = await list();
-    assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp", `…and with the function back the same store reads the state again (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source])})`);
+    // A server newer than its brain: 158's reader is renamed away, then back. Two stores of this section's own:
+    // `mine` read the state while the reader stood, and so remembers that it can; `late` first asks with the reader gone.
+    const mine = new SqlStore(URL_, { max: 1 }), late = new SqlStore(URL_, { max: 1 });
+    const tried = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f(); } catch (e) { return `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 80)}`; } };
+    try {
+      const stood = await mine.listClaims({ issue: "SMD-9341" });
+      await admin`ALTER FUNCTION ob1_work_claim_waiting(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting_away`;
+      let behind: Awaited<ReturnType<typeof list>> | string, behindLabel: Awaited<ReturnType<typeof store.unreleasedClaimsOn>> | string, empty: Awaited<ReturnType<typeof list>> | string, first: Awaited<ReturnType<typeof list>> | string;
+      try {
+        behind = await tried(() => mine.listClaims({ issue: "SMD-9341" })); behindLabel = await tried(() => mine.unreleasedClaimsOn(["SMD-9341"], 100));
+        empty = await tried(() => late.listClaims({ issue: "SMD-9342" })); first = await tried(() => late.listClaims({ issue: "SMD-9341" }));
+      } finally { await admin`ALTER FUNCTION ob1_work_claim_waiting_away(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting`; }
+      assert(stood.waitingUnread === null && typeof behind !== "string" && behind.waitingUnread === "before_158" && behind.claims.length === 2 && behind.claims.every((c) => "waiting" in c && c.waiting === null) && behind.claims.find((c) => c.id === weekId)?.renewals === 0
+          && typeof behindLabel !== "string" && behindLabel.length === 2 && behindLabel.every((c) => c.waiting === null),
+        `on a brain before 158 the listing and the label's read still answer, every state null and the listing saying before_158, from a store that had read the state a moment before (${typeof behind === "string" ? behind : JSON.stringify([behind.waitingUnread, behind.claims.map((c) => c.waiting)])} | ${typeof behindLabel === "string" ? behindLabel : behindLabel.length})`);
+      assert(typeof first !== "string" && first.waitingUnread === "before_158" && first.claims.length === 2 && typeof empty !== "string" && empty.waitingUnread === "before_158" && empty.claims.length === 0,
+        `…and from a store that asks the catalog first, on a page with no claim too (${typeof first === "string" ? first : first.waitingUnread} | ${typeof empty === "string" ? empty : empty.waitingUnread})`);
+      // With the reader back, both stores read the state at their next read: "unreadable" is never remembered.
+      const back = await mine.listClaims({ issue: "SMD-9341" }), backLate = await late.listClaims({ issue: "SMD-9341" });
+      assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp" && backLate.waitingUnread === null && of(backLate, weekId)?.source === "stamp",
+        `…and with the reader back the same stores read the state again at once (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source, backLate.waitingUnread])})`);
+    } finally {
+      await mine.close(); await late.close();
+    }
 
     // A role holding the claims group's older grants alone (158's header, WHO READS): work_claims, not work_claim_waits.
     const { grantStatements } = await import("../db/config.mjs");
@@ -1995,19 +2009,31 @@ console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, m
     await admin.unsafe(`CREATE ROLE smd4596_older_grants LOGIN PASSWORD 'older'`);
     await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_older_grants`);
     for (const st of grantStatements("smd4596_older_grants", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
-    await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4596_older_grants`);
-    const older = new SqlStore(URL_.replace(/\/\/[^@]*@/, "//smd4596_older_grants:older@"), { max: 1 });
+    const olderUrl = URL_.replace(/\/\/[^@]*@/, "//smd4596_older_grants:older@");
+    const older = new SqlStore(olderUrl, { max: 1 }), olderLate = new SqlStore(olderUrl, { max: 1 });
     try {
-      const page = await older.listClaims({ issue: "SMD-9341" });
-      const labelled = await older.unreleasedClaimsOn(["SMD-9341"], 100);
+      // Granted at first: `older` reads the state, and remembers that it can. Then the grant goes.
+      const granted = await older.listClaims({ issue: "SMD-9341" });
+      await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4596_older_grants`);
+      const page = await tried(() => older.listClaims({ issue: "SMD-9341" }));
+      const labelled = await tried(() => older.unreleasedClaimsOn(["SMD-9341"], 100));
+      const empty = await tried(() => olderLate.listClaims({ issue: "SMD-9342" })), first = await tried(() => olderLate.listClaims({ issue: "SMD-9341" }));
       let stampErr = "";
       try { await older.setClaimWaiting({ id: weekId, state: "work", token: weekToken, actor }); } catch (e) { stampErr = `${String((e as { errno?: unknown }).errno)} ${(e as Error).message}`; }
       const { setClaimWaitingHint } = await import("./render.ts");
-      assert(page.waitingUnread === "ungranted" && page.claims.length === 2 && page.claims.every((c) => c.waiting === null) && labelled.length === 2 && labelled.every((c) => c.waiting === null)
+      assert(granted.waitingUnread === null && typeof page !== "string" && page.waitingUnread === "ungranted" && page.claims.length === 2 && page.claims.every((c) => c.waiting === null)
+          && typeof labelled !== "string" && labelled.length === 2 && labelled.every((c) => c.waiting === null)
           && /^42501 permission denied for table work_claim_waits/.test(stampErr) && /migrate\.ts --grant/.test(setClaimWaitingHint(stampErr)),
-        `a role without the grant on work_claim_waits lists and labels the claims, every state null and the listing saying ungranted; its stamp is a fault naming the table, which the hint answers with migrate.ts --grant (${JSON.stringify([page.waitingUnread, page.claims.length, labelled.length])} | ${stampErr.slice(0, 60)})`);
+        `a role whose grant on work_claim_waits is gone lists and labels the claims, every state null and the listing saying ungranted, from a store that had read the state a moment before; its stamp is a fault naming the table, which the hint answers with migrate.ts --grant (${typeof page === "string" ? page : JSON.stringify([page.waitingUnread, page.claims.length])} | ${typeof labelled === "string" ? labelled : labelled.length} | ${stampErr.slice(0, 60)})`);
+      assert(typeof first !== "string" && first.waitingUnread === "ungranted" && first.claims.length === 2 && typeof empty !== "string" && empty.waitingUnread === "ungranted" && empty.claims.length === 0,
+        `…and from a store that asks the catalog first, and on a page with no claim, where no row would have met the table (${typeof first === "string" ? first : first.waitingUnread} | ${typeof empty === "string" ? empty : empty.waitingUnread})`);
+      // The grant given again, as migrate.ts --grant gives it: read at the next read, with no restart.
+      await admin.unsafe(`GRANT SELECT, INSERT ON work_claim_waits TO smd4596_older_grants`);
+      const back = await older.listClaims({ issue: "SMD-9341" }), backLate = await olderLate.listClaims({ issue: "SMD-9341" });
+      assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp" && backLate.waitingUnread === null && of(backLate, weekId)?.source === "stamp",
+        `with the grant given again, the same stores read the state at their next read (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source, backLate.waitingUnread])})`);
     } finally {
-      await older.close();
+      await older.close(); await olderLate.close();
       await admin.unsafe(`DROP OWNED BY smd4596_older_grants`);
       await admin.unsafe(`DROP ROLE smd4596_older_grants`);
     }
