@@ -228,6 +228,19 @@ The maintainer decided two points on 2026-12-01:
 
 The rise keeps a row with no key from standing below every row that has one for as long as such rows arrive.
 
+**Who stamps** (PR 4). The list ranks by stamps, so three clients write them, each where it knows the state:
+
+- The session hook stamps a claim in work when a prompt arrives, where the claims hook is pasted (`recipes/session-capture-hook/`, 1.13.0) and the worktree holds one live claim. With several claims in one worktree, a stack of pull requests, it stamps none: a prompt does not say which claim it is about, and stamping all would take the ones that still wait off the review list. The agent stamps each.
+- The agent stamps its claim waiting on the maintainer when it hands back with the next move the maintainer's, by the claim rule (CLAUDE.md and AGENTS.md, "Claim your work", step 5). Its note says what is asked, and a stacked pull request names the work it waits behind.
+- The agent runner stamps its claim waiting on the maintainer when it publishes its draft pull request, over REST, best-effort.
+
+The maintainer decided two more points on 2026-12-01:
+
+| Point | Decided |
+| --- | --- |
+| Who says which state | The hook says in work, at a prompt: a prompt always means work has resumed. The agent says waiting on the maintainer, itself. The hook stamps nothing at a turn's end: a turn can end while the session waits on its own test run or CI, and that is not the maintainer's move |
+| A brain with no `set_claim_waiting` | Quiet until the tool is there. The rule says to stamp only where the connector has the tool. The hook skips in silence, says so once in its log, and asks again every six hours, so stamping starts by itself after the release that carries migrations 158 and 159 |
+
 The edges of the rule, as built:
 
 | Point | Settled as | Why |
@@ -305,7 +318,7 @@ Each stage reads only what is stated by then, and a key is empty while its input
 
 1. **SMD-4594**, the key in the agenda as D2, D5 and D6 fix it, read exactly and named on the row. Built (migration 156), and a blocked item at or above the first row's level is named with the tickets to start (migration 157).
 2. **SMD-4595**, a finding where a blocker is stated below what it blocks, and an optional "not a gate" mark on a link.
-3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer, built as `review_list` (migration 159, "As built (SMD-4596)" above), with a claim's stamps of whose move it is (migration 158); the clients that stamp and the pilot are its later pull requests. **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
+3. Beside those, for the readers of the agenda: **SMD-4596**, an order over work that waits on the maintainer, built as `review_list` (migration 159, "As built (SMD-4596)" above), with a claim's stamps of whose move it is (migration 158) and the three clients that stamp ("Who stamps", above); the pilot is its last pull request. **SMD-4597**, the report that tests D9; **SMD-4598**, the agent runner taking the agenda's order, which it does not read today.
 4. **SMD-4599**, a gated near date as urgency in the score, with its guards; the start-by time further back along a chain; and a goal's date from a parent, a project or a capability record (D8, D10, D12).
 5. **SMD-4600**, the tally, the workability test and the size bin (D14).
 6. **SMD-4601**, the lift as a weight with its guards and gold, shipped off and made the default once the guards hold (D7, D13).
