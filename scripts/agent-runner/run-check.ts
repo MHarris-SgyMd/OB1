@@ -667,7 +667,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.gatePassed === true, "the gate still passes — one finding with text is listed, not a failure");
       ok(record.sessions.length === 2 && workerSessions(record) === 1, "no resume ran: only worker and review");
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]) && result.publishable?.workerReport === WORKED, "the finding is handed on open, with the first run's report");
-      ok(result.publishable?.resume === "none", "and no resume");
+      ok(result.publishable?.resume === "none", "no resume is handed on (cut 3b-2b)");
       ok(note(record, "listed open") && note(record, "no budget"), "a note records the findings were listed open for lack of budget");
     });
 

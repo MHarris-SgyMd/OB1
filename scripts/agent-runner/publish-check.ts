@@ -274,7 +274,7 @@ export async function selfCheck(): Promise<number> {
     const said = kinds.map((k) => resumeLine(k));
     ok(resumeLine("none") === null && said.every((l) => l !== null && l.length < 300) && new Set(said).size === kinds.length, "none draws no line; each other kind its own short line");
     ok(kinds.every((k) => buildPrBody(body({ resume: k }), clean).includes(resumeLine(k)!)) && !buildPrBody(body({}), clean).includes("was resumed"), "each line is in the facts section, and a run with no resume says nothing of one");
-    ok(resumeLine("way-out")!.includes("wrote no new bundle") && resumeLine("way-out")!.includes("reviewed commit is published") && !resumeLine("way-out")!.includes("below") && resumeLine("way-out", true)!.includes("its words are below"), "the way out says the reviewed commit is published with the findings open, and points at the worker's words only when they follow");
+    ok(resumeLine("way-out")!.includes("wrote no new bundle") && resumeLine("way-out")!.includes("reviewed commit is published") && !resumeLine("way-out")!.includes("below") && resumeLine("way-out", true)!.includes("its words are below"), "the way out says it wrote no new bundle and that the reviewed commit is published, and points at the worker's words only when they follow");
   });
 
   await section("buildPrBody: the resumed worker's words and the findings its second read found addressed are fenced, scanned sections (cut 3b-2b)", () => {

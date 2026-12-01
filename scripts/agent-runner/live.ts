@@ -8,16 +8,17 @@
  * reads before a publish, the confirming renewal, the push of the gated commit and the draft PR. A published run keeps
  * its claim, at a week's lease, and its ticket In Progress, for step 0's reconcile (cut 3b-3). A ticket closed before
  * its publish has its claim released and is left as the person left it. A final stop at the check or the renewal that
- * is someone's act (the ticket moved, assigned, relabelled or edited; another claim, branch or PR on its work) is
- * handed over: the claim released with a comment, the ticket relabelled for a person, its state left as it is. Any
- * other publish short of a PR, owed or final, is handed back as a work failure until cut 3b-3 retries an owed one.
- * Each says what stopped it in the runner's own words (the publish's own reason can carry other people's text, so it
- * goes to the run's record alone).
+ * is someone's act (the ticket moved, assigned, blocked, relabelled or edited; another claim, branch or PR on its work;
+ * the claim ended) is handed over: the claim released with a comment, the ticket relabelled for a person, its state
+ * left as it is. Any other publish short of a PR, owed or final, is handed back as a work failure until cut 3b-3
+ * retries an owed one. Each says what stopped it in the runner's own words (the publish's own reason can carry other
+ * people's text, so it goes to the run's record alone).
  *
  * Every run not published, closed or handed over — a pass not asked to publish included — ends with the claim
- * released and the ticket back in Backlog, so nothing is left held; a run that kept the worker's bundle has its branch in the runner's bare repository,
- * and the hand-back comment names it only then (SMD-4516). A pass or a work failure relabels the ticket for a person;
- * only an environment failure keeps the `agent-ready` label, so a later tick can retry.
+ * released and the ticket back in Backlog, so nothing is left held; a run that kept the worker's bundle has its branch
+ * in the runner's bare repository, and the hand-back comment names it only then (SMD-4516). A pass or a work failure
+ * relabels the ticket for a person; only an environment failure keeps the `agent-ready` label, so a later tick can
+ * retry.
  *
  * It takes the claim client, the Linear client, run() and the publish through injected deps, as run.ts takes its
  * sessions, so the self-check (live-check.ts) drives the whole wiring offline: a stubbed fetch for claims.ts, a stubbed
@@ -40,9 +41,9 @@ import { maskTokens } from "./text.ts";
 
 /** What the live run takes from its environment, so the self-check can stand in for all of it. */
 export type LiveDeps = {
-  /** The hermetic fetch claims.ts uses (SAFE_REQUEST): the brain check, the claim and the release. */
+  /** The hermetic fetch claims.ts uses (SAFE_REQUEST): the brain check, the claim, the release, and a publish's renewal. */
   fetch: Fetch;
-  /** The Linear client board.ts uses: the In Progress / Backlog moves and the hand-back comment. */
+  /** The Linear client board.ts uses: the In Progress / Backlog moves, the hand-back comment, and a publish's PR-link comment. */
   gql: Gql;
   /** The runner's agent-kind brain key. */
   brainKey: string;
@@ -131,7 +132,8 @@ export const bundleKept = (result: RunResult): boolean => existsSync(bundleFile(
 /**
  * A clean, value-safe hand-back comment from the run's own computed fields — never the sessions' model text, and never
  * a publish's own reason, which can carry other people's text (docs, "What the runner publishes", 3b-2b). `unpublished`
- * is a run asked to publish whose publish stopped short of a PR, said in the runner's words.
+ * is a run asked to publish whose publish stopped short of a PR, said in the runner's words; `relabelled`, whether the
+ * hand-back's Linear write landed, so the comment says the ticket is labelled for a person only when it is.
  */
 export function handbackComment(result: RunResult, unpublished: Unpublished | null = null, relabelled = true): string {
   const r = result.record;
@@ -191,9 +193,10 @@ function settleRelease(reply: ClaimReply, runnerDir: string, claimId: string, ow
 
 /**
  * One live run: the brain check, the claim, the move to In Progress, the local run, then, for a run asked to publish
- * that passed the gate, the publish (published, closed, handed over, or stopped); else the hand-back — the ticket to
- * Backlog (relabelled for a person unless the environment failed), the comment, and the release. A Linear move that
- * fails is recorded owed, not fatal; a release that can't land keeps the token for step 0. Never throws.
+ * that passed the gate, the publish, which ends the run once published or closed; else the hand-back — the release,
+ * the ticket to Backlog (relabelled for a person unless the environment failed; a hand-over relabelled alone, its state
+ * left), and the comment. A Linear move that fails is recorded owed, not fatal; a release that can't land keeps the
+ * token for step 0. Never throws.
  */
 export async function liveRun(input: LiveInput): Promise<LiveResult> {
   const d = input.deps;
@@ -223,9 +226,9 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     return { stage: "closed", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `ticket closed (${claim.ticketClosed.statusType})` };
   }
 
-  // Step 4 — move to In Progress. Best-effort and people-facing: the claim, not the state, holds the work. A failure here
-  // is noted, never owed: a hand-back moves the ticket to Backlog anyway, a closed or handed-over run leaves it to the
-  // person (step 0 must not re-move such a ticket to In Progress), and a published run tries the move again then.
+  // Step 4 — move to In Progress. Best-effort and people-facing: the claim, not the state, holds the work. A failure
+  // here is noted, never owed: a hand-back moves the ticket to Backlog anyway, a closed or handed-over run leaves it to
+  // the person (step 0 must not re-move such a ticket to In Progress), and a published run tries the move again then.
   const toProgress = await moveToInProgress(d.gql, input.cfg, ident);
   if (!toProgress.ok) notes.push(`couldn't move ${ident} to In Progress (people-facing only): ${toProgress.detail}`);
 
@@ -360,7 +363,7 @@ function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: Pu
   });
 }
 
-/** A release reason or note cut to the brain's bound (release_claim refuses past 500 characters), on code points. */
+/** A release reason cut to the brain's bound (release_claim refuses past 500 characters), on code points. */
 const cut = (s: string): string => {
   const cps = [...s];
   return cps.length > REASON_MAX ? `${cps.slice(0, REASON_MAX - 1).join("")}…` : s;
@@ -384,7 +387,10 @@ function settle(dir: string, f: Parameters<typeof updateRecord>[1]): void {
   }
 }
 
-/** What stopped a publish, in the runner's own words: where it stopped (`step`), and whether a retry could have mended it. */
+/**
+ * What stopped a publish, in the runner's own words: where it stopped (`step`), whether a retry could have mended it,
+ * and, at a final stop at the check or the renewal, whether it was someone's act (`acted`).
+ */
 export function stopWords(res: PublishResult): string {
   const final = res.handToPerson;
   const later = "it couldn't be done now, and until the runner retries publishes, the ticket comes back to a person";
@@ -407,8 +413,9 @@ export function stopWords(res: PublishResult): string {
 /**
  * Publish a run that passed the gate (docs steps 8-9): the PR title from the ticket's own text, the body from the run's
  * computed fields and its fenced, scanned model text, and the reads before a publish bound to what the run left (where
- * its move left the ticket, and its own claim, branch, commit and PR, so a retry doesn't find itself). publish.ts never
- * throws; the body is pure string work, so a throw is a bug, said as a publish that stopped and handed to a person.
+ * its move left the ticket, and its own claim, branch, commit, PR and start, so a retry doesn't find itself).
+ * publish.ts never throws; the body is pure string work, so a throw is a bug, said as a publish that stopped and
+ * handed to a person.
  */
 async function publishPassed(pub: LivePublish, d: LiveDeps, base: string, input: LiveInput, result: RunResult, claimId: string, token: string, movedToProgress: boolean): Promise<PublishResult> {
   const p = result.publishable!;

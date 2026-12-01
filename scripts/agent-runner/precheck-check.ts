@@ -184,8 +184,9 @@ export async function selfCheck(): Promise<number> {
     return r.ok && !r2.ok && r2.reason.includes("description is not");
   }, "a ticket with no description (Linear's null) matches a brief that carried none, and not one that carried text");
   await ok(async () => { const r = await world({ text: null }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "a ticket whose text can't be read again is handed to a person");
+  /** Whether a check's answer says someone acted. */
+  const actedOf = (r: Awaited<ReturnType<typeof prePublishCheck>>) => !r.ok && "acted" in r && r.acted === true;
   await ok(async () => {
-    const actedOf = (r: Awaited<ReturnType<typeof prePublishCheck>>) => !r.ok && "acted" in r && r.acted === true;
     const unread = await world({ text: null }).check();
     const assigned = await world({ nodes: [node({ assignee: { id: "u1" } })] }).check();
     const rewritten = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: "rewritten" } }).check();
@@ -194,15 +195,13 @@ export async function selfCheck(): Promise<number> {
     return !actedOf(unread) && actedOf(assigned) && actedOf(rewritten) && actedOf(gone) && actedOf(branch);
   }, "a reason that is someone's act (assigned, rewritten, off the board, another branch) says acted; a read the check couldn't complete doesn't (cut 3b-2b)");
   await ok(async () => {
-    const actedOf = (r: Awaited<ReturnType<typeof prePublishCheck>>) => !r.ok && "acted" in r && r.acted === true;
-    const longHistory = await world({ nodes: [node({ history: { pageInfo: { hasNextPage: true }, nodes: [{ createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] } })] }).check();
+    const longHistory = await world({ nodes: [node({ history: { ...node().history, pageInfo: { hasNextPage: true } } })] }).check();
     const relations = await world({ nodes: [node({ inverseRelations: { pageInfo: { hasNextPage: true }, nodes: [] } })] }).check();
     const unreadHeld = await world({ text: null, branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check();
     return !longHistory.ok && "reason" in longHistory && longHistory.reason.includes("history runs past") && !actedOf(longHistory) && actedOf(relations) && actedOf(unreadHeld) && "reason" in unreadHeld && unreadHeld.reason.includes("smd-9-by-hand");
   }, "a history past what is read is no act, more relations than read is one, and a text not read again still reads the work, where another branch is an act (cut 3b-2b)");
   await ok(async () => {
-    const actedOf = (r: Awaited<ReturnType<typeof prePublishCheck>>) => !r.ok && "acted" in r && r.acted === true;
-    const badTime = await world({ nodes: [node({ history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: "not a time", updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] } })] }).check();
+    const badTime = await world({ nodes: [node({ history: { pageInfo: { hasNextPage: false }, nodes: [{ ...node().history.nodes[0], createdAt: "not a time" }] } })] }).check();
     const cutList = await world({ claims: json({ claims: [claim()], truncated: true }) }).check();
     return !badTime.ok && "reason" in badTime && badTime.reason.includes("holds a time") && !actedOf(badTime)
       && !cutList.ok && "reason" in cutList && cutList.reason.includes("claim list was cut") && !actedOf(cutList);

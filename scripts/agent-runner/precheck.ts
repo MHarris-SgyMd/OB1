@@ -221,9 +221,10 @@ export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
 /**
  * The reads before a publish, as publish.ts's `precheck` takes them. The board and the ticket's text first: a ticket
  * found closed, deleted or archived answers `closed` (the caller then releases the claim and leaves the ticket as the
- * person left it), and any other reason the ticket gives answers at once, with no read of its work. Only then the work,
- * whose reasons answer too. A reason found is `{ ok: false }`, which hands the ticket to a person; a read that fails
- * throws, which leaves the publish owed, save Linear's "not found" for a ticket off the board (it was deleted).
+ * person left it), and a reason the ticket gives that is someone's act answers at once (`acted`), with no read of its
+ * work. Only then the work, whose reasons answer too, with any read limit the ticket gave. A reason found is
+ * `{ ok: false }`, which hands the ticket to a person; a read that fails throws, which leaves the publish owed, save
+ * Linear's "not found" for a ticket off the board (it was deleted).
  */
 export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<PrecheckAnswer> {
   const id = input.briefed.identifier;

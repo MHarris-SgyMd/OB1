@@ -107,6 +107,9 @@ export function resumeLine(kind: ResumeKind, words = false): string | null {
   }
 }
 
+/** Whether the resumed worker left words to show: the body's resume line points at them only when their section follows. */
+const hasWords = (report: string | null): report is string => report !== null && report.trim() !== "";
+
 /**
  * Scrub a relayed error/detail string before it enters a record field (`owed[].why`, `reason`): both a claim token and a
  * GitHub token shape masked. These strings reach the run record and the stable run summary, and a cut-3b GitHub client's
@@ -210,7 +213,7 @@ function factsBlock(input: PrBodyInput): string {
   // means no review, not a review that found nothing (SMD-4490).
   const unreviewed = unreviewedLine(input.sessions);
   if (unreviewed !== null) parts.push(unreviewed);
-  const resumed = resumeLine(input.resume, input.resumeReport !== null && input.resumeReport.trim() !== "");
+  const resumed = resumeLine(input.resume, hasWords(input.resumeReport));
   if (resumed !== null) parts.push(resumed);
   const stat = input.diffStat.trimEnd();
   if (stat !== "") parts.push(`### Changed files\n\n${fenced(cap(stat, DIFFSTAT_CAP))}`);
@@ -228,7 +231,7 @@ export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): strin
   const facts = factsBlock(input);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
-  if (input.resumeReport !== null && input.resumeReport.trim() !== "") sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets));
+  if (hasWords(input.resumeReport)) sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets));
   const addressed = lines(input.addressed);
   if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets));
   const open = lines(input.openFindings);
@@ -303,7 +306,7 @@ export type PublishInput = {
   commit: string;
   /** The PR's base branch. Its head is `branch`, the branch just pushed: one field, so the PR can't name another. */
   baseBranch: string;
-  /** The PR title. It must be runner-computed or gate-scanned text (e.g. the commit subject, which the gate's secret scan covers) — never raw model output. GitHub renders a title as plain text and fires no mentions, and `publish` masks tokens in it, but it does not scan it. */
+  /** The PR title. It must be runner-computed or gate-scanned text (the live run's is `prTitle`, from the ticket's own title and id) — never raw model output. GitHub renders a title as plain text and fires no mentions, and `publish` masks tokens in it, but it does not scan it. */
   title: string;
   /** The body, already built by `buildPrBody` (masked, scanned and fenced there); `publish` forwards it unchanged. */
   body: string;
@@ -361,7 +364,8 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
     if (reply.ticketClosed) return { ok: false, handToPerson: true, retryable: false, closed: true, reason: `the ticket closed (${reply.ticketClosed.statusType}) before publishing` };
     if (reply.revived && (reply.revived.others.length > 0 || reply.revived.unreadable || reply.revived.more > 0)) {
       // Another claim seen on the work is an act; claims that couldn't be read are a read the renewal couldn't complete.
-      return { ok: false, handToPerson: true, retryable: false, acted: reply.revived.others.length > 0 || reply.revived.more > 0, reason: reply.revived.others.length > 0 || reply.revived.more > 0 ? `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (some unreadable)" : ""}` : "the claim had lapsed, and the claims made or renewed on its work meanwhile couldn't be read" };
+      const seen = reply.revived.others.length > 0 || reply.revived.more > 0;
+      return { ok: false, handToPerson: true, retryable: false, acted: seen, reason: seen ? `the claim had lapsed and another claim was made or renewed on its work${reply.revived.unreadable ? " (some unreadable)" : ""}` : "the claim had lapsed, and the claims made or renewed on its work meanwhile couldn't be read" };
     }
     return { ok: true };
   }

@@ -210,7 +210,10 @@ export async function selfCheck(): Promise<number> {
     }
   };
   const tokenPath = (dir: string): string => join(claimsDir(dir), "claim-1.json");
-  /** The issueUpdate mutation inputs, in call order (the In Progress move, then the Backlog hand-back). */
+  /**
+   * The issueUpdate mutation inputs, in call order (the In Progress move, then the hand-back: a Backlog move, a relabel,
+   * or both).
+   */
   const updates = (calls: { query: string; variables: Record<string, unknown> }[]): Record<string, unknown>[] =>
     calls.filter((c) => c.query.includes("issueUpdate")).map((c) => c.variables.input as Record<string, unknown>);
 
@@ -352,11 +355,11 @@ export async function selfCheck(): Promise<number> {
     });
 
     // ── The publish (cut 3b-2b) ─────────────────────────────────────────────────────────────────────────────────
-    /** A passing run asked to publish, over the stubs: `res` is what publish answers. */
-    const publishing = (name: string, res: Partial<PublishResult> | "throw", gqlS: GqlScenario = {}) => {
+    /** A passing run asked to publish, over the stubs: `res` is what publish answers, `release` how the brain answers the release. */
+    const publishing = (name: string, res: Partial<PublishResult> | "throw", gqlS: GqlScenario = {}, release: FetchScenario["release"] = "released") => {
       const dir = join(root, `pub-${name}`);
       const seen = { claimId: undefined as string | null | undefined };
-      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released" }, gqlS, null, seen);
+      const m = makeInput(dir, { brain: "stable", claim: "claimed", release }, gqlS, null, seen);
       const run = passedRun(root, `pub-run-${name}`);
       const pubSeen: PublishSeen = { input: null, precheck: null };
       m.input.deps.run = async () => run;
@@ -365,6 +368,25 @@ export async function selfCheck(): Promise<number> {
     };
     const releaseBody = (calls: { url: string; body: string }[]): string => calls.find((c) => c.url.includes("/release"))?.body ?? "";
     const commentBody = (calls: { query: string; variables: Record<string, unknown> }[]): string => String((calls.find((c) => c.query.includes("commentCreate"))?.variables.input as { body?: string } | undefined)?.body ?? "");
+    /** A run that ended without passing the gate, over a real record: `outcome` in its result and its record, nothing to publish. */
+    const runOf = (name: string, outcome: Outcome) => {
+      const run = passedRun(root, name);
+      run.outcome = outcome;
+      run.publishable = null;
+      updateRecord(run.dir, (rr) => { rr.outcome = outcome; rr.endedAt = "t1"; });
+      return run;
+    };
+    /** A passing run asked to publish over publish.ts's real sequence, its GitHub stubbed: `asked` records the push and the PR. */
+    const realPublishing = (name: string, renew: FetchScenario["renew"]) => {
+      const dir = join(root, `real-${name}`);
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", renew }, {}, null, seen);
+      const run = passedRun(root, `real-run-${name}`);
+      m.input.deps.run = async () => run;
+      const asked: string[] = [];
+      m.input.deps.publish = { github: stubGitHub({}, asked), precheck: async () => ({ ok: true }), scanSecrets: () => [], botLogin: "ob1-agent-runner[bot]", baseBranch: "main" };
+      return { ...m, dir, run, asked };
+    };
 
     await section("a run asked to publish that passes the gate publishes: the claim held at a week, the ticket left In Progress (cut 3b-2b)", async () => {
       const p = publishing("ok", { published: true, pushed: true, prNumber: 77, prUrl: "https://github.com/o/r/pull/77", commented: true, step: "done", reason: "published draft PR #77" });
@@ -404,7 +426,7 @@ export async function selfCheck(): Promise<number> {
       ok(rec.outcome === "no-op" && rec.endedAt !== null, "the record ends as no-op");
     });
 
-    await section("a publish stopped by its check is handed over: released, the ticket left as it is, in the runner's words, never the check's (cut 3b-2b)", async () => {
+    await section("a publish stopped by its check is handed over: released, relabelled for a person with its state left as it is, in the runner's words, never the check's (cut 3b-2b)", async () => {
       const LABEL = "someone's claim label naming agent/smd-9-elsewhere";
       const p = publishing("precheck", { handToPerson: true, acted: true, step: "precheck", reason: `pre-publish check failed: SMD-9 is held by a claim (${LABEL})` });
       const r = await liveRun(p.input);
@@ -419,7 +441,7 @@ export async function selfCheck(): Promise<number> {
       ok(rec.outcome === "handed-over" && rec.endedAt !== null && isFinished(rec) && rec.notes.some((n) => n.includes(LABEL)), "the record ends handed over and keeps the check's own reason");
     });
 
-    await section("another claim met at the renewal is handed over too, the ticket left as it is (cut 3b-2b)", async () => {
+    await section("another claim met at the renewal is handed over too: relabelled, its state left as it is (cut 3b-2b)", async () => {
       const p = publishing("renew-held", { handToPerson: true, acted: true, step: "renew", reason: "renew before publishing: the work is held by another claim" });
       const r = await liveRun(p.input);
       const ups = updates(p.gqlCalls);
@@ -436,28 +458,18 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a handed-over run whose release didn't land says so, and owes it in the record (cut 3b-2b)", async () => {
-      const dir = join(root, "pub-over-owed");
-      const seen = { claimId: undefined as string | null | undefined };
-      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "unattributed" }, { commentSuccess: false }, null, seen);
-      const run = passedRun(root, "pub-run-over-owed");
-      m.input.deps.run = async () => run;
-      m.input.deps.publish = stubPublish({ handToPerson: true, acted: true, step: "precheck", reason: "x" }, { input: null, precheck: null });
-      const r = await liveRun(m.input);
-      const rec = readRecord(run.dir);
+      const p = publishing("over-owed", { handToPerson: true, acted: true, step: "precheck", reason: "x" }, { commentSuccess: false }, "unattributed");
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
       ok(r.outcome === "handed-over" && r.released === "owed" && rec.owed.some((o) => o.kind === "release" && (o.reason ?? "").includes("its state is left as it is")) && rec.owed.some((o) => o.kind === "comment") && !isFinished(rec), "the release (with its reason) and the comment are owed, and the record isn't finished");
-      ok(String((m.gqlCalls.find((c) => c.query.includes("commentCreate"))?.variables.input as { body?: string } | undefined)?.body ?? "").includes("the release is owed"), "the comment says the release is owed, not that it landed");
+      ok(commentBody(p.gqlCalls).includes("the release is owed"), "the comment says the release is owed, not that it landed");
       ok(rec.stop?.step === "precheck" && rec.stop.final && rec.stop.acted && !rec.stop.pushed, "the record keeps where the publish stopped");
     });
 
-    await section("a closed run whose release didn't land owes it, and a stopped publish whose Backlog move didn't land owes it (cut 3b-2b)", async () => {
-      const dir = join(root, "pub-closed-owed");
-      const seen = { claimId: undefined as string | null | undefined };
-      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "unattributed" }, {}, null, seen);
-      const run = passedRun(root, "pub-run-closed-owed");
-      m.input.deps.run = async () => run;
-      m.input.deps.publish = stubPublish({ handToPerson: true, closed: true, step: "precheck", reason: "closed" }, { input: null, precheck: null });
-      await liveRun(m.input);
-      const rec = readRecord(run.dir);
+    await section("a closed run whose release didn't land owes it, a stopped publish whose Backlog move didn't land owes it, and a hand-over owes its relabel (cut 3b-2b)", async () => {
+      const c = publishing("closed-owed", { handToPerson: true, closed: true, step: "precheck", reason: "closed" }, {}, "unattributed");
+      await liveRun(c.input);
+      const rec = readRecord(c.run.dir);
       ok(rec.outcome === "no-op" && rec.owed.some((o) => o.kind === "release" && (o.reason ?? "").includes("closed or deleted before publishing")) && !isFinished(rec), "the closed run owes its release, with its reason");
       const b = publishing("back-move-owed", { pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { updateFail: "st-bl" });
       await liveRun(b.input);
@@ -503,14 +515,9 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a stopped publish's hand-back owes what didn't land, in the record, so it isn't finished (cut 3b-2b)", async () => {
-      const dir = join(root, "pub-owed-release");
-      const seen = { claimId: undefined as string | null | undefined };
-      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "unattributed" }, { commentSuccess: false }, null, seen);
-      const run = passedRun(root, "pub-run-owed-release");
-      m.input.deps.run = async () => run;
-      m.input.deps.publish = stubPublish({ pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { input: null, precheck: null });
-      const r = await liveRun(m.input);
-      const rec = readRecord(run.dir);
+      const p = publishing("owed-release", { pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { commentSuccess: false }, "unattributed");
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
       ok(r.released === "owed" && rec.outcome === "work-failure" && rec.owed.some((o) => o.kind === "release") && rec.owed.some((o) => o.kind === "comment") && !isFinished(rec), "the release and the comment are owed in the record, and it isn't finished");
       ok(rec.pushed === "yes", "and the record says the branch reached GitHub");
     });
@@ -545,20 +552,14 @@ export async function selfCheck(): Promise<number> {
       m.input.deps.publish = stubPublish({ published: true, step: "done", reason: "x" }, pubSeen);
       const r = await liveRun(m.input);
       ok(r.outcome === "work-failure" && pubSeen.input === null, "a gate failure calls no publish");
-      const failReason = m.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "";
+      const failReason = releaseBody(m.fetchCalls);
       ok(failReason.includes("work-failure") && !failReason.includes("not published"), "and is released as a work failure, not as a publish that stopped");
       const kept = runDirWith(root, "not-asked", { bundle: true, diff: true });
       ok(handbackComment(fakeResult(null, kept)).includes("this run was not asked to publish"), "a pass not asked to publish says so");
     });
 
     await section("over the real publish: a clean run opens its draft PR, holds its claim at a week, and binds the live run's own deps (cut 3b-2b)", async () => {
-      const dir = join(root, "real-ok");
-      const seen = { claimId: undefined as string | null | undefined };
-      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", renew: "clean" }, {}, null, seen);
-      const run = passedRun(root, "real-run-ok");
-      m.input.deps.run = async () => run;
-      const asked: string[] = [];
-      m.input.deps.publish = { github: stubGitHub({}, asked), precheck: async () => ({ ok: true }), scanSecrets: () => [], botLogin: "ob1-agent-runner[bot]", baseBranch: "main" };
+      const { dir, run, asked, ...m } = realPublishing("ok", "clean");
       const r = await liveRun(m.input);
       const token = JSON.parse(readFileSync(tokenPath(dir), "utf8")) as { lease_seconds?: number };
       ok(r.stage === "published" && r.prUrl === "https://github.com/o/r/pull/91" && asked[0] === `push agent/smd-9-x ${"c".repeat(40)}` && asked[1] === "pr [agent] t (SMD-9) agent/smd-9-x main", `the real publish pushed the gated commit and opened the PR${r.stage === "published" ? "" : `: ${r.detail}`}`);
@@ -571,13 +572,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("over the real publish: another claim at the renewal hands over, a refused renewal hands back (cut 3b-2b)", async () => {
       for (const [renew, want] of [["taken-over", "handed-over"], ["refused", "work-failure"]] as const) {
-        const dir = join(root, `real-${renew}`);
-        const seen = { claimId: undefined as string | null | undefined };
-        const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", renew }, {}, null, seen);
-        const run = passedRun(root, `real-run-${renew}`);
-        m.input.deps.run = async () => run;
-        const asked: string[] = [];
-        m.input.deps.publish = { github: stubGitHub({}, asked), precheck: async () => ({ ok: true }), scanSecrets: () => [], botLogin: "ob1-agent-runner[bot]", baseBranch: "main" };
+        const { asked, ...m } = realPublishing(renew, renew);
         const r = await liveRun(m.input);
         const ups = updates(m.gqlCalls);
         const back = ups[1] ?? {};
@@ -589,10 +584,7 @@ export async function selfCheck(): Promise<number> {
       const dir = join(root, "gate-owed");
       const seen = { claimId: undefined as string | null | undefined };
       const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "unattributed" }, {}, "work-failure", seen);
-      const run = passedRun(root, "gate-run-owed");
-      run.outcome = "work-failure";
-      run.publishable = null;
-      updateRecord(run.dir, (rr) => { rr.outcome = "work-failure"; rr.endedAt = "t1"; });
+      const run = runOf("gate-run-owed", "work-failure");
       m.input.deps.run = async () => run;
       m.input.deps.publish = stubPublish({ published: true, step: "done", reason: "x" }, { input: null, precheck: null });
       const r = await liveRun(m.input);
@@ -601,13 +593,6 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a hand-back whose Linear write fails owes it whole, and its comment never says it landed (cut 3b-2b)", async () => {
-      const runOf = (name: string, outcome: Outcome) => {
-        const run = passedRun(root, name);
-        run.outcome = outcome;
-        run.publishable = null;
-        updateRecord(run.dir, (rr) => { rr.outcome = outcome; rr.endedAt = "t1"; });
-        return run;
-      };
       const w = makeInput(join(root, "work-write-owed"), { brain: "stable", claim: "claimed", release: "released" }, { updateFail: "st-bl" }, "work-failure", { claimId: undefined });
       const wr = runOf("work-write-owed-run", "work-failure");
       w.input.deps.run = async () => wr;

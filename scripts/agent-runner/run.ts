@@ -108,9 +108,9 @@ export type RunInput = {
 
 /**
  * How the one resume ended, for the PR body's line (publish.ts): `none`, no resume ran; `taken`, its commit is the one
- * gated; `way-out`, it took the way out and wrote no bundle; `no-commit`, it made no new commit; `not-taken`, its changes
- * weren't taken (its session didn't finish, its bundle was unusable or over the bounds, or the review's second read
- * couldn't read it). In every case but `taken`, the commit gated is the reviewed one.
+ * gated; `way-out`, it took the way out and wrote no bundle; `no-commit`, it made no new commit; `not-taken`, its
+ * changes weren't taken (its session didn't finish, its bundle was unusable or over the bounds, or the review's second
+ * read couldn't read it). In every case but `taken`, the commit gated is the reviewed one.
  */
 export type ResumeKind = "none" | "taken" | "way-out" | "no-commit" | "not-taken";
 
