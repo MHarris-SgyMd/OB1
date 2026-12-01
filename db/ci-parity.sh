@@ -2,8 +2,9 @@
 # ci-parity.sh — run what .github/workflows/brain-checks.yml runs, the way CI does:
 # the data-layer job's database-backed suites in CI's order against ONE shared
 # Postgres; beside them, all from the start, test-live.ts's six shards, each on
-# a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade and
-# test-preflight on another as CI's are, test-schema's two widths in a lane of
+# a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade
+# beside test-preflight's first shard on another and its rest shard on a third
+# as CI's are (SMD-4717), test-schema's two widths in a lane of
 # their own (SMD-3715), and in two more by default (OB1_PARITY_FREE_WORKERS
 # sets 1 to 9) the suites and self-checks that need no database and every
 # directory's typecheck, each row taken by whichever reaches it first
@@ -506,27 +507,63 @@ free_count() {
   FAILED=1
 }
 
-# The pair lane (SMD-3638): test-upgrade.ts, then test-preflight.ts's two
-# shards, on a Postgres of their own. CI's data-layer job runs the first two
-# side by side on pair-postgres, in the background from its start (SMD-2219,
-# SMD-3195, SMD-3468), and the rest runs in a job of its own, preflight-rest,
-# on a runner of its own (SMD-3691); here one after the other on one, each
-# shard dropping the schema before its first database section, which costs
-# nothing while the lane's length stays inside the run's longest lane's. Since
-# SMD-4440 shared the database-free rows out, it is the lane nearest to
-# setting a run's length: about 470 s against the longest test-live shard's
-# 510 with two workers beside it, and past that shard in all three runs with
-# three (SMD-4717).
-# The script runs itself again under a with-postgres.sh of its own with
-# --pair, and that run does only this — so a run needs podman or docker even
-# when DATABASE_URL is given, and without one this lane fails with
-# with-postgres.sh's "No working container runtime found".
-# pair_rows NOWFILE: at_row's file.
+# test-upgrade.ts and test-preflight.ts's two shards, as CI runs them
+# (SMD-3638, SMD-4717). CI's data-layer job runs test-upgrade beside the first
+# shard on pair-postgres, a Postgres of their own, each in a database of its
+# own, in the background from the job's start (SMD-2219, SMD-3195, SMD-3468);
+# the rest shard runs in a job of its own, preflight-rest, on a runner and a
+# Postgres of its own (SMD-3691). So here two lanes:
+# - the pair lane: test-upgrade on its Postgres's own database, beside the
+#   first shard in an ob1preflight made beside it, as CI's step makes one. What
+#   the cluster shares (a role and its settings, pg_locks, pg_stat_activity),
+#   the two share here as on CI, where both suites' headers scope it to their
+#   own database or name it for the suite;
+# - the preflight-rest lane: the rest shard on a Postgres of its own.
+# Until SMD-4717 the three rows ran one after another on one Postgres, 440-650
+# s in SMD-4440's runs, and so set a run's length past the longest test-live
+# shard's 502-534 s.
+# Each lane runs the script again under a with-postgres.sh of its own, with
+# --pair or --preflight-rest, and that run does only its rows — so a run needs
+# podman or docker even when DATABASE_URL is given, and without one these lanes
+# fail with with-postgres.sh's "No working container runtime found".
+# pair_rows LANES: the pair lane, in the lanes' directory; test-upgrade's row
+# at_row's pair.now, the first shard's in pair-first.now and pair-first.out,
+# which this prints after test-upgrade's row.
 pair_rows() {
-  FAILED=0 NOW_FILE="$1"
+  FAILED=0 NOW_FILE="$1/pair.now" LAST_ROW=''
+  local out rc first
+  # The first shard's database, made as CI's step makes it: the URL read from
+  # the environment, so it is on no command line.
+  out=$(cd "$ROOT/db" && limit "$ROW_LIMIT" bun --eval 'const s = new Bun.SQL(process.env.DATABASE_URL); await s.unsafe("CREATE DATABASE ob1preflight"); await s.close()' 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    row bad "CREATE DATABASE ob1preflight" "exit $rc$(cut_off "$rc"), so neither row ran"
+    printf '%s\n' "$out" | sed 's/^/      /'
+    return 1
+  fi
   BASE_ENV=$(env | LC_ALL=C sort)
+  pair_first "$1/pair-first.now" > "$1/pair-first.out" 2>&1 &
+  first=$!
   run db                 test-upgrade.ts
+  wait "$first" || FAILED=1
+  cat "$1/pair-first.out"
+  at_row ''
+  return "$FAILED"
+}
+# pair_first NOWFILE: the first shard, in pair_rows' background, on
+# ob1preflight. Its DATABASE_URL is in its BASE_ENV, so its row's name, like the
+# rest shard's, names only its shard.
+pair_first() {
+  FAILED=0 NOW_FILE="$1" LAST_ROW=''
+  export DATABASE_URL="${DATABASE_URL%/*}/ob1preflight"
+  BASE_ENV=$(env | LC_ALL=C sort)
   OB1_PREFLIGHT_SHARD=first run server-portable test-preflight.ts
+  at_row ''
+  return "$FAILED"
+}
+# rest_rows NOWFILE: the preflight-rest lane; at_row's file.
+rest_rows() {
+  FAILED=0 NOW_FILE="$1" LAST_ROW=''
+  BASE_ENV=$(env | LC_ALL=C sort)
   OB1_PREFLIGHT_SHARD=rest run server-portable test-preflight.ts
   at_row ''
   return "$FAILED"
@@ -603,13 +640,15 @@ start_lanes() {
   local shard w
   LANES=$(mktemp -d "$PARITY_TMP/ci-parity-lanes.XXXXXX")
   LANES_AT=$SECONDS
-  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's, schema.out test-schema's, free-<n>.out the rows each database-free worker took"
+  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out its rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took"
   for shard in $LIVE_SHARDS; do
     "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now" < /dev/null > "$LANES/live-$shard.out" 2>&1 &
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
   done
-  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES/pair.now" < /dev/null > "$LANES/pair.out" 2>&1 &
+  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES" < /dev/null > "$LANES/pair.out" 2>&1 &
   PAIR_PID=$! LANE_NAMES="$LANE_NAMES $!:pair"
+  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --preflight-rest "$LANES/preflight-rest.now" < /dev/null > "$LANES/preflight-rest.out" 2>&1 &
+  REST_PID=$! LANE_NAMES="$LANE_NAMES $!:preflight-rest"
   schema_rows "$LANES/schema.now" > "$LANES/schema.out" 2>&1 &
   SCHEMA_PID=$! LANE_NAMES="$LANE_NAMES $!:schema"
   mkdir "$LANES/free-claims"
@@ -640,14 +679,14 @@ drop_lanes() {
 }
 stop_lanes() {
   local pid
-  for pid in $FREE_PIDS $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
+  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
   # Each with-postgres.sh removes its container as it exits, ignoring signals
   # while it does; all are waited for within one 30 s deadline, so none
   # outlives the script and a stuck removal cannot hold the prompt (SMD-3688).
   # bash reaps an exited lane itself, so ps no longer shows it and wait
   # returns at once.
   local deadline=$((SECONDS + 30)) name
-  for pid in $FREE_PIDS $SCHEMA_PID $PAIR_PID $LIVE_PIDS; do
+  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
     while ps -p "$pid" > /dev/null 2>&1 && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
     if ps -p "$pid" > /dev/null 2>&1; then
       name=lane
@@ -661,21 +700,25 @@ stop_lanes() {
   done
   drop_lanes
 }
-# wait_lane PID NAME TITLE: wait for a lane, read its verdict, print its rows.
-# A lane still going says which row it has in hand, for how long, and the row
-# before it; or that its rows are done, or none begun.
+# wait_lane PID NAME TITLE [SIDE]: wait for a lane, read its verdict, print its
+# rows. A lane still going says which row it has in hand, for how long, and the
+# row before it; or that its rows are done, or none begun: NAME's rows, then
+# SIDE's, those the lane runs beside them (the pair lane's first shard).
 wait_lane() {
-  local at='' row='' last=''
+  local at row last now
   if kill -0 "$1" 2>/dev/null; then
     printf '  … %s, beside the database lane since %s s in, is still going:\n' "$3" "$LANES_AT"
-    [ -f "$LANES/$2.now" ] && { read -r at; read -r row; read -r last; } < "$LANES/$2.now"
-    if [ -n "$row" ]; then
-      printf '      %s, %s s into its %s s limit%s\n' "$row" "$(($(date +%s) - at))" "$ROW_LIMIT" "${last:+, after $last}"
-    elif [ -n "$last" ]; then
-      echo "      every row done, the last $last"
-    else
-      echo "      no row begun yet"
-    fi
+    for now in "$2" ${4:-}; do
+      at='' row='' last=''
+      [ -f "$LANES/$now.now" ] && { read -r at; read -r row; read -r last; } < "$LANES/$now.now"
+      if [ -n "$row" ]; then
+        printf '      %s, %s s into its %s s limit%s\n' "$row" "$(($(date +%s) - at))" "$ROW_LIMIT" "${last:+, after $last}"
+      elif [ -n "$last" ]; then
+        echo "      every row done, the last $last"
+      else
+        echo "      no row begun yet"
+      fi
+    done
   fi
   wait "$1" || FAILED=1
   echo
@@ -692,7 +735,7 @@ wait_lane() {
 
 main() {
   FAILED=0
-  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
+  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
   BASE_ENV=$(env | LC_ALL=C sort)
   # A closed terminal's hangup reaches every process of this script's group,
@@ -713,8 +756,9 @@ main() {
   for dir in server-portable rest-client mcp-server db evals jev deploy/auth integrations scripts compat/supabase-sql dashboard; do install "$dir"; done
 
   # Every other lane starts now, beside this one (SMD-3688): the six test-live
-  # shards (live_rows), test-upgrade and test-preflight (pair_rows), test-schema
-  # (schema_rows) and the database-free rows (free_rows). Until SMD-3639 the
+  # shards (live_rows), test-upgrade beside test-preflight's first shard
+  # (pair_rows), its rest shard (rest_rows), test-schema (schema_rows) and the
+  # database-free rows (free_rows). Until SMD-3639 the
   # rest shard's [2] appended a line to the tracked db/migrations/002 for a
   # moment, which the checker (17c hashes the frozen migrations), test-engines,
   # test-schema, test-upgrade and test-preflight read, so they waited for it; it
@@ -759,8 +803,10 @@ main() {
     wait_lane "$pid" "live-$shard" "test-live.ts's $shard shard, on a Postgres of its own"
     LIVE_PIDS=${LIVE_PIDS# "$pid"}
   done
-  wait_lane "$PAIR_PID" pair "test-upgrade and test-preflight, on a Postgres of their own"
+  wait_lane "$PAIR_PID" pair "test-upgrade beside test-preflight's first shard, on a Postgres of their own" pair-first
   PAIR_PID=''
+  wait_lane "$REST_PID" preflight-rest "test-preflight's rest shard, on a Postgres of its own"
+  REST_PID=''
   wait_lane "$SCHEMA_PID" schema "test-schema at its two widths, on PGlite"
   SCHEMA_PID=''
   local w
@@ -778,7 +824,11 @@ main() {
 
 if [ "${1:-}" = --pair ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --pair runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
-  pair_rows "${2:-}"
+  [ -d "${2:-}" ] || { echo "ci-parity.sh --pair takes the lanes' directory, as main() gives it" >&2; exit 2; }
+  pair_rows "$2"
+elif [ "${1:-}" = --preflight-rest ]; then
+  [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --preflight-rest runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
+  rest_rows "${2:-}"
 elif [ "${1:-}" = --live ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --live runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   live_rows "${2:-}" "${3:-}"

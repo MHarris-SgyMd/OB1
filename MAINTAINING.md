@@ -268,7 +268,7 @@ dimension mismatch. Every suite now drops `thought_chunks` first, and
 ```
 
 runs them in CI's order on one shared database, test-live's shards and
-test-upgrade/preflight on their own. Use it before pushing. Beside them it runs
+test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717). Use it before pushing. Beside them it runs
 the suites and self-checks of CI's jobs with no database (`DATABASE_URL` unset,
 as in CI) and every typecheck (SMD-3638), shared between two workers
 (`OB1_PARITY_FREE_WORKERS` sets 1 to 9, SMD-4440). Check 35 holds it to the workflow,
