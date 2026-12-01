@@ -22,15 +22,17 @@
 --   database's clock. History from the moment it is written: an UPDATE, a DELETE
 --   and a TRUNCATE are refused by trigger, for the owner too, and an INSERT must
 --   name a key the registry classifies operator by its agent id (140's guard, for
---   this table) and a time not ahead of the clock: a row dated ahead would be
---   its name's latest, and refuse every order on the name, until then.
+--   this table) and a finite time no more than a minute ahead of the clock: a
+--   row dated ahead would be its name's latest order, and refuse every order on
+--   the name, until then; one dated at no time at all, `-infinity`, has no age,
+--   and failed the read of every name asked beside its own (review pass 2).
 --     order_listen_streams_end(p_name, p_reason, p_actor): an operator key, named
 --   by its agent id (046's registry kind; a name alone lends none, SMD-2608's
 --   rule, as 115's forced release and 145 read it), writes one order. The reply
 --   is {ok: true, order: {id, name, reason, ordered_by, ordered_at},
 --   least_seconds, again_at}. A key that is no operator, or reaches the brain
 --   with no agent id, is refused {ok: false, error: NOT_OPERATOR, …}, before
---   anything else is looked at, so it learns nothing of a name's orders; an
+--   the name, the reason or the name's orders are looked at; an
 --   empty name is NO_NAME, one past 512 characters BAD_NAME, a reason blank
 --   once cleaned NO_REASON; and an order on a name whose latest order is younger than
 --   ob1_listen_order_least_seconds() is TOO_SOON, with that order and when the
@@ -119,7 +121,7 @@ $qc$;
 CREATE OR REPLACE FUNCTION ob1_listen_order_least_seconds()
 RETURNS integer
 LANGUAGE sql
-IMMUTABLE
+STABLE
 AS $$ SELECT 1200 $$;
 COMMENT ON FUNCTION ob1_listen_order_least_seconds() IS
   'The least time, in seconds, between two orders that end one caller''s listen streams: 1200, so five orders on one name span 80 minutes at the least and no hour holds more than four, under the five reopens in an hour after which a client''s documentation has it wait about six hours. order_listen_streams_end refuses a sooner one (TOO_SOON); a role writing the table directly is not held to it. Migration 158 / SMD-4493.';
@@ -156,8 +158,10 @@ BEGIN
     -- Not ahead of the clock, a minute's grace for a writer whose clock is not this one's: a row dated ahead is its
     -- name's latest order until then, and order_listen_streams_end refuses every order on the name inside its least
     -- time of it; the row cannot be taken out again (review pass 1: 'infinity' was taken, and every later order raised).
-    IF NEW.ordered_at > clock_timestamp() + interval '1 minute' THEN
-      RAISE EXCEPTION USING MESSAGE = format('listen_stream_orders: ordered_at %s is ahead of the clock; an order is dated when it is made', NEW.ordered_at),
+    -- Nor at no time at all: `-infinity` has no age, and the read that gives the MCP server each name's latest order
+    -- failed on it, for every name asked beside that one (review pass 2).
+    IF NOT isfinite(NEW.ordered_at) OR NEW.ordered_at > clock_timestamp() + interval '1 minute' THEN
+      RAISE EXCEPTION USING MESSAGE = format('listen_stream_orders: ordered_at %s is no time an order is made at: one is dated when it is made, a minute ahead of the clock at the most', NEW.ordered_at),
         ERRCODE = 'invalid_parameter_value';
     END IF;
     RETURN NEW;
@@ -168,7 +172,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_listen_stream_orders_guard() IS
-  'Refuses a listen_stream_orders row whose ordered_by_agent_id the registry does not classify operator (42501) or whose ordered_at is more than a minute ahead of the clock (22023), and every change to a row written, its removal, and the table being truncated (23001): an order is history once written. Migration 158 / SMD-4493.';
+  'Refuses a listen_stream_orders row whose ordered_by_agent_id the registry does not classify operator (42501) or whose ordered_at is not finite or is more than a minute ahead of the clock (22023), and every change to a row written, its removal, and the table being truncated (23001): an order is history once written. Migration 158 / SMD-4493.';
 
 CREATE OR REPLACE TRIGGER listen_stream_orders_history
   BEFORE INSERT OR UPDATE OR DELETE ON listen_stream_orders
@@ -214,7 +218,7 @@ AS $$
 DECLARE
   v_who    record;
   v_kind   text;
-  v_reason text := ob1_work_claim_text(p_reason, 500, 'a reason');
+  v_reason text;
   v_least  integer := ob1_listen_order_least_seconds();
   v_now    timestamptz;
   v_last   listen_stream_orders;
@@ -231,6 +235,9 @@ BEGIN
       'message', format('only an operator key, named by its agent id, may order a caller''s listen streams ended; %s is %s', v_who.name,
                         CASE WHEN v_who.agent_id IS NULL THEN 'named by its name alone' ELSE COALESCE(v_kind, 'unclassified') END));
   END IF;
+  -- The reason is cleaned here and not where it is declared: a key that is no operator's is told so, whatever it
+  -- sent, and a reason too long raises for an operator alone (review pass 2).
+  v_reason := ob1_work_claim_text(p_reason, 500, 'a reason');
   -- The name as given, whole: the MCP server matches it against the names its
   -- streams are held under, character for character.
   IF p_name IS NULL OR p_name = '' THEN

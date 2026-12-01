@@ -213,6 +213,20 @@ const PLUGIN_POOL_SIZE = 2;
 /** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
 export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
 
+/**
+ * Caps the transaction that reads an operator's orders (latestListenOrders): its lock wait at RESOLVE_LOCK_TIMEOUT_MS,
+ * as the registry's reads are, and each statement at LISTEN_ORDERS_READ_TIMEOUT_MS. A stricter setting of either is
+ * kept, and 0, which is no limit, is capped. Local to the transaction, so the connection goes back as it came. Apart
+ * and exported so that a suite reads the two settings it leaves, each by itself: a held table ends the read at the
+ * first, whatever the second is (review pass 2).
+ */
+export async function capListenOrdersRead(tx: (strings: TemplateStringsArray, ...values: never[]) => PromiseLike<unknown>): Promise<void> {
+  const run = tx as unknown as (strings: TemplateStringsArray, ...values: unknown[]) => PromiseLike<unknown>;
+  await run`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true),
+                   set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int THEN ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int ELSE s.st END)::text, true)
+              FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt, (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS st) s`;
+}
+
 export class SqlStore implements ThoughtStore {
   readonly kind = "sql" as const;
   private sql: SQL;
@@ -1603,19 +1617,19 @@ export class SqlStore implements ThoughtStore {
   }
 
   async latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]> {
-    if (names.length === 0) return [];
+    const distinct = [...new Set(names)];
+    if (distinct.length === 0) return [];
     // A plain read of 158's table, by name exactly. It runs at every pass of every MCP server, in the answer that
-    // carries the revocations, so it must not hold that answer: its lock wait is capped as revokedKeys' is, and the
-    // statement at LISTEN_ORDERS_READ_TIMEOUT_MS (a stricter setting kept), each ending the read with an error, which
-    // is no order. The latest order of a name is its newest by the database's clock, ties by id; its age is by that
-    // clock too, never below nought.
+    // carries the revocations, so it must not hold that answer: capListenOrdersRead caps its lock wait and its
+    // statements, each ending the read with an error, which is no order. One probe of the index a name, for the
+    // name's newest order by the database's clock, ties by id: every order is kept, and a read that sorted all of a
+    // name's would grow with its history (review pass 2: 256 names of 100 orders sorted 25,600 rows). Its age is by
+    // that clock too, as its row is read, and never below nought.
     return await this.sql.begin(async (tx) => {
-      await tx`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true),
-                      set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int THEN ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int ELSE s.st END)::text, true)
-                 FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt, (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS st) s`;
-      const rows = await tx`SELECT DISTINCT ON (name) name, id, ordered_at, GREATEST(0, extract(epoch FROM clock_timestamp() - ordered_at))::float8 AS age_seconds
-                              FROM listen_stream_orders
-                             WHERE name = ANY(${this.sql.array([...names], "TEXT")}::text[]) ORDER BY name, ordered_at DESC, id`;
+      await capListenOrdersRead(tx);
+      const rows = await tx`SELECT n.name, o.id, o.ordered_at, GREATEST(0, extract(epoch FROM clock_timestamp() - o.ordered_at))::float8 AS age_seconds
+                              FROM unnest(${this.sql.array(distinct, "TEXT")}::text[]) AS n(name)
+                             CROSS JOIN LATERAL (SELECT l.id, l.ordered_at FROM listen_stream_orders l WHERE l.name = n.name ORDER BY l.ordered_at DESC, l.id LIMIT 1) o`;
       return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at), ageSeconds: Number(r.age_seconds) }));
     }) as LatestListenOrder[];
   }

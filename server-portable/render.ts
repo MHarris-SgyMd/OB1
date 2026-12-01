@@ -2231,8 +2231,9 @@ export const setSubjectRepoHint = (msg: string): string =>
 // ── end_listen_streams (SMD-4493 PR 3a, migration 158) ───────────────────────
 export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCode>): Reply {
   return render(o, (v) =>
-    // The name whole and as JSON writes it, so in quotes with a control character escaped: white space and case count
-    // in it, and a snip would hide a space typed by mistake (512 characters at most, by the schema).
+    // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
+    // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
+    // most, by the schema). A zero-width character is not escaped, and stays unseen here.
     `Ordered: the listen streams held under ${JSON.stringify(v.order.name)} are ended at the MCP server's next pass, within about a minute (order ${v.order.id}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing.`,
   (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`

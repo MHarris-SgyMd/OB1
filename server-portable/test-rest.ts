@@ -371,7 +371,7 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const ROW = { id: ORDER.id, orderedAt: ORDER.at, ageSeconds: ORDER.ageSeconds };
     const ordersAsked: string[][] = [];
     const faults: string[] = [];
-    let ordersRead: "read" | "thrown" | "no order" | "ahead" = "read";
+    let ordersRead: "read" | "thrown" | "no order" | "ahead" | "no name" | "no time" | "not finite" | "zero" | "long" = "read";
     let revokedRead: "read" | "thrown" = "read";
     const ordered = createRestApp({
       core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:read:${R},w:write:${W},f:forward:${F}` }), resolve: async () => ({ status: "ok" }),
@@ -382,6 +382,11 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
         // A row that is no order, after one that is: the read has failed, and the one read before it is not answered either.
         if (ordersRead === "no order") return [{ name: "r", ...ROW }, { name: "w", orderedAt: ORDER.at, ageSeconds: 1 } as never];
         if (ordersRead === "ahead") return [{ name: "r", ...ROW, ageSeconds: -1 }];
+        if (ordersRead === "no name") return [{ ...ROW } as never];
+        if (ordersRead === "no time") return [{ name: "r", id: ORDER.id, ageSeconds: 1 } as never];
+        if (ordersRead === "not finite") return [{ name: "r", ...ROW, ageSeconds: Infinity }];
+        if (ordersRead === "zero") return [{ name: "r", ...ROW, ageSeconds: 0 }];
+        if (ordersRead === "long") throw new Error("x".repeat(400));
         return [{ name: "r", ...ROW }, { name: "w", ...ROW }, { name: "not asked of", ...ROW }];
       },
       faultLog: (line) => faults.push(line), track: (run) => run(),
@@ -412,8 +417,31 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
         && noOrderRow.body.ordersRead === false && same(orderOf(noOrderRow.body), orderOf(unread1.body)) && aheadRow.body.ordersRead === false && same(orderOf(aheadRow.body), orderOf(unread1.body))
         && faults.length === 3 && /the orders' read answered a row that is no order/.test(faults[2]),
       `orders that cannot be read are never the answer's failure: each pair has its standing and no order and the answer says the orders were not read, in one line while it lasts, by the fault's first line, and one more as they are read again; a row that is no order, or an age below nought, is a read that failed, and nothing of it is answered (${unread1.status}; ${JSON.stringify(faults.map((l) => l.slice(0, 70)))})`);
+    // What is no order, each alone: a row with no name, one with no time, an age that is no number of seconds. An age of
+    // nought is an order's, as a row dated inside the clock's grace has. And the line holds 200 characters of a fault's words at the most.
+    const notOrders: Record<string, unknown>[] = [];
+    for (const mode of ["no name", "no time", "not finite"] as const) {
+      ordersRead = mode;
+      notOrders.push((await askOrdered(four)).body);
+    }
+    ordersRead = "zero";
+    const zero = await askOrdered(four);
+    ordersRead = "long";
+    await askOrdered(four);
+    assert(notOrders.every((b) => b.ordersRead === false && same(orderOf(b), orderOf(unread1.body))) && zero.body.ordersRead === true && same(orderOf(zero.body)[0], ["r", "stands", { ...ORDER, ageSeconds: 0 }])
+        && faults.length === 5 && faults[3] === faults[1] && faults[4].includes(`(${"x".repeat(200)})`),
+      `a row with no name, one with no time and an age that is not finite are each a read that failed; an age of nought is an order's and is answered; and the line cuts a fault's words at 200 characters (${notOrders.map((b) => b.ordersRead).join(",")}; ${String(zero.body.ordersRead)}; ${faults.length} lines, the last ${faults[4]?.length} long)`);
+    // The REST core given no read of the orders says nothing of them, and answers as it did before there were any.
+    const plain = await json(await ask({ callers: four }));
+    assert(plain.status === 200 && !("ordersRead" in plain.body) && orderOf(plain.body).every((c) => c[2] === null),
+      `a REST core given no read of the orders answers each standing, no order and no word of whether they were read (${plain.status}; ${JSON.stringify(Object.keys(plain.body))})`);
     // No caller asked of reads no order and says nothing of them; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
     ordersRead = "read";
+    // A name that holds a NUL, which Postgres's text cannot: it is left out of the read, so the names beside it are read, and it is answered with its standing and no order.
+    const nul = `n${String.fromCharCode(0)}ul`;
+    const withNul = await askOrdered([{ name: "r", digest: R }, { name: nul, digest: W }]);
+    assert(withNul.status === 200 && withNul.body.ordersRead === true && same(ordersAsked[ordersAsked.length - 1], ["r"]) && same(orderOf(withNul.body), [["r", "stands", ORDER], [nul, "revoked", null]]),
+      `a name that holds a NUL is left out of the orders' read, the names beside it read, and is answered with its standing and no order (asked ${JSON.stringify(ordersAsked[ordersAsked.length - 1])}; ${String(withNul.body.ordersRead)})`);
     const askedBefore = ordersAsked.length;
     const none = await askOrdered([]);
     revokedRead = "thrown";

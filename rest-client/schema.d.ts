@@ -984,7 +984,7 @@ export interface paths {
         put?: never;
         /**
          * Whether callers still stand
-         * @description For each caller, by its name and the `digest` whoami gave for it: `revoked` where the agent registry has revoked the digest; `unknown` where a key caller's digest is no longer in the key list (its line gone, or the key rotated), which is never said of a token caller (`oauth:…`); and `stands` otherwise, a renamed caller, one whose scope changed and one the registry has no row for among them. A read of the callers asked of: none is registered, renamed or stamped (the forwarder is looked up as on any request it carries). Every pair is answered or none is: any answer but the 200 answers for no caller. A pair also carries `order` where an operator has ordered that name's listen streams ended (`end_listen_streams`): the name's latest order, which the MCP server applies once by its `id`; `ordersRead` says whether the orders were read for this answer, and where they were not each pair is answered with its standing and no order. Asked with a forward-scope key in x-brain-forwarder and no caller's credential: the MCP server's question of the callers whose listen streams it holds (SMD-4493).
+         * @description For each caller, by its name and the `digest` whoami gave for it: `revoked` where the agent registry has revoked the digest; `unknown` where a key caller's digest is no longer in the key list (its line gone, or the key rotated), which is never said of a token caller (`oauth:…`); and `stands` otherwise, a renamed caller, one whose scope changed and one the registry has no row for among them. A read of the callers asked of: none is registered, renamed or stamped (the forwarder is looked up as on any request it carries). Every pair is answered or none is: any answer but the 200 answers for no caller. A pair also carries `order` where an operator has ordered that name's listen streams ended (`end_listen_streams`): the name's latest order, which the MCP server is to apply once by its `id` (nothing applies one yet); `ordersRead` says whether the orders were read for this answer, and where they were not each pair is answered with its standing and no order. Asked with a forward-scope key in x-brain-forwarder and no caller's credential: the MCP server's question of the callers whose listen streams it holds (SMD-4493).
          */
         post: operations["callers_standing"];
         delete?: never;
@@ -7381,7 +7381,7 @@ export interface operations {
                             digest: string;
                             /** @enum {string} */
                             standing: "stands" | "revoked" | "unknown";
-                            /** @description The latest order an operator made to end this name's listen streams (end_listen_streams), where one was made: its id, when it was made, and how many seconds ago that was as this answer was made, both by the database's clock. */
+                            /** @description The latest order an operator made to end this name's listen streams (end_listen_streams), where one was made: its id, when it was made, and how many seconds ago that was as its row was read, both by the database's clock. */
                             order?: {
                                 /** Format: uuid */
                                 id: string;

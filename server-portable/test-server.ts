@@ -8766,13 +8766,14 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
   assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && /No MCP server applies an order yet \(SMD-4493's next change\)/.test(spec.description)
-      && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description)
+      && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
+      && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute/.test(spec.description) && spec.annotations.openWorldHint === false
       && spec.annotations.readOnlyHint === false && spec.annotations.idempotentHint === false && spec.annotations.destructiveHint === false
       && asGiven.success && asGiven.data.name === "  Büro laptop\t" && asGiven.data.reason === " why "
       && taken("n".repeat(512)) && !taken("n".repeat(513)) && !taken("") && taken(" ") && !taken(`a${c(0)}b`) && !taken(`a${c(0xd800)}b`) && !taken(`a${c(0xdc00)}`) && taken(`a${c(0xd83d, 0xde00)}b`)
-      && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
+      && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && !taken("x", `why${c(0xd800)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
       && !input.safeParse({ name: "x", reason: "why", force: true }).success,
-    `end_listen_streams' spec: its description says the cost, the 20 minutes and that nothing applies an order yet; not read-only, not idempotent; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
+    `end_listen_streams' spec: its description says the cost, the 20 minutes, the minute to the next pass, the 512 characters, what keeps a caller out and that nothing applies an order yet; not read-only, not idempotent, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
   assert(REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED === 503 && REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON === 409 && REFUSAL_STATUS.REFUSED_NOT_OPERATOR === 403
       && ROUTES.end_listen_streams.method === "POST" && ROUTES.end_listen_streams.path === "/v1/listen-streams/orders" && ROUTES.end_listen_streams.ok === 200,
     `the route is POST /v1/listen-streams/orders, answering 200; the registry away is a 503, an order too soon a 409, a key that is no operator's a 403 (${REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED}/${REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON})`);
@@ -8816,11 +8817,13 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const { ordered_at: _at, ...lastNoTime } = soonA.last;
   const { again_at: _again, ...okNoAgain } = okA;
   const { least_seconds: _least, ...soonNoLeast } = soonA;
-  const unread = [{ ...okA, order: orderNoId }, okNoAgain, { ...okA, order: null }, { ...soonA, last: lastNoTime }, soonNoLeast, { ok: false, error: "NO_REASON" }, { ok: false, error: "SOMETHING_ELSE", message: "x" }, null, "ok"]
+  const { reason: _reason, ...orderNoReason } = okA.order;
+  const { name: _name, ...soonNoName } = soonA;
+  const unread = [{ ...okA, order: orderNoId }, { ...okA, order: orderNoReason }, soonNoName, okNoAgain, { ...okA, order: null }, { ...soonA, last: lastNoTime }, soonNoLeast, { ok: false, error: "NO_REASON" }, { ok: false, error: "SOMETHING_ELSE", message: "x" }, null, "ok"]
     .map((envelope) => { try { normaliseOrderListenEnd(envelope); return "read"; } catch (e) { return /answered no envelope this server reads/.test((e as Error).message) ? "thrown" : "other"; } });
   const read = [okA, agentA, soonA, nameA, { ok: false, error: "BAD_NAME", message: "x" }, { ok: false, error: "NO_REASON", message: "x" }].map((envelope) => { try { normaliseOrderListenEnd(envelope); return "read"; } catch { return "thrown"; } });
   assert(/order_listen_streams_end: the database refused an argument the schema requires/.test(threw) && unread.every((r) => r === "thrown") && read.every((r) => r === "read"),
-    `a NO_NAME the schema should have caught throws as a divergence fault; each whole envelope is read, and one that lacks its order's id, its again_at, its order, its last order's time, its least time or its message, or names another error, throws (${threw.slice(0, 60)} | ${unread.join(",")} | ${read.join(",")})`);
+    `a NO_NAME the schema should have caught throws as a divergence fault; each whole envelope is read, and one that lacks its order's id or reason, its refusal's name, its again_at, its order, its last order's time, its least time or its message, or names another error, throws (${threw.slice(0, 60)} | ${unread.join(",")} | ${read.join(",")})`);
 
   // The words: the order with its id, its name whole and in quotes, its cost and when the next may be made; each refusal; the value its ids, times and names, the reason nowhere; the hint.
   const rMade = say.renderEndListenStreams(made);
@@ -8835,18 +8838,22 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const longName = `${"n".repeat(300)} ${c(0x200b)}tail`;
   const odd = valueOf(longName, "two words", "gone");
   const umlaut = valueOf("büro-laptop", "op", "gone").structuredContent as Value;
+  // A name with what JSON escapes: a quote, a backslash, a line's end. The text has it as JSON writes it.
+  const tricky = 'a"b\\c\nd';
+  const escaped = text(valueOf(tricky, "op", "gone"));
   assert(text(rMade) === `Ordered: the listen streams held under " Laptop" are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing.`
       && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 1200 && sv.againAt === "2026-11-30T20:41:13.755Z"
       && !JSON.stringify(rMade).includes("its client is gone") && !JSON.stringify(plain).includes("gone")
       && (plain.structuredContent as Value).order.caller === "oauth:op+gui" && (plain.structuredContent as Value).order.orderedBy === "claude-code@laptop"
       && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} are ended`) && umlaut.order.caller === null
+      && escaped.includes(`held under ${JSON.stringify(tricky)} are ended`) && !escaped.includes("\n")
       && rAgent.isError === true && text(rAgent).includes("This key, op-key, is classified agent") && text(rAgent).startsWith("Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
       && rSoon.isError === true && text(rSoon) === `Refused: an order on this name (${ID}) was made at 2026-11-30T20:21:13.755Z, and the least time between two is 1200 seconds, since each order has every live client of the caller open its stream again. The next may be made after 2026-11-30T20:41:13.755Z.`
       && (rSoon.structuredContent as Record<string, unknown>).orderId === ID && (rSoon.structuredContent as Record<string, unknown>).againAt === "2026-11-30T20:41:13.755Z"
       && rAway.isError === true && text(rAway) === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly. Until it does, the lever is restarting the MCP server." && (rAway.structuredContent as Record<string, unknown>).cause === "registry_away"
       && rStuck.isError === true && /the agent registry cannot give this server until an operator acts/.test(text(rStuck)) && (rStuck.structuredContent as Record<string, unknown>).cause === "registry_misconfigured",
-    `end_listen_streams' render: the order with its id, the name whole and in quotes, its cost and when the next may be made; the value its id, time, maker and caller by name, each nulled where it is no plain name (a space, a letter outside ASCII) and the reason nowhere, a one-word one among them; and each refusal, with the order in the way and the registry's cause in its value (${text(rMade).slice(0, 80)} | ${text(rAgent).slice(0, 60)} | ${text(rSoon).slice(0, 50)})`);
-  assert(/migration 158/.test(say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist")) && /migration 158/.test(say.endListenStreamsHint('relation "listen_stream_orders" does not exist'))
+    `end_listen_streams' render: the order with its id, the name whole, in quotes and escaped as JSON escapes, its cost and when the next may be made; the value its id, time, maker and caller by name, each nulled where it is no plain name (a space, a letter outside ASCII) and the reason nowhere, a one-word one among them; and each refusal, with the order in the way and the registry's cause in its value (${text(rMade).slice(0, 80)} | ${text(rAgent).slice(0, 60)} | ${text(rSoon).slice(0, 50)})`);
+  assert(/migration 158/.test(say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist")) && /migration 158/.test(say.endListenStreamsHint("Could not find the function order_listen_streams_end in the schema cache")) && /migration 158/.test(say.endListenStreamsHint('relation "listen_stream_orders" does not exist'))
       && /server group's grant on listen_stream_orders/.test(say.endListenStreamsHint("permission denied for table listen_stream_orders")) && /server group's grant/.test(say.endListenStreamsHint("permission denied for function order_listen_streams_end"))
       && say.endListenStreamsHint("permission denied for table ob1_agents") === "" && say.endListenStreamsHint("connection refused") === "",
     `end_listen_streams' hint names a brain before 158 and a role without its own grant, and nothing for another table's denial or another fault (${say.endListenStreamsHint("function order_listen_streams_end does not exist").slice(0, 60)})`);

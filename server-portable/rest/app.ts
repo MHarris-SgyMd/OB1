@@ -584,8 +584,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // one that begins `oauth:` is answered as a token caller's.
   //   Each pair also carries `order` where an operator has ordered that name's
   // listen streams ended (decision 4, migration 158): the name's latest order,
-  // its `id`, when it was made (`at`) and how long ago that was as this answer
-  // was made (`ageSeconds`), both by the database's clock, so the asker need
+  // its `id`, when it was made (`at`) and how long ago that was as its row was
+  // read (`ageSeconds`), both by the database's clock, so the asker need
   // compare no clock of its own with it. The MCP server is to end that name's
   // streams once for each id. The orders are read after the revocations and
   // are never this answer's failure: where they cannot be read (a database
@@ -594,7 +594,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // says so (`ordersRead: false`, where an order read says true), and one line
   // here says so as that begins and one as it ends. So an order made meanwhile
   // waits for a pass that can read it, and a revocation is never failed by an
-  // order, and waits a second for one at the most.
+  // order. It can wait on one: the read's statement is cut at a second and its
+  // lock wait sooner, and what is outside those (a connection from the pool,
+  // the transaction's own round trips) has no bound here but the asker's.
   app.post("/v1/callers/standing", async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;
@@ -642,7 +644,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     let ordersRead: boolean | undefined;
     if (deps.orders && callers.length > 0) {
       try {
-        for (const o of await deps.orders([...new Set(callers.map((p) => p.name))])) {
+        // Each name once; and none that holds a NUL, which Postgres's text cannot, so that one such name asked of is
+        // not every name's orders unread: no order is made on it, the operation's schema refusing one.
+        for (const o of await deps.orders([...new Set(callers.map((p) => p.name))].filter((name) => !name.includes(String.fromCharCode(0))))) {
           // A row that is no order, from a store that is not the SQL store's, is a read that failed.
           if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
           orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });

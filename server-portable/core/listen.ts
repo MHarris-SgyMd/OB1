@@ -2,8 +2,9 @@
 // migration 158's order_listen_streams_end as an operation of the core, so the REST core and the MCP server answer it
 // alike. The database decides every rule: who may give the order (a key the registry classifies operator, by its
 // agent id), and how soon after the last one on a name. The order is a row and no more: the REST core holds no
-// stream. The MCP server reads each name's latest order on the pass it already makes (`POST /v1/callers/standing`)
-// and ends that name's streams, so the answer here says the order was made, never what it ended.
+// stream. The MCP server is to read each name's latest order on the pass it already makes (`POST /v1/callers/standing`)
+// and end that name's streams (SMD-4493's next change: nothing does yet), so the answer here says the order was made,
+// never what it ended.
 
 import type { Principal } from "../auth.ts";
 import type { ListenOrder } from "../store.ts";

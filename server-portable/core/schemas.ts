@@ -892,7 +892,7 @@ export const SPECS = {
   // SMD-4493 PR 3a (migration 158): an operator's order that ends one caller's listen streams. The gate past the scope
   // is the database's, as the cap's. The name's and the reason's rules are 158's, read here as it reads them: a name
   // of 1 to 512 characters, a reason not blank once 115's ob1_work_claim_text has cleaned it, and in neither a NUL,
-  // which Postgres's text cannot hold, nor in the name a lone surrogate, which it would store as another character.
+  // which Postgres's text cannot hold, nor a lone surrogate, which it would store as another character.
   // So NO_NAME, BAD_NAME and NO_REASON are unreachable from here (review pass 1: a reason of one zero-width space, a
   // NUL, and a name the table's index could not hold were each a fault). The name is taken as given: no trim, no fold.
   end_listen_streams: {
@@ -909,7 +909,7 @@ export const SPECS = {
     },
     inputSchema: {
       name: z.string().min(1).max(512).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`), 512 characters at most. Taken as given: white space and letter case count"),
-      reason: z.string().min(1).max(500).refine(NO_NUL, "may not hold a NUL character").refine((v) => !blankWhenCleaned(v), "may not be blank").describe("Why the streams are ended; kept with the order, its white space collapsed"),
+      reason: z.string().min(1).max(500).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").refine((v) => !blankWhenCleaned(v), "may not be blank").describe("Why the streams are ended; kept with the order, its white space collapsed"),
     },
   },
   // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for the brain's pr: and version: subject keys. The

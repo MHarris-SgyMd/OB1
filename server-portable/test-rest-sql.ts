@@ -4222,17 +4222,49 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
 
     // The latest of a name's orders: the first made 1,200 s back, a second is taken, and it is the one the pass's route and the store's read give, with its age by the database's clock.
     await past(String(order.id), 1200);
+    const aged = await standing([{ name: NAME, digest: hashKey(KEYS.reader) }]);
     const second = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "a second, after the least time" });
     const secondId = String((second.body.order as { id?: string } | undefined)?.id);
     const asked = [{ name: NAME, digest: hashKey(KEYS.reader) }, { name: NAME, digest: "c".repeat(64) }, { name: OTHER, digest: hashKey(KEYS.writer) }, { name: "[30] no order", digest: hashKey(KEYS.reader) }, { name: NAME.trimEnd(), digest: hashKey(KEYS.reader) }];
     const answered = await standing(asked);
     const read = await (await db()).latestListenOrders([NAME, OTHER, "[30] no order", NAME]);
-    assert(second.status === 200 && secondId !== order.id && answered.status === 200 && answered.ordersRead === true && answered.callers.length === 5
+    assert(aged.callers[0]?.order?.id === order.id && (aged.callers[0]?.order?.ageSeconds ?? -1) >= 1200 && (aged.callers[0]?.order?.ageSeconds ?? Infinity) < 1260
+        && second.status === 200 && secondId !== order.id && answered.status === 200 && answered.ordersRead === true && answered.callers.length === 5
         && answered.callers[0].order?.id === secondId && same(answered.callers[1].order, answered.callers[0].order) && answered.callers[0].order.ageSeconds >= 0 && answered.callers[0].order.ageSeconds < 60
         && Math.abs(Date.parse(answered.callers[0].order.at) - Date.parse(String((second.body.order as { orderedAt?: string }).orderedAt))) < 2
         && answered.callers[2].order?.id === otherOrder.id && answered.callers[3].order === undefined && answered.callers[4].order === undefined && answered.callers.every((c) => typeof c.standing === "string")
         && read.length === 2 && read.find((o) => o.name === NAME)?.id === secondId && read.every((o) => o.ageSeconds >= 0 && o.ageSeconds < 60),
-      `the pass's route gives each pair of an ordered name that name's latest order, the second of two, by its id, its time and its age, beside its standing, and says the orders were read; a name with none, and the ordered name less the space at its end, carry no order; the store's read gives each name's once (${answered.status}; ${JSON.stringify(answered.callers.map((c) => [c.standing, c.order?.id?.slice(0, 8) ?? null, c.order ? Math.round(c.order.ageSeconds) : null]))}; ${read.length} read)`);
+      `an order made 1,200 s back is given with that age, by the database's clock; the pass's route gives each pair of an ordered name that name's latest order, the second of two, by its id, its time and its age, beside its standing, and says the orders were read; a name with none, and the ordered name less the space at its end, carry no order; the store's read gives each name's once (${answered.status}; ${JSON.stringify(answered.callers.map((c) => [c.standing, c.order?.id?.slice(0, 8) ?? null, c.order ? Math.round(c.order.ageSeconds) : null]))}; ${read.length} read)`);
+
+    // A row dated ahead of the clock inside its minute's grace, written past the function: its age is nought, never below, and it is answered as an order.
+    const writerId = String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`)[0].id);
+    await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) VALUES ('[30] ahead', 'r', 'writer', ${writerId}::uuid, now() + interval '50 seconds')`;
+    const aheadRead = await (await db()).latestListenOrders(["[30] ahead"]);
+    const aheadAnswer = await standing([{ name: "[30] ahead", digest: hashKey(KEYS.reader) }]);
+    assert(aheadRead.length === 1 && aheadRead[0].ageSeconds === 0 && aheadAnswer.ordersRead === true && aheadAnswer.callers[0]?.order?.ageSeconds === 0,
+      `a row dated 50 s ahead of the clock reads an age of nought, and is answered as an order (${JSON.stringify(aheadRead.map((o) => o.ageSeconds))}; ordersRead ${String(aheadAnswer.ordersRead)})`);
+
+    // The read's two caps, each by itself: what the helper leaves set in its transaction, a stricter setting kept and a looser one capped, the connection as it was after; and a statement cut at the second.
+    const { capListenOrdersRead } = await import("./store-sql.ts");
+    const settings = async (tx: typeof sql) => (await tx`SELECT current_setting('lock_timeout') AS lt, current_setting('statement_timeout') AS st`)[0] as { lt: string; st: string };
+    const capsAfter = (lock: string, statement: string) => sql.begin(async (tx) => {
+      if (lock) await tx.unsafe(`SET LOCAL lock_timeout = '${lock}'`);
+      if (statement) await tx.unsafe(`SET LOCAL statement_timeout = '${statement}'`);
+      await capListenOrdersRead(tx);
+      return settings(tx as unknown as typeof sql);
+    }) as Promise<{ lt: string; st: string }>;
+    const before = await settings(sql);
+    const [capped, stricter, looser] = [await capsAfter("", ""), await capsAfter("100ms", "300ms"), await capsAfter("5s", "1min")];
+    const after = await settings(sql);
+    let cut = "", cutMs = 0;
+    await sql.begin(async (tx) => {
+      await capListenOrdersRead(tx);
+      const t0 = performance.now();
+      cut = await tx`SELECT pg_sleep(5)`.then(() => "it slept", (e: unknown) => String((e as { errno?: unknown }).errno ?? (e as Error).message));
+      cutMs = performance.now() - t0;
+    }).catch(() => {});
+    assert(same(capped, { lt: "250ms", st: "1s" }) && same(stricter, { lt: "100ms", st: "300ms" }) && same(looser, { lt: "250ms", st: "1s" }) && same(after, before) && cut === "57014" && cutMs < 3500,
+      `the read's caps: a lock wait of 250 ms and a statement of 1 s, a stricter setting of either kept and a looser one capped, the connection's own left as they were, and a statement cut at the second (${JSON.stringify(capped)}, ${JSON.stringify(stricter)}, ${JSON.stringify(looser)}; ${cut} after ${Math.round(cutMs)} ms)`);
 
     // The orders' table held: the read ends at its cap and the route answers all the same, each standing and no order, saying the orders were not read; and as before once it is free.
     let held: Awaited<ReturnType<typeof standing>> | undefined, waited = 0;

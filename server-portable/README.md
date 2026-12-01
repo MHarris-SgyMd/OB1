@@ -1488,7 +1488,7 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   is taken as given, white space and case counting, and is not looked up, so an order for
   a name that holds no stream is taken and ends nothing. `reason` is kept with the order,
   its white space collapsed, and may not be blank once cleaned of control and zero-width
-  characters; neither may hold a NUL. The order is a row in `listen_stream_orders`, kept
+  characters; neither may hold a NUL or a lone surrogate. The order is a row in `listen_stream_orders`, kept
   for ever; no operation lists them, and a reader of the database does. The answer says
   the order was made, never what it ended: `{order: {id, name, reason, orderedBy,
   orderedAt}, leastSeconds, againAt}` over REST; the tool's value carries the order's
@@ -1500,7 +1500,7 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   span 80 minutes at the least, under the five reopens in an hour after which a client
   waits. Past the scope, the database admits a key the operator classified `operator`, by
   its agent id, alone, a token caller so classified among them: any other is refused
-  `REFUSED_NOT_OPERATOR` (403), before its arguments are looked at; while the registry
+  `REFUSED_NOT_OPERATOR` (403), before anything of the name's orders is read; while the registry
   cannot give the key's agent id the call is refused `LISTEN_ORDER_UNATTRIBUTED` (503,
   retryable where the registry is away), and the lever is the restart again. No MCP
   server applies an order yet: reading one on the pass and ending the streams is
@@ -1977,7 +1977,7 @@ stripped (`X-Forwarded-Prefix`).
   retries, some two seconds. Each pair also carries `order` where an operator
   has ordered that name's listen streams ended (`end_listen_streams`,
   migration 158): the name's latest order, as `{id, at, ageSeconds}`, its age
-  as the answer was made, by the database's clock as `at` is. `ordersRead`
+  as its row was read, by the database's clock as `at` is. `ordersRead`
   says whether the orders were read for the answer. They are read after the
   revocations, their lock wait capped at 250 ms and the read at a second, and
   are never the answer's failure: where they cannot be read (a database before
