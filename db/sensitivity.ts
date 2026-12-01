@@ -129,12 +129,13 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // name — `your-api-key-goes-here`, `REPLACE_WITH_YOUR_KEY`, `********`,
   // `get_random_secret_key()` — each refused a whole session (thirteenth); a
   // real key without a digit is rare, and the entropy rule reads one of 32+.
-  // SMD-4663: the rule starts at the `:` or `=` and reads the name back from there, so a long run of words joined by `_`
-  // is read once. Tried at each word, it went past JSC's backtracking limit and found nothing, not even a key after the
-  // run. Read back, a prefix needs no loop of its own: `_` is no letter or digit, so `MY_API_KEY` passes as `API_KEY`
-  // does, and a prefixed `token` needs a letter or digit before its `_` (review pass 1: the loop, at each `=` of 155,000
-  // lines of `SVC_A_B_C_TOKEN=x`, passed the limit too). A name at the end of an earlier value starts a value of its own.
-  ["credential assignment", /[:=](?<=(?:(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|bearer)|[A-Z0-9]_token)\b["']?\s*[:=])\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
+  // SMD-4663: no unbounded loop over a name's prefix. The lookbehind lets a name start after `_`, so `MY_API_KEY` is found
+  // from its `API_KEY`, and a prefixed `token` needs at most eight words before it, since a match can start at any of
+  // them. The loops only moved where a match began: tried after each `_` of a long run, they read the run's words to its
+  // end each time, and on 400 KB went past JSC's backtracking limit and found nothing, not even a key after the run. The
+  // token's chain stays, bounded (review pass 2): read as one word and `_token`, the rule passed the limit sooner than
+  // main's after 56,000 lines of `X_TOKEN=a.b.c.d.e.f.g.h`.
+  ["credential assignment", /(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|(?:[A-Z0-9]+_){1,8}token|bearer)\b["']?\s*[:=]\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
   // A credential handed to a command by flag: `--api-key <value>` has no `=`
   // (twelfth review pass). Hyphenated compounds (`--client-secret`,
   // `--refresh-token`), `=` as well as a space; not a path, a `%VAR%`, or

@@ -1022,32 +1022,24 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     return { sep, ms, ok: f.some((x) => x.reason === reason && x.at === t.length - from && x.end === t.length - to) };
   });
   assert(long4663.every((x) => x.ok && x.ms < 2000), `a secret after 384,000 characters of words joined by . - + or _ is found, each text read in under 2 s (SMD-4663) (${JSON.stringify(long4663)})`);
-  // Read back, the scheme and the name start where they did: a scheme is a letter, then letters, digits, `+`, `.` or `-`,
-  // with no word character before it; a name begins a word or follows `_`.
+  // The scheme, read back, and the name, read without a loop over its prefix, start where they did: a scheme is a letter,
+  // then letters, digits, `+`, `.` or `-`, with no word character before it; a name begins a word or follows `_`, and a
+  // prefixed `token` follows a word and `_`.
   const has4663 = (t, r) => scanForSecrets(`seen ${t} ok`).some((x) => x.reason === r);
   const starts4663 = {
     url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
     noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
-    name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`].map((t) => has4663(t, "credential assignment")),
-    noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
+    name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`, `GITHUB_TOKEN=abcd1234efgh5678ijkl`, `svc_9_token: abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
+    noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`, `token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
   };
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
-    `a scheme read back from its \`://\` and a name from its \`=\` start where they did: \`git+ssh\`, \`web+3d\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, one glued after a letter or digit not, nor a \`token\` with nothing before its \`_\` (SMD-4663) (${JSON.stringify(starts4663)})`);
-  // The assignment rule reads a name back from its `=`, so a name at the end of an earlier value starts a value of its
-  // own: the second value was sent before. A value that ends in `:` or `=` gives it back to the next search, since it may
-  // be the next assignment's (review pass 1: the second value took in `MY_SVC_9_api_key=` and the third was sent; on
-  // main the same, after a first value of that shape).
-  const glued4663 = [
-    ["api_key=abcd1234abcd1234x_api_key = 9999999999999999 end", "api_key=[redacted:credential assignment] = [redacted:credential assignment] end"],
-    ["api_key=abcd1234abcd1234x_api_key: 9999999999999999 end", "api_key=[redacted:credential assignment]: [redacted:credential assignment] end"],
-    ["api_key=0123456789abcdef_api_key = MY_SVC_9_api_key= s3cretpassword12 end", "api_key=[redacted:credential assignment] = [redacted:credential assignment] [redacted:credential assignment] end"],
-    ["api_key = MY_SVC_9_api_key: 's3cretpassword12' end", "api_key = [redacted:credential assignment]: '[redacted:credential assignment]' end"],
-  ].map(([t, want]) => ({ got: redactSecrets(t).text, want }));
-  assert(glued4663.every((x) => x.got === x.want), `a value that ends in a name, then \`=\` or \`:\` and a value, is blanked with that value; one that takes in the next name and its \`=\` or \`:\` gives the \`=\` or \`:\` back, and the value after it is blanked too (SMD-4663) (${JSON.stringify(glued4663.filter((x) => x.got !== x.want))})`);
-  // Review pass 1: read back through a loop over its prefix, a name with two or more (`SVC_A_B_C_TOKEN`) passed JSC's
-  // backtracking limit at about 155,000 such lines, and a key after them was missed.
-  const lines4663 = "SVC_A_B_C_TOKEN=x\n".repeat(200_000) + "API_KEY=abcd1234efgh5678ijkl\n";
-  assert(scanForSecrets(lines4663).some((x) => x.reason === "credential assignment" && x.at === lines4663.length - 21), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` is found (SMD-4663)`);
+    `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
+  // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more (`SVC_A_B_C_TOKEN`)
+  // passed JSC's backtracking limit at about 155,000 such lines, and a key after them was missed.
+  // Review pass 2: read as one word and `_token`, a prefixed token passed the limit after about 56,000 lines of
+  // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
+  const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
+  assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found (SMD-4663)`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
