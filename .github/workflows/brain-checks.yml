@@ -5249,7 +5249,9 @@ jobs:
       # answers the 0 of its own `or vector(0)`. The step holds that the query
       # answers and that its witness as written, the servers'
       # process_uptime_seconds, reads a series, and nothing of the count's own
-      # name, matchers or sum. Loki refuses every record with its
+      # name, matchers or sum. The panel beside it, of how long the MCP
+      # server's pass has had no answer (SMD-4493), is held the same way and
+      # no more. Loki refuses every record with its
       # disk past 90% (PR 3c, measured), so the runner's is read once lgtm's
       # image is pulled (in the background since the job's start, SMD-3199),
       # before Loki starts, and room made where it is tight. The step is the
@@ -5267,7 +5269,7 @@ jobs:
       # SMD-3050: compose's render of the alert rules is
       # deploy/observability/alert-rules.yaml, Grafana holds exactly its
       # rules, provisioned from it, and after the traffic the provider rule is
-      # pending (the stub's 404s) and the other four normal and healthy; then
+      # pending (the stub's 404s) and the other five normal and healthy; then
       # pg-exporter stops and the Postgres rule must go pending (check 38
       # holds the rules' names and labels without a running profile).
       # SMD-3023: before that stop, pg-exporter's front answers its one path
@@ -5442,7 +5444,7 @@ jobs:
           # Every rule judged on one read: the provider rule pending or firing
           # — the stub's 404 for each capture's metadata call is a provider
           # failure, and about three in 10 m make it pending (firing 5 m on) —
-          # and the other four normal and healthy, nothing here making their
+          # and the other five normal and healthy, nothing here making their
           # conditions. Rules are evaluated every 10 s here (30 s as shipped);
           # a read from before the exporter's first scrape may still hold the
           # Postgres rule's NoData, so the wait is for all of it, 18 rounds
@@ -5461,7 +5463,7 @@ jobs:
             sleep 5
           done
           echo "$st"
-          judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other four normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
+          judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other five normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
           # SMD-3023: pg-exporter's front. From telemetry (lgtm), the one path
           # answers pg_up 1; /probe (a wrong password for ob1_monitor, its
           # target without TLS, since a TLS attempt is refused before the

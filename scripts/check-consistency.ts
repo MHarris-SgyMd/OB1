@@ -10036,7 +10036,7 @@ const SUITE_WORKFLOW = ".github/workflows/brain-checks.yml";
 const SUITES_NOT_RUN: Record<string, string> = {
   "db/test-support.ts": "the db/ suites' shared helpers, imported by them; it runs nothing itself",
   "server-portable/test-support.ts": "the server suites' shared helpers, imported by them; it runs nothing itself",
-  "mcp-server/test-listen-on.ts": "a preload: test-mcp.ts starts its spawned entry with it, to hold listen streams (SMD-4347); it runs nothing itself, and its name keeps it out of the image",
+  "mcp-server/test-listen-on.ts": "a preload: test-mcp.ts starts its spawned entry with it, to hold listen streams (SMD-4347) and, at a row's word, to make its pass at a short interval and under a short deadline (SMD-4493); it runs nothing itself, and its name keeps it out of the image",
   "db/test-bench-reuse.ts": "nine bench runs at 150,000 rows, about three minutes; run by hand with with-postgres.sh (db/README.md, db/ci-parity.sh)",
   "recipes/atomizer/test-atomize.mjs": "calls a live model provider with the operator's key; a reachability check, not a suite",
   "recipes/authorship-edges/test-attribution.mjs": "an upstream recipe's own self-test, run by hand as its README says (the maintainer's call, SMD-2895)",
@@ -13428,13 +13428,13 @@ checkDashboard();
 // only those and the rule's values; and a `$` stands nowhere Grafana expands
 // one. What Grafana refuses outright is not copied: it refuses the file and
 // lgtm does not start, which CI's observability step sees — that step reads the
-// rules back, holds four normal and the provider rule pending after its
+// rules back, holds five normal and the provider rule pending after its
 // traffic, then the Postgres rule pending with pg-exporter stopped. This holds
 // what can be read without a running profile.
 /** The labels an alert may carry beside Grafana's own (alertname, grafana_folder): what a contact point sends with it. One added is a label every notification carries, on purpose. */
 const ALERT_LABELS = ["service_name", "deployment_environment_name", "gen_ai_operation_name", "error_type"];
 /** The rules, by uid: one dropped or added is a change here, and in deploy/README.md's list, on purpose. */
-const ALERT_RULE_UIDS = ["ob1-server-silent", "ob1-server-failures", "ob1-provider-failures", "ob1-postgres-unreached", "ob1-telemetry-lost"];
+const ALERT_RULE_UIDS = ["ob1-server-silent", "ob1-server-failures", "ob1-provider-failures", "ob1-postgres-unreached", "ob1-telemetry-lost", "ob1-listen-pass-unanswered"];
 /** An annotation's template: a label (`{{ $labels.x }}`) or a value (`{{ $values.A.Value }}`), either through one of Grafana's humanizers, trim markers allowed. */
 const ALERT_TEMPLATE = /^\{\{-?\s*(?:(?:humanize|humanizePercentage|humanizeDuration)\s+)?\$(?:labels\.([A-Za-z_][A-Za-z0-9_]*)|values\.([A-Za-z0-9_]+)\.Value)\s*-?\}\}$/;
 /**

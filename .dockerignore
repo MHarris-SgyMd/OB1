@@ -104,6 +104,7 @@ db/*.ts
 !db/board-findings.ts
 !db/linear-api.ts
 !db/subject-sweep.ts
+!db/retag.ts
 !db/rebuild.ts
 !db/env.ts
 # ...and the emitters its pipelines.json names (SMD-2493), let back into a

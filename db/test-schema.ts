@@ -247,9 +247,10 @@ function definedIn(file: string): string[] {
  * re-runs 130 and 153 (153 carries 130), then 155. 156 is 137's ten-argument
  * agenda ordering by what an item gates (SMD-4594), and carries 137: a
  * restore re-runs 129 and 137 (137 carries 129, for its nine-argument
- * wrapper), then 156.
+ * wrapper), then 156, then 157, which carries 156's agenda and answers
+ * blocked_above beside it (SMD-4594's second PR).
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -24892,6 +24893,435 @@ console.log("\n[141] Migration 156: the agenda weighs what an item gates — amo
   // A re-apply is a no-op: the same reads.
   await reapply(file.slice(0, 4));
   assert(line(await agenda(A)) === line(after) && line(await agenda(B)) === line(b) && line(await agenda(C, { order: "due" })) === line(c), "a re-apply is a no-op: the same reads under both orders");
+}
+
+console.log("\n[142] Migration 157: the agenda names a blocked item at or above its first row's level — `blocked_above`, with the level the first listed row counted as the floor, the blocked items at or above it counted and the first 10 named, the higher level first, each with the level compared and the startable tickets at the end of its chains; an inherited level counted and said, with a live claim; a root that is no row counted and not named; a ring with no way out named with none, and a blocker on a ring named beside a ticket to start; no floor when no row is listed; the floor under `due`; null with the blocked items listed; no row of the list changed; ob1_blocked_roots equals a walk back from each ticket on a random board, its dead blockers those a fixpoint leaves; the shape; a re-apply a no-op (SMD-4594)");
+{
+  const file = files.find((f) => /^\d{3}_agenda_blocked_above\.sql$/.test(f)) ?? "no NNN_agenda_blocked_above.sql";
+  const the156 = files.find((f) => /^\d{3}_agenda_gated_key\.sql$/.test(f)) ?? "no NNN_agenda_gated_key.sql";
+  // [141] re-applied 156's ten-argument agenda: put this file's back first.
+  await reapply(file.slice(0, 4));
+  const NOW = "2027-03-10T15:00:00Z", TOMORROW = "2027-03-11T12:00:00Z";
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('ag142-op', 'operator')`);
+  const OP = { name: "ag142-op", scope: "write" };
+  type Named = { key: string; level: number | null; effective: number; blockers: string[]; startable: { key: string; rank: number; hops: number }[]; startable_total: number; roots: number; no_way_out: string[] };
+  type Ag = { items: { key: string; rank: number }[]; total: number; left_out: { blocked: number; waiting: number }; blocked_above: { floor: number | null; total: number; items: Named[] } | null };
+  const ticket = async (issue: string, project: string, links: [string, string][] = [], st = "backlog") => {
+    const content = `${issue} — [142] ${issue}\nbody`;
+    let id = "";
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [JSON.stringify({ name: "ag142-op" })]);
+      id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb) RETURNING id`,
+        [content, JSON.stringify({ source: "linear", issue, status: st, status_type: st, project, labels: [], linear_updated_at: "2027-03-01T00:00:00Z" })])).rows[0].id;
+    });
+    await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, 'text/markdown')`, [id, issue, content]);
+    if (links.length) await db.query(`SELECT record_source_links($1::uuid, 'linear', $2::text::jsonb)`, [id, JSON.stringify(links.map(([relation, target]) => ({ relation, target })))]);
+  };
+  const blocks = (...targets: string[]): [string, string][] => targets.map((t) => ["blocks", t]);
+  const put = (issue: string, level: number, due: string | null = null) =>
+    db.query(`SELECT assert_priority('ticket', $1, $2::int, $3::timestamptz, NULL, NULL, NULL, NULL, false, $4::jsonb)`, [issue, level, due, JSON.stringify(OP)]);
+  const agenda = async (project: string, o: { order?: string; blocked?: boolean; limit?: number } = {}) =>
+    (await db.query<{ a: Ag }>(`SELECT agenda($1::jsonb, NULL, ${o.limit ?? 100}, $2, false, false, NULL, $3::timestamptz, false, $4) AS a`,
+      [JSON.stringify({ project }), o.blocked ?? false, NOW, o.order ?? "priority"])).rows[0].a;
+  const rows = (a: Ag) => a.items.map((i) => `${i.key}=${i.rank}`).join(" ");
+  // floor | total | each named item: its key, its startable tickets as key@place/links, then startable_total/roots.
+  const above = (a: Ag) => a.blocked_above === null ? "null"
+    : `${a.blocked_above.floor}|${a.blocked_above.total}|${a.blocked_above.items.map((n) => `${n.key}[${n.startable.map((s) => `${s.key}@${s.rank}/${s.hops}`).join(",")};${n.startable_total}/${n.roots}]`).join(" ")}`;
+
+  // The shape: one ob1_blocked_roots, plpgsql and STABLE; the ten-argument agenda's body and comment answer blocked_above.
+  const fns = (await db.query<{ n: string; src: string; c: string | null; l: string; v: string; a: string }>(
+    `SELECT p.proname AS n, p.prosrc AS src, obj_description(p.oid, 'pg_proc') AS c, l.lanname AS l, p.provolatile::text AS v, pg_get_function_identity_arguments(p.oid) AS a
+       FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+      WHERE s.nspname = 'public' AND ((p.proname = 'agenda' AND p.pronargs = 10) OR p.proname = 'ob1_blocked_roots') ORDER BY 1`)).rows;
+  const ag10 = fns.find((f) => f.n === "agenda"), br = fns.filter((f) => f.n === "ob1_blocked_roots");
+  assert(br.length === 1 && br[0].l === "plpgsql" && br[0].v === "s" && br[0].a === "p_keys text[]" && /SMD-4594/.test(br[0].c ?? "")
+      && !!ag10 && /'blocked_above', CASE WHEN p_include_blocked THEN NULL/.test(ag10.src) && /blocked_above \(null with p_include_blocked/.test(ag10.c ?? "")
+      && /137 \(SMD-4264\), \d{3} and \d{3} \(SMD-4594\)/.test(ag10.c ?? "") && ag10.l === "plpgsql" && ag10.v === "s",
+    `one ob1_blocked_roots (plpgsql, STABLE, keys); the ten-argument agenda answers blocked_above, and its comment says so (${br.length}; ${(ag10?.c ?? "").slice(-60)})`);
+
+  // One board. Startable: NBA-1 High; NBA-2 and NBA-3 Medium; NBA-4 Low. NBA-5 is started, so no row.
+  //   NBA-10 Critical, blocked by NBA-3                      NBA-11 High, blocked by NBA-5 and by NBA-12, which NBA-4 blocks
+  //   NBA-13 Medium and NBA-14 stating nothing, blocked by NBA-2: below the floor
+  //   NBA-15 High and NBA-16 block each other: a ring with no way out
+  //   NBA-17 High, blocked by a startable ticket of another project   NBA-18 High, blocked by a ticket the brain does not hold
+  const A = "Agenda [142] a";
+  for (const [k, l] of [["NBA-10", 5], ["NBA-11", 3], ["NBA-13", 2], ["NBA-17", 3]] as [string, number][]) { await ticket(k, A); await put(k, l); }
+  await ticket("NBA-12", A, blocks("NBA-11")); await ticket("NBA-14", A);
+  await ticket("NBA-15", A, blocks("NBA-16")); await put("NBA-15", 3); await ticket("NBA-16", A, blocks("NBA-15"));
+  await ticket("NBA-18", A, [["blocked_by", "NBA-999"]]); await put("NBA-18", 3);
+  await ticket("NBA-1", A); await put("NBA-1", 3);
+  await ticket("NBA-2", A, blocks("NBA-13", "NBA-14")); await put("NBA-2", 2);
+  await ticket("NBA-3", A, blocks("NBA-10")); await put("NBA-3", 2);
+  await ticket("NBA-4", A, blocks("NBA-12")); await put("NBA-4", 1);
+  await ticket("NBA-5", A, blocks("NBA-11"), "started");
+  await ticket("XNB-1", "Agenda [142] x", blocks("NBA-17"));
+  const a = await agenda(A);
+  assert(rows(a) === "NBA-1=1 NBA-3=2 NBA-2=3 NBA-4=4" && a.left_out.blocked === 9,
+    `the board lists its four startable tickets and leaves nine blocked ones out as a count (${rows(a)}; ${a.left_out.blocked})`);
+  // At or above High: the Critical, then the Highs (the one that unblocks an item scores a step more, then by key).
+  assert(above(a) === "3|5|NBA-10[NBA-3@2/1;1/1] NBA-15[;0/0] NBA-11[NBA-4@4/2;1/2] NBA-17[;0/1] NBA-18[;0/1]",
+    `the five blocked items at or above the first row's High are named, the Critical first: each with the startable ticket at the end of its chain, its place and how many links back; a started blocker, another project's and an unheld one counted as roots and not named; a ring named with none; a Medium and an unstated one not named (${above(a)})`);
+  const n11 = a.blocked_above?.items.find((n) => n.key === "NBA-11");
+  assert(JSON.stringify(n11?.blockers) === `["NBA-12","NBA-5"]` && n11?.level === 3 && Number(n11?.effective) === 3,
+    `a named item carries its own blockers, level and score (${JSON.stringify(n11?.blockers)}, ${n11?.level}, ${n11?.effective})`);
+  // A limit that cuts the list moves neither the floor nor a startable ticket's place: NBA-4 is at place 4 of a list of 1.
+  const a1 = await agenda(A, { limit: 1 });
+  assert(rows(a1) === "NBA-1=1" && above(a1) === above(a), `under a limit of 1 the same items are named, a startable ticket past the limit with its place (${above(a1)})`);
+  // With the blocked items listed there is nothing to name beside them.
+  const ab = await agenda(A, { blocked: true });
+  assert(ab.blocked_above === null && ab.left_out.blocked === 0 && ab.total === 13, `with the blocked items listed, blocked_above is null (${above(ab)}; ${ab.total} rows)`);
+
+  // The floor is the level the first row counted: one stating nothing counts the unknown weight, 2, and so does a
+  // blocked one stating nothing. A blocked Low is below it.
+  const B = "Agenda [142] b";
+  await ticket("NBB-2", B); await ticket("NBB-3", B); await put("NBB-3", 1); await ticket("NBB-1", B, blocks("NBB-2", "NBB-3"));
+  const b = await agenda(B);
+  assert(rows(b) === "NBB-1=1" && above(b) === "2|1|NBB-2[NBB-1@1/1;1/1]", `a first row stating nothing sets the floor at the unknown weight: a blocked item stating nothing is named, a blocked Low is not (${above(b)})`);
+
+  // No row listed: no floor, and every blocked item is named, the highest level first.
+  const C = "Agenda [142] c";
+  await ticket("NBC-2", C); await put("NBC-2", 1); await ticket("NBC-3", C); await put("NBC-3", 4);
+  await ticket("NBC-1", C, blocks("NBC-2", "NBC-3"), "started");
+  const c = await agenda(C);
+  assert(c.total === 0 && above(c) === "null|2|NBC-3[;0/1] NBC-2[;0/1]", `with no row listed there is no floor and each blocked item is named, the higher level first (${c.total}; ${above(c)})`);
+
+  // The limits: 12 blocked Highs and a Critical behind seven startable tickets. Ten are named of 13, the Critical
+  // with its first five startable tickets by place, of seven.
+  const D = "Agenda [142] d";
+  const highs = Array.from({ length: 12 }, (_, i) => `NBD-${101 + i}`);
+  for (const k of highs) { await ticket(k, D); await put(k, 3); }
+  await ticket("NBD-200", D); await put("NBD-200", 5);
+  await ticket("NBD-1", D, blocks(...highs, "NBD-200")); await put("NBD-1", 3);
+  for (let i = 2; i <= 7; i++) await ticket(`NBD-${i}`, D, blocks("NBD-200"));
+  const d = await agenda(D);
+  const dn = d.blocked_above?.items ?? [];
+  assert(d.blocked_above?.total === 13 && dn.length === 10 && dn.map((n) => n.key).join(" ") === ["NBD-200", ...highs.slice(0, 9)].join(" ")
+      && dn[0].startable.map((s) => `${s.key}@${s.rank}`).join(" ") === "NBD-1@1 NBD-2@2 NBD-3@3 NBD-4@4 NBD-5@5" && dn[0].startable_total === 7 && dn[0].roots === 7
+      && dn[1].startable.length === 1 && dn[1].startable_total === 1,
+    `13 blocked items at or above the floor: 10 named, the Critical first; of its seven startable tickets the first five by place, and the count of all seven (${d.blocked_above?.total}; ${dn.map((n) => n.key).join(" ")}; ${dn[0]?.startable_total})`);
+
+  // Under `due` the first row is the one due soonest, and its level is the floor. NBE-4, a blocked High whose
+  // not_before is ahead, is counted as waiting and named under neither order, as left_out.blocked leaves it out.
+  const E = "Agenda [142] e";
+  await ticket("NBE-3", E); await put("NBE-3", 2);
+  await ticket("NBE-4", E);
+  await db.query(`SELECT assert_priority('ticket', 'NBE-4', 3, NULL, '2027-04-20T12:00:00Z'::timestamptz, NULL, NULL, NULL, false, $1::jsonb)`, [JSON.stringify(OP)]);
+  await ticket("NBE-1", E); await put("NBE-1", 1, TOMORROW); await ticket("NBE-2", E, blocks("NBE-3", "NBE-4")); await put("NBE-2", 3);
+  const e = await agenda(E), ed = await agenda(E, { order: "due" });
+  assert(rows(e) === "NBE-2=1 NBE-1=2" && above(e) === "3|0|" && rows(ed) === "NBE-1=1 NBE-2=2" && above(ed) === "1|1|NBE-3[NBE-2@2/1;1/1]" && e.left_out.blocked === 1 && e.left_out.waiting === 1,
+    `by priority a High leads and a blocked Medium is below the floor; by due a dated Low leads, and the Medium is named; a blocked High not yet startable is named under neither (${above(e)} | ${above(ed)}; ${e.left_out.blocked} blocked, ${e.left_out.waiting} waiting)`);
+
+  // The level compared is the one the score counted, and each named item carries it (review pass 1). Behind NBF-1, a
+  // High: NBF-2 states nothing and is the child of a Critical (inherits 4), NBF-3 the child of an Urgent (inherits 3),
+  // NBF-4 states nothing (the unknown weight, 2: below the floor). NBF-2 is under a live claim, read at the real clock.
+  const F = "Agenda [142] f";
+  await ticket("NBF-9", "Agenda [142] x"); await put("NBF-9", 5); await ticket("NBF-8", "Agenda [142] x"); await put("NBF-8", 4);
+  await ticket("NBF-2", F, [["child_of", "NBF-9"]]); await ticket("NBF-3", F, [["child_of", "NBF-8"]]); await ticket("NBF-4", F);
+  await ticket("NBF-1", F, blocks("NBF-2", "NBF-3", "NBF-4")); await put("NBF-1", 3);
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('ag142-h', 'agent')`);
+  const hid = String((await db.query<{ id: string }>(`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = 'ag142-h'`)).rows[0].id);
+  await db.query(`SELECT claim_work('NBF-2', NULL, NULL, 14400, NULL, $1::jsonb)`, [JSON.stringify({ name: "ag142-h", agent_id: hid })]);
+  type Counted = Named & { counted: number; inherited_from: { key: string; level: number } | null; claimed: { holder: string }[] | null };
+  const f = (await db.query<{ a: Ag }>(`SELECT agenda($1::jsonb, NULL, 100, false, false, false, NULL, now(), false, 'priority') AS a`, [JSON.stringify({ project: F })])).rows[0].a;
+  const fn = (f.blocked_above?.items ?? []) as Counted[];
+  const counted = fn.map((n) => `${n.key}:${n.level}/${n.counted}<${n.inherited_from?.key ?? "-"}:${n.inherited_from?.level ?? "-"}${n.claimed ? ` claimed by ${n.claimed.map((c) => c.holder).join(",")}` : ""}`).join(" ");
+  assert(above(f) === "3|2|NBF-2[NBF-1@1/1;1/1] NBF-3[NBF-1@1/1;1/1]" && counted === "NBF-2:null/4<NBF-9:5 claimed by ag142-h NBF-3:null/3<NBF-8:4" && f.left_out.blocked === 3,
+    `a blocked item stating nothing is compared at the level it inherits, and says so: its level null, the level counted, whose it is, and a live claim on it; one at the unknown weight is below a High (${above(f)} | ${counted})`);
+  const a10 = a.blocked_above?.items.find((n) => n.key === "NBA-10") as Counted | undefined;
+  assert(a10?.counted === 5 && a10.level === 5 && a10.inherited_from === null && a10.claimed === null, `an item that states its level counts that level, inherits from none and names no claim (${a10?.counted}, ${a10?.level})`);
+
+  // A blocker that no order of work finishes (review pass 2). Behind NBG-1, a High and the one row:
+  //   NBG-2 High, blocked by NBG-1 and by NBG-3, which blocks and is blocked by NBG-4: a ring beside a ticket to start
+  //   NBG-5 High, blocked by NBG-6, which NBG-1 and NBG-5 itself block: the ring runs through the item
+  //   NBG-7 High, blocked by NBG-8, which NBG-3 blocks: behind a ring, on none
+  // On board A, NBA-15's one blocker is on its ring, and NBA-11's can each be finished.
+  const G = "Agenda [142] g";
+  await ticket("NBG-2", G); await put("NBG-2", 3); await ticket("NBG-4", G, blocks("NBG-3")); await ticket("NBG-8", G, blocks("NBG-7"));
+  await ticket("NBG-3", G, blocks("NBG-2", "NBG-4", "NBG-8"));
+  await ticket("NBG-5", G, blocks("NBG-6")); await put("NBG-5", 3); await ticket("NBG-6", G, blocks("NBG-5")); await ticket("NBG-7", G); await put("NBG-7", 3);
+  await ticket("NBG-1", G, blocks("NBG-2", "NBG-6")); await put("NBG-1", 3);
+  const g = await agenda(G);
+  const stuck = (x: Ag) => (x.blocked_above?.items ?? []).map((n) => `${n.key}:${n.no_way_out.join(",") || "-"}`).join(" ");
+  assert(rows(g) === "NBG-1=1" && above(g) === "3|3|NBG-5[NBG-1@1/2;1/1] NBG-2[NBG-1@1/1;1/1] NBG-7[;0/0]" && stuck(g) === "NBG-5:NBG-6 NBG-2:NBG-3 NBG-7:NBG-8"
+      && stuck(a) === "NBA-10:- NBA-15:NBA-16 NBA-11:- NBA-17:- NBA-18:-",
+    `an item names each of its own blockers that no order of work finishes: one on a ring beside a ticket to start, one on a ring through the item itself, one behind a ring; a blocker that is only held, or another project's, is none (${above(g)} | ${stuck(g)} | ${stuck(a)})`);
+
+  // ob1_blocked_roots against a walk back from each ticket, on a random board: 40 tickets, 6 of them settled, 70 links,
+  // rings among them. Asked together and each alone.
+  {
+    let s = 4594;
+    const rnd = (n: number) => { s = (s * 1664525 + 1013904223) % 4294967296; return Math.floor((s / 4294967296) * n); };
+    const R = "Agenda [142] r";
+    const keys = Array.from({ length: 40 }, (_, i) => `NBR-${i + 1}`);
+    const settled = new Set(keys.filter((_, i) => i % 7 === 3));
+    const out = new Map<string, Set<string>>(keys.map((k) => [k, new Set<string>()]));
+    for (let i = 0; i < 70; i++) { const f = keys[rnd(40)], t = keys[rnd(40)]; if (f !== t) out.get(f)!.add(t); }
+    for (const k of keys) await ticket(k, R, blocks(...out.get(k)!), settled.has(k) ? "completed" : "backlog");
+    const blockersOf = (n: string) => keys.filter((k) => !settled.has(k) && k !== n && out.get(k)!.has(n));
+    const walk = (o: string) => {
+      const seen = new Map<string, number>([[o, 0]]);
+      let front = [o];
+      const roots: string[] = [];
+      for (let hop = 1; front.length; hop++) {
+        const next: string[] = [];
+        for (const n of front) for (const bk of blockersOf(n)) if (!seen.has(bk)) { seen.set(bk, hop); next.push(bk); }
+        front = next;
+      }
+      for (const [n, hop] of seen) if (n !== o && blockersOf(n).length === 0) roots.push(`${n}/${hop}`);
+      return roots.sort().join(" ");
+    };
+    const open = keys.filter((k) => !settled.has(k));
+    // What can be finished: a ticket nothing blocks, then one whose every blocker can be, until no more. A ticket's
+    // dead blockers are its own that are left.
+    const free = new Set(open.filter((k) => blockersOf(k).length === 0));
+    for (let grew = true; grew;) { grew = false; for (const k of open) if (!free.has(k) && blockersOf(k).every((bk) => free.has(bk))) { free.add(k); grew = true; } }
+    const deadOf = (o: string) => blockersOf(o).filter((bk) => !free.has(bk)).sort().join(" ");
+    const read = async (asked: string[]) => {
+      const got = new Map<string, string[]>(), dead = new Map<string, string[]>();
+      for (const r of (await db.query<{ key: string; root: string; hops: number; dead: boolean }>(`SELECT key, root, hops, dead FROM ob1_blocked_roots($1::text[])`, [asked])).rows) {
+        if (r.dead) dead.set(r.key, [...(dead.get(r.key) ?? []), `${r.root}${Number(r.hops) === 1 ? "" : `/${r.hops}`}`]);
+        else got.set(r.key, [...(got.get(r.key) ?? []), `${r.root}/${r.hops}`]);
+      }
+      return { roots: (k: string) => (got.get(k) ?? []).sort().join(" "), dead: (k: string) => (dead.get(k) ?? []).sort().join(" ") };
+    };
+    const together = await read(open);
+    let differ = 0, rooted = 0, far = 0, ringOnly = 0, deadEnds = 0, mixed = 0, first = "";
+    for (const k of open) {
+      const w = walk(k), dw = deadOf(k);
+      if (w) rooted++;
+      if (/\/[3-9]/.test(w)) far++;
+      if (!w && blockersOf(k).length) ringOnly++;
+      if (dw) deadEnds++;
+      if (dw && w) mixed++;
+      const alone = await read([k]);
+      if (together.roots(k) !== w || alone.roots(k) !== w || together.dead(k) !== dw || alone.dead(k) !== dw) {
+        differ++; first ||= `${k}: walk [${w}] dead [${dw}], together [${together.roots(k)}] dead [${together.dead(k)}], alone [${alone.roots(k)}] dead [${alone.dead(k)}]`;
+      }
+    }
+    assert(differ === 0 && rooted > 15 && far > 5 && deadEnds > 3 && mixed > 0,
+      `ob1_blocked_roots reads what a walk back from each ticket reads, and names as dead the blockers a fixpoint never finishes, asked together and each alone: ${open.length} open tickets, ${rooted} with a root, ${far} with one three or more links back, ${ringOnly} blocked with none, ${deadEnds} with a dead blocker, ${mixed} with a root and a dead blocker${first ? `; ${differ} differ, first ${first}` : ""}`);
+    // Nothing asked, a NULL, a key the brain does not hold, a ticket nothing blocks: no row, no error.
+    const none = (await db.query<{ c: number }>(`SELECT (SELECT count(*) FROM ob1_blocked_roots('{}'::text[]))::int + (SELECT count(*) FROM ob1_blocked_roots(NULL))::int
+                                                        + (SELECT count(*) FROM ob1_blocked_roots(ARRAY['NBR-7777', NULL, 'NBA-1']))::int AS c`)).rows[0].c;
+    assert(none === 0, `no keys, a NULL, an unheld key and a ticket nothing blocks each read nothing (${none})`);
+  }
+
+  // No row of the list changed: 156's body re-applied answers the same items, total and counts, and no blocked_above.
+  const strip = (x: Ag) => JSON.stringify({ ...x, blocked_above: undefined });
+  await reapply(the156.slice(0, 4));
+  const a156 = await agenda(A), d156 = await agenda(D), ed156 = await agenda(E, { order: "due" });
+  await reapply(file.slice(0, 4));
+  assert(a156.blocked_above === undefined && strip(a156) === strip(a) && strip(d156) === strip(d) && strip(ed156) === strip(ed),
+    `156's body answers the same rows, totals and counts and no blocked_above: nothing else in the answer moved (${a156.blocked_above === undefined})`);
+
+  // A re-apply is a no-op: the same reads.
+  await reapply(file.slice(0, 4));
+  assert(above(await agenda(A)) === above(a) && above(await agenda(D)) === above(d) && above(await agenda(E, { order: "due" })) === above(ed), "a re-apply is a no-op: the same reads under both orders");
+}
+
+console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease read over a work stamp more than a day old; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; 115's functions left as 152 made them; a re-apply keeping every stamp (SMD-4596)");
+{
+  type Waiting = { state: string | null; source: string; since: string | null; by: string | null; by_kind: string | null; note: string | null; behind: { issue: string; piece: string | null } | null; under: { state: string; note: string | null } | null };
+  type Claim = { id: string; expires_at: string; renewed_at: string | null; renewals: number | null; state: string };
+  type Answer = { outcome: string; code: string | null; message: string | null; claim: Claim | null; waiting: Waiting | null; token: string | null };
+  const file = files.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f)) ?? "no NNN_claim_waiting.sql";
+  const renewalsFile = files.find((f) => /^\d{3}_claim_renewals\.sql$/.test(f)) ?? "no NNN_claim_renewals.sql";
+  await restoreShipped("claim_work");
+  const OP_ID = "7d2e3f40-5b6c-4d7e-8f80-91a2b3c4d5e6", AG_ID = "20f1e2d3-c4b5-4a69-8877-6a5b4c3d2e1f";
+  await db.query(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ($1::uuid, '[143] op', 'operator'), ($2::uuid, '[143] a', 'agent')`, [OP_ID, AG_ID]);
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[143] b', 'agent')`);
+  const A = JSON.stringify({ name: "[143] a", agent_id: AG_ID }), B = JSON.stringify({ name: "[143] b" });
+  const OP = JSON.stringify({ name: "[143] op", agent_id: OP_ID }), OP_BY_NAME = JSON.stringify({ name: "[143] op" });
+  const ans = async (sql: string, params: unknown[]): Promise<Answer> => {
+    try { return (await db.query<{ r: Answer }>(sql, params)).rows[0].r; }
+    catch (e) { return { outcome: `raised: ${(e as Error).message.split("\n")[0]}`, code: null, message: null, claim: null, waiting: null, token: null }; }
+  };
+  const claim = (issue: string, actor: string, piece: string | null = null, lease = 14400) => ans(`SELECT claim_work($1, $2, NULL, $3, NULL, $4::jsonb) AS r`, [issue, piece, lease, actor]);
+  const stamp = (id: string | null, state: string | null, actor: string, token: string | null = null, o: { issue?: string | null; piece?: string | null; note?: string | null } = {}) =>
+    ans(`SELECT set_work_claim_waiting($1::uuid, $2, $3, $4, $5, $6, $7::jsonb) AS r`, [id, state, token, o.issue ?? null, o.piece ?? null, o.note ?? null, actor]);
+  const waitingOf = async (id: string) => (await db.query<{ w: Waiting }>(`SELECT ob1_work_claim_waiting(c, clock_timestamp()) AS w FROM work_claims c WHERE c.id = $1::uuid`, [id])).rows[0].w;
+  const stamps = async (id: string) => (await db.query<{ s: string }>(`SELECT COALESCE(string_agg(state, ',' ORDER BY id), '') AS s FROM work_claim_waits WHERE claim_id = $1::uuid`, [id])).rows[0].s;
+  const lease = async (id: string) => JSON.stringify((await db.query(`SELECT expires_at, renewed_at, renewals, label FROM work_claims WHERE id = $1::uuid`, [id])).rows[0]);
+  const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "taken"; } catch (e) { return (e as Error).message.split("\n")[0]; } };
+  const said = (w: Waiting | null) => w === null ? "null" : `${w.state}/${w.source}${w.behind ? ` behind ${w.behind.issue}${w.behind.piece === null ? "" : ` ${w.behind.piece}`}` : ""}${w.note === null ? "" : ` "${w.note}"`}${w.under ? ` over ${w.under.state}` : ""}`;
+  try {
+    // The shape: the table's checks, its index, both triggers, its comments; 115's functions still 152's.
+    const checks = (await db.query<{ n: string }>(`SELECT conname AS n FROM pg_constraint WHERE conrelid = 'work_claim_waits'::regclass ORDER BY conname`)).rows.map((r) => r.n).join(",");
+    const fk = (await db.query<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'work_claim_waits'::regclass AND contype = 'f'`)).rows[0]?.d ?? "";
+    const idx = (await db.query<{ d: string }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'work_claim_waits_newest'`)).rows[0]?.d ?? "";
+    const trg = (await db.query<{ n: string }>(`SELECT tgname AS n FROM pg_trigger WHERE tgrelid = 'work_claim_waits'::regclass AND NOT tgisinternal ORDER BY tgname`)).rows.map((r) => r.n).join(",");
+    const tc = (await db.query<{ c: string | null }>(`SELECT obj_description('work_claim_waits'::regclass) AS c`)).rows[0].c ?? "";
+    const jsonSrc = (await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE proname = 'ob1_work_claim_json'`)).rows[0].s;
+    const definers = ["claim_work", "renew_work_claim", "ob1_work_claim_json"].map(lastDefinerOf);
+    assert(checks === "work_claim_waits_behind_issue,work_claim_waits_behind_piece,work_claim_waits_behind_state,work_claim_waits_by,work_claim_waits_by_kind,work_claim_waits_claim_id_fkey,work_claim_waits_note,work_claim_waits_operator,work_claim_waits_pkey,work_claim_waits_state"
+        && /REFERENCES work_claims\(id\) ON DELETE CASCADE/.test(fk) && /\(claim_id, id DESC\)/.test(idx) && trg === "work_claim_waits_history,work_claim_waits_no_truncate"
+        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc) && definers.every((f) => f === renewalsFile) && lastDefinerOf("set_work_claim_waiting") === file && lastDefinerOf("ob1_work_claim_lease_waits") === file,
+      `work_claim_waits has its checks, a cascading key to its claim, the newest-first index, both triggers and its comment, and 115's claim functions are as 152 left them, their jsonb carrying no state (${checks}; ${trg}; ${definers.join(", ")})`);
+
+    // No stamp: a four-hour lease says nothing; a live week's lease reads as waiting on the maintainer, since unknown; lapsed or released, it says nothing.
+    const short = await claim("SMD-8801", A), week = await claim("SMD-8802", A, null, 604800), gone = await claim("SMD-8803", A, null, 604800), ended = await claim("SMD-8804", A, null, 604800);
+    await db.query(`UPDATE work_claims SET claimed_at = claimed_at - interval '8 days', expires_at = expires_at - interval '8 days' WHERE id = $1::uuid`, [gone.claim!.id]);
+    await db.query(`SELECT release_work_claim($1::uuid, $2, 'done', false, $3::jsonb)`, [ended.claim!.id, ended.token, A]);
+    const u = [await waitingOf(short.claim!.id), await waitingOf(week.claim!.id), await waitingOf(gone.claim!.id), await waitingOf(ended.claim!.id)];
+    assert(u.map(said).join(" | ") === "null/unknown | maintainer/lease | null/unknown | null/unknown" && u.every((w) => w.since === null && w.by === null && w.under === null),
+      `an unstamped claim under a short lease is unknown; under a live week's lease it reads as waiting on the maintainer, from the lease, since no time; lapsed or released it is unknown (${u.map(said).join(" | ")})`);
+
+    // The holder stamps: waiting on the maintainer, with a note. Not a renewal: the lease, renewed_at, renewals and label as they were.
+    const before = await lease(short.claim!.id);
+    const s1 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "  PR 12 is green:\tthe word to merge " });
+    const row1 = (await db.query<{ by: string; kind: string | null; agent: string | null; at: string }>(`SELECT stamped_by AS by, stamped_by_kind AS kind, stamped_by_agent_id::text AS agent, stamped_at::text AS at FROM work_claim_waits WHERE claim_id = $1::uuid`, [short.claim!.id])).rows[0];
+    assert(s1.outcome === "stamped" && said(s1.waiting) === `maintainer/stamp "PR 12 is green: the word to merge"` && s1.waiting!.by === "[143] a" && s1.waiting!.by_kind === "agent" && s1.waiting!.since !== null
+        && row1.by === "[143] a" && row1.kind === "agent" && row1.agent === AG_ID && s1.token === null && s1.claim!.id === short.claim!.id && (await lease(short.claim!.id)) === before,
+      `the holder's stamp is written from the envelope, its note cleaned, and the claim reads as waiting on the maintainer by a stamp; the lease, renewed_at, renewals and label did not move (${s1.outcome}: ${said(s1.waiting)}; ${JSON.stringify(row1)})`);
+
+    // The same again is not written; a changed note is; work replaces it; and the state is case- and space-blind.
+    const s2 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "PR 12 is green: the word to merge" });
+    const s3 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "PR 12: review pass 1 pushed" });
+    const s4 = await stamp(short.claim!.id, " Work ", A, short.token);
+    const s5 = await stamp(short.claim!.id, "work", A, short.token);
+    assert(s2.outcome === "unchanged" && s2.waiting!.since === s1.waiting!.since && s3.outcome === "stamped" && s4.outcome === "stamped" && said(s4.waiting) === "work/stamp" && s5.outcome === "unchanged"
+        && (await stamps(short.claim!.id)) === "maintainer,maintainer,work",
+      `a stamp that says the same again is not written and keeps its time; a new note is written; work replaces waiting (${[s2, s3, s4, s5].map((s) => s.outcome).join(", ")}; ${await stamps(short.claim!.id)})`);
+
+    // A stamp outranks the lease: a week's lease stamped work is in work.
+    const s6 = await stamp(week.claim!.id, "work", A, week.token);
+    assert(said(s6.waiting) === "work/stamp", `a claim under a week's lease, stamped work, is in work: the stamp is read before the lease (${said(s6.waiting)})`);
+
+    // …for a day. Past it the lease is read over the stale work stamp, kept beneath, however lately the week was set; work said again is written, not unchanged; a maintainer stamp is never read over.
+    // A stamp cannot be moved, so the read is asked at a later time, and for the writer the stamps are aged with the guard off, as the owner alone can.
+    const at = async (id: string, ahead: string) => (await db.query<{ w: Waiting }>(`SELECT ob1_work_claim_waiting(c, clock_timestamp() + $2::interval) AS w FROM work_claims c WHERE c.id = $1::uuid`, [id, ahead])).rows[0].w;
+    const age = async (id: string) => {
+      await db.exec(`ALTER TABLE work_claim_waits DISABLE TRIGGER work_claim_waits_history`);
+      await db.query(`UPDATE work_claim_waits SET stamped_at = stamped_at - interval '2 days' WHERE claim_id = $1::uuid`, [id]);
+      await db.exec(`ALTER TABLE work_claim_waits ENABLE TRIGGER work_claim_waits_history`);
+    };
+    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [week.claim!.id, week.token, A]);
+    const fresh = await waitingOf(week.claim!.id), nearDay = await at(week.claim!.id, "23 hours"), over = await at(week.claim!.id, "25 hours");
+    await age(week.claim!.id);
+    const aged = await waitingOf(week.claim!.id);
+    await db.query(`UPDATE work_claims SET expires_at = renewed_at + interval '1 day' WHERE id = $1::uuid`, [week.claim!.id]);
+    const dayLease = await waitingOf(week.claim!.id);
+    // A day is 24 hours in every time zone: a stamp 23 and a half hours old, read across a daylight-saving change, is not read over in the zone whose day was 23 hours; one 24 and a half is.
+    const zoned = async (tz: string) => {
+      await db.exec(`SET TimeZone = '${tz}'`);
+      try {
+        return (await db.query<{ young: boolean; old: boolean }>(`WITH c AS (SELECT w FROM work_claims w WHERE w.id = $1::uuid)
+          SELECT ob1_work_claim_lease_waits(jsonb_populate_record(c.w, '{"claimed_at": "2026-03-01T00:00:00Z", "renewed_at": "2026-03-08T00:00:00Z", "expires_at": "2026-03-15T00:00:00Z"}'), '2026-03-07 20:30:00+00', '2026-03-08 20:00:00+00') AS young,
+                 ob1_work_claim_lease_waits(jsonb_populate_record(c.w, '{"claimed_at": "2026-03-01T00:00:00Z", "renewed_at": "2026-03-08T00:00:00Z", "expires_at": "2026-03-15T00:00:00Z"}'), '2026-03-07 19:30:00+00', '2026-03-08 20:00:00+00') AS old FROM c`, [week.claim!.id])).rows[0];
+      } finally { await db.exec(`RESET TimeZone`); }
+    };
+    const utc = await zoned("UTC"), ny = await zoned("America/New_York");
+    const vol = (await db.query<{ v: string }>(`SELECT provolatile AS v FROM pg_proc WHERE proname = 'ob1_work_claim_lease_waits'`)).rows[0].v;
+    await db.query(`UPDATE work_claims SET expires_at = renewed_at + interval '7 days' WHERE id = $1::uuid`, [week.claim!.id]);
+    const s7 = await stamp(week.claim!.id, "work", A, week.token), s7b = await stamp(week.claim!.id, "work", A, week.token);
+    const m1 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "kept" });
+    await db.query(`SELECT renew_work_claim($1::uuid, $2, 604800, $3::jsonb)`, [short.claim!.id, short.token, A]);
+    await age(short.claim!.id);
+    const m2 = await waitingOf(short.claim!.id), m3 = await stamp(short.claim!.id, "maintainer", A, short.token, { note: "kept" });
+    await stamp(short.claim!.id, "work", A, short.token);
+    assert(utc.young === false && utc.old === true && ny.young === false && ny.old === true && vol === "s",
+      `a day is 24 hours under UTC and under a zone whose clocks went forward that day: a stamp 23.5 hours old stands, one 24.5 is read over; the helper is STABLE (${JSON.stringify([utc, ny])}, ${vol})`);
+    assert(said(fresh) === "work/stamp" && said(nearDay) === "work/stamp" && said(over) === "maintainer/lease over work" && over.since === null && over.by === null && said(aged) === "maintainer/lease over work"
+        && said(dayLease) === "work/stamp" && s7.outcome === "stamped" && said(s7.waiting) === "work/stamp" && s7b.outcome === "unchanged"
+        && m1.outcome === "stamped" && said(m2) === `maintainer/stamp "kept"` && m3.outcome === "unchanged" && (await stamps(week.claim!.id)) === "work,work",
+      `a work stamp stands over a week's lease set after it, for a day; past the day the lease is read over it, the stamp kept beneath and no time given; a day's lease is not; work said again is written and read, and then unchanged; a maintainer stamp two days old is never read over (${said(fresh)}, ${said(nearDay)}, ${said(over)}, ${said(aged)} | ${said(dayLease)} | ${s7.outcome}, ${s7b.outcome} | ${said(m2)}, ${m3.outcome})`);
+
+    // Only the holder says so: another key with the token, the key with another claim's token, and no token are refused, nothing written.
+    const n1 = await stamp(week.claim!.id, "maintainer", B, week.token), n2 = await stamp(week.claim!.id, "maintainer", A, short.token), n3 = await stamp(week.claim!.id, "maintainer", A, null);
+    const n4 = await stamp(week.claim!.id, "maintainer", OP, null), n5 = await stamp("00000000-0000-4000-8000-000000000000", "work", A, week.token), n6 = await stamp(null, "work", A, week.token);
+    assert([n1, n2, n3, n4].every((n) => n.outcome === "refused" && n.code === "CLAIM_NOT_YOURS" && said(n.waiting) === "work/stamp") && !/\[143\] b/.test(n1.message ?? "")
+        && n5.code === "CLAIM_NOT_FOUND" && n6.code === "CLAIM_NOT_FOUND" && n5.waiting === null && (await stamps(week.claim!.id)) === "work,work",
+      `another key with the token, the key with another claim's token, no token and an operator are each refused CLAIM_NOT_YOURS for a holder's state, a claim that is not there CLAIM_NOT_FOUND, and nothing is written (${[n1, n2, n3, n4, n5, n6].map((n) => n.code).join(", ")})`);
+
+    // Behind: a piece alone is of the claim's own ticket; another ticket, whole or a piece; cleared by a stamp without one.
+    const p2 = await claim("SMD-8805", A, "PR 2");
+    const b1 = await stamp(p2.claim!.id, "maintainer", A, p2.token, { piece: " PR  1 " });
+    const b2 = await stamp(p2.claim!.id, "maintainer", A, p2.token, { issue: "smd-8801" });
+    const b3 = await stamp(p2.claim!.id, "maintainer", A, p2.token, { issue: "SMD-8801", piece: "PR 3a" });
+    const b4 = await stamp(p2.claim!.id, "maintainer", A, p2.token);
+    assert([b1, b2, b3, b4].map((b) => `${b.outcome}: ${said(b.waiting)}`).join(" | ")
+        === "stamped: maintainer/stamp behind SMD-8805 PR 1 | stamped: maintainer/stamp behind SMD-8801 | stamped: maintainer/stamp behind SMD-8801 PR 3a | stamped: maintainer/stamp",
+      `a claim waits behind a piece of its own ticket, another ticket, or a piece of one, the key cleaned as a claim's is, and a stamp naming none waits behind nothing (${[b1, b2, b3, b4].map((b) => said(b.waiting)).join(" | ")})`);
+
+    // A caller who is not the holder is answered, not raised at, whatever it names as behind: the claim's own piece too.
+    const q1 = await stamp(p2.claim!.id, "maintainer", B, p2.token, { piece: "PR 2" }), q2 = await stamp(p2.claim!.id, "maintainer", A, null, { issue: "SMD-8805" });
+    assert(q1.code === "CLAIM_NOT_YOURS" && q2.code === "CLAIM_NOT_YOURS", `a caller who is not the holder, naming the claim's own work as behind, is refused CLAIM_NOT_YOURS, not raised at (${q1.code ?? q1.outcome}, ${q2.code ?? q2.outcome})`);
+
+    // A holder whose key was reclassified ingested after it claimed still stamps, its kind kept on the row.
+    await db.query(`UPDATE ob1_agents SET kind = 'ingested' WHERE canonical_agent_id = $1::uuid`, [AG_ID]);
+    const ing = await stamp(p2.claim!.id, "maintainer", A, p2.token, { note: "reclassified" });
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = $1::uuid`, [AG_ID]);
+    const ingBack = await stamp(p2.claim!.id, "maintainer", A, p2.token);
+    assert(ing.outcome === "stamped" && ing.waiting!.by_kind === "ingested" && ingBack.outcome === "stamped", `a holder whose key is now ingested stamps its claim, as it may renew it, the kind kept on the stamp (${ing.outcome}, ${ing.waiting?.by_kind})`);
+
+    // What raises: a state outside the four, a behind on work, a claim behind its own work (its piece in another case, its whole ticket, any piece from a whole-ticket claim), a blank piece, a note too long, a malformed token.
+    const whole = await claim("SMD-8806", A);
+    const bad = [
+      await stamp(p2.claim!.id, "done", A, p2.token), await stamp(p2.claim!.id, null, A, p2.token),
+      await stamp(p2.claim!.id, "work", A, p2.token, { piece: "PR 1" }), await stamp(p2.claim!.id, "parked", OP, null, { issue: "SMD-8801" }),
+      await stamp(p2.claim!.id, "maintainer", A, p2.token, { piece: "Pr 2" }), await stamp(p2.claim!.id, "maintainer", A, p2.token, { issue: "SMD-8805" }),
+      await stamp(whole.claim!.id, "maintainer", A, whole.token, { piece: "PR 1" }),
+      await stamp(p2.claim!.id, "maintainer", A, p2.token, { piece: " \t " }), await stamp(p2.claim!.id, "maintainer", A, p2.token, { issue: "not a key" }),
+      await stamp(p2.claim!.id, "maintainer", A, p2.token, { note: "x".repeat(501) }), await stamp(p2.claim!.id, "maintainer", A, "wc_short"),
+    ].map((r) => r.outcome);
+    const want = [/^raised: not a state: 'done'/, /^raised: not a state: ''/, /^raised: only a claim waiting on the maintainer waits behind other work; the state given is work/, /the state given is parked/,
+      /^raised: a claim cannot wait behind its own work: on SMD-8805/, /cannot wait behind its own work/, /cannot wait behind its own work: on SMD-8806/,
+      /a piece to wait behind was given but is blank/, /^raised: not a ticket key/, /a note is at most 500 characters/, /^raised: not a claim token/];
+    assert(bad.length === want.length && bad.every((m, i) => want[i].test(m)) && (await stamps(p2.claim!.id)) === "maintainer,maintainer,maintainer,maintainer,maintainer,maintainer" && (await stamps(whole.claim!.id)) === "",
+      `a state outside the four, a behind on any state but maintainer, a claim behind its own work, a blank piece, a key that is none, a note past 500 and a malformed token each raise, and nothing is written (${bad.map((m, i) => want[i].test(m) ? "ok" : m.slice(0, 70)).join(", ")})`);
+
+    // The operator parks: by its agent id alone. An agent, the holder and the operator's name alone are refused.
+    const o1 = await stamp(p2.claim!.id, "parked", A, p2.token), o2 = await stamp(p2.claim!.id, "parked", OP_BY_NAME, null), o3 = await stamp(p2.claim!.id, "lifted", B, null);
+    const park = await stamp(p2.claim!.id, "parked", OP, null, { note: "after the release" });
+    assert([o1, o2, o3].every((o) => o.outcome === "refused" && o.code === "NOT_OPERATOR") && /\[143\] a is agent/.test(o1.message ?? "") && /named by its name alone/.test(o2.message ?? "")
+        && park.outcome === "stamped" && said(park.waiting) === `parked/stamp "after the release" over maintainer` && park.waiting!.by === "[143] op" && park.waiting!.by_kind === "operator",
+      `the holder, an operator's name alone and another agent are each refused NOT_OPERATOR, and the operator's key by its agent id parks the claim, the holder's stamp kept beneath (${[o1, o2, o3].map((o) => o.code).join(", ")}; ${said(park.waiting)})`);
+
+    // A park stands over the holder's stamps: they are written and read beneath it, and show again once lifted. A park said again and a lift with nothing parked write nothing.
+    const under = await stamp(p2.claim!.id, "work", A, p2.token);
+    const again = await stamp(p2.claim!.id, "parked", OP, null, { note: "after the release" }), renote = await stamp(p2.claim!.id, "parked", OP, null, { note: "after the cut" });
+    const lift = await stamp(p2.claim!.id, "lifted", OP, null), liftAgain = await stamp(p2.claim!.id, "lifted", OP, null, { note: "again" }), liftNone = await stamp(whole.claim!.id, "lifted", OP, null);
+    assert(under.outcome === "stamped" && said(under.waiting) === `parked/stamp "after the release" over work` && again.outcome === "unchanged" && renote.outcome === "stamped"
+        && lift.outcome === "stamped" && said(lift.waiting) === "work/stamp" && lift.waiting!.by === "[143] a" && liftAgain.outcome === "unchanged" && liftNone.outcome === "unchanged"
+        && said(liftNone.waiting) === "null/unknown" && (await stamps(whole.claim!.id)) === "" && (await stamps(p2.claim!.id)) === "maintainer,maintainer,maintainer,maintainer,maintainer,maintainer,parked,work,parked,lifted",
+      `a holder's stamp under a park is kept beneath it, the claim still parked; lifted, the claim is in work by the holder's stamp; a park said again and a lift with no park standing write nothing (${said(under.waiting)} → ${said(lift.waiting)}; ${await stamps(p2.claim!.id)})`);
+
+    // An ended claim takes no stamp, the holder's or the operator's; its stamps stay and are still read. A lapsed claim not yet released takes one, and stays lapsed.
+    await db.query(`SELECT release_work_claim($1::uuid, $2, 'done', false, $3::jsonb)`, [p2.claim!.id, p2.token, A]);
+    const e1 = await stamp(p2.claim!.id, "maintainer", A, p2.token), e2 = await stamp(p2.claim!.id, "parked", OP, null), e3 = await stamp(p2.claim!.id, "maintainer", A, p2.token, { piece: "PR 2" });
+    const l1 = await stamp(gone.claim!.id, "maintainer", A, gone.token);
+    assert(e1.code === "CLAIM_RELEASED" && e2.code === "CLAIM_RELEASED" && e3.code === "CLAIM_RELEASED" && /an ended claim takes no stamp/.test(e1.message ?? "") && said(e1.waiting) === "work/stamp"
+        && l1.outcome === "stamped" && l1.claim!.state === "lapsed" && said(l1.waiting) === "maintainer/stamp",
+      `an ended claim takes no stamp and keeps the ones it has; a lapsed claim not yet released takes one and is not revived by it (${e1.code}, ${e2.code}; ${l1.outcome}, ${l1.claim?.state})`);
+
+    // A row written directly: the guard holds an ended claim, a claim that is not there, an operator's state under an agent's id; every UPDATE, DELETE and TRUNCATE; the checks hold the rest.
+    const ins = (claimId: string, state: string, agent: string | null, extra = "NULL, NULL") =>
+      raised(`INSERT INTO work_claim_waits (claim_id, state, behind_issue, behind_piece, stamped_at, stamped_by, stamped_by_agent_id) VALUES ($1::uuid, $2, ${extra}, now(), 'direct', $3::uuid)`, [claimId, state, agent]);
+    const direct = [await ins(p2.claim!.id, "work", null), await ins("00000000-0000-4000-8000-000000000000", "work", null), await ins(whole.claim!.id, "parked", AG_ID), await ins(whole.claim!.id, "parked", null),
+      await ins(whole.claim!.id, "waiting", null), await ins(whole.claim!.id, "work", null, "'SMD-8801', NULL"), await ins(whole.claim!.id, "maintainer", null, "NULL, 'PR 1'"), await ins(whole.claim!.id, "maintainer", null, "'smd-8801', NULL"),
+      await raised(`UPDATE work_claim_waits SET note = 'edited' WHERE claim_id = $1::uuid`, [short.claim!.id]), await raised(`DELETE FROM work_claim_waits WHERE claim_id = $1::uuid`, [short.claim!.id]),
+      await raised(`TRUNCATE work_claim_waits`)];
+    const wantDirect = [/has ended, or there is none/, /has ended, or there is none/, /is no key the registry classifies operator/, /stamped_by_agent_id \(none\) is no key the registry classifies operator/, /work_claim_waits_state/, /work_claim_waits_behind_state/,
+      /work_claim_waits_behind_piece/, /work_claim_waits_behind_issue/, /work_claim_waits is history: UPDATE refused/, /work_claim_waits is history: DELETE refused/, /work_claim_waits is history: TRUNCATE refused/];
+    assert(direct.every((m, i) => wantDirect[i].test(m)) && (await stamps(short.claim!.id)) === "maintainer,maintainer,work,maintainer,work" && (await stamps(whole.claim!.id)) === "",
+      `a row written directly is refused on an ended or absent claim, an operator's state without an operator's id, and by each check; no stamp is changed, deleted or truncated (${direct.map((m, i) => wantDirect[i].test(m) ? "ok" : m.slice(0, 60)).join(", ")})`);
+
+    // A re-apply keeps every stamp and every read.
+    const all = async () => JSON.stringify((await db.query(`SELECT w.id, w.claim_id, w.state, w.note, w.stamped_at FROM work_claim_waits w JOIN work_claims c ON c.id = w.claim_id WHERE c.issue LIKE 'SMD-880%' ORDER BY w.id`)).rows);
+    const kept = await all(), read = said(await waitingOf(short.claim!.id));
+    await reapply(file.slice(0, 4));
+    assert((await all()) === kept && said(await waitingOf(short.claim!.id)) === read && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged",
+      `a re-apply keeps every stamp, and the reads and the writer answer as before (${JSON.parse(kept).length} stamps)`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    // A stamp goes with its claim's row, and no other way: the delete below is the cascade the guard admits.
+    const n = async () => Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM work_claim_waits`)).rows[0].n);
+    const had = await n().catch(() => -1);
+    const gone = await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'SMD-880%'`).then(() => "", (e: Error) => e.message);
+    assert(had > 0 && gone === "" && (await n().catch(() => -1)) === 0, `the stamps go with their claims' rows when the owner deletes those, and no stamp is left (${had} before; ${gone.slice(0, 80) || "deleted"})`);
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[143]%'`).catch(() => {});
+  }
 }
 
 // The suite's total is published to the wiki's Test-counts page on a push to

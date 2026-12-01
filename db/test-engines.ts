@@ -750,6 +750,14 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     ok(cli.code === 2 && cli.err.startsWith("--max-wait must be a decimal integer >= 1 and <= 86400") && cli.seen === 0 && !(cli.out + cli.err).includes(MARK),
       `sleep.ts --max-wait ${v}: exit 2 in the scanner's words, before connecting (${cli.code}, ${JSON.stringify(cli.err.split("\n")[0].slice(0, 90))}, ${cli.seen})`);
   }
+  // --retag (SMD-2298 PR 4b-3), what the coordinator hands OB1_SLEEP_RETAG as: on or off alone, any other word refused
+  // before connecting, and a value starting with -- by the scanner, so no setting reaches the CLI as a flag.
+  for (const v of ["maybe", "OFF", "--follow"]) {
+    const cli = await counted(["sleep.ts", "--url", AT, "--retag", v]);
+    const said = v.startsWith("--") ? "--retag needs a value; a flag follows it" : `--retag takes on or off, not ${JSON.stringify(v)}`;
+    ok(cli.code === 2 && cli.err.startsWith(said) && cli.seen === 0 && !(cli.out + cli.err).includes(MARK),
+      `sleep.ts --retag ${v}: exit 2, said, before connecting (${cli.code}, ${JSON.stringify(cli.err.split("\n")[0].slice(0, 90))}, ${cli.seen})`);
+  }
   const session = budgetSession({ statementTimeout: 300, workMem: 4, maintenanceWorkMem: 64 });
   const noTimeout = budgetSession({ statementTimeout: 0, workMem: 1, maintenanceWorkMem: 1 });
   ok(JSON.stringify(session) === JSON.stringify({ statement_timeout: "300s", work_mem: "4MB", maintenance_work_mem: "64MB" }) && !("statement_timeout" in noTimeout)
