@@ -3,9 +3,10 @@
  * runner publishes"). On a run that passed the gate, the runner publishes as its GitHub App: it confirms the claim with
  * a day-lease renewal (it must renew clean — no `ticketClosed`, no lapse another claim took over), pushes the one
  * branch from its bare repository to this repo under the runner's prefix (`agent/`), opens a draft PR with a body it
- * builds, comments the PR link on the ticket, and only then sets the claim's lease to a week. The maintainer reviews
- * and merges; the runner never merges, and a ruleset locking `main` to repository admins keeps the App from it
- * (.github/rulesets/main-merge.json).
+ * builds, comments the PR link on the ticket, and only then sets the claim's lease to a week. With the PR open and the
+ * week's lease set, it stamps the claim waiting on the maintainer (SMD-4596), best-effort: the publish stands whatever
+ * the stamp comes to. The maintainer reviews and merges; the runner never merges, and a ruleset locking `main` to
+ * repository admins keeps the App from it (.github/rulesets/main-merge.json).
  *
  * Two pieces, both pure of I/O but for injected dependencies, so the self-check (publish-check.ts) drives them offline:
  *
@@ -26,7 +27,7 @@
  */
 
 import { comment } from "./board.ts";
-import { claimsDir, renewClaim, writeToken, type ClaimReply } from "./claims.ts";
+import { claimsDir, renewClaim, stampWaiting, writeToken, type ClaimReply, type StampReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { PrecheckAnswer } from "./precheck.ts";
@@ -260,8 +261,8 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
  * someone else's PR from the branch): the ticket goes to a person instead of the publish being left owed.
  */
 export type GitHubClient = {
-  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. */
-  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean }>;
+  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. */
+  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already
    * exists for this head, return it as `{ ok: true, number, url }` rather than failing — a publish that fails here is
@@ -326,6 +327,8 @@ export type PublishResult = {
   prUrl: string | null;
   /** The confirming renewal before publishing (step 8) landed clean — the claim is held. The week lease is set after the PR opens, best-effort. */
   leaseRenewed: boolean;
+  /** The claim was stamped waiting on the maintainer once the PR opened (SMD-4596). Best-effort: false owes nothing and changes no other field; the run's record says why in a note. */
+  stamped: boolean;
   /** The PR-link comment on the ticket landed. */
   commented: boolean;
   /** Steps to retry next tick (a failed comment, or a retryable renew: kind "publish"). */
@@ -338,6 +341,8 @@ export type PublishResult = {
   acted: boolean;
   /** Where the sequence stopped: the check before publishing, the confirming renewal, the push, the draft PR, `done` once the PR is open, or (said by the live run's wiring, never by publish) `error` for a throw of its own. The caller says it in its own words; `reason` may carry other people's text (a claim label, a branch name) and goes to the run's record alone. */
   step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
+  /** True only at `step` `push`, when the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
+  unsent: boolean;
   reason: string;
 };
 
@@ -347,11 +352,13 @@ const mk = (over: Partial<PublishResult> & { reason: string; step: PublishResult
   prNumber: null,
   prUrl: null,
   leaseRenewed: false,
+  stamped: false,
   commented: false,
   owed: [],
   handToPerson: false,
   closed: false,
   acted: false,
+  unsent: false,
   ...over,
 });
 
@@ -382,10 +389,23 @@ export function renewVerdict(reply: ClaimReply): RenewVerdict {
   return { ok: false, handToPerson: true, retryable: false, reason: `unexpected renew reply: ${reply.kind}` };
 }
 
+/** The note a `maintainer` stamp carries: what is asked of the maintainer, computed, no model text. */
+export const stampNote = (prNumber: number): string => `draft PR #${prNumber} for review`;
+
+/**
+ * One line for the run's record saying what the stamp came to (SMD-4596), never the token: `stampWaiting`'s details are
+ * masked already, and the line is scrubbed again as every relayed string is.
+ */
+export function stampLine(reply: StampReply): string {
+  if (reply.kind === "stamped") return `the claim was stamped waiting on the maintainer${reply.changed ? "" : " (it already read so)"}`;
+  const why = reply.kind === "no-route" ? "the brain has no such route yet (a release from before SMD-4596)" : reply.kind === "refused" ? `refused ${reply.code}: ${reply.detail}` : reply.detail;
+  return scrubDetail(`the claim was not stamped waiting on the maintainer (the publish stands; the review list reads it from its week's lease): ${why}`).slice(0, 400);
+}
+
 /**
  * Publish a passed run as the runner's App (docs steps 8-9): confirm the claim with a day-lease renewal (clean), push
- * the branch to this repo, open the draft PR, record its number, set the lease to a week now the PR is open, and
- * comment the PR link on the ticket. Never throws — a throwing precheck or renewal, a push or PR failure, and a failed
+ * the branch to this repo, open the draft PR, record its number, set the lease to a week now the PR is open, stamp the
+ * claim waiting on the maintainer, and comment the PR link on the ticket. Never throws — a throwing precheck or renewal, a push or PR failure, and a failed
  * comment each come back as a result (owed to retry, or handed to a person), never a rejection, so a tick can't crash
  * with the claim orphaned. The pre-publish re-checks (the ticket read and "nobody's work") are the injected
  * `precheck`; the real GitHub client is github.ts (cut 3b-1), and the wiring that turns a non-published result into a
@@ -424,14 +444,14 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // a throw (a dropped connection) as well as a returned failure: either leaves the publish owed to retry (a failure
   // marked `final` goes to a person instead), the claim still held at the day lease the step-8 renewal confirmed
   // (`leaseRenewed` true) — never a thrown rejection.
-  let push: { ok: true } | { ok: false; detail: string; final?: boolean };
+  let push: Awaited<ReturnType<GitHubClient["pushBranch"]>>;
   try {
     push = await deps.github.pushBranch({ branch: input.branch, commit: input.commit });
   } catch (e) {
     return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
   }
   if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
-  if (!push.ok) return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
+  if (!push.ok) return mk({ step: "push", leaseRenewed: true, unsent: push.unsent === true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
 
   // Step 9 — open the draft PR on this repo from the pushed branch, guarded the same way. `openDraftPr` is idempotent (see its
   // type), so the owed retry re-runs the step without duplicating the PR. The title is masked of tokens (it must already
@@ -470,9 +490,26 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
     // Best-effort: the token now targets the week lease, so step 0's next renewal bumps the brain to it.
   }
 
+  // Step 9 — the PR is open and the week's lease set, so the next move is the maintainer's: stamp the claim so
+  // (SMD-4596). Only here, after both, so a stamp never precedes a failed publish. Best-effort: a stamp refused, a brain
+  // with no such route (a release from before the stamps), or one that can't be reached is one line in the run's record,
+  // and nothing else changes — nothing is owed, and the review list still reads the claim from its week's lease.
+  let stamp: StampReply;
+  try {
+    stamp = await stampWaiting(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, note: stampNote(pr.number) });
+  } catch (e) {
+    stamp = { kind: "error", detail: `set_claim_waiting threw: ${errText(e)}` };
+  }
+  try {
+    const line = stampLine(stamp);
+    updateRecord(input.dir, (r) => { r.notes.push(line); });
+  } catch {
+    // The note is for the record's reader; the publish does not wait on it.
+  }
+
   // Step 9 — comment the PR link on the ticket. A Linear outage leaves the comment owed (step 0 retries), not fatal.
   const cm = await comment(deps.gql, input.ticket, prLinkComment(input.ticket, pr));
   if (!cm.ok) owed.push({ kind: "comment", why: `comment the PR link on ${input.ticket}: ${scrubDetail(cm.detail)}`, at: at() });
 
-  return mk({ step: "done", published: true, pushed: true, prNumber: pr.number, prUrl: pr.url, leaseRenewed: true, commented: cm.ok, owed, reason: `published draft PR #${pr.number}` });
+  return mk({ step: "done", published: true, pushed: true, prNumber: pr.number, prUrl: pr.url, leaseRenewed: true, stamped: stamp.kind === "stamped", commented: cm.ok, owed, reason: `published draft PR #${pr.number}` });
 }

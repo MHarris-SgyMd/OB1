@@ -682,8 +682,12 @@
  *  58. the Chrome capture extension's data/sensitivity-patterns.json is what
  *      scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts,
  *      and its lib/sensitivity.js reads each of the generator's probes (one
- *      at least for every rule of the core) as sensitivityOf does (SMD-4721).
- *      Its probe: the file with the core's first rule dropped fails
+ *      at least for every rule of the core) as sensitivityOf does (SMD-4721);
+ *      and gmail-smart-pull's tagger, which imports the core, gives
+ *      sensitivityOf's verdict, its contact rules adding personal reasons
+ *      alone. Its probes: the file with the core's first rule dropped, a
+ *      tagger that reads everything standard, and one that adds an email
+ *      where none is, each fail
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -3237,15 +3241,18 @@ async function checkToolsManifest() {
 }
 await checkToolsManifest();
 
-// ── 58: the Chrome extension's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
+// ── 58: the Chrome extension's and gmail-smart-pull's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
 /**
  * The Chrome capture extension refuses a capture in the browser by the brain's
  * own sensitivity patterns. Its data file is generated from db/sensitivity.ts,
  * and is held to exactly what the generator renders; its reader,
  * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
- * probes, one at least for every rule of the core. Its probe: the rendered file
- * with the core's first rule dropped must fail the reader's row. Bun-only, as
- * the tools.json round-trip is.
+ * probes, one at least for every rule of the core. gmail-smart-pull's tagger
+ * imports the core under Bun; it is held to sensitivityOf's verdict, its own
+ * contact rules (email, phone) adding personal reasons alone. Its probes: the
+ * rendered file with the core's first rule dropped must fail the reader's
+ * row, and a tagger reading everything standard, or adding an email where
+ * none is, the recipe's. Bun-only, as the tools.json round-trip is.
  */
 async function checkSensitivityPatterns() {
   let gen: typeof import("./gen-sensitivity-patterns.ts");
@@ -3265,6 +3272,21 @@ async function checkSensitivityPatterns() {
   const dropped = JSON.parse(rendered) as { restricted: unknown[] };
   dropped.restricted.shift();
   if ((await gen.sensitivityProblems(reader, JSON.stringify(dropped))).length === 0) fail(SELF, "check 58 no longer catches its probe: the extension's file with the core's first rule dropped reads as the core does");
+  // gmail-smart-pull imports the core under Bun; its own contact rules add email or phone, as personal, and nothing else (SMD-4721 PR 3).
+  let recipe: { detectSensitivity?: unknown };
+  try {
+    recipe = await import(join(ROOT, gen.RECIPE_SENSITIVITY_FILE));
+  } catch (e) {
+    return fail(gen.RECIPE_SENSITIVITY_FILE, `does not import (${(e as Error).message.split("\n")[0]}) — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)`);
+  }
+  if (typeof recipe.detectSensitivity !== "function") return fail(gen.RECIPE_SENSITIVITY_FILE, "exports no detectSensitivity — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)");
+  const detect = recipe.detectSensitivity as (t: string) => { tier: string; reasons: string[] };
+  for (const problem of gen.recipeSensitivityProblems(detect)) fail(gen.RECIPE_SENSITIVITY_FILE, `${problem} (check 58, SMD-4721)`);
+  const mutants: [string, typeof detect][] = [
+    ["reads every text standard", () => ({ tier: "standard", reasons: [] })],
+    ["adds an email where none is", (t) => { const r = detect(t); return r.tier === "restricted" ? r : { tier: "personal", reasons: [...r.reasons, "email"] }; }],
+  ];
+  for (const [what, mutant] of mutants) if (gen.recipeSensitivityProblems(mutant).length === 0) fail(SELF, `check 58 no longer catches its probe: a tagger that ${what} passes the recipe's row`);
 }
 await checkSensitivityPatterns();
 
@@ -11898,8 +11920,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/entity-wiki/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/gmail-smart-pull/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
+  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/gmail-smart-pull/sql/001_merge_thought_metadata.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/google-activity-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],

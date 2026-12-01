@@ -61,6 +61,7 @@ export const CALLS = {
   set_work_claim_cap: (c, p, i) => c.setWorkClaimCap(p, i),
   set_subject_repo: (c, p, i) => c.setSubjectRepo(p, i),
   release_holder_claims: (c, p, i) => c.releaseHolderClaims(p, i),
+  end_listen_streams: (c, p, i) => c.endListenStreams(p, i),
   priority_history: (c, p, i) => c.priorityHistory(p, i),
   list_priority_findings: (c, p, i) => c.listPriorityFindings(p, i),
   review_priority_finding: (c, p, i) => c.reviewPriorityFinding(p, i),

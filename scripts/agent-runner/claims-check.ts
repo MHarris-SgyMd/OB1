@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, writeToken, type ClaimReply } from "./claims.ts";
+import { brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken, type ClaimReply } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 
 /** A minimal Config with a REST URL, enough for the claim calls (the rest is unused here). */
@@ -137,6 +137,41 @@ export async function selfCheck(): Promise<number> {
       ok(notYours.kind === "refused" && notYours.code === "CLAIM_NOT_YOURS", "403 CLAIM_NOT_YOURS on release is a refusal");
       const transport = await releaseClaim(stub(() => ({ fail: true })).fetch, BASE, KEY, { id: "i", token: "wc_x", reason: "merged" });
       ok(transport.kind === "error", "a transport failure on release is an error reply");
+    });
+
+    await section("stampWaiting maps each reply (SMD-4596)", async () => {
+      const ID = "11111111-1111-4111-8111-111111111111";
+      const TOKEN = `wc_${"b".repeat(64)}`;
+      const send = (route: Route) => { const s = stub(() => route); return stampWaiting(s.fetch, BASE, KEY, { id: ID, token: TOKEN, note: "draft PR #5 for review" }).then((reply) => ({ reply, call: s.calls[0], n: s.calls.length })); };
+      const landed = await send({ body: { outcome: "stamped", claim: row() } });
+      ok(landed.reply.kind === "stamped" && landed.reply.changed === true && landed.n === 1, "a 200 stamped reply is a stamp that changed the state, in one call");
+      ok(landed.call.url === `${BASE}/v1/claims/${ID}/waiting` && landed.call.init.method === "POST" && !landed.call.url.includes(KEY), "it posts to /v1/claims/{id}/waiting, the key not in the URL");
+      ok((landed.call.init.headers as Record<string, string>)["x-brain-key"] === KEY && landed.call.init.redirect === "manual", "the key is in the x-brain-key header, and no redirect is followed");
+      ok(String(landed.call.init.body) === JSON.stringify({ state: "maintainer", token: TOKEN, note: "draft PR #5 for review" }), "the body is the state maintainer, the token and the note");
+      const same = await send({ body: { outcome: "unchanged", claim: row() } });
+      ok(same.reply.kind === "stamped" && same.reply.changed === false, "a 200 unchanged reply is a stamp that wrote nothing");
+      const odd = await send({ body: { claim: row() } });
+      ok(odd.reply.kind === "error" && odd.reply.detail.includes("a shape the runner doesn't know"), "a 200 with no outcome is an error reply, never a stamp");
+      const list = await send({ body: [{ outcome: "stamped" }] });
+      ok(list.reply.kind === "error", "a 200 whose body is a JSON array is an error reply");
+      const noRoute = await send({ status: 404, body: { code: "NO_ROUTE" } });
+      ok(noRoute.reply.kind === "no-route", "404 NO_ROUTE is a brain with no such route: a release from before the stamps");
+      const notFound = await send({ status: 404, body: { code: "CLAIM_NOT_FOUND", id: ID } });
+      ok(notFound.reply.kind === "refused" && notFound.reply.code === "CLAIM_NOT_FOUND", "404 CLAIM_NOT_FOUND is the claim's refusal, not a missing route");
+      const page = await send({ status: 404, raw: "<html>not found</html>" });
+      ok(page.reply.kind === "error" && page.reply.detail.includes("404"), "a 404 with no code (a proxy's page) is an error reply, not a missing route");
+      const ended = await send({ status: 409, body: { code: "CLAIM_RELEASED" } });
+      ok(ended.reply.kind === "refused" && ended.reply.code === "CLAIM_RELEASED", "409 CLAIM_RELEASED is a refusal by its code");
+      const notYours = await send({ status: 403, body: { code: "CLAIM_NOT_YOURS" } });
+      ok(notYours.reply.kind === "refused" && notYours.reply.code === "CLAIM_NOT_YOURS", "403 CLAIM_NOT_YOURS is a refusal by its code");
+      const una = await send({ status: 503, body: { code: "CLAIM_UNATTRIBUTED", retryable: true } });
+      ok(una.reply.kind === "refused" && una.reply.code === "CLAIM_UNATTRIBUTED", "503 CLAIM_UNATTRIBUTED is a refusal by its code");
+      const fault = await send({ status: 500, body: { code: "FAILED", message: `could not stamp with ${TOKEN}` } });
+      ok(fault.reply.kind === "error" && fault.reply.detail.includes("500 FAILED") && !fault.reply.detail.includes(TOKEN) && fault.reply.detail.includes("wc_…"), "a 500 is an error reply naming the status and code, a token in its message masked");
+      const echoed = await send({ status: 400, body: { code: "REFUSED_CLAIM_INPUT", message: `bad ${TOKEN}` } });
+      ok(echoed.reply.kind === "refused" && !echoed.reply.detail.includes(TOKEN), "a refusal's message has a token in it masked");
+      const down = await send({ fail: true });
+      ok(down.reply.kind === "error" && down.reply.detail.includes("the network is down"), "a transport failure is an error reply, not a throw");
     });
 
     await section("the request carries the key in a header, never the URL, and follows no redirect", async () => {
