@@ -50,7 +50,7 @@ import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, rea
 import { IN_PROGRESS } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
-import { REAL_DEPS, runSession, type Pinned } from "./session.ts";
+import { REAL_DEPS, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
@@ -443,10 +443,13 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   return { ok: true, deleted: found.length };
 }
 
-/** Write one of the bare repository's marker files, owner-only; a problem, not a throw, if it can't be written. */
+/**
+ * Write one of the bare repository's marker files, owner-only and never through a link, as every other runner write
+ * (SMD-4743); a problem, not a throw, if it can't be written.
+ */
 function writeMark(path: string, text: string): string | null {
   try {
-    writeFileSync(path, text, { mode: 0o600 });
+    writeNoFollow(path, text);
     return null;
   } catch (e) {
     return `writing ${path} failed: ${(e as Error).message}`;
