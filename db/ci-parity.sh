@@ -4,9 +4,10 @@
 # Postgres; beside them, all from the start, test-live.ts's six shards, each on
 # a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade and
 # test-preflight on another as CI's are, test-schema's two widths in a lane of
-# their own (SMD-3715), and in two more the suites and self-checks that need no
-# database and every directory's typecheck, each row taken by whichever of the
-# two reaches it first (SMD-1932, SMD-1870, SMD-2903, SMD-3638, SMD-4440).
+# their own (SMD-3715), and in two more (OB1_PARITY_FREE_WORKERS sets 1 to 9)
+# the suites and self-checks that need no database and every directory's
+# typecheck, each row taken by whichever reaches it first (SMD-1932, SMD-1870,
+# SMD-2903, SMD-3638, SMD-4440).
 # Each row says how long it took, and one still running at its time limit, 600 s
 # unless OB1_PARITY_ROW_LIMIT says otherwise, is stopped and fails (SMD-3647);
 # a suite's row then says the section it was in and what it had passed
@@ -41,7 +42,11 @@ ROOT="$PWD"
 # A run is every shard of each suite, so a shard named in the caller's shell
 # applies to none of its rows. Left set, it would drop that shard from a row's
 # name, and a live lane is held to its row's name (SMD-3688 review pass 4).
-unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD
+# CLAIMS, WALKED and RAN are the database-free workers' own (claimed): one
+# exported by the caller would send the shared lane's first row into claimed,
+# where an unset WALKED ends the script, exit 0 and nothing run (SMD-4440
+# review pass 1).
+unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD CLAIMS WALKED RAN
 # The suites run with the background slots off, as CI's suite jobs do: the
 # defaults (SMD-3379 PR 2b-2b) would hold every local stub's background calls in
 # each process a suite spawns, a connection per slot; the rows that test them
@@ -459,17 +464,17 @@ free_rows() {
   return "$FAILED"
 }
 # free_count: every database-free row ran once (SMD-4440). The rows are
-# free_rows' `nodb` and `typecheck` lines, counted in this file as LIVE_SHARDS
-# is read; each worker wrote how many it walked and how many it took. A worker
+# FREE_ROWS, free_rows' `nodb` and `typecheck` lines as the run began; each
+# worker wrote how many it walked and how many it took. A worker
 # that wrote no count was cut short; one that walked other than every row
 # skipped a claim, as a row run some other way would, so every worker ran it;
 # and taken rows summing to other than the rows mean a claim let two workers
 # run one row, or none run it. Each fails the run.
 free_count() {
-  local rows w took=0 a b
-  rows=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^  (nodb|typecheck) ')
+  local rows=$FREE_ROWS w took=0 a b
   for w in $FREE_IDS; do
-    if ! read -r a b < "$LANES/free-$w.now.rows" 2> /dev/null; then
+    # stderr first, so a count file that is not there says nothing of its own
+    if ! read -r a b 2> /dev/null < "$LANES/free-$w.now.rows"; then
       echo "  ✗ the database-free lane's worker $w ended without its count of rows"; FAILED=1
     elif [ "$a" != "$rows" ]; then
       echo "  ✗ the database-free lane's worker $w reached $a of its $rows rows by their claims"; FAILED=1
@@ -492,7 +497,7 @@ free_count() {
 # nothing while the lane's length stays inside the run's longest lane's. Since
 # SMD-4440 shared the database-free rows out it is the nearest to setting it:
 # about 470 s against the longest test-live shard's 510 with two workers
-# beside it, and past that shard in two runs of three with three (SMD-4717).
+# beside it, and past that shard in all three runs with three (SMD-4717).
 # The script runs itself again under a with-postgres.sh of its own with
 # --pair, and that run does only this — so a run needs podman or docker even
 # when DATABASE_URL is given, and without one this lane fails with
@@ -554,6 +559,11 @@ live_rows() {
 # LIVE_SHARDS (SMD-3688).
 LIVE_SHARDS=$(sed -n 's/^ *OB1_LIVE_SHARD=\([a-z][a-z]*\) run db test-live\.ts$/\1/p' "$ROOT/db/${0##*/}" | tr '\n' ' ')
 [ -n "$LIVE_SHARDS" ] || { echo "ci-parity.sh reads no OB1_LIVE_SHARD row in live_rows, so would start no test-live shard" >&2; exit 2; }
+# The database-free rows free_count holds the workers to: free_rows' `nodb` and
+# `typecheck` lines, read here at the start as bash read the function, so an
+# edit of this file during a run cannot fail it (SMD-4440 review pass 1).
+FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^  (nodb|typecheck) ')
+[ "$FREE_ROWS" -gt 0 ] || { echo "ci-parity.sh reads no nodb or typecheck row in free_rows, so could hold its workers to none" >&2; exit 2; }
 
 # The lanes beside the database lane: each writes to a file, printed when the
 # database lane is done, one block each, so no lane's rows interleave with
@@ -647,7 +657,9 @@ main() {
   # too could cut their with-postgres.sh's container removals short. A HUP
   # sent to this script alone exits once the database lane's row in hand ends,
   # leaving the lanes to run on unreported, each row within its limit and each
-  # container removed as its lane ends; their rows go with the lanes'
+  # container removed as its lane ends, bar the database-free workers: the exit
+  # removes their claims' directory, so no worker can claim another row and
+  # each starts none after the one in hand. The lanes' rows go with the lanes'
   # directory, which the exit removes, and a row of theirs that fails keeps its
   # output in PARITY_TMP all the same, its path printed only to that directory.
   trap 'exit 129' HUP
