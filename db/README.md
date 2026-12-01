@@ -2817,7 +2817,9 @@ a claim made after. A stamp of an ended claim is refused, so the table's history
 is not copied row by row with the trigger on. 115's functions are
 left as 152 made them, and nothing is written on the upgrade. The `claims` group
 gains `SELECT, INSERT` on the table, carried to the roles that hold the group
-already. Needs 046 and 115; a re-apply is a no-op. test-schema [143],
+already. Needs 046 and 115; a re-apply is a no-op. The REST and MCP operation
+is `set_claim_waiting`, and `list_claims` and the `claimed` label read the state
+(SMD-4596's second PR; server-portable/README.md, Work claims). test-schema [143],
 test-upgrade [20cu].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
@@ -6874,7 +6876,7 @@ stopped one by the configuration its restart takes),
 `retagJob` is its own re-tag key (`retag:<model>@p<version>`, bounded as
 re-embed's is: the name in the alphabet, `<model>@p<version>` at most 120
 characters; kept by the parse since SMD-2298 PR 4b-2, written by a
-scheduler that runs re-tag since PR 4b-3, and acted on by preflight from PR
+scheduler that runs re-tag since PR 4b-3, and acted on by preflight since PR
 4b-4 — a row without one is from a scheduler that runs no re-tag: before 4b-3,
 under --retag off, or under a metadata model's name no row carries),
 and `aside` carries re-embed set aside on a model switch —

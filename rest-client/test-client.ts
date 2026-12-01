@@ -129,6 +129,7 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     set_work_claim_cap: { cap: 50 },
     renew_claim: { id: ID, token: "wc_" + "1".repeat(64), lease_seconds: 3600 },
     release_claim: { id: ID, token: "wc_" + "2".repeat(64), reason: "merged", force: false },
+    set_claim_waiting: { id: ID, state: "maintainer", token: "wc_" + "3".repeat(64), behind_ticket: "SMD-3379", behind_piece: "PR 1 & more?", note: "review, please & thanks" },
     release_holder_claims: { holder: "claude-code & a branch", reason: "retired a hog & more?" },
     // The operator's subject-key repository (SMD-3887 PR 3b-2): padding and any case in, trimmed and lowercase as parsed.
     set_subject_repo: { repo: " Acme/App ", remap_previous: true },
