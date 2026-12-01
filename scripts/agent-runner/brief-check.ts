@@ -121,16 +121,17 @@ export async function selfCheck(): Promise<number> {
       ok(git(["-C", dest, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim() === "agent/smd-9-x", "the clone is on the run's branch");
       ok(git(["-C", dest, "config", "user.email"]).stdout.trim() === BOT.email, "the clone's committer email is the bot's");
       ok(git(["-C", dest, "config", "commit.gpgsign"]).stdout.trim() === "false", "the clone has signing off");
-      // Independent objects: a commit in the clone, then the bare repo's object count is unchanged by it.
+      // Independent objects: a commit in the clone, then the bare repo does not hold it.
       writeFileSync(join(dest, "f.txt"), "x\n");
       git(["-C", dest, "add", "f.txt"]);
       const commit = git(["-C", dest, "commit", "-q", "-m", "[core] work (SMD-9)"]);
       ok(commit.code === 0, "a commit in the clone succeeds");
       const newSha = git(["-C", dest, "rev-parse", "HEAD"]).stdout.trim();
       ok(git(["-C", bare, "cat-file", "-e", newSha]).code !== 0, "the clone's new commit stays in the clone, not the bare repository");
-      // --no-hardlinks: the clone's object files are copies, not hard links to the bare repository's (so link count is 1).
+      // --no-local: the clone's object files are its own, written by the transport, not hard links to the bare
+      // repository's (so link count is 1).
       const found = Bun.spawnSync(["find", join(dest, ".git", "objects"), "-type", "f", "-links", "+1"], { env: { PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "ignore" });
-      ok(found.exitCode === 0 && found.stdout.toString().trim() === "", "no object file in the clone is hard-linked to the bare repository (--no-hardlinks)");
+      ok(found.exitCode === 0 && found.stdout.toString().trim() === "", "no object file in the clone is hard-linked to the bare repository (clone.ts CLONE_MAIN's --no-local)");
     });
 
     section("prepareClone reports a failure instead of throwing", () => {
