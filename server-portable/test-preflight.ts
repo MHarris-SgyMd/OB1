@@ -4009,6 +4009,46 @@ else {
              `…with SELECT and no INSERT, set_claim_waiting alone is named (${claimsLine(noWaitsInsert.out).slice(0, 200)})`);
       assert(!/work_claim_waits/.test(claimsLine(before158.out)) && !/work_claim_waits/.test(claimsLine(waitsHeld.out)) && !/work_claims:/.test(claimsLine(waitsHeld.out)) && claimsLine(before158.out) === claimsLine(waitsHeld.out),
              `…and the row says nothing of it on a brain before 158, where it reads as it does for a role holding both grants (${claimsLine(before158.out).slice(0, 120)} | ${claimsLine(waitsHeld.out).slice(0, 120)})`);
+      // 159's review list (SMD-4596 PR 3): the function under its signature and the role's read of the claims it lists.
+      const reviewLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+review list\s/.test(l))?.trim() ?? "(no review list row)";
+      assert(/^✓  review list\s+review_list present; the server's role reads the claims it lists$/.test(reviewLine(waitsHeld.out))
+             && /^!  review list\s+the server's role cannot SELECT work_claim_waits: the review_list tool faults naming the table, as the claims are what it lists$/.test(reviewLine(noWaits.out))
+             && /^!  review list\s+the server's role cannot SELECT work_claims: the review_list tool faults naming the table/.test(reviewLine(noSelect.out))
+             && /Grant the claims group \(SMD-3597; migration 158 widened it\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(noWaits.out)
+             && !/_review_list\.sql/.test(noWaits.out) && reviewLine(before158.out) === reviewLine(waitsHeld.out),
+             `the review list row: ok where review_list is there and the role reads both tables of claims; a warning naming the table it cannot read and the grant that mends it, with no file to apply by hand (${reviewLine(waitsHeld.out)} | ${reviewLine(noWaits.out).slice(0, 140)} | ${reviewLine(noSelect.out).slice(0, 90)})`);
+      {
+        // The function gone. Where the ledger records its migration, a failure naming the re-run, as the owner reads it;
+        // to a role that cannot read the ledger, a warning naming the one file; where the ledger does not record it, a
+        // brain before it, no row at all. A ledger planted as the validity rows above plant one.
+        const REVIEW_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_review_list.sql")) ?? "no _review_list.sql";
+        const NUM = REVIEW_FILE.slice(0, 3);
+        const planted = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+        if (planted) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        const held = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${REVIEW_FILE}'`)).length > 0;
+        const roleReads = !planted && Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'schema_migrations', 'SELECT') AS r`)[0].r);
+        let gone: { out: string }, goneUnread: { out: string }, goneBefore: { out: string };
+        await claims.unsafe("ALTER FUNCTION review_list(int, numeric, jsonb, timestamptz) RENAME TO review_list_away_pf");
+        try {
+          // A brain before the file: its ledger does not record it.
+          if (held) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${REVIEW_FILE}'`);
+          goneBefore = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${REVIEW_FILE}', 'test') ON CONFLICT DO NOTHING`);
+          gone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
+          goneUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        } finally {
+          await claims.unsafe("ALTER FUNCTION review_list_away_pf(int, numeric, jsonb, timestamptz) RENAME TO review_list");
+          if (roleReads) await claims.unsafe("GRANT SELECT ON schema_migrations TO ob1_pf_capture");
+          if (planted) await claims.unsafe(`DROP TABLE schema_migrations`);
+          else if (!held) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${REVIEW_FILE}' AND sha256 = 'test'`);
+        }
+        assert(new RegExp(`^✗  review list\\s+migration ${NUM}'s review_list\\(integer, numeric, jsonb, timestamptz\\) missing though the ledger records ${NUM}; the review_list tool faults on every call$`).test(reviewLine(gone.out))
+               && new RegExp(`^!  review list\\s+review_list\\(integer, numeric, jsonb, timestamptz\\) missing, and .*so whether migration ${NUM} is recorded is unknown; the review_list tool faults until it is there$`).test(reviewLine(goneUnread.out))
+               && goneUnread.out.includes(`Apply db/migrations/${REVIEW_FILE}.`) && !gone.out.includes(`Apply db/migrations/${REVIEW_FILE}.`),
+               `…review_list gone while the ledger records its migration is a failure whose remedy is the re-run, and to a role that cannot read the ledger a warning that names the one file (${reviewLine(gone.out).slice(0, 130)} | ${reviewLine(goneUnread.out).slice(0, 110)})`);
+        assert(reviewLine(goneBefore.out) === "(no review list row)", `…and on a brain before the file, its ledger not recording it, preflight says nothing of the review list (${reviewLine(goneBefore.out)})`);
+      }
       // The agenda (SMD-3669 review pass 6): without SELECT on priority_assertions the priority row names it; without
       // SELECT on open_items both the priority row and the items row do.
       await claims.unsafe("REVOKE SELECT ON priority_assertions FROM ob1_pf_capture");

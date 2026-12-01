@@ -489,7 +489,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -1692,6 +1692,9 @@ if (configFailed) {
             : "Check credentials and network reachability to the database.");
     }
 
+    // The review list's check ran and had nothing to say (a brain before migration 159): the catch below must not
+    // then call it unreached.
+    let reviewListQuiet = false;
     // Every schema check below reads the catalog over a direct connection.
     if (conn) {
       try {
@@ -3336,6 +3339,43 @@ if (configFailed) {
                 "As a superuser: ALTER SYSTEM SET log_parameter_max_length = 0; ALTER SYSTEM SET log_parameter_max_length_on_error = 0; (and auto_explain.log_parameter_max_length = 0, auto_explain.log_verbose = off, pgaudit.log_parameter = off where loaded; debug_print_plan = off) SELECT pg_reload_conf(); — or turn that logging off (SMD-3598).");
           } else {
             add("ticket claims", "ok", `claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; ${logs ? "the logging settings read print no bind value" : "the logging settings could not be read"}`);
+          }
+        }
+
+        /**
+         * Migration 159's review list (SMD-4596 PR 3): review_list under 159's signature, which the review_list tool
+         * calls, and the server role's SELECT on the two tables of claims it lists. The claims are the read's subject,
+         * so a role that may not read one gets a fault naming the table, never an empty list: a warning here, with
+         * the grant that mends it. The function missing where the ledger records 159 is a failure, and where the role
+         * cannot read the ledger, a warning. On a brain before 159 the row is not there: the ledger row says a brain
+         * is behind. 159 defines review_list alone and redefines nothing, so its by-hand remedy is its one file.
+         */
+        {
+          const REVIEW_FN = "review_list(integer, numeric, jsonb, timestamptz)";
+          const APPLY_159 = "Apply db/migrations/159_review_list.sql.";
+          const rlRows = await sql.unsafe(`
+            SELECT to_regprocedure('public.${REVIEW_FN}') IS NOT NULL AS has_fn,
+                   -- CASE, not OR: the text form raises for a table not there.
+                   ARRAY(SELECT t FROM unnest(ARRAY['work_claims', 'work_claim_waits']) WITH ORDINALITY AS x(t, o)
+                          WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN false ELSE NOT has_table_privilege('public.' || t, 'SELECT') END ORDER BY o) AS unreadable`)
+            .then((r) => r as { has_fn: boolean; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const rl = Array.isArray(rlRows) ? rlRows[0] : null;
+          if (!rl) {
+            add("review list", "warn", `could not verify: ${(rlRows as Error).message}`, "The check reads review_list and the claims' tables in public; the message says why it failed.");
+          } else if (!rl.has_fn && ledger.has("159")) {
+            // Recorded and not there (a --baseline adoption, a dropped function): the tool faults on every call.
+            add("review list", "fail", `migration 159's ${REVIEW_FN} missing though the ledger records 159; the review_list tool faults on every call`, ledgerRemedy("159", APPLY_159));
+          } else if (!rl.has_fn && ledgerPresent && !ledgerRead) {
+            // Missing, and this role cannot read whether the ledger records 159: a warning, the remedy naming both.
+            add("review list", "warn", `${REVIEW_FN} missing, and ${whyUnread}, so whether migration 159 is recorded is unknown; the review_list tool faults until it is there`, ledgerRemedy("159", APPLY_159));
+          } else if (!rl.has_fn) {
+            // A brain before 159: nothing to say.
+            reviewListQuiet = true;
+          } else if (rl.unreadable.length) {
+            add("review list", "warn", `the server's role cannot SELECT ${rl.unreadable.join(" or ")}: the review_list tool faults naming the table, as the claims are what it lists`,
+                "Grant the claims group (SMD-3597; migration 158 widened it): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+          } else {
+            add("review list", "ok", "review_list present; the server's role reads the claims it lists");
           }
         }
 
@@ -6296,7 +6336,7 @@ if (configFailed) {
         // check that has not reported carries the error as a warning, and
         // every later one says it was not reached — never a second row for a
         // check that already reported, never silence for one that did not.
-        const missing = DIRECT_CHECKS.filter((name) => !results.some((r) => r.name === name));
+        const missing = DIRECT_CHECKS.filter((name) => !results.some((r) => r.name === name) && !(name === "review list" && reviewListQuiet));
         if (missing.length) add(missing[0], "warn", `could not verify: ${(e as Error).message}`);
         else add("direct connection", "warn", `every check reported, then the connection failed to close: ${(e as Error).message}`);
         for (const name of missing.slice(1)) add(name, "skip", `not checked — the direct connection failed before it: ${(e as Error).message}`);

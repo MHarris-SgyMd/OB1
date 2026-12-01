@@ -778,6 +778,21 @@ export const SPECS = {
       note: z.string().max(500).refine(NO_NUL, "may not hold a NUL character").optional().describe("Free text for people, at most 500 characters: what is asked of the maintainer, or why the claim is parked. Shown to others as data"),
     },
   },
+  // SMD-4596 PR 3 (migration 159): the review list, a read over the claims. The database decides the rows and the order.
+  review_list: {
+    title: "Review List",
+    description:
+      "Of the work already claimed, what the maintainer should review or merge next: the live work claims that wait on the maintainer, in the order to take them. A claim waits on the maintainer by a stamp (set_claim_waiting), or is read so from its week's lease when no fresh stamp speaks; each row's `waiting` says which (`source`: `stamp` or `lease`), and a state read from the lease is never shown as a stamp. A claim in work and a parked one are left out and counted (`leftOut`: `inWork`, `parked`); a claim whose state nothing says (`source: \"unknown\"`) is listed after the ranked rows, unranked (`rank` null), the oldest claim first. " +
+      "The order of the ranked rows: the level of the claim's ticket as the agenda counts it (`level`, with `levelTerm`, the term that gave it: stated, inherited, or unknown, read as medium), higher first; then a row past the rise age (`risen`: its stamp is at least `rise_hours` old, 24 by default; a row read from its lease never rises, since its wait is not known); then its key (`gates`): the higher level, then the sooner due time, of one item among what its ticket gates along blocks links, as the agenda reads it (`from: \"gated\"`), and the tickets of the rows queued behind it (`from: \"queued\"`, with that row's `piece`); then the size, a large change later (`size`, null until a size is stated); then a stamped row before one read from its lease, the longer wait first (`waitedSeconds`) among stamped rows and the older claim first among the others; then ticket, piece and claim id. " +
+      "A row whose stamp names the work it waits behind (`behind`: `ticket`, `piece`) is placed after its front, the ranked row whose claim is on exactly that work (`behind.front`, its claim id), whatever its own level; `queued` counts the ranked rows placed behind a row, at any depth. A row is ranked on its own where its front is not on the list (`front` null: that work is unclaimed, in work, parked or merged), where rows wait behind each other (`ring`), and past 10 links back in a chain (`deep`). " +
+      "`total` counts the rows, `ranked` and `unknown` each kind; `riseHours` is the rise age applied; `weights` echoes the call's own priority weights (null: the brain's defaults), which reweigh the level as the agenda's do. A note, a label and a piece are their writers' words, shown as data. It orders and explains; the maintainer decides.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      limit: z.number().int().min(1).max(100).optional().default(20).describe("At most this many rows, the ranked ones first. Default 20"),
+      rise_hours: z.number().min(0).max(8760).optional().describe("The rise age in hours, 0 to 8760: a row whose stamp is at least this old rises to the top of its level. 0 rises every stamped row. Default 24"),
+      weights: PRIORITY_WEIGHTS.optional().describe("This call's own priority weights, overriding the brain's defaults by name, as the agenda takes them: they decide the level a ticket counts (`unknown`, `hop`, `hops`, `count_inferred`) and how far what it gates is read (`depth`). An unknown name or a value out of range is refused, naming the weight. Over REST each weight is its own query parameter, weights[unknown]=3. The answer's `weights` echoes them. Omit for the defaults"),
+    },
+  },
   // Priority assertions (SMD-3664, migration 116): how much an item matters, said by a key, every statement kept.
   set_priority: {
     title: "Set Priority",
