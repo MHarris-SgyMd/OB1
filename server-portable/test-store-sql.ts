@@ -1936,7 +1936,7 @@ console.log("\n[20b] unreleasedClaimsOn reads one page's tickets at once (SMD-35
   for (const m of made.slice(0, 3)) await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "done", actor });
 }
 
-console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, migration 158): setClaimWaiting calls 158's writer with the token bound, its three outcomes and its raise read; listClaims and unreleasedClaimsOn carry each claim's state, read in their one statement; on a brain before 158, or under a role without SELECT on work_claim_waits, both still answer, every state null, and the listing says why");
+console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, migration 158): setClaimWaiting calls 158's writer with the token bound, its three outcomes and its raise read; listClaims and unreleasedClaimsOn carry each claim's state, read in their one statement; on a brain before 158, or under a role without SELECT on work_claim_waits, both still answer, every state null, and the listing says why, from a store that had just read the state and from one that asks the catalog first, on an empty page too; fixed, the state is read again at the next read; a schema named for the login role hides no reader");
 {
   const actor = { name: "smd-4596-store", via: "test" } as never;
   const week = await store.claimWork({ issue: "SMD-9341", piece: "PR 2", leaseSeconds: 604800, actor });
