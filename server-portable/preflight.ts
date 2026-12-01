@@ -3406,7 +3406,7 @@ if (configFailed) {
             reviewListQuiet = true;
           } else if (rl.unreadable.length) {
             add("review list", "warn", `the server's role cannot SELECT ${rl.unreadable.join(" or ")}: the review_list tool faults naming the table, as the claims are what it lists`,
-                "Grant the claims group (SMD-3597; migration 158 widened it): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+                "Grant the claims group (SMD-3597; migration 158 widened it): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role). The read also scores each claim's ticket as the agenda does, so the role needs the priority and items groups too: the priority and open items rows say whether it holds them.");
           } else {
             add("review list", "ok", "review_list present; the server's role reads the claims it lists");
           }

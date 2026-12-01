@@ -3,9 +3,10 @@
 // review_list. A read: the database decides the rows, their states and the
 // order; this file turns the caller's arguments into the call and answers
 // 122's refusal of the call's weights as REFUSED_WEIGHTS, the agenda's code.
-// A brain before 159, and a role that may not read the claims, are faults:
-// the first names the migration in its hint, the second says the table and
-// the fix in the database's own words.
+// A brain before 159, and a role that may not read the claims or what the
+// score reads, are faults: the first names the migration in its hint, the
+// second says the table or the groups, and the fix, in the database's own
+// words.
 
 import type { Principal } from "../auth.ts";
 import type { PriorityWeights, ReviewListResult } from "../store.ts";

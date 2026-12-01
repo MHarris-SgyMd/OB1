@@ -2818,7 +2818,8 @@ whatever its own keys. A chain is followed 10 links; a row further back, a row
 on a ring, and a row whose front is not on the list are each ranked on their own
 and say so. The function reads `work_claims` and `work_claim_waits`, and a role
 that may not read one is refused by the table's name (42501), never answered an
-empty list. One function added, nothing redefined, and the agenda's answer is
+empty list; one refused inside the score, for want of the priority or the items
+group, is told those groups. One function added, nothing redefined, and the agenda's answer is
 the same text before and after. Needs 115, 122, 128, 156 and 158; a re-apply is
 a no-op. The REST and MCP operation is `review_list`
 (server-portable/README.md, Work claims; docs/priority.md, "As built

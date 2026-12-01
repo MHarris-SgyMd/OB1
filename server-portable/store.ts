@@ -3392,8 +3392,8 @@ export interface ThoughtStore {
    * The review list (migration 159, SMD-4596): the live claims that wait on the maintainer, ranked, then those of
    * unknown state; the ones in work and parked counted. `riseHours` absent is the database's default, 24. One
    * statement. A database before 159 throws (42883), and so does any raise of 159's: 22023 for a weight 122
-   * refuses, which the core answers REFUSED_WEIGHTS, and 42501, naming the table, for a role that may not read the
-   * claims.
+   * refuses, which the core answers REFUSED_WEIGHTS, and 42501 for a role that may not read the claims (naming the
+   * table and the claims group) or what the score reads (naming the priority and items groups).
    */
   reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult>;
   /** One agenda row in query_log (migration 123): the scope and the items returned, in order. */

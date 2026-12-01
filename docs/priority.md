@@ -237,6 +237,7 @@ The edges of the rule, as built:
 | A front that is no ranked row | The row is ranked on its own and names no front | The work named is unclaimed, in work, parked or merged: nothing on this list to stand behind |
 | Which rows give a front its key | Every ranked row placed behind it, at any depth, a piece of its own ticket included | The front of a stack stands ahead of a lone row of the same level, and a Critical two rows back is read |
 | A role that may not read the claims | Refused by the table's name, with the fix | The agenda is soft about claims. Here they are the subject, and an empty list would read as "nothing waits" |
+| A role that reads the claims and not what the score reads | Refused, naming the priority and items groups, the database's own message kept | The score is the agenda's (`effective_priority`, `ob1_gated_keys`), and the database's message names one table and no fix |
 
 Measured on a scratch Postgres on 2026-12-01 (UTC), under a load average near 17: with 200 live claims, 100 of them ranked, 30 of those behind a front in ten chains of four, and 60 held tickets with blocks links between them, `SELECT * FROM review_list(...)` took 76 ms for the first 20 rows and 62 ms for 100 (medians of nine). The default agenda on the same brain took 59 ms.
 
