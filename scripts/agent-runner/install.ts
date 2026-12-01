@@ -14,11 +14,12 @@
  * Nothing here is hashed into the probe stamp (profile.ts's PROFILE_FILES), and nothing hashed imports it.
  */
 
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { isObject, shownText } from "./guard.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
+import { markerAt, writeNoFollow } from "./session.ts";
 import { STAMP_FILE, developerGit, hostStamp, type Host } from "./probes.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 
@@ -179,7 +180,8 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   }
   // After the checkout, so a commit the install was on and leaves is pruned with the rest when nothing else reaches it.
   const tidied = tidyInstall(git, path, source);
-  const tidyProblem = tidied.problem === null ? null : `${path} is at ${commit}, but ${tidied.problem}. The next \`setup.ts checkout\` finishes it`;
+  // A marker that is no plain file stays one, so the next move refuses again: its problem says what to do instead (SMD-4773).
+  const tidyProblem = tidied.problem === null ? null : `${path} is at ${commit}, but ${tidied.problem}${tidied.stuck ? "" : ". The next `setup.ts checkout` finishes it"}`;
   return { ok: true, path, commit, from, changed, changedProblem, tidyRan: tidied.ran, tidied: tidied.deleted, tidyProblem };
 }
 
@@ -218,7 +220,7 @@ const ORIGIN_HEAD = "refs/remotes/origin/HEAD";
  * (live-run.ts lockBareRepo), which a run holds too, so nothing else writes there meanwhile. Returns whether it ran,
  * how many refs it deleted, and a problem or null.
  */
-function tidyInstall(git: GitRun, path: string, source: string): { ran: boolean; deleted: number; problem: string | null } {
+function tidyInstall(git: GitRun, path: string, source: string): { ran: boolean; deleted: number; problem: string | null; stuck?: true } {
   const started = Date.now();
   let ran = false;
   let deleted = 0;
@@ -236,10 +238,13 @@ function tidyInstall(git: GitRun, path: string, source: string): { ran: boolean;
   const read = (key: string): string => git(["-C", path, "config", "--get-all", key]).stdout.trim();
   const remoteAsMade = read("remote.origin.url") === source && read("remote.origin.fetch") === MAIN_FETCH && read("remote.origin.tagOpt") === "--no-tags";
   const pending = join(path, ".git", TIDY_PENDING);
-  if (found.length === 0 && remoteAsMade && !existsSync(pending)) return { ran, deleted, problem: null };
+  // Read with its link not followed, and written never through one: the tidy writes its marker as a plain file alone (SMD-4773).
+  const pendingAt = markerAt(pending);
+  if (pendingAt === "other") return { ran, deleted, stuck: true, problem: `${pending} is not a plain file: the tidy writes its marker as a plain file alone, so it was tampered with. Remove it, then run \`setup.ts checkout\` again` };
+  if (found.length === 0 && remoteAsMade && pendingAt === "none") return { ran, deleted, problem: null };
   ran = true;
   try {
-    writeFileSync(pending, `a tidy began at ${new Date(started).toISOString()}; the next make or move finishes it\n`, { mode: 0o600 });
+    writeNoFollow(pending, `a tidy began at ${new Date(started).toISOString()}; the next make or move finishes it\n`);
   } catch (e) {
     return no(`writing ${pending} failed: ${(e as Error).message}`);
   }

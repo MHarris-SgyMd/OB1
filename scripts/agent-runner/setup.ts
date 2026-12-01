@@ -799,6 +799,12 @@ export function selfCheck(): number {
       ok(written.ok && (written.tidyProblem ?? "").includes("refs/heads/written-meanwhile") && existsSync(join(oldPath2, ".git", TIDY_PENDING)), "a ref there after the prune refuses the move's tidy, and leaves its marker");
       const cleared = makeInstall(git, oldState2, src, c2);
       ok(cleared.ok && cleared.tidyProblem === null && !existsSync(join(oldPath2, ".git", TIDY_PENDING)), "the next move finishes it");
+      // SMD-4773: a link at the tidy's marker is refused when it is read, and nothing is written where it points.
+      const tidyTarget = join(root, "tidy-link-target");
+      symlinkSync(tidyTarget, join(oldPath2, ".git", TIDY_PENDING));
+      const tidyLinked = makeInstall(git, oldState2, src, c2);
+      ok(tidyLinked.ok && (tidyLinked.tidyProblem ?? "").includes("not a plain file") && (tidyLinked.tidyProblem ?? "").includes("Remove it") && !(tidyLinked.tidyProblem ?? "").includes("finishes it") && !existsSync(tidyTarget), "a symbolic link at the tidy's marker refuses the move's tidy as tampering, saying to remove it (the next move would refuse again), and the link's target stays unwritten");
+      rmSync(join(oldPath2, ".git", TIDY_PENDING));
       // Its refs as made, but its origin set back to every branch, as a hand-run `git remote set-branches` would: the next move sets it again.
       git(["-C", oldPath2, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
       const reset = makeInstall(git, oldState2, src, c2);

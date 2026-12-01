@@ -21,7 +21,7 @@
  */
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { closeSync, constants, existsSync, openSync, readFileSync, readdirSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readdirSync, writeSync } from "node:fs";
 import { TOOLS, appendLog, isObject, shownText, type Role } from "./guard.ts";
 import { guardLog, pathsProblem, sessionArgs, sessionEnv, settingsFile, type SessionLimits, type SessionPaths } from "./profile.ts";
 
@@ -187,13 +187,27 @@ export function resultText(content: unknown): string {
   return text.length > 20_000 ? `${text.slice(0, 20_000)}…` : text;
 }
 
-/** Writes a file whole, never through a link, owner-only. */
-export function writeNoFollow(path: string, text: string): void {
-  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+/** Writes a file whole, never through a link. A new file takes `mode` (owner-only unless a caller asks otherwise, under the umask); an existing one keeps its own. */
+export function writeNoFollow(path: string, text: string, mode = 0o600): void {
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, mode);
   try {
     writeSync(fd, text);
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * What sits at a marker's path, its link not followed: nothing, a plain file, or something else (a link, a directory,
+ * or a path that can't be checked at all). The runner writes its markers as plain files alone, so "other" is a marker
+ * someone else put there, which a caller refuses (SMD-4773). Never a throw, as existsSync never was.
+ */
+export function markerAt(path: string): "none" | "file" | "other" {
+  try {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    return st === undefined ? "none" : st.isFile() ? "file" : "other";
+  } catch {
+    return "other";
   }
 }
 

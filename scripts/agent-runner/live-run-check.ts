@@ -10,10 +10,10 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -206,14 +206,26 @@ export async function selfCheck(): Promise<number> {
       return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("refs/heads/wip") && !calls.some((c) => c.includes("update-ref") || c.includes("gc") || c.includes("fetch")) && !existsSync(join(bare, SWEEP_PENDING));
     }, "with sweep off (--plan), a due sweep is a refusal naming what it would delete: nothing deleted, pruned or fetched, and no marker");
     await ok(() => {
-      // SMD-4743: a link planted at the sweep's own marker is refused too, before any ref is deleted.
+      // SMD-4743, SMD-4773: a link planted at the sweep's own marker is refused when it is read, before any ref is deleted.
       const bare = made("link-sweep.git");
       const target = join(tmp, "link-sweep-target");
       symlinkSync(target, join(bare, SWEEP_PENDING));
       const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
       const r = sweepBareRepo(git, bare);
-      return !r.ok && r.problem.includes(SWEEP_PENDING) && r.problem.includes("ELOOP") && !existsSync(target) && !calls.some((c) => c.includes("update-ref"));
-    }, "a symbolic link at SWEEP_PENDING stops the sweep before any ref is deleted, and the link's target stays unwritten");
+      return !r.ok && r.problem.includes(SWEEP_PENDING) && r.problem.includes("not a plain file") && !existsSync(target) && !calls.some((c) => c.includes("update-ref") || c.includes("for-each-ref"));
+    }, "a symbolic link at SWEEP_PENDING is refused as tampering before the sweep lists or deletes a ref, and the link's target stays unwritten");
+    await ok(() => {
+      // SMD-4773: a link at RUNNER_MADE to a file that exists would read as the marker through existsSync; it is refused instead.
+      const bare = join(tmp, "link-made.git");
+      mkdirSync(bare, { recursive: true });
+      writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+      const real = join(tmp, "link-made-real");
+      writeFileSync(real, "made\n");
+      symlinkSync(real, join(bare, RUNNER_MADE));
+      const { git, calls } = stubGit({ refs: "refs/heads/main\n" });
+      const r = sweepBareRepo(git, bare);
+      return !r.ok && r.problem.includes(RUNNER_MADE) && r.problem.includes("not a plain file") && !calls.some((c) => c.includes("update-ref"));
+    }, "a symbolic link at RUNNER_MADE, to a file that exists, is refused as tampering rather than read as the marker");
     await ok(() => {
       const { git } = stubGit();
       const r = ensureBareRepo(git, made("j.git"), "/some/checkout", false);
@@ -439,6 +451,45 @@ export async function selfCheck(): Promise<number> {
   const withApp = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" } as unknown as Config;
   await ok(() => { const b = runBot(withApp); return b.app && b.name === "ob1-agent-runner[bot]" && b.email === "362792923+ob1-agent-runner[bot]@users.noreply.github.com"; }, "with the App configured, the sessions commit as its bot user, at the noreply address GitHub attributes to it");
   await ok(() => { const b = runBot(noApp); const old = runBot({ ...withApp, githubAppBotUserId: null }); return !b.app && b.name === PLACEHOLDER_BOT.name && b.email === PLACEHOLDER_BOT.email && !old.app && old.email === PLACEHOLDER_BOT.email; }, "with none, or with the App but not its bot user's id, as the placeholder");
+
+  console.log("the run's own files, never written through a link (SMD-4773)");
+  const filesRoot = mkdtempSync(join(tmpdir(), "live-run-files-"));
+  try {
+    await ok(() => {
+      const state = join(filesRoot, "state");
+      mkdirSync(state, { recursive: true });
+      const r = writeBotConfig(state, PLACEHOLDER_BOT);
+      // open(2) applies the umask to a new file's mode, as writeFileSync did: the case holds under any umask.
+      return "path" in r && (statSync(r.path).mode & 0o777) === (0o644 & ~process.umask()) && readFileSync(r.path, "utf8").includes(`email = ${PLACEHOLDER_BOT.email}`);
+    }, "the bot's gitconfig is written readable by the sessions' git (0644, under the umask), with the bot's identity");
+    await ok(() => {
+      const configDir = join(filesRoot, "config");
+      const git: GitRun = () => ({ code: 0, stdout: "# base CLAUDE.md\n", stderr: "" });
+      ensureConfigDir({ runnerGit: git, bareRepo: "/x.git", base: "b".repeat(40) }, configDir);
+      const claude = join(configDir, "CLAUDE.md");
+      return readFileSync(claude, "utf8") === "# base CLAUDE.md\n" && (statSync(claude).mode & 0o777) === (0o666 & ~process.umask());
+    }, "the config directory's CLAUDE.md holds the base commit's, with the mode writeFileSync gave it (0666, under the umask)");
+    await ok(() => {
+      const state = join(filesRoot, "state-link");
+      mkdirSync(state, { recursive: true });
+      const target = join(filesRoot, "gitconfig-target");
+      symlinkSync(target, join(state, "bot.gitconfig"));
+      const r = writeBotConfig(state, PLACEHOLDER_BOT);
+      return "problem" in r && r.problem.includes("ELOOP") && !existsSync(target);
+    }, "a symbolic link at bot.gitconfig is a problem, not a throw, and the link's target stays unwritten");
+    await ok(() => {
+      const configDir = join(filesRoot, "config-link");
+      mkdirSync(configDir, { recursive: true });
+      const target = join(filesRoot, "claude-target");
+      symlinkSync(target, join(configDir, "CLAUDE.md")); // dangling: existsSync reads it as absent
+      const git: GitRun = () => ({ code: 0, stdout: "# base CLAUDE.md\n", stderr: "" });
+      let threw = "";
+      try { ensureConfigDir({ runnerGit: git, bareRepo: "/x.git", base: "b".repeat(40) }, configDir); } catch (e) { threw = (e as Error).message; }
+      return threw.includes("ELOOP") && !existsSync(target);
+    }, "a dangling link at the config directory's CLAUDE.md is refused at the write, and the link's target stays unwritten");
+  } finally {
+    rmSync(filesRoot, { recursive: true, force: true });
+  }
 
   console.log("what --publish needs from the config and the runner's directory (cut 3b-2b-2)");
   const pubRoot = mkdtempSync(join(tmpdir(), "live-run-publish-"));
