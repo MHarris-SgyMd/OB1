@@ -153,9 +153,9 @@ export function handbackComment(result: RunResult, unpublished: Unpublished | nu
   if (unpublished?.pushed === "yes") {
     // A branch is pushed only when the publish stopped at its draft PR, and there the runner can't tell whether GitHub
     // opened one: an answer lost after GitHub opened it, or an open PR from the branch that isn't the App's.
-    lines.push(`Branch \`${r.branch}\` was pushed to this repo, but the runner couldn't confirm a draft PR from it: look for an open PR from it first, and if there is none, open one or delete the branch, before the ticket can be run again. ${kept}`);
+    lines.push(`Branch \`${r.branch}\` was pushed to this repo, but the runner couldn't confirm a draft PR from it: look for an open PR from it first. If there is none, open one to publish its work; the ticket can be run again only once the branch is deleted. ${kept}`);
   } else if (unpublished?.pushed === "maybe") {
-    lines.push(`Branch \`${r.branch}\` may have reached this repo: the push didn't finish. If it is there, open a draft PR from it or delete it before the ticket can be run again. ${kept}`);
+    lines.push(`Branch \`${r.branch}\` may have reached this repo: the push didn't finish. If it is there, open a draft PR from it to publish its work; the ticket can be run again only once the branch is deleted. ${kept}`);
   } else if (bundleKept(result)) {
     lines.push(`Branch \`${r.branch}\` is in the runner's bare repository; it was not pushed. ${kept}`);
   } else {
@@ -288,9 +288,9 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     }
     // Until the runner retries an owed publish (cut 3b-3), an owed one is handed back as a work failure too, never an
     // environment failure: with the label kept, a lasting outage would rerun the ticket at every tick (docs, 3b-2b). A
-    // push that landed, or one that may have (it threw, or failed in a way a retry could mend), is said so: its branch
-    // blocks the ticket's next run until a person opens a PR from it or deletes it.
-    // A push that stopped before git ran (no token) reached nothing; any other short of a pushed branch may have landed.
+    // push that landed, or one that may have (it threw, or failed in a way a retry could mend, once the push had run), is
+    // said so: its branch blocks the ticket's next run until a person deletes it (a PR from it publishes the work, and
+    // leaves it there). A push that stopped before the push ran (`unsent`: no token) reached nothing.
     const pushed: Unpublished["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : "no";
     unpublished = { words: stopWords(res), pushed, over: res.handToPerson && res.acted, released: false };
     stoppedRes = res;
@@ -338,7 +338,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 
 /**
  * A publish that stopped short of a PR, in the runner's words: whether its branch reached GitHub by then (`yes`; `maybe`
- * when the push threw or failed in a way a retry could mend; `no`), whether the run was handed over (`over`: a
+ * when the push threw or failed in a way a retry could mend, once the push had run; `no`, a push refused for good or
+ * one that never started, `unsent`), whether the run was handed over (`over`: a
  * person or another holder acted, so the ticket is relabelled for a person and its state left as it is) rather than
  * handed back to Backlog, and whether its claim's release landed before the comment was written.
  */
@@ -360,7 +361,7 @@ function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: Pu
     r.outcome = outcome;
     r.endedAt = new Date().toISOString();
     r.owed.push(...owedSteps);
-    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed };
+    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent };
   });
 }
 
@@ -404,7 +405,7 @@ export function stopWords(res: PublishResult): string {
       return final ? (res.acted ? "another claim holds the work, or the claim was ended, before publishing" : "the claim's renewal before publishing didn't confirm it: the brain refused it, or couldn't say who claimed the work meanwhile") : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
       if (final) return "the push was refused (by GitHub, or by the runner's own checks)";
-      // Stopped before git ran (no token, the bare repository's config unread): nothing can have reached GitHub.
+      // Stopped before the push ran (no token, the bare repository's config unread): nothing can have reached GitHub.
       return res.unsent ? `the push couldn't start, so nothing reached GitHub: ${later}` : `the push didn't complete, and may have reached GitHub: ${later}`;
     case "pr":
       return final ? "the branch was pushed, but the draft PR was refused" : `the branch was pushed, but the draft PR couldn't be confirmed: ${later}`;

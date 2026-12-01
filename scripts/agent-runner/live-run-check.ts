@@ -10,7 +10,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, ensureBareRepo, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -435,6 +435,11 @@ export async function selfCheck(): Promise<number> {
     // PEM-shaped, but no key: publishSetup signs once, so it can't pass.
     writeFileSync(keyPath, "-----BEGIN RSA PRIVATE KEY-----\nQUJD\n-----END RSA PRIVATE KEY-----\n", { mode: 0o600 });
     await ok(() => { const p = said(publishSetup(full, runnerDir)); return p.includes("can't sign") && !p.includes("QUJD"); }, "a key of the right shape that can't sign is refused here, not at the push after the whole run");
+    const keyOf = (type: "ec" | "rsa", bits = 2048): string => (type === "ec" ? generateKeyPairSync("ec", { namedCurve: "P-256", privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }) : generateKeyPairSync("rsa", { modulusLength: bits, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } })).privateKey.trim();
+    for (const [what, k] of [["an EC key", keyOf("ec")], ["a 1024-bit RSA key", keyOf("rsa", 1024)]] as const) {
+      writeFileSync(keyPath, `${k}\n`, { mode: 0o600 });
+      await ok(() => said(publishSetup(full, runnerDir)).includes("2048 bits"), `${what}, which signs but GitHub refuses, is refused as install refuses it`);
+    }
     const pem = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } }).privateKey.trim();
     writeFileSync(keyPath, `${pem}\n`, { mode: 0o600 });
     await ok(() => { const r = publishSetup(full, runnerDir); return r.ok && r.setup.pem === pem && r.setup.app.appId === "5981420" && r.setup.app.installationId === "187225336" && r.setup.app.repo === "owner/name" && r.setup.app.botLogin === "ob1-agent-runner[bot]"; }, "the App named whole, its bot user's id and its key: the App as the publish uses it, the key trimmed");
@@ -471,6 +476,9 @@ export async function selfCheck(): Promise<number> {
     await ok(() => moves([rule("draft", null), rule("draft", "In Review", { branchPattern: "main", isRegex: false })]) === "draft → In Review", "and a rule for main that moves the ticket is a move, whatever the default");
     await ok(() => moves([rule("draft", null), rule("draft", "In Review", { branchPattern: "release", isRegex: false })]) === "", "a rule for another branch doesn't apply");
     await ok(() => moves([rule("draft", "In Review"), rule("draft", null, { branchPattern: "^ma", isRegex: true })]) === "" && moves([rule("draft", null), rule("draft", "QA", { branchPattern: "^rel", isRegex: true })]) === "", "a regular expression that matches main overrides the default; one that doesn't, doesn't");
+    await ok(() => { const m = automationMoves([rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true }), rule("draft", null, { branchPattern: "\\Amain", isRegex: true })], PUBLISH_BASE); return m.moves.join() === "start → Done" && (m.problem ?? "").includes("(?i)main") && (m.problem ?? "").includes("\\Amain"); }, "every rule is read: a move and each pattern it can't read are all said, not the first alone");
+    await ok(() => ["[\\[]", "^[^\\[]+$", "ma[[]?in", "[a-]", "[\\]]", "\\[\\]", "\\[]"].every((p) => !classReadApart(p)) && ["[]a[b]", "[^]a[b]", "x[]", "a\\\\[]"].every((p) => classReadApart(p)), "a class is read as RE2 writes it: an escaped `[`, or one inside a class, opens nothing, so only a class opened by `[]` or `[^]` is read apart");
+    await ok(() => moves([rule("draft", "In Review", { branchPattern: "^[^\\[]+$", isRegex: true })]) === "draft → In Review", "and such a pattern is read: a rule for it that applies to main moves the ticket");
     await ok(() => moves([rule("draft", null, { branchPattern: "(?i)MAIN", isRegex: true })]).includes("can't read"), "a regular expression JavaScript can't read is a problem: whether it applies can't be told");
     await ok(() => ["[]a[b]", "[^]a[b]"].every((p) => moves([rule("draft", "In Progress"), rule("draft", "In Review", { branchPattern: p, isRegex: true })]).includes("can't read")), "a class RE2 and JavaScript read apart (`[]…` or `[^]…`) is a problem, not a rule that doesn't apply");
     await ok(() => { const m = moves([rule("draft", null, { branchPattern: "(?i)ma\u202ein\u001b[31m", isRegex: true })]); return m.includes("can't read") && !m.includes("\u202e") && !m.includes("\u001b"); }, "the pattern it can't read is shown printable");
@@ -499,6 +507,10 @@ export async function selfCheck(): Promise<number> {
     await ok(() => "refused" in inWay && inWay.refused.length === 1 && inWay.refused[0].startsWith("agent on GitHub") && inWay.refused[0].includes(`in the way of ${BRANCH}`), "a branch in its way: refused, naming both");
     const moved = await readsBeforeClaim(none.run, automationGql(teamsOf([rule("draft", "In Review")])).gql, full, BRANCH, app);
     await ok(() => "refused" in moved && moved.refused.length === 1 && moved.refused[0].includes("draft → In Review") && moved.refused[0].includes("SMD team"), "a rule that moves the ticket when its PR opens: refused, naming the move");
+    const movedAndUnread = await readsBeforeClaim(none.run, automationGql(teamsOf([rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true })])).gql, full, BRANCH, app);
+    await ok(() => "refused" in movedAndUnread && movedAndUnread.refused.length === 1 && movedAndUnread.refused[0].includes("start → Done") && movedAndUnread.refused[0].includes("(?i)main"), "a move and a pattern it can't read: both said in the one refusal");
+    const garbled = await readsBeforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run, automationGql(teamsOf([])).gql, full, BRANCH, app);
+    await ok(() => "refused" in garbled && garbled.refused[0].includes("(at an unread commit)") && !garbled.refused[0].includes(`zz${SHA}`), "a line whose commit isn't a commit id: the branch is still refused, its commit said unread");
     const failedRead = await readsBeforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run, automationGql(teamsOf([])).gql, full, BRANCH, app);
     await ok(() => "failed" in failedRead && failedRead.failed.includes("no network"), "a read that fails: failed, with its words");
 
@@ -608,7 +620,7 @@ export async function selfCheck(): Promise<number> {
     const planOut: string[] = [];
     const planned = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planOut, rules: [rule("draft", "In Review")] });
     const planText = planOut.join("\n");
-    await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${OURS} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, and refuses nothing for it");
+    await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${OURS} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     const planFailOut: string[] = [];
     const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });

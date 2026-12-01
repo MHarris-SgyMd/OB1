@@ -16,9 +16,10 @@
  *   --publish  with --execute (cut 3b-2b-2): a run that passes the gate is published (live.ts, publish.ts): the reads
  *              before a publish, the confirming renewal, the push of the gated commit as the GitHub App and its draft
  *              PR, the claim then held at a week's lease. It needs the App named whole in the config, its bot user's id
- *              among it, and its key (`publishSetup`). Before the claim it refuses a ticket whose run branch is already
- *              on GitHub, and a team whose Linear git automation moves a ticket off In Progress when its PR opens.
- *              With --plan, it says what those reads found.
+ *              among it, and its key, one that signs as GitHub takes it (`publishSetup`). Before the claim it refuses
+ *              a ticket whose run branch is already on GitHub, or meets a branch there in its way, and a team whose
+ *              Linear git automation moves a ticket off In Progress when its PR opens, or has a rule for `main` it
+ *              can't read. With --plan, it says what those reads found, each refusal a NO line.
  *
  *   bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
  *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]
@@ -45,7 +46,7 @@ import { TICKET_ID, type Ticket } from "./select.ts";
 import { branchFor } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
-import { APP_KEY_FILE, PEM_SHAPE, appClient, appJwt, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { IN_PROGRESS } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
@@ -93,19 +94,16 @@ export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup:
   }
   if (pem === null) return { ok: false, problem: `--publish needs the App's key at ${keyPath} (setup.ts install github-app)` };
   if (!PEM_SHAPE.test(pem.trim())) return { ok: false, problem: `${keyPath} isn't a PEM private key as install writes one: install it again (setup.ts install github-app)` };
-  // A key that can't sign would be found only at the push, after the whole run: sign once here, locally, sending nothing.
-  try {
-    appJwt(cfg.githubAppId, pem.trim(), Date.now());
-  } catch {
-    return { ok: false, problem: `${keyPath} can't sign the App's token request: install it again (setup.ts install github-app)` };
-  }
+  // A key that can't sign GitHub's way (RSA, 2048 bits or more) would be found only at the push, after the whole run:
+  // `install github-app`'s own check, here, locally, sending nothing.
+  if (!canSign(pem.trim())) return { ok: false, problem: `${keyPath} can't sign the App's token request as GitHub takes it (an RSA key of 2048 bits or more): install it again (setup.ts install github-app)` };
   return { ok: true, setup: { app: { appId: cfg.githubAppId, installationId: cfg.githubAppInstallationId, repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, pem: pem.trim() } };
 }
 
 /**
  * The branch on this repo on GitHub that a push of `branch` would meet, or null when there is none: `branch` itself,
- * or one git can't hold beside it (`agent` beside `agent/smd-9-x`, or `agent/smd-9-x/y`), read with `ls-remote` from
- * outside any repository, as facts.ts `readBranches` reads them. A run's branch is fixed by its ticket's id and title
+ * or one git can't hold beside it (`agent` beside `agent/smd-9-x`, or `agent/smd-9-x/y`), listed with `ls-remote` run
+ * from outside any repository, as facts.ts `readBranches` runs it. A run's branch is fixed by its ticket's id and title
  * (`branchFor`), so one already there (an earlier run's, left after its PR closed) can't be fast-forwarded, and one in
  * its way can't be pushed beside: either way the push would be refused only after the whole run. Throws when the read
  * fails.
@@ -121,7 +119,8 @@ export async function remoteBranch(run: Runner, repo: string, branch: string): P
     const ref = tab < 0 ? "" : line.slice(tab + 1).replace(/\r$/, "");
     if (!ref.startsWith("refs/heads/")) continue;
     const name = ref.slice("refs/heads/".length);
-    if (name === branch || name.startsWith(`${branch}/`) || branch.startsWith(`${name}/`)) return { name, sha: line.slice(0, tab) || "an unread commit" };
+    const sha = line.slice(0, tab);
+    if (name === branch || name.startsWith(`${branch}/`) || branch.startsWith(`${name}/`)) return { name, sha: /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : "an unread commit" };
   }
   return null;
 }
@@ -141,8 +140,9 @@ export function livePublishFor(setup: PublishSetup, reads: PrecheckDeps, bareRep
 
 /**
  * A publish's reads before the claim: the run's branch on GitHub (`remoteBranch`) and the team's Linear rules for a PR
- * that opens (`automationMoves`). `refused` says why a run would be refused (a branch already there, a rule that moves
- * the ticket off In Progress, or one the runner can't read); `lines` are --plan's. `failed` when a read fails.
+ * that opens (`automationMoves`). `refused` says why a run would be refused (the run's branch already there, or a branch
+ * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's.
+ * `failed` when a read fails.
  */
 export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[] } | { failed: string }> {
   let onGitHub: { name: string; sha: string } | null;
@@ -158,7 +158,8 @@ export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branc
     ? `${branch} is already on GitHub (at ${shownText(onGitHub.sha, 70)}): an earlier run's, which this run's push couldn't fast-forward. Once its work is done with, delete it`
     : `${shownText(onGitHub.name, 120)} on GitHub (at ${shownText(onGitHub.sha, 70)}) is in the way of ${branch}: git can't hold both. Once its work is done with, delete it`;
   const linear = automationMoves(rules, PUBLISH_BASE);
-  const linearSaid = linear.problem ?? (linear.moves.length ? `the ${cfg.team} team's Linear git automation moves a ticket when its PR opens (${linear.moves.join(", ")}), so the runner's own draft PR would move its ticket, and a retried publish's check would take that for a person's act. Set those rules to In Progress, or to no state for ${PUBLISH_BASE} (the team's settings, Workflows & automations)` : null);
+  const movesSaid = linear.moves.length ? `the ${cfg.team} team's Linear git automation moves a ticket when its PR opens (${linear.moves.join(", ")}), so the runner's own draft PR would move its ticket, and a retried publish's check would take that for a person's act. Set those rules to In Progress, or to no state for ${PUBLISH_BASE} (the team's settings, Workflows & automations)` : null;
+  const linearSaid = [movesSaid, linear.problem].filter((x): x is string => x !== null).join("; and ") || null;
   return {
     refused: [branchSaid, linearSaid].filter((x): x is string => x !== null),
     lines: [
@@ -202,6 +203,8 @@ export async function readAutomation(gql: Gql, teamKey: string): Promise<Automat
  */
 export function automationMoves(rules: AutomationRule[], base: string): { moves: string[]; problem: string | null } {
   const moves: string[] = [];
+  // Every rule is read, so every move and every pattern it can't read is said at once, not one per try.
+  const problems: string[] = [];
   for (const event of PR_OPEN_EVENTS) {
     const ofEvent = rules.filter((r) => r.event === event);
     const matching: AutomationRule[] = [];
@@ -212,25 +215,49 @@ export function automationMoves(rules: AutomationRule[], base: string): { moves:
         continue;
       }
       let re: RegExp;
-      // RE2 reads a `]` straight after `[` or `[^` as a literal in the class; JavaScript reads `[]` as an empty class and
-      // `[^]` as any character. Either could flip whether the rule applies, so neither is read.
-      const unread = /\[\^?\]/.test(r.targetBranch.branchPattern);
       try {
-        if (unread) throw new Error("a class RE2 and JavaScript read apart");
+        // RE2 reads a `]` straight after `[` or `[^` as a literal in the class; JavaScript reads `[]` as an empty class
+        // and `[^]` as any character. Either could flip whether the rule applies, so neither is read.
+        if (classReadApart(r.targetBranch.branchPattern)) throw new Error("a class RE2 and JavaScript read apart");
         // Linear's patterns are RE2. With the `u` flag, JavaScript refuses the RE2 it would otherwise read as something
         // else (`\z`, `\Q…\E`, `[[:alpha:]]`, `\pL`): read silently, a rule that applies to main would look as if it didn't.
         re = new RegExp(r.targetBranch.branchPattern, "u");
       } catch {
-        return { moves, problem: `a ${event} rule is limited to the branches matching "${shownText(r.targetBranch.branchPattern, 80)}", which the runner can't read as RE2, so it can't tell whether it applies to ${base}` };
+        problems.push(`a ${event} rule is limited to the branches matching "${shownText(r.targetBranch.branchPattern, 80)}", which the runner can't read as RE2, so it can't tell whether it applies to ${base}`);
+        continue;
       }
       if (re.test(base)) matching.push(r);
     }
+    // A rule it couldn't read may be the one that overrides the default, so the default is said only beside it.
     const applied = matching.length ? matching : ofEvent.filter((r) => !r.targetBranch);
     for (const r of applied) {
       if (r.state && !(r.state.name === IN_PROGRESS.name && r.state.type === IN_PROGRESS.type)) moves.push(`${event} → ${shownText(r.state.name, 60)}`);
     }
   }
-  return { moves, problem: null };
+  return { moves, problem: problems.length ? problems.join("; ") : null };
+}
+
+/**
+ * Whether a pattern opens a class with `[]` or `[^]`, which RE2 and JavaScript read apart (RE2: the `]` is a literal in
+ * the class; JavaScript: an empty class, or any character). Read as the pattern's own syntax: an escaped `[` opens
+ * nothing, and inside a class a `[` is a literal, so `[\[]` and `[^\[]` are read alike by both.
+ */
+export function classReadApart(pattern: string): boolean {
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") { i++; continue; }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c !== "[") continue;
+    const rest = pattern.slice(i + 1);
+    if (rest.startsWith("]") || rest.startsWith("^]")) return true;
+    // A `^` after it is in the class, and closes nothing.
+    inClass = true;
+  }
+  return false;
 }
 
 /** The runner's state, outside every checkout: the bare repository it clones per run, and the run records (docs, "Records"). */
@@ -666,8 +693,9 @@ export type Io = {
  * runner's private directory, the config and the keys), then the ticket is taken and the bare repo provisioned. --plan
  * prints and stops; --execute checks the probe stamp, assembles the real deps, and runs liveRun. With --publish, the App
  * (`publishSetup`) is checked with the config, and before the claim the run's branch is looked for on GitHub and the
- * team's Linear git automation read: a branch already there, or a rule that moves a ticket off In Progress when its PR
- * opens, refuses the run. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for
+ * team's Linear git automation read: the run's branch already there or a branch in its way, a rule that moves a ticket
+ * off In Progress when its PR opens, or one it can't read, refuses --execute, every reason at once, and is a NO line in
+ * the plan. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for
  * anything refused. Every temporary directory it made is removed when it returns.
  */
 export async function main(io: Io): Promise<number> {
@@ -804,7 +832,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         ...publishLines,
         "",
-        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; ${publishing ? "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim." : "no PR (--publish publishes)."}`,
+        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
       return 0;
     }

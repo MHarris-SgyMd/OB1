@@ -333,7 +333,7 @@ export async function selfCheck(): Promise<number> {
       ok(!bad.ok && bad.final === true && bad.detail.includes("full commit id"), "a commit that isn't a full id (a ref name) is refused");
     });
 
-    await section("pushBranch: a push that stops before git runs says so (unsent), and one git ran doesn't", async () => {
+    await section("pushBranch: a push that stops before it runs says so (unsent), and one that ran doesn't", async () => {
       const noToken = appClient({ app: APP, pem: PEM, fetch: stubFetch(() => json({ message: "This installation has been suspended" }, 403)).fetch, git: localGit, bareRepo: source, home, remote: target, now: () => NOW });
       const r = await noToken.pushBranch({ branch: BRANCH, commit: tip });
       ok(!r.ok && r.unsent === true && r.final !== true, "no token (the App suspended): not pushed, and said so, for the live run to say the branch wasn't pushed");
@@ -343,6 +343,12 @@ export async function selfCheck(): Promise<number> {
       const refused = join(root, "unsent-target-missing.git");
       const ran = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: localGit, bareRepo: source, home, remote: refused, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
       ok(!ran.ok && ran.unsent === undefined, "a push git ran, that failed, isn't said unsent: it may have landed");
+      const configThrows = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async () => { throw new Error("spawn failed"); }, bareRepo: source, home, remote: target, now: () => NOW });
+      const t = await configThrows.pushBranch({ branch: BRANCH, commit: tip });
+      ok(!t.ok && t.unsent === true && t.detail.includes("threw"), "a config read that throws: not pushed, and said so");
+      const pushThrows: GitSpawn = async (argv, env) => { if (argv.includes("push")) throw new Error("the connection dropped"); return localGit(argv, env); };
+      const thrown = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: pushThrows, bareRepo: source, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+      ok(!thrown.ok && thrown.unsent === undefined && thrown.detail.includes("threw"), "a push that throws once started isn't said unsent: it may have landed");
     });
 
     await section("LOCAL_GIT: a hook planted in the bare repository doesn't run at the runner's fetch, and no auto gc or maintenance is set to", () => {

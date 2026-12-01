@@ -30,7 +30,7 @@
  * offline: a stand-in GitHub API, and a real push into a local bare repository.
  */
 
-import { createSign } from "node:crypto";
+import { createPrivateKey, createSign } from "node:crypto";
 import { GIT_SAFE, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, gitEnv, jsonOf, type Fetch } from "./facts.ts";
 import type { GitHubClient } from "./publish.ts";
 import { shownText } from "./guard.ts";
@@ -53,6 +53,19 @@ export const botLogin = (slug: string): string => `${slug}[bot]`;
  * own. The user id is the bot user's (GET /users/<slug>[bot]), not the App's id; `setup.ts check-github-app` checks it.
  */
 export const botIdentity = (slug: string, botUserId: string): { name: string; email: string } => ({ name: botLogin(slug), email: `${botUserId}+${botLogin(slug)}@users.noreply.github.com` });
+/** Whether a PEM is an RSA private key of 2048 bits or more that can sign a JWT (RS256), so a key that fits the shape but not the maths, isn't RSA, or is short, is caught at install, and by live-run.ts before a publish. Whether it is this App's key, only check-github-app can tell. */
+export function canSign(pem: string): boolean {
+  try {
+    const key = createPrivateKey(pem);
+    // GitHub's App keys are RSA, and the JWT is RS256: an EC key would sign, and GitHub would refuse what it signed.
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) return false;
+    createSign("RSA-SHA256").update("probe").sign(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * An installation token's shape, read as an opaque string: `ghs_` and what follows. Since 2026 GitHub mints the
  * stateless `ghs_<app id>_<JWT>` form, about 520 characters with `_`, `.` and `-` in it, and says to treat it as
@@ -427,7 +440,7 @@ export function appClient(d: AppClientDeps): GitHubClient {
       const risky = repoConfigProblems(keys.stdout);
       if (risky.length) return { ok: false, final: true, detail: `refusing to push from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
       const t = await mintToken();
-      // No token, no push: git never ran, so nothing can have reached GitHub (live.ts says the branch wasn't pushed).
+      // No token, no push: the push never ran, so nothing can have reached GitHub (live.ts says the branch wasn't pushed).
       if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
       try {
         const cmd = pushCommand({ bareRepo: d.bareRepo, remote, branch, commit, token: t.token, home: d.home });
