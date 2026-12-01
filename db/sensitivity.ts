@@ -107,7 +107,7 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // with `[` is a placeholder — `[YOUR_API_KEY]`, `[redacted]`, this script's
   // own marker — not a value: the marker must not be a hit on the second scan.
   // SMD-4663: the rule starts at the `://` and reads the scheme back from there, so a long run of words joined by `.`,
-  // `-` or `+` is read once. Begun at each word, it read to the run's end each time, and 400 KB took seconds.
+  // `-` or `+` is read once. Tried at each word, it read to the run's end each time, and 400 KB took seconds.
   ["url with a password", /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
@@ -130,9 +130,11 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // `get_random_secret_key()` — each refused a whole session (thirteenth); a
   // real key without a digit is rare, and the entropy rule reads one of 32+.
   // SMD-4663: the rule starts at the `:` or `=` and reads the name back from there, so a long run of words joined by `_`
-  // is read once. Begun at each word, it went past JSC's backtracking limit and found nothing, not even a key after the
-  // run. A name glued to the end of an earlier value now starts a value of its own, where its value was sent before.
-  ["credential assignment", /[:=](?<=(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|(?:[A-Z0-9]+_)*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?)|(?:[A-Z0-9]+_)+token|bearer)\b["']?\s*[:=])\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
+  // is read once. Tried at each word, it went past JSC's backtracking limit and found nothing, not even a key after the
+  // run. Read back, a prefix needs no loop of its own: `_` is no letter or digit, so `MY_API_KEY` passes as `API_KEY`
+  // does, and a prefixed `token` needs a letter or digit before its `_` (review pass 1: the loop, at each `=` of 155,000
+  // lines of `SVC_A_B_C_TOKEN=x`, passed the limit too). A name at the end of an earlier value starts a value of its own.
+  ["credential assignment", /[:=](?<=(?:(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|bearer)|[A-Z0-9]_token)\b["']?\s*[:=])\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
   // A credential handed to a command by flag: `--api-key <value>` has no `=`
   // (twelfth review pass). Hyphenated compounds (`--client-secret`,
   // `--refresh-token`), `=` as well as a space; not a path, a `%VAR%`, or

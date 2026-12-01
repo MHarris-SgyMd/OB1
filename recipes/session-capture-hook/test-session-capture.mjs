@@ -1029,14 +1029,25 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
     noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
     name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`].map((t) => has4663(t, "credential assignment")),
-    noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
+    noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
   };
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
-    `a scheme read back from its \`://\` and a name from its \`=\` start where they did: \`git+ssh\`, \`web+3d\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, one glued after a letter or digit not (SMD-4663) (${JSON.stringify(starts4663)})`);
-  // The assignment rule reads a name back from its `=`, so a name glued to the end of an earlier value starts a value of
-  // its own: the second value was sent before.
-  assert(redactSecrets("api_key=abcd1234abcd1234x_api_key = 9999999999999999 end").text === "api_key=[redacted:credential assignment] = [redacted:credential assignment] end",
-    `a value that ends in a name, then \` = \` and a value: both blanked (SMD-4663) (${redactSecrets("api_key=abcd1234abcd1234x_api_key = 9999999999999999 end").text})`);
+    `a scheme read back from its \`://\` and a name from its \`=\` start where they did: \`git+ssh\`, \`web+3d\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, one glued after a letter or digit not, nor a \`token\` with nothing before its \`_\` (SMD-4663) (${JSON.stringify(starts4663)})`);
+  // The assignment rule reads a name back from its `=`, so a name at the end of an earlier value starts a value of its
+  // own: the second value was sent before. A value that ends in `:` or `=` gives it back to the next search, since it may
+  // be the next assignment's (review pass 1: the second value took in `MY_SVC_9_api_key=` and the third was sent; on
+  // main the same, after a first value of that shape).
+  const glued4663 = [
+    ["api_key=abcd1234abcd1234x_api_key = 9999999999999999 end", "api_key=[redacted:credential assignment] = [redacted:credential assignment] end"],
+    ["api_key=abcd1234abcd1234x_api_key: 9999999999999999 end", "api_key=[redacted:credential assignment]: [redacted:credential assignment] end"],
+    ["api_key=0123456789abcdef_api_key = MY_SVC_9_api_key= s3cretpassword12 end", "api_key=[redacted:credential assignment] = [redacted:credential assignment] [redacted:credential assignment] end"],
+    ["api_key = MY_SVC_9_api_key: 's3cretpassword12' end", "api_key = [redacted:credential assignment]: '[redacted:credential assignment]' end"],
+  ].map(([t, want]) => ({ got: redactSecrets(t).text, want }));
+  assert(glued4663.every((x) => x.got === x.want), `a value that ends in a name, then \`=\` or \`:\` and a value, is blanked with that value; one that takes in the next name and its \`=\` or \`:\` gives the \`=\` or \`:\` back, and the value after it is blanked too (SMD-4663) (${JSON.stringify(glued4663.filter((x) => x.got !== x.want))})`);
+  // Review pass 1: read back through a loop over its prefix, a name with two or more (`SVC_A_B_C_TOKEN`) passed JSC's
+  // backtracking limit at about 155,000 such lines, and a key after them was missed.
+  const lines4663 = "SVC_A_B_C_TOKEN=x\n".repeat(200_000) + "API_KEY=abcd1234efgh5678ijkl\n";
+  assert(scanForSecrets(lines4663).some((x) => x.reason === "credential assignment" && x.at === lines4663.length - 21), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` is found (SMD-4663)`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");

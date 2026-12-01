@@ -39267,8 +39267,9 @@ if (want("51")) {
       const pass5Misread = pass5.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       assert(shapeOf(SECRET_SHAPES) === shapeOf(SECRET_PATTERNS) && SECRET_SHAPES.length === Object.keys(shapeSamples).length && unsampled.length === 0 && pass5Misread.length === 0,
         `the copied table is the hook's, rule for rule (${SECRET_SHAPES.length} rules), each restricting its own sample (${unsampled.join("; ") || "all do"}); review pass 5's near-misses standard, a hex id in a URL or base64 payload blanked as the hook blanks it and nothing else, the Arabic letter mark and a tag character dropped (${pass5Misread.join("; ") || "none misread"})`);
-      // SMD-4663: 384,000 characters of words joined by `.` or `_`, then a secret, as the hook's suite reads them. The
-      // URL rule took 5 to 13 s here, and the assignment rule's read went past JSC's backtracking limit.
+      // SMD-4663: 384,000 characters of words joined by `.` or `_`, upper-cased, then a secret. The URL rule took several
+      // seconds here, and the assignment rule's read went past JSC's backtracking limit: a prefixed name's key (`MY_API_KEY=`),
+      // which the brain's own `api_key` pattern does not read, was standard.
       const run4663 = (sep: string) => Array.from({ length: 80_000 }, (_, i) => ["alpha", "beta", "io", "x9", "README"][i % 5]).join(sep);
       const long4663 = ([[".", " postgres://user:zqpw1234@db.example.test/x", "url with a password"], ["_", " MY_API_KEY=abcd1234efgh5678ijkl", "credential assignment"]] as const).map(([sep, tail, label]) => {
         const text = run4663(sep).toUpperCase() + tail, t0 = performance.now(), got = sensitivityOf(text), ms = Math.round(performance.now() - t0);
