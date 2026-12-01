@@ -371,7 +371,8 @@ jobs:
       # script against a podman with no machine. The rest are of canary.sh:
       # where its `up` makes the two calls, read as whole lines; the block
       # after the second, run with stubs for what it calls; and canary.sh
-      # itself, run without forwarding.sh beside it.
+      # itself, run without forwarding.sh beside it and beside one that
+      # does not parse.
       - name: forwarding.sh against stub runtimes and a stub script
         run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone

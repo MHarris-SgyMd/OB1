@@ -6,7 +6,7 @@
  *   bun eval-orchestration.ts --up <tool> [--with <variant>]…   # brain + candidate, provisioned headlessly
  *   bun eval-orchestration.ts --verify <tool> [--json] [--wait-schedule]
  *   bun eval-orchestration.ts --down <tool>      # removes the project's containers AND volumes
- *   bun eval-orchestration.ts --self-check       # n8n's egress judge, facts and filter, the kit env's forward key, the Activepieces key fill, the redaction; no stack (CI)
+ *   bun eval-orchestration.ts --self-check       # n8n's egress judge, facts and filter, the kit env's forward key, the Activepieces key fill, the redaction, when the forwarding script is run; no stack (CI)
  *
  * <tool> is one of n8n | activepieces | windmill. Each runs as its own compose
  * project, `ob1-orch-<tool>`: deploy/compose.yaml as shipped plus
@@ -89,8 +89,9 @@ function usage(msg: string): never {
  * own format, tcpdump's own lines among them. The recorded run's shape
  * passes, and each way out fails. Also checked: the engine's facts parsed from
  * podman's own output, the watcher's filter in its overlay, the kit env's
- * forward key, the Activepieces key fill and `redactKeys`. No stack and no
- * network (CI).
+ * forward key, the Activepieces key fill, `redactKeys`, and when
+ * scripts/podman-forwarding.ts is run around an up and what its status says
+ * (SMD-2929). No stack and no network (CI).
  */
 function selfCheck(): number {
   const T = "2026-09-25 22:17:00.100000 ";
@@ -228,8 +229,15 @@ function selfCheck(): number {
   expect("withBrainKeys: a placeholder left over, in any case, is refused", throwsMatching(() => withBrainKeys(`${ingestFlow} __OB1_brain_key2__`, brainKeys), /still holds a placeholder/));
   // scripts/podman-forwarding.ts around the up (SMD-2929): when it is run and with what, and what its status says.
   const PODMANS = "Podman Engine|Conmon|OCI Runtime (crun)|Engine|";
-  const tail = (cmd: string[] | null) => (cmd === null ? "not run" : `${cmd.slice(0, 2).join(" ") === `${process.execPath} --no-env-file` && cmd[2].endsWith("/scripts/podman-forwarding.ts") ? "" : "wrongly: "}${cmd.slice(3).join(" ")}`);
-  expect("forwarding: under Docker's own engine the script is not run", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, "Engine|containerd|runc|")) === "not run" && tail(forwardingCommand("after-up", "ob1-orch-n8n", false, "")) === "not run");
+  // A command as the cases compare it: what follows the script's path, or "not run".
+  // One that is not this bun with --no-env-file on that script is marked "wrongly: "
+  // and so equals no case's text: a failing case prints its name alone, never the mark.
+  const tail = (cmd: string[] | null) => {
+    if (cmd === null) return "not run";
+    const asMeant = cmd.slice(0, 2).join(" ") === `${process.execPath} --no-env-file` && cmd[2].endsWith("/scripts/podman-forwarding.ts");
+    return `${asMeant ? "" : "wrongly: "}${cmd.slice(3).join(" ")}`;
+  };
+  expect("forwarding: under Docker's own engine, and under one that answers nothing, the script is not run", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, "Engine|containerd|runc|")) === "not run" && tail(forwardingCommand("after-up", "ob1-orch-n8n", false, "")) === "not run");
   expect("forwarding: the docker CLI pointed at podman's engine runs it with the podman on PATH, without the kit's .env", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, PODMANS)) === "before-up");
   expect("forwarding: after the up it is handed the candidate's project", tail(forwardingCommand("after-up", "ob1-orch-n8n", false, PODMANS)) === "after-up --project ob1-orch-n8n");
   expect("forwarding: a docker that lists podman's machines is podman under another name, and the podman the script is handed, whatever its engine answers", ["", PODMANS, "Engine|containerd|runc|"].every((server) => tail(forwardingCommand("after-up", "ob1-orch-n8n", true, server)) === "after-up --project ob1-orch-n8n --podman docker"));
@@ -281,8 +289,9 @@ async function up(): Promise<void> {
   // and compose started the old one: a brain two migrations behind the tree,
   // with `--build` in the command (SMD-2210, measured).
   const stamp = `${run(["git", "rev-parse", "--short=12", "HEAD"]).out.trim() || "nogit"}+orch${Date.now()}`;
-  // A podman machine's leaked no-forwarding files (SMD-2929, netavark#1497), cleaned before compose makes the
-  // project's networks: one that takes a bridge name with such a file comes up forwarding nothing. Whatever that
+  // A podman machine's leaked no-forwarding files (SMD-2929, netavark#1497),
+  // cleaned before compose makes the project's networks: one that takes a
+  // bridge name with such a file comes up forwarding nothing. Whatever that
   // finds, the up goes on, since the check after it is what holds.
   const before = forwarding(tool, "before-up");
   if (before) {
@@ -298,8 +307,11 @@ async function up(): Promise<void> {
   // builds the image it and `mcp` run (SMD-2287 PR 6b; `server` did before).
   const r = compose(tool, ["up", "-d", "--build", "postgres", "migrate", "api", "proxy", "forwarder", ...adapter.services, ...variantServices], { OB1_GIT_SHA: stamp });
   if (r.code !== 0) throw new Error(`compose up failed:\n${r.err.slice(-2000)}`);
-  // And checked: a network of this project that forwards nothing is mended with nothing taken down, or named
-  // here, where the waits below would time out on it. The stack is left up, for a look; --down takes it away.
+  // The check after the up (SMD-2929): a network of this project that
+  // forwards nothing is mended with nothing taken down, or named here, where
+  // the waits below would time out on it; so too where a check found one and
+  // no check after the clean could be made. The stack is left up, for a
+  // look; --down takes it away.
   const after = forwarding(tool, "after-up");
   if (after) {
     process.stdout.write(after.out);

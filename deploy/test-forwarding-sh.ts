@@ -9,7 +9,7 @@
  * other. The stub logs its arguments, prints a line and exits as told. On PATH stand a stub `docker` and a stub
  * `podman` (each logs its call; docker's `machine list` and `version` answer as the files `lists` and `server` say)
  * and links to bash, dirname, cat, rm and bun, and nothing else: the runner's own docker and podman in /usr/bin are
- * not on it. Every run's working directory holds a `.env`, which the script must not be handed.
+ * not on it. The runs' working directory, `cwd`, holds a `.env`, which the script must not be handed.
  *
  * So what is read is: when the script is run and with what, when it is not, what each function returns for each
  * of the script's statuses, and what it says. Two rows run the real script, in a second tree, against the stub
@@ -148,8 +148,9 @@ fi
   ok(r.code === 0 && scriptCalls(r).join() === "script before-up --podman docker" && asked(r).join() === MACHINES && r.err === "", `a docker that is podman under another name, a link or a shim, lists podman's machines: the script is run with it, and its engine is not asked (${JSON.stringify(r.calls)})`);
   r = call(["forwarding_after_up", join(bin, "docker"), "ob1x-canary"], { lists: true, server: "down" });
   ok(r.code === 0 && scriptCalls(r).join() === `script after-up --project ob1x-canary --podman ${join(bin, "docker")}`, "…and by its path it is handed on by its path");
-  r = call(["forwarding_after_up", "/opt/shims/docker", "ob1x-canary"], { lists: true, server: PODMANS, path: `${bin}:/opt/shims` });
-  ok(scriptCalls(r).length === 0 && r.code === 0 && r.out === "returned 0\n" && r.err === "", `…while a runtime by a path that is no program's is asked, answers nothing, and is no stop: nothing run, nothing said (${JSON.stringify(r)})`);
+  // The stub docker on PATH would answer as podman to both questions: it is the runtime given that is asked.
+  r = call(["forwarding_after_up", "/opt/shims/docker", "ob1x-canary"], { lists: true, server: PODMANS });
+  ok(scriptCalls(r).length === 0 && r.code === 0 && r.out === "returned 0\n" && r.err === "", `…while a runtime by a path that is no program's answers nothing, whatever the docker on PATH would, and is no stop: nothing run, nothing said (${JSON.stringify(r)})`);
   r = call(["forwarding_before_up", "docker"]);
   ok(r.code === 0 && scriptCalls(r).length === 0 && r.out === "returned 0\n" && r.err === "" && asked(r).join("\n") === `${MACHINES}\n${ENGINE}`, `Docker's own engine: the script is not run and nothing is said (${JSON.stringify(r)})`);
   r = call(["forwarding_after_up", "docker", "ob1x-canary"]);
@@ -160,7 +161,8 @@ fi
   ok(r.code === 0 && scriptCalls(r).length === 0 && r.err.includes("the engine behind docker is podman's and no podman is on PATH"), `podman's engine and no podman on PATH: said, not run, no stop (${JSON.stringify(r)})`);
   r = call(["forwarding_after_up", "docker", "ob1x-canary"], { server: PODMANS, path: noPodman });
   ok(r.code === 0 && scriptCalls(r).length === 0 && r.err.includes("no podman is on PATH"), "…and after the up the same, which passes");
-  // A launcher that sources the file by a relative path, in a shell whose CDPATH would have `cd` print where it went.
+
+  // ── sourced by a relative path, in a shell whose CDPATH would have `cd` print where it went ──
   r = call(["forwarding_before_up", "podman"], { sh: "deploy/forwarding.sh", cwd: join(T, "stub"), more: { CDPATH: `${T}:${join(T, "stub")}` } });
   ok(r.code === 0 && scriptCalls(r).join() === "script before-up --podman podman" && r.err === "", `sourced by a relative path under a CDPATH that names its tree, it still finds the script beside it (${JSON.stringify(r)})`);
 
@@ -170,7 +172,7 @@ fi
     ok(r.code === 0 && scriptCalls(r).length === 1 && r.err.includes(`(before-up: exit ${exit}. Going on: the check once the stack is up is what holds.)`), `before-up exit ${exit}: said, and the function returns 0 (${JSON.stringify(r)})`);
   }
   r = call(["forwarding_before_up", "podman"], { tools: noBun });
-  ok(r.code === 0 && scriptCalls(r).length === 0 && r.err.includes("(before-up: exit 127. Going on"), `with no bun on PATH it says so and goes on (${JSON.stringify(r)})`);
+  ok(r.code === 0 && scriptCalls(r).length === 0 && r.err.includes("(before-up: exit 127. Going on"), `with no bun on PATH the shell's exit 127 is said, and it goes on (${JSON.stringify(r)})`);
   r = call(["forwarding_before_up", "podman"]);
   ok(r.out.includes("before the networks are made (scripts/podman-forwarding.ts before-up):") && !r.err.includes("Going on"), "it says what it runs, and nothing more where the script exits 0");
 
@@ -179,7 +181,7 @@ fi
   ok(r.code === 0 && scriptCalls(r).join() === "script after-up --project ob1x-canary --podman podman" && r.out.includes("whether ob1x-canary's outward networks forward") && r.err === "", `after the up the script's after-up is run for the project named (${JSON.stringify(r)})`);
   ok(r.calls.includes("dot-env not handed on"), "…without the working directory's .env");
   r = call(["forwarding_after_up", "podman", "ob1x-canary"], { exit: 3 });
-  ok(r.code === 1 && r.out.includes("a line of the script's") && !r.err.includes("Going on"), `after-up exit 3, a network that still forwards nothing: the function returns 1, the script's lines shown (${JSON.stringify(r)})`);
+  ok(r.code === 1 && r.out.includes("a line of the script's") && !r.err.includes("Going on"), `after-up exit 3, no check after the clean passed: the function returns 1, the script's lines shown (${JSON.stringify(r)})`);
   for (const exit of [1, 2, 4, 127, 137]) {
     r = call(["forwarding_after_up", "podman", "ob1x-canary"], { exit });
     ok(r.code === 0 && r.err.includes(`(after-up: exit ${exit}, so the check was not made. Going on.)`), `after-up exit ${exit} is a check that was not made: said, and no stop (${JSON.stringify(r)})`);
@@ -244,14 +246,14 @@ echo "went on"
   b = block(1, 1);
   ok(b.code === 1 && b.out === "" && b.calls.endsWith("advised=1"), "…and exits 1 so where the stop itself fails");
 
-  // ── canary.sh, run: without forwarding.sh beside it no verb passes ──
+  // ── canary.sh, run: without a forwarding.sh beside it that parses, no verb passes ──
   const canary = (name: string) => Bun.spawnSync(["bash", join(T, name, "deploy", "canary.sh"), "names"], { cwd, env: env({}), stdout: "pipe", stderr: "pipe" });
   let c = canary("alone");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("deploy/forwarding.sh is not beside canary.sh"), `canary.sh without forwarding.sh beside it is exit 2, saying so (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
   c = canary("broken");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("or this bash cannot parse it") && /forwarding\.sh: line \d+: /.test(c.stderr.toString()), `…and beside one that does not parse it is exit 2 too, bash's own line above its own (${c.exitCode}: ${c.stderr.toString().slice(0, 300)})`);
   c = canary("real");
-  ok(c.exitCode === 2 && !c.stderr.toString().includes("forwarding.sh") && c.stderr.toString().includes("no env file at"), `…and with it, it goes on to its own first refusal (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
+  ok(c.exitCode === 2 && !c.stderr.toString().includes("forwarding.sh") && c.stderr.toString().includes("no env file at"), `…and with the file whole beside it, it goes on to its own first refusal (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
   ok(Bun.spawnSync(["bash", "-n", CANARY_SH]).exitCode === 0 && Bun.spawnSync(["bash", "-n", FORWARDING_SH]).exitCode === 0, "both files parse");
 } finally {
   rmSync(T, { recursive: true, force: true });

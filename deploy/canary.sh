@@ -264,11 +264,11 @@ trap cleanup EXIT
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
-# forwarding_before_up and forwarding_after_up, which `up` runs around its
-# networks' making (SMD-2929). Asked for, and parsed by this bash, before it
-# is sourced: under bash 3.2 a `.` that fails, for a file that is not there or
-# one it cannot parse, ends the script through the EXIT trap with status 0,
-# and no guard on the `.` itself runs.
+# forwarding.sh's forwarding_before_up and forwarding_after_up, which `up`
+# runs around its networks' making (SMD-2929). The file is tested for, and
+# parsed by this bash, before it is sourced: under bash 3.2 a `.` that fails,
+# for a file that is not there or one it cannot parse, ends the script
+# through the EXIT trap with status 0, and no guard on the `.` itself runs.
 if ! { [ -f "$HERE/forwarding.sh" ] && [ -r "$HERE/forwarding.sh" ] && "$BASH" -n "$HERE/forwarding.sh"; }; then
   echo "deploy/forwarding.sh is not beside canary.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
   exit 2
@@ -1267,8 +1267,8 @@ case ",$(printf '%s' "$PASSES_RAW" | tr -s ' \t' ',,')," in *,board-sync,*) BOAR
 # A podman machine's leaked no-forwarding files (netavark#1497, SMD-2929),
 # cleaned before compose makes any network this run needs: one that takes a
 # bridge name with such a file comes up forwarding nothing, and `up -d` exits
-# 0. Nothing under another engine. Whatever it finds the run goes on, since
-# the check once the servers are up is what holds.
+# 0. Nothing under another engine. Whatever the clean finds, the run goes on,
+# since the check once the servers are up is what holds.
 forwarding_before_up "$RUNTIME"
 
 say "canary Postgres"

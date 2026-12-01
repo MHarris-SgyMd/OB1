@@ -6,23 +6,25 @@
 # no-forwarding file comes up forwarding nothing, and `up -d` exits 0
 # (deploy/README.md, "A fresh network that forwards nothing"). So:
 #
-#   forwarding_before_up RUNTIME          before the launcher's first `up` that can
-#                                         make a network: the script's `before-up`.
-#   forwarding_after_up RUNTIME PROJECT   once the stack's containers are up: its
-#                                         `after-up --project PROJECT`.
+#   forwarding_before_up RUNTIME          before the launcher's first `up`
+#                                         that can make a network: the
+#                                         script's `before-up`.
+#   forwarding_after_up RUNTIME PROJECT   once the stack's containers are up:
+#                                         its `after-up --project PROJECT`.
 #
 # RUNTIME is the launcher's own, docker or podman, as a name or a path.
 #
 # Both do nothing, and say nothing, where the engine RUNTIME talks to is not
-# podman's. The script reads a podman machine, and under another engine that
-# machine holds none of the launcher's networks. The engine is podman's, and
-# the script is run, in three cases:
+# podman's, and where RUNTIME answers neither question below (an engine that
+# is down, a runtime that is no program). The script reads a podman machine,
+# and under another engine that machine holds none of the launcher's
+# networks. The engine is podman's, and the script is run, in three cases:
 #   - RUNTIME is named `podman`: it is the podman the script is handed.
 #   - RUNTIME lists podman machines (`machine list`), the script's own first
-#     question: it is podman under another name, a `docker` that is a link to
-#     it or a shim that runs it, and is handed on as it is. A link names
-#     itself after its file, `docker version N`, so its version tells nothing;
-#     the docker CLI has no such command.
+#     question and no command of the docker CLI's: it is podman under another
+#     name, a `docker` that is a link to it or a shim that runs it, and is
+#     handed on as it is. A link names itself after its file,
+#     `docker version N`, so its version tells nothing.
 #   - RUNTIME's server names itself "Podman Engine": the docker CLI pointed at
 #     a podman machine. The script takes the `podman` on PATH; where there is
 #     none, that is said on stderr and nothing is run.
@@ -36,8 +38,8 @@
 # was not made is said and is no stop, since the launcher's own wait for its
 # stack is still to come: a machine that could not be read, a machine that
 # holds no network of PROJECT (the engine is podman's and not that
-# machine's), or a bun that could not run the script, whose own failures
-# exit 1.
+# machine's), or a bun that could not run the script (bun's own failures
+# exit 1).
 #
 # It needs bun on PATH, and runs the script beside this directory.
 
@@ -45,7 +47,7 @@
 # prints where it went, and the path here would be two lines.
 _FORWARDING_HERE="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-# The podman to hand the script, printed; nothing where the engine is another's.
+# The podman to hand the script, printed; nothing under another engine.
 # Neither question is a pipeline: a runtime that fails, or writes on past what
 # is read, ends nothing under the launcher's `set -e` and pipefail.
 _forwarding_podman() {

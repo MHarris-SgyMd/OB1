@@ -1872,22 +1872,22 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
   to it, or a shim), or the docker CLI pointed at a podman machine. The
   canary's `up` goes on whatever `before-up` finds. Where `after-up` exits
   3 it stops the canary's servers and exits 1, before its wait for the
-  canary's answer, which would give up after minutes: a transient failure
-  of the machine at that check stops a canary whose network was mended, and
-  the lines above the stop say which it was. A first check that was not
-  made is said, and that wait is what holds. Neither launcher
-  can name a machine: where podman's default one is stopped and another
-  runs, each run says so and makes no check. A stack brought up by hand,
-  stable's among them, has the two run by hand.
+  canary's answer, which would give up after minutes. A transient failure of
+  the machine at the check after the clean also stops a canary whose network
+  was mended, and the lines above the stop say which it was. A first check
+  that was not made is said, and that wait is what holds. Neither launcher can
+  name a machine: where podman's default one is stopped and another runs, each
+  run says so and makes no check. A stack brought up by hand, stable's
+  included, has the two run by hand.
 
 Every verb exits 0, saying why, where there is nothing for it to read:
 podman is not installed, podman is run as root, the machine is neither
 running nor starting, or its login is not root and it holds no netavark file
-(netavark writes none for a rootless engine). For the check `after-up`
-makes after its clean, nothing to read is no pass: the check before it read
-a network that failed. Podman or the machine failing is exit 2 at any point
-of a run (3 from `after-up` once its first check has failed), never a pass:
-a call that fails, or is
+(netavark writes none for a rootless engine). For the check
+`after-up` makes after its clean, nothing to read is no pass: the
+check before it read a network that failed. Podman or the machine
+failing is exit 2 at any point of a run (3 from `after-up` once its
+first check has failed), never a pass: a call that fails, or is
 killed for giving no answer in two minutes; a machine that stops after the
 write; a machine podman calls starting that is not up yet; the default
 machine stopped while another runs (name the one to read). A network list
