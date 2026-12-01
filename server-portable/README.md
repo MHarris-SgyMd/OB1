@@ -682,7 +682,15 @@ tickets its metadata files it under (a ticket row's `issue`, a note's
 `ticket`) and the first 50 others its text mentions (the rest counted in
 `claimedNotRead`): each claim's id, ticket, piece, holder, `ownKey` when the
 holder is the caller's own key, label, times and `state`, the first ten
-(`claimedMore` the rest). Over MCP `search_thoughts`, `search_thoughts_keyword`
+(`claimedMore` the rest). A live claim whose state is known also carries
+`waiting` (SMD-4596, migration 158): its `state`, `work` (in work), `maintainer`
+(waiting on the maintainer) or `parked`, and its `source`, `stamp` or `lease`
+(read from the week's lease, not a stamp). The text says it in a few words
+after the lease's end, `…, until …, waiting on the maintainer (by a stamp)` or
+`(from its lease, not a stamp)`, and a title after `since …`. An unknown state,
+a lapsed claim, and a state that could not be read add nothing. The label never
+carries a stamp's note. The state is read in the claims' own statement, so the
+label costs no read more. Over MCP `search_thoughts`, `search_thoughts_keyword`
 and `list_thoughts` print `⚠ Claimed: SMD-3379 piece "PR 1b-2" by codex since
 …, until … (claim …, label "…")` — `lapsed at …, never released` for a lapsed
 one — the piece and label quoted on one line as the holder's own words, and
@@ -1428,7 +1436,7 @@ brains, and a key equal to it names that thought.
 ## Work claims (SMD-3598)
 
 Every brain records who holds a ticket, or one piece of it, so two agents never
-build the same change (migration 115, SMD-3597). Four tools reach it, each over REST
+build the same change (migration 115, SMD-3597). Five tools reach it, each over REST
 and MCP alike:
 
 - **`claim_work`** (`POST /v1/claims`, write scope): a ticket (`SMD-3379`) and,
@@ -1452,7 +1460,46 @@ and MCP alike:
   counted them. A count, not a sign of activity: how often a holder renews is
   set by its client (a Claude Code agent at each commit and push, and its
   session hook's timer where the claims hook is pasted; the agent runner when it
-  publishes), and a live claim is held whatever it reads.
+  publishes), and a live claim is held whatever it reads. Each claim also carries
+  `waiting`, whose move it is (migration 158, SMD-4596; below).
+- **`set_claim_waiting`** (`POST /v1/claims/{id}/waiting`, write scope; SMD-4596,
+  migration 158): a stamp saying whose move a claim is. `state` is `work` (in work)
+  or `maintainer` (waiting on the maintainer), the holder's, with the claim's
+  `token` as a renewal takes it; or `parked` and `lifted`, an operator key's, by
+  its agent id, with no token. A `maintainer` stamp may name the work it waits
+  behind (`behind_ticket`, `behind_piece`; a piece alone is a piece of the claim's
+  own ticket), and any stamp a `note` of at most 500 characters. The answer is
+  `{outcome, claim}`: `outcome` is `stamped`, or `unchanged` when the caller's last
+  stamp said the same and nothing was written, so a client may stamp at every
+  turn; `claim` carries its `waiting` as it reads now. A stamp is not a renewal:
+  no lease moves and no renewal is counted. A park stands over the holder's
+  stamps until an operator lifts it: a holder's stamp under a park is written,
+  the claim still reads `parked`, and the stamp shows as `waiting.under`. A
+  lapsed claim not yet released takes a stamp. Never a token in any answer.
+
+**A claim's `waiting`** is `{state, source, since, by, byKind, note, behind, under}`
+on every claim `list_claims` lists and on `set_claim_waiting`'s answer:
+
+- `state`: `work`, `maintainer`, `parked`, or null when unknown.
+- `source`: where the state came from. `stamp`: a stamp says it, at `since`, by
+  the key `by` (`byKind` its kind). `lease`: no stamp says it, or only a `work`
+  stamp more than a day old, and the claim is live under a week's lease, which a
+  session sets when its pull request opens; read as `maintainer`, with `since`
+  null. A reading, not a stamp. `unknown`: neither.
+- `note` and `behind` (`{ticket, piece}`, `piece` null for a whole ticket) are
+  the stamper's own words: data. Over MCP the text quotes them on one line.
+- `under`: the holder's newest stamp beneath a park, or the `work` stamp a lease
+  reading is read over; null otherwise.
+
+`list_claims` says whether the state was read: `waitingRead` is true, or false
+with `waitingUnread` saying why, and then every claim's `waiting` is null and
+says nothing. `before_158`: the brain has no migration 158. `ungranted`: the
+server's role lacks SELECT on `work_claim_waits`, which a role granted the
+`claims` group before 158 does; `migrate.ts --grant <role> --groups claims`
+gives it, and preflight's `ticket claims` row says so. The listing itself still
+answers in both cases. `claim_work`, `renew_claim` and `release_claim` answer a
+claim with no `waiting` field: they do not read it. `set_claim_waiting` on a
+brain before 158 is a fault naming the migration.
 
 **The token** is a bearer secret to its key: anyone holding it under that key acts as
 the holder. It travels in a JSON body, never a URL, and as a bind parameter, never
@@ -1473,17 +1520,17 @@ calls does.
 | --- | --- | --- |
 | `WORK_CLAIMED` | 409 | A live claim covers the work. `heldBy` names each claim: id, holder, kind, times and `ownKey` (the caller's own key holds it: another session of it, or this one without its token), never its label. |
 | `CLAIM_LIMIT` | 409 | The holder already holds its cap of live claims — the operator's per-holder cap, or the built-in 50 — so a new claim is refused until one ends or an operator raises the cap (`set_work_claim_cap`). `cap` and `held` name the cap and the holder's live-claim count; a renewal is never capped (SMD-3606, migration 140). |
-| `CLAIM_NOT_YOURS` | 403 | Not this key with this token. `forced: true` means a force refused: the key is no operator by agent id. `ownKey: true`: the caller's own key holds it under a token this call did not give. |
-| `CLAIM_RELEASED` | 409 | A renewal of a claim that ended: released, or `takenOver` after it lapsed (stop work on it). `claim_work` with the caller's own ended claim's token, on that claim's work, answers it too, rather than making a new claim (SMD-3654); on other work the token is ignored and a new claim made. |
+| `CLAIM_NOT_YOURS` | 403 | Not this key with this token. `forced: true` means a force refused: the key is no operator by agent id. `ownKey: true`: the caller's own key holds it under a token this call did not give. `set_claim_waiting` answers it for a `work` or `maintainer` stamp from any caller but the holder. |
+| `CLAIM_RELEASED` | 409 | A renewal of a claim that ended: released, or `takenOver` after it lapsed (stop work on it). `claim_work` with the caller's own ended claim's token, on that claim's work, answers it too, rather than making a new claim (SMD-3654); on other work the token is ignored and a new claim made. `set_claim_waiting` answers it for any stamp of an ended claim, the holder's or an operator's. |
 | `CLAIM_NOT_FOUND` | 404 | No claim with that id. |
-| `REFUSED_CLAIM_INPUT` | 400 | An argument migration 115 refuses by its rule; `problem` names which (`ticket`, `piece`, `label`, `reason`, `token`, `lease`; `key_name`, a key named past 200 characters, is the deployment's to fix; `other`, a rule this server does not name). |
+| `REFUSED_CLAIM_INPUT` | 400 | An argument migration 115 refuses by its rule; `problem` names which (`ticket`, `piece`, `label`, `reason`, `token`, `lease`; `key_name`, a key named past 200 characters, is the deployment's to fix; `other`, a rule this server does not name). `set_claim_waiting` adds `note` and `behind` (migration 158: something to wait behind on a state other than `maintainer`, a blank piece, a claim waiting behind its own work), and answers `token` for a `work` or `maintainer` stamp sent without one. |
 | `REFUSED_CLAIM_KEY` | 403 | An ingested (importer's) key, which cannot claim. |
 | `CLAIM_CAP_UNATTRIBUTED` | 503 | `set_work_claim_cap` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `PRIORITY_UNATTRIBUTED`, for the cap setter (SMD-3606 PR 1b). |
 | `RELEASE_HOLDER_UNATTRIBUTED` | 503 | `release_holder_claims` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for the holder-release (SMD-3606 PR 3). |
 | `SUBJECT_REPO_UNATTRIBUTED` | 503 | `set_subject_repo` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong or refusing (`registry_misconfigured`, `registry_refused`: not retryable until an operator acts). |
 | `SUBJECT_REPO_TOO_MANY_KEYS` | 409 | `set_subject_repo`'s mapping would move more keys than one mapping takes: `keys`, `targets` (null where the keys alone passed the cap) and `max`. Nothing is set; batching is SMD-4559. |
 | `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
-| `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, which needs the id to classify an operator. |
+| `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, or `set_claim_waiting`'s `parked` or `lifted`, each of which needs the id to classify an operator. A `parked` or `lifted` from a key the registry does not classify operator is `REFUSED_NOT_OPERATOR` (403), as the operator-only tools below answer it. On `set_claim_waiting`'s `work` or `maintainer`, `forced: false` as on a renewal: the token is the claim's, so keep it. |
 
 A whole ticket and any of its pieces are the same work; two different pieces are not.
 Each call is one statement, so its own READ COMMITTED transaction holding one ticket's
@@ -1905,7 +1952,8 @@ MCP tools do rather than a copy of it:
   `release_stale_leases`, `run_worker`'s dry run), which the keyed REST POSTs
   (`/worker-retry-failed`, `/worker-release-leases`, `/worker-run`) call too.
   `core/claims.ts` holds the work-claim tools (`claim_work`, `renew_claim`,
-  `release_claim`, `list_claims`, SMD-3598) over migration 115's functions, and
+  `release_claim`, `list_claims`, SMD-3598; `set_claim_waiting`, SMD-4596, over
+  158's) over migration 115's functions, and
   `core/priority.ts` and `core/items.ts` the priority and open-item tools over 116's and
   117's. `core/caller.ts` is what those three share (SMD-3780): a store call that
   returns, rather than throws, the refusal the database raised (an argument, or for
