@@ -443,10 +443,7 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   return { ok: true, deleted: found.length };
 }
 
-/**
- * Write one of the bare repository's marker files, owner-only and never through a link, as every other runner write
- * (SMD-4743); a problem, not a throw, if it can't be written.
- */
+/** Write one of the bare repository's marker files, owner-only and never through a link (SMD-4743); a problem, not a throw, if it can't be written. */
 function writeMark(path: string, text: string): string | null {
   try {
     writeNoFollow(path, text);

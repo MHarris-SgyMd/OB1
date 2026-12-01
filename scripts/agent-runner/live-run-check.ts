@@ -206,7 +206,7 @@ export async function selfCheck(): Promise<number> {
       return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("refs/heads/wip") && !calls.some((c) => c.includes("update-ref") || c.includes("gc") || c.includes("fetch")) && !existsSync(join(bare, SWEEP_PENDING));
     }, "with sweep off (--plan), a due sweep is a refusal naming what it would delete: nothing deleted, pruned or fetched, and no marker");
     await ok(() => {
-      // SMD-4743: the sweep's own marker refuses a link too, before any ref is deleted.
+      // SMD-4743: a link planted at the sweep's own marker is refused too, before any ref is deleted.
       const bare = made("link-sweep.git");
       const target = join(tmp, "link-sweep-target");
       symlinkSync(target, join(bare, SWEEP_PENDING));
