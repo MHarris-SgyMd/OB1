@@ -7796,8 +7796,9 @@ makes the project's networks (it writes inside the podman machine: it
 removes the files of bridge names no network holds, and a `forwarding = 0`
 one on an outward network's bridge, turning forwarding back on) and
 `after-up --project ob1-orch-<tool>` once compose has brought the stack up,
-and stops there, naming the network, where one still forwards nothing. If
-`--up` fails so all the same: `--down`, run
+and stops there, naming the network and leaving the stack up, where one
+still forwards nothing. A check that could not be made is said, and `--up`
+goes on. If `--up` fails so all the same: `--down`, run
 `bun ../scripts/podman-forwarding.ts clean` (from `evals/`, as the kit is
 run), then `--up` again.
 `bun ../scripts/podman-forwarding.ts check --project ob1-orch-<tool>` (the

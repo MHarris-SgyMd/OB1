@@ -15,31 +15,43 @@
 #
 # Both do nothing, and say nothing, where the engine RUNTIME talks to is not
 # podman's. The script reads a podman machine, and under another engine that
-# machine holds none of the launcher's networks: Docker beside a podman
-# machine on one host would otherwise fail every `up`, for a project the
-# machine has never seen. The engine is podman's where RUNTIME is `podman`,
-# or where its server names itself so (the docker CLI pointed at a podman
-# machine).
+# machine holds none of the launcher's networks. The engine is podman's where
+# RUNTIME is named `podman`; where it is podman under another name, by its
+# own `--version` (a `docker` that is a link to podman, or a shim that runs
+# it); or where its server names itself so (the docker CLI pointed at a
+# podman machine).
 #
 # forwarding_before_up returns 0 always. What the script finds is said, and
 # the launcher goes on to its `up`: a file can leak the moment after, so
-# after-up is what holds. forwarding_after_up returns 1 where a network of
-# PROJECT still forwards nothing after the script's one clean, and 0
-# otherwise: a check that could not be made is said and is no stop, since the
-# launcher's own wait for its stack is still to come.
+# after-up is what holds. forwarding_after_up returns 1 where the script
+# exits 3: a network of PROJECT still forwards nothing after its one clean,
+# or forwarded nothing at its check and the clean failed or no check could
+# be made after it. It returns 0 otherwise. A first check that was not made
+# is said and is no stop, since the launcher's own wait for its stack is
+# still to come: a machine that could not be read, a machine that holds no
+# network of PROJECT (the engine is podman's and not that machine's), or a
+# bun that could not run the script, whose own failures exit 1.
 #
-# It needs bun on PATH. FORWARDING_SCRIPT names another script to run, for
-# the suite (deploy/test-forwarding-sh.ts).
+# It needs bun on PATH, and runs the script beside this directory.
 
 _FORWARDING_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The podman to hand the script, printed; nothing where the engine is another's.
+# Each question is asked in a command substitution that is a `case`'s word:
+# what the runtime printed is what is read, and one that fails, or writes on
+# past it, ends nothing under the launcher's `set -e` and pipefail.
 _forwarding_podman() {
   local runtime="$1"
   case "${runtime##*/}" in
     podman) printf '%s' "$runtime"; return 0 ;;
   esac
-  "$runtime" version --format '{{range .Server.Components}}{{.Name}}|{{end}}' 2>/dev/null | grep -q 'Podman Engine' || return 0
+  case "$("$runtime" --version 2>/dev/null)" in
+    *[Pp]odman*) printf '%s' "$runtime"; return 0 ;;
+  esac
+  case "$("$runtime" version --format '{{range .Server.Components}}{{.Name}}|{{end}}' 2>/dev/null)" in
+    *"Podman Engine"*) ;;
+    *) return 0 ;;
+  esac
   if command -v podman >/dev/null 2>&1; then
     printf podman
   else
@@ -48,7 +60,7 @@ _forwarding_podman() {
 }
 
 _forwarding_run() {
-  bun --no-env-file "${FORWARDING_SCRIPT:-$_FORWARDING_HERE/../scripts/podman-forwarding.ts}" "$@"
+  bun --no-env-file "$_FORWARDING_HERE/../scripts/podman-forwarding.ts" "$@"
 }
 
 forwarding_before_up() {
@@ -67,7 +79,7 @@ forwarding_after_up() {
   [ -n "$podman" ] || return 0
   echo "whether $2's outward networks forward (scripts/podman-forwarding.ts after-up):"
   _forwarding_run after-up --project "$2" --podman "$podman" || rc=$?
-  [ "$rc" != 1 ] || return 1
+  [ "$rc" != 3 ] || return 1
   [ "$rc" = 0 ] || echo "(after-up: exit $rc, so the check was not made. Going on.)" >&2
   return 0
 }

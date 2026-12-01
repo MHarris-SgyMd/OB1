@@ -1856,16 +1856,26 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
 - **`before-up` and `after-up --project NAME`** are that rule as two
   commands, for a launcher. `before-up` is `clean`, run again while it exits
   1, three times at most. `after-up` is `check` for the stack just brought
-  up and, where it exits 1, one `clean` and the check again: exit 1 then
-  says a network of that stack still forwards nothing. `deploy/canary.sh up`
-  and the eval kit's `--up` run both where their engine is podman's
-  (`deploy/forwarding.sh`): the canary's `up` goes on whatever `before-up`
-  finds, and where `after-up` exits 1 it stops the canary's servers and
-  exits 1, in seconds, where its wait for the canary's answer would give up
-  after minutes. A stack brought up by hand, stable's among them, has them
-  run by hand.
+  up and, where it fails, one `clean` and the check again. It exits 3 where
+  a network of that stack still forwards nothing, or forwarded nothing and
+  the clean failed or no check could be made after it: once a check has
+  failed, only one that passes clears it. That is 3 and not 1, which is
+  also what bun gives a script it could not run. Where the first check
+  finds no network on the machine carrying NAME, the stack is on another
+  engine than that machine's: it says so, exits 2 as a check that was not
+  made, and writes nothing.
+- **Who runs them:** `deploy/canary.sh up` (through `deploy/forwarding.sh`)
+  and the eval kit's `--up`, where their engine is podman's: podman itself,
+  under its own name or as `docker`, or the docker CLI pointed at a podman
+  machine. The canary's `up` goes on whatever `before-up` finds. Where
+  `after-up` exits 3 it stops the canary's servers and exits 1, before its
+  wait for the canary's answer, which would give up after minutes. A check
+  that was not made is said, and that wait is what holds. Neither launcher
+  can name a machine: where podman's default one is stopped and another
+  runs, each run says so and makes no check. A stack brought up by hand,
+  stable's among them, has the two run by hand.
 
-Both verbs exit 0, saying why, where there is nothing for them to read:
+Every verb exits 0, saying why, where there is nothing for it to read:
 podman is not installed, podman is run as root, the machine is neither
 running nor starting, or its login is not root and it holds no netavark file
 (netavark writes none for a rootless engine). Podman or the machine failing

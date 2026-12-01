@@ -367,9 +367,11 @@ jobs:
       # scripts/podman-forwarding.ts around its `up`, against a stub docker,
       # a stub podman and a stub script: the script is run where the engine
       # is podman's and not where it is another's, and each function's
-      # return for each of the script's statuses. One row runs the real
-      # script against a podman with no machine, and one reads canary.sh for
-      # where its `up` calls the two.
+      # return for each of the script's statuses. Two rows run the real
+      # script against a podman with no machine. The rest are of canary.sh:
+      # where its `up` makes the two calls, read as whole lines; the block
+      # after the second, run with stubs for what it calls; and canary.sh
+      # itself, run without forwarding.sh beside it.
       - name: forwarding.sh against stub runtimes and a stub script
         run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone

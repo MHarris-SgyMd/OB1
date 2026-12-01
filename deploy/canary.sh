@@ -265,7 +265,10 @@ trap cleanup EXIT
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 # forwarding_before_up and forwarding_after_up, which `up` runs around its
-# networks' making (SMD-2929).
+# networks' making (SMD-2929). Asked for before it is sourced: under bash 3.2
+# a `.` that fails ends the script through the EXIT trap with status 0, and
+# no guard on the `.` itself runs.
+[ -r "$HERE/forwarding.sh" ] || { echo "deploy/forwarding.sh is not beside canary.sh (in $HERE): this checkout is not whole." >&2; exit 2; }
 # shellcheck source=deploy/forwarding.sh
 . "$HERE/forwarding.sh"
 # Set once stable's project is known (SMD-2873): <stable>-canary.
@@ -1349,6 +1352,7 @@ canary_compose up -d --no-deps forwarder
 # And checked now they are up (SMD-2929): a network of the canary that forwards
 # nothing is mended by the script with nothing taken down, or the run stops
 # here and names it, where the wait below would give up on it after minutes.
+# A check that was not made is said, and the wait below is what holds.
 if ! forwarding_after_up "$RUNTIME" "$CANARY"; then
   canary_compose stop api mcp app >/dev/null 2>&1 || true
   ADVISED=1
