@@ -26,7 +26,11 @@ export const CONSISTENCY_CUTOFF = 9;
 /** The confidence is multiplied by this when the two answers' types differ. */
 export const CONSISTENCY_FACTOR = 0.6;
 export const LIMITS = { text: 20_000, context: 2_000, title: 120, tags: 3, tag: 40, project: 120 } as const;
-/** How long a completion holds its outcome, in seconds: past it another may take it (a server that stopped mid-capture). Longer than one capture's model calls at the brain's defaults. */
+/**
+ * How long a completion holds its outcome, in seconds: past it another may take it (a server that stopped mid-capture).
+ * Longer than one capture's model calls at the brain's defaults; not renewed, so a capture that waits longer (a raised
+ * OB1_LLM_TIMEOUT, a long wait for a model slot) can lose the outcome, and is then answered OUTCOME_TAKEN with its thought.
+ */
 export const LEASE_S = 300;
 
 const SYSTEM_PROMPT = [
@@ -43,7 +47,7 @@ const SYSTEM_PROMPT = [
 
 /** Both wrapper tags in a text defanged (`</capture>` → `</_capture>`, `<context>` → `<_context>`), so neither field can close its wrapper or open the other's. */
 export const defang = (raw: string) =>
-  raw.replace(/<\s*(\/?)\s*(capture|context)\s*>/gi, (_m, slash: string, tag: string) => `<${slash}_${tag.toLowerCase()}>`);
+  raw.replace(/<\s*(\/?)\s*(capture|context)\b[^>]*>/gi, (_m, slash: string, tag: string) => `<${slash}_${tag.toLowerCase()}>`);
 
 export function userPrompt(text: string, context: string, hint?: CaptureType): string {
   const must = hint ? `\nThe type is known: you MUST answer "type": "${hint}".` : "";
@@ -58,13 +62,16 @@ export const wellFormed = (s: string) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\u
 /** The model's object read into a classification: anything out of shape is replaced, as the recipe did, never trusted. */
 export function readClassified(json: Record<string, unknown>, text: string, hint?: CaptureType): Classified {
   // Well-formed last: a lone surrogate in the model's JSON would fail the tags' jsonb cast, and a cut could make one.
-  const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? wellFormed(v.trim().slice(0, max)) : null);
+  // A value holding a NUL is none: Postgres stores no NUL in text, and the outcome's insert would fail after the model calls.
+  const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() && !v.includes("\u0000") ? wellFormed(v.trim().slice(0, max)) : null);
   const type = hint ?? (TYPES.includes(json.type as CaptureType) ? (json.type as CaptureType) : "idea");
   const tags = Array.isArray(json.tags)
     ? [...new Set(json.tags.map((t) => str(t, LIMITS.tag)?.toLowerCase()).filter((t): t is string => !!t))].slice(0, LIMITS.tags)
     : [];
   const due = str(json.due_date, 40);
-  const day = due && /^\d{4}-\d{2}-\d{2}/.test(due) && !Number.isNaN(Date.parse(due.slice(0, 10))) ? due.slice(0, 10) : null;
+  // A real calendar day from the year 0001: Date.parse rolls 2026-02-31 over to March, and Postgres refuses it, and year 0000.
+  const ymd = due && /^\d{4}-\d{2}-\d{2}/.test(due) ? due.slice(0, 10) : null;
+  const day = ymd && !ymd.startsWith("0000-") && !Number.isNaN(Date.parse(`${ymd}T00:00:00Z`)) && new Date(`${ymd}T00:00:00Z`).toISOString().slice(0, 10) === ymd ? ymd : null;
   const n = Number(json.confidence ?? 7);
   return {
     type,
@@ -142,10 +149,10 @@ export default definePlugin({
           const threshold = t ? Number(t.threshold) : THRESHOLD.start;
           const auto = hint_type !== undefined || classified.confidence / 10 >= threshold;
           const [o] = await sql<{ id: string }>`
-            INSERT INTO classification_outcomes (model, item_type, confidence, auto_classified, title, tags, project, due_date, text, classified_by, trust)
+            INSERT INTO classification_outcomes (model, item_type, confidence, auto_classified, title, tags, project, due_date, text, classified_by, classified_agent, trust)
             VALUES (${first.model}, ${classified.type}, ${classified.confidence}, ${auto}, ${classified.title},
                     (SELECT coalesce(array_agg(t ORDER BY n), '{}') FROM jsonb_array_elements_text((${JSON.stringify(classified.tags)}::text)::jsonb) WITH ORDINALITY AS x(t, n)),
-                    ${classified.project}, ${classified.due_date}::date, ${text}, ${ctx.caller.name}, ${trust ?? null})
+                    ${classified.project}, ${classified.due_date}::date, ${text}, ${ctx.caller.name}, ${ctx.caller.agentId ?? null}, ${trust ?? null})
             RETURNING id`;
           return { id: o.id, threshold, auto };
         });
@@ -154,7 +161,7 @@ export default definePlugin({
     }),
     complete: operation({
       title: "Complete a classification with the person's verdict",
-      description: `Records whether the person accepted an outcome classify made, and, if they did, captures its text through the core as the caller (source adaptive-capture; the classification in metadata as classified_type, title, tags, project, due_date and confidence). The type's threshold then moves ${THRESHOLD.step} down when accepted (it auto-classifies sooner) or up when declined, within ${THRESHOLD.min} to ${THRESHOLD.max}. correction records the type the person said it is; the capture keeps the classifier's. An outcome is completed once: completing it again answers what the first did (already). Only the key that classified it may complete it: any other, or an id no outcome has, is NO_SUCH_OUTCOME (404). OUTCOME_BUSY (409) while another completion of it is running; ask again once it has answered. A refusal of the core's capture is CORE_REFUSED: 503 when the core says it is worth retrying, 422 otherwise, with the outcome left open.`,
+      description: `Records whether the person accepted an outcome classify made, and, if they did, captures its text through the core as the caller (source adaptive-capture; the classification in metadata as classified_type, title, tags, project, due_date and confidence). The type's threshold then moves ${THRESHOLD.step} down when accepted (it auto-classifies sooner) or up when declined, within ${THRESHOLD.min} to ${THRESHOLD.max}. correction records the type the person said it is; the capture keeps the classifier's. An outcome is completed once: completing it again answers what the first did (already). Only the key that classified it may complete it: any other, or an id no outcome has, is NO_SUCH_OUTCOME (404). OUTCOME_BUSY (409) while another completion of it is running; ask again once it has answered. A completion holds the outcome for 300 s; one whose capture outlasts that can lose it to another completion, and is answered OUTCOME_TAKEN (409) with the thought it captured (thought_id). A refusal of the core's capture is CORE_REFUSED: 503 when the core says it is worth retrying, 422 otherwise, with the outcome left open.`,
       scope: "capture",
       method: "POST",
       path: "/outcomes/{outcome_id}/complete",
@@ -179,17 +186,18 @@ export default definePlugin({
         };
         const read = () => ctx.db.tx((sql) => sql<OutcomeRow>`
           SELECT id, item_type, title, tags, project, due_date::text AS due_date, confidence, text, capture_key, user_accepted, user_correction, thought_id, completed_at
-            FROM classification_outcomes WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name}`);
+            FROM classification_outcomes WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND classified_agent IS NOT DISTINCT FROM ${ctx.caller.agentId ?? null}::text`);
         const answered = async (o: OutcomeRow) => ok({
           outcome_id, accepted: o.user_accepted === true, correction: (o.user_correction as CaptureType | null) ?? null,
           thought_id: o.thought_id, threshold: await readThreshold(o.item_type), already: true,
         });
-        // Taken first, so two completions never both capture: the core takes no client_key from a capture-only key.
-        const [o] = await ctx.db.tx((sql) => sql<OutcomeRow>`
-          UPDATE classification_outcomes SET claimed_at = now()
-           WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND completed_at IS NULL
-             AND (claimed_at IS NULL OR claimed_at < now() - ${LEASE_S}::int * interval '1 second')
-          RETURNING id, item_type, title, tags, project, due_date::text AS due_date, confidence, text, capture_key, trust, user_accepted, user_correction, thought_id, completed_at`);
+        // Taken first, so two completions within the lease never both run: the second is OUTCOME_BUSY. Its token names
+        // this claim, so a give-back or the completion touches only the claim this call holds.
+        const [o] = await ctx.db.tx((sql) => sql<OutcomeRow & { claim_token: string }>`
+          UPDATE classification_outcomes SET claimed_at = now(), claim_token = gen_random_uuid()
+           WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND classified_agent IS NOT DISTINCT FROM ${ctx.caller.agentId ?? null}::text
+             AND completed_at IS NULL AND (claimed_at IS NULL OR claimed_at < now() - ${LEASE_S}::int * interval '1 second')
+          RETURNING id, item_type, title, tags, project, due_date::text AS due_date, confidence, text, capture_key, trust, user_accepted, user_correction, thought_id, completed_at, claim_token::text AS claim_token`);
         if (!o) {
           const [seen] = await read();
           if (!seen) return refuse(404, "NO_SUCH_OUTCOME", { outcome_id });
@@ -197,7 +205,10 @@ export default definePlugin({
           return refuse(409, "OUTCOME_BUSY", { outcome_id, message: "another completion of this outcome is running; ask again once it has answered" });
         }
 
+        const token = o.claim_token;
+        const giveBack = () => ctx.db.tx((sql) => sql`UPDATE classification_outcomes SET claimed_at = NULL, claim_token = NULL WHERE id = ${outcome_id} AND claim_token = ${token}::uuid AND completed_at IS NULL`);
         let thoughtId: string | null = null;
+        try {
         if (accepted) {
           const metadata: Record<string, string | number> = { classified_type: o.item_type, title: o.title.slice(0, 200), confidence: o.confidence };
           if (o.tags.length) metadata.tags = o.tags.join(", ").slice(0, 200);
@@ -207,7 +218,7 @@ export default definePlugin({
           // answer lost, or the server stopped before the outcome was marked) captures one thought.
           const captured = await ctx.call("capture_thought", { content: o.text ?? "", source: "adaptive-capture", metadata, ...(o.trust ? { trust: o.trust } : {}), ...(ctx.caller.scope === "capture" ? {} : { client_key: o.capture_key }) });
           if (!captured.ok) {
-            await ctx.db.tx((sql) => sql`UPDATE classification_outcomes SET claimed_at = NULL WHERE id = ${outcome_id} AND completed_at IS NULL`);
+            await giveBack();
             return refuse(captured.refusal.retryable ? 503 : 422, "CORE_REFUSED", { refused: captured.refusal.code });
           }
           thoughtId = captured.value.id;
@@ -216,8 +227,8 @@ export default definePlugin({
         const done = await ctx.db.tx(async (sql) => {
           const [won] = await sql<{ item_type: string }>`
             UPDATE classification_outcomes
-               SET user_accepted = ${accepted}, user_correction = ${correction ?? null}, thought_id = ${thoughtId}, completed_at = now(), text = NULL, claimed_at = NULL
-             WHERE id = ${outcome_id} AND completed_at IS NULL
+               SET user_accepted = ${accepted}, user_correction = ${correction ?? null}, thought_id = ${thoughtId}, completed_at = now(), text = NULL, claimed_at = NULL, claim_token = NULL
+             WHERE id = ${outcome_id} AND completed_at IS NULL AND claim_token = ${token}::uuid
             RETURNING item_type`;
           if (!won) return null;
           // One statement, so completions of two outcomes at once each move the threshold.
@@ -231,11 +242,20 @@ export default definePlugin({
           return Number(t.threshold);
         });
         if (done === null) {
-          // Completed meanwhile by a call that took it past the lease: answered as it stands.
+          // The lease ran out under this call, and another completion took the outcome. A thought this call captured is
+          // said, not hidden: the outcome is the other's.
+          if (thoughtId !== null) return refuse(409, "OUTCOME_TAKEN", { outcome_id, thought_id: thoughtId, message: `the capture outlasted the ${LEASE_S} s lease and another completion took the outcome; the thought captured here is thought_id` });
           const [now] = await read();
-          return answered(now);
+          if (now?.completed_at !== null && now !== undefined) return answered(now);
+          return refuse(409, "OUTCOME_BUSY", { outcome_id, message: "another completion of this outcome is running; ask again once it has answered" });
         }
         return ok({ outcome_id, accepted, correction: correction ?? null, thought_id: thoughtId, threshold: done, already: false });
+        } catch (err) {
+          // A fault (a throw from the core call or the database) gives the claim back, so a retry is not OUTCOME_BUSY for
+          // the lease's length; the fault itself is the runtime's 500.
+          await giveBack().catch(() => {});
+          throw err;
+        }
       },
     }),
     thresholds: operation({

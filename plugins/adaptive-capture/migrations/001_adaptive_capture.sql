@@ -22,15 +22,19 @@ CREATE TABLE IF NOT EXISTS classification_outcomes (
   due_date        date,
   -- The text classified, kept only until the outcome is completed: then it is the thought's, or was declined.
   text            text,
-  -- The key that classified it: the only key that completes it.
+  -- The key that classified it, by name and by its agent id (null when the registry gave none): the only key that
+  -- completes it. The id too, so a key minted later under a retired name takes over none of its open outcomes.
   classified_by   text        NOT NULL,
+  classified_agent text,
   -- What the text is, as the caller declared it (capture_thought's trust), for the capture; null for none.
   trust           text        CHECK (trust IN ('operator', 'agent', 'ingested')),
   -- Random: the capture's client_key for a key that can read (the core takes none from a capture-only key), so a
   -- completion retried after its capture landed captures once, and no other writer can name it.
   capture_key     uuid        NOT NULL DEFAULT gen_random_uuid(),
-  -- When a completion took the outcome: another waits it out, or takes it past the lease (a server stopped mid-capture).
+  -- When a completion took the outcome, and its token: another waits it out, or takes it past the lease (a server
+  -- stopped mid-capture); a completion gives back, or completes, only the claim its token names.
   claimed_at      timestamptz,
+  claim_token     uuid,
   user_accepted   boolean,
   -- The type the person said it should have been, when they corrected it.
   user_correction text,
