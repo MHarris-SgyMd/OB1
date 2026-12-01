@@ -350,10 +350,10 @@ export function installDir(): string {
 
 // ── The execute layer: the real RunDeps/LiveDeps and the run ──────────────────────────────────────────────
 
-/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3, the $1 the resume needs, and the session time caps (about an hour a run, split worker/review/resume). */
+/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
 export const RUN_LIMITS: RunLimits = {
-  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1,
-  workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000,
+  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1,
+  workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
 };
 /** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
 const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd"> = { model: "claude-opus-5-5", effort: "xhigh", maxTurns: 200 };
