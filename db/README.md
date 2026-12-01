@@ -6211,8 +6211,8 @@ one a raw `BEGIN` opened); a transaction's handle is refused for one.
 
 ## Sleep: the passes in work periods (SMD-1794)
 
-`sleep.ts` runs re-embed, extraction, consolidation and, since SMD-3306 PR
-6b-2, the subject sweep in work periods: a
+`sleep.ts` runs re-embed, extraction, consolidation, since SMD-3306 PR 6b-2
+the subject sweep and, since SMD-2298 PR 4b-3, re-tag in work periods: a
 period begins once a pass has work and no live write has landed for
 `--capture` seconds, its passes pause within `--poll` seconds of a live write
 until `--capture` seconds pass with none, and it ends once its pools drain —
@@ -6227,8 +6227,9 @@ bun sleep.ts --url … --dry-run     # the idle reading and each pass's pool; wr
 #   --statement-timeout SECONDS (300; 0: the role's or database's own)   --work-mem MB (4)   --maintenance-work-mem MB (64)
 #   --max-wait SECONDS (60; 1 to 86,400): among the scheduler's own calls waiting for a share of a model server's slots, consolidation's go first, and one queued this long goes first at the next turn, after older ones that go first; not a timeout (SMD-3379 PR 2c-2); also the most one stretch of extraction's calls holds consolidation and a model subject sweep back where they yield to it (SMD-4495)
 #   --dump-dir DIR (none): each consolidation pass appends every verdict to DIR/<its pass key>.jsonl, consolidate.ts's --dump, each file created 0600 (SMD-3203)
+#   --retag on|off (on): off keeps re-tag out of the periods — its check, its pool, its key on the row — the maintainer's opt-out; re-tag is then a hand run's, a follower by hand not refused (SMD-2298 PR 4b-3)
 #   --quiet and --budget were removed in 2.0.0, refused with 2 (Upgrading to 2.0.0, below)
-#   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left, or with a pass a statement held or the subject sweep held or set down, or no work but a backlog a model switch leaves aside or the sweep held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (each pass's start, checked before the first period, included, but the subject sweep's, which sets it down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start before, which is retried) · 75 a migration seen (under the coordinator its supervisor starts it again at once; run by hand, run it again once the migration is done) · 130 a signal before one period ended, or a second signal
+#   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left, or with a pass a statement held or the subject sweep or re-tag held or set down, or no work but a backlog a model switch leaves aside or the sweep or re-tag held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (each pass's start, checked before the first period, included, but the subject sweep's and re-tag's, which set each down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start before, which is retried) · 75 a migration seen (under the coordinator its supervisor starts it again at once; run by hand, run it again once the migration is done) · 130 a signal before one period ended, or a second signal
 ```
 
 **Running it.** On the compose stack, as a pass of the coordinator: `sleep`
@@ -6239,7 +6240,8 @@ in `deploy/.env`'s `OB1_PASSES` runs `sleep.ts --follow` as its child
 numbers, and
 `OB1_SLEEP_STATEMENT_TIMEOUT`, `OB1_SLEEP_WORK_MEM` and
 `OB1_SLEEP_MAINTENANCE_WORK_MEM` for its budget, digits only, and
-`OB1_SLEEP_DUMP_DIR` for `--dump-dir`, passed only when set (SMD-2678, SMD-3203;
+`OB1_SLEEP_DUMP_DIR` for `--dump-dir` and `OB1_SLEEP_RETAG` for `--retag`, each
+passed only when set (SMD-2678, SMD-3203, SMD-2298;
 `deploy/README.md`, "The `sleep` pass instead", has the first start, the
 move from the `workers` pass and the dump's volume). Before its first period
 on a release with the subject sweep, settle the sweep's first pool
@@ -6316,8 +6318,9 @@ lineage rows a whole read, an empty window moving it on, so on an idle brain
 an orphan far into a large table is found one whole read a window later — a
 one-shot run, and `--dry-run`, walk up to 100 windows, having no later read. A
 pass held begins none: one a statement held (**Its budget**, below), re-embed
-set aside or set down, the subject sweep held or set down (a set-down is tried
-again at the next period's start, or by the next rescan). The subject sweep's
+set aside or set down, the subject sweep or re-tag held or set down (a
+set-down is tried again at the next period's start, or by the next rescan).
+The subject sweep's
 claims are read forward (**The subject sweep**, below): a thought it set back
 behind the rest begins no period. A one-shot run exits 0 once a read finds no work — at
 once, or when what it found has been done elsewhere; `--dry-run` says whether a
@@ -6743,6 +6746,50 @@ behind a sweep call past it on a model server of one slot meets, its claim
 failed for `--retry-failed` (2 of 200 measured calls, the reasoning on); and
 a row that shows a hung judgement before its limit has passed.
 
+**Re-tag** (SMD-2298 PR 4b-3). `retag.ts`'s following run ([`retag.ts`](#retagts),
+below) gives each thought whose tags are behind its text or the recorded key's
+recipe the capture's tag extractor's answer, one call to the metadata model a
+thought. It starts where the subject sweep does, once extraction's whole pool
+has drained or a statement holds it, once a period: it calls extraction's own
+model, so a capture's extraction goes first. It yields to extraction's calls
+wherever the judge's passes do (SMD-4495's rule), and where the judge's model
+is another on one local model server it also waits between its calls while a
+judge call, consolidation's or a model subject sweep's, is in flight, each
+turn between the two models able to load the other (on test-live [38t]'s stub,
+2 model changes in 52 calls with the wait and 23 in 47 without). Its run pools
+the backlog again at every pass — no capture trigger feeds it;
+`rebuild_derived`'s requeue does — and the period stays open until what is
+behind is re-tagged. Where `ob1_config.retag_key` records no key, the first
+period records this stack's (the metadata model and this tree's tag prompt
+version), as a first run by hand does, and re-tags the corpus behind it: on a
+brain tagged at capture under that model, the thoughts tagged before 061 and
+the captures that fell back. **Upgrading to the release that brings it:**
+`--dry-run`'s `retag` line counts that first period (in the stack, `podman
+compose -f deploy/compose.yaml run --rm --no-deps coordinator
+db/coordinator.ts run sleep --dry-run`); a `retag.ts --follow` run by hand
+keeps the scheduler down while it runs re-tag, as a re-embed follower does, so
+stop it and retire its row as preflight's `workers` row says, or set
+`OB1_SLEEP_RETAG=off` to keep it. The scheduler never switches a key: while
+`ob1_config.retag_key` records another — a model changed in `deploy/.env`, a
+new prompt version — re-tag is held (`key`), its log and preflight's `sleep`
+row giving the ways out: `cd db && OB1_METADATA_MODEL=<the stack's model> bun
+retag.ts --url $DATABASE_URL --switch-key --limit 1` from a checkout at the
+stack's release, the scheduler's runs taking the rest; where the recorded key
+is another model's at this prompt version, that model set back in
+`deploy/.env` and `api` and the coordinator recreated (`up -d api
+coordinator`); a newer tree's key left to that tree. The hold is read before
+the start's check, at each idle poll, each period's start and each poll while
+re-tag runs: its run reads the key once, so a key recorded under it stops it
+after the thought in hand. Anything else that ends it sets it down for the
+period alone, by the sweep's rule — its start's refusal by its kind, any other
+end of its own `failed` — said on the row, the others running on, re-armed at
+the next period or rescan; a statement past its timeout holds it until a
+restart. Its follower's edits are marked background, as re-embed's are, so
+they pause no period. `--retag off` (`OB1_SLEEP_RETAG=off`) keeps it out, the
+maintainer's opt-out, and so does a metadata model name no row carries
+(`retagKeyUnfit`), said once: re-tag is then a hand run's, a follower by hand
+its runner, not refused.
+
 **Its budget** (SMD-2679, SMD-1794's step 2; stated until SMD-1499 derives it
 from the brain's size) — its session settings; the clock went in 2.0.0:
 
@@ -6828,7 +6875,10 @@ passes meet their start's refusals again, and each names which it is:
 - but the subject sweep's: whatever refuses it, at the check, a period's
   start or mid-pass, sets it down for the period alone, or holds it — another
   pool named, a trip on its judge model — and the scheduler runs on (**The
-  subject sweep**, above; SMD-3306 PR 6b-2).
+  subject sweep**, above; SMD-3306 PR 6b-2);
+- and re-tag's, by the sweep's rule: whatever refuses it sets it down for the
+  period alone, or holds it — another key recorded — and the scheduler runs on
+  (**Re-tag**, above; SMD-2298 PR 4b-3).
 
 **Heartbeat.** `--follow` stamps `heartbeat:sleep` at least every minute,
 with `slept`, the current or last period's start and, once it is over, its

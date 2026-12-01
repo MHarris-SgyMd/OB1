@@ -346,7 +346,7 @@ export function planPass(census: Census, groups: Map<string, BrainRow[]>, full =
     // rows[0] keeps the old names for good and the ticket would be stale
     // forever while the writer called it unchanged (tenth review pass).
     // A row whose TAGS fell back (a provider timeout at capture) is not the
-    // plan's concern: repairing tags is SMD-1975's worker, for every thought,
+    // plan's concern: repairing tags is SMD-2298's worker, for every thought,
     // not this sync's for ticket rows alone — a branch that lived here from
     // the seventh review pass to the twelfth and left before the merge.
     const written = rows.find((r) => r.metadata?.linear_updated_at === have) ?? rows[0];
@@ -983,7 +983,7 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
     const where = head !== rows[0] ? ` on ${head.id}, which already holds the text` : "";
     // One question of the row: what differs between what it holds and the
     // facets plus the refusal clear. No model call on this branch: the text is
-    // already Linear's, and a row whose tags fell back at capture is SMD-1975's
+    // already Linear's, and a row whose tags fell back at capture is SMD-2298's
     // retag worker's to repair, for every thought — not this sync's for ticket
     // rows alone (the branch that did it here left before the merge).
     const patch = facetPatch(head.metadata ?? {}, { ...facets, ...staleRefusal });
@@ -1473,7 +1473,7 @@ function selfCheck(): Promise<number> {
   const planForgot = planPass(census, g2, false, new Set(["SMD-2000", "SMD-1936"].map(identityHash)));
   ok(JSON.stringify(planForgot) === JSON.stringify({ fetch: ["SMD-1936"], missing: [], stale: ["SMD-1936"], extra: ["SMD-9"], unchanged: 0, forgotten: ["SMD-2000"] }),
     `plan: a forgotten ticket with no row is left out, neither missing nor fetched; one with a row is planned as any (${JSON.stringify(planForgot)})`);
-  // A row whose tags fell back at capture is not the plan's concern (SMD-1975's worker repairs tags for every thought).
+  // A row whose tags fell back at capture is not the plan's concern (SMD-2298's worker repairs tags for every thought).
   ok(planPass([{ identifier: "SMD-1936", updatedAt: issue.updatedAt }], new Map([["SMD-1936", [row("F", text, { ...issueFacets(issue), metadata_extraction_failed: "provider_timeout" }, null, null)]]])).unchanged === 1, "fallback tags on a current row do not make the ticket stale");
   const fresh = planPass(census, new Map([["SMD-1936", [row("b", text, { linear_updated_at: "2026-09-22T01:00:00.000Z" }, null, null)]], ["SMD-2000", [row("d", "", { linear_updated_at: "2026-09-22T02:00:00.000Z" }, null, null)]]]));
   ok(fresh.fetch.length === 0 && fresh.unchanged === 2, "an equal linear_updated_at is unchanged and fetches nothing");
@@ -1656,7 +1656,7 @@ function selfCheck(): Promise<number> {
     ok(planPass([c0], new Map([["SMD-1936", [row("R", text, withFacets, null, null)]]])).stale.length === 0, "a census row whose names match the facets is unchanged");
     ok(planPass([{ ...c0, project: "Release Eng" }], new Map([["SMD-1936", [row("R", text, withFacets, null, null)]]])).stale.length === 1, "…a renamed project makes the ticket stale though updatedAt did not move");
     ok(planPass([{ ...c0, status: "Todo" }], new Map([["SMD-1936", [row("R", text, withFacets, null, null)]]])).stale.length === 1 && planPass([{ ...c0, labels: ["Improvement", "infrastructure"] }], new Map([["SMD-1936", [row("R", text, { ...withFacets, labels: ["infrastructure", "Improvement"] }, null, null)]]])).stale.length === 1, "…a renamed state or a changed label set too, the labels compared in one order");
-    // A head holding the text with fallback tags is left to SMD-1975's worker: no model call, nothing written here.
+    // A head holding the text with fallback tags is left to SMD-2298's worker: no model call, nothing written here.
     r = await run(chatDenied, [row("F", text, { ...withFacets, topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" }, null, null)]);
     ok(r.r.outcome === "unchanged" && r.calls.length === 0, `the head holding the text with fallback tags: nothing written, no call — the retag worker's job (${r.calls.join("; ")})`);
     // Tenth review pass: staleness is judged on the row that carries the watermark; a thrown fetch is a batch refused whole; the grammar is one spelling; the vector is paid for before the tags.
