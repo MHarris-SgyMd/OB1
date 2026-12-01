@@ -264,6 +264,17 @@ trap cleanup EXIT
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
+# forwarding.sh's forwarding_before_up and forwarding_after_up, which `up`
+# runs around its networks' making (SMD-2929). The file is tested for, and
+# parsed by this bash, before it is sourced: under bash 3.2 a `.` that fails,
+# for a file that is not there or one it cannot parse, ends the script
+# through the EXIT trap with status 0, and no guard on the `.` itself runs.
+if ! { [ -f "$HERE/forwarding.sh" ] && [ -r "$HERE/forwarding.sh" ] && "$BASH" -n "$HERE/forwarding.sh"; }; then
+  echo "deploy/forwarding.sh is not beside canary.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
+  exit 2
+fi
+# shellcheck source=deploy/forwarding.sh
+. "$HERE/forwarding.sh"
 # Set once stable's project is known (SMD-2873): <stable>-canary.
 CANARY=""
 
@@ -1253,6 +1264,13 @@ fi
 BOARD_NAMED=""
 case ",$(printf '%s' "$PASSES_RAW" | tr -s ' \t' ',,')," in *,board-sync,*) BOARD_NAMED=1 ;; esac
 
+# A podman machine's leaked no-forwarding files (netavark#1497, SMD-2929),
+# cleaned before compose makes any network this run needs: one that takes a
+# bridge name with such a file comes up forwarding nothing, and `up -d` exits
+# 0. Nothing under another engine. Whatever the clean finds, the run goes on,
+# since the check once the servers are up is what holds.
+forwarding_before_up "$RUNTIME"
+
 say "canary Postgres"
 canary_compose up -d --wait postgres
 CANARY_PG="$(container_of "$CANARY" postgres)"
@@ -1335,6 +1353,17 @@ canary_compose up -d --no-deps --force-recreate app
 # the proxy first, so a canary from before the forwarder hands its port over.
 canary_compose up -d --no-deps proxy
 canary_compose up -d --no-deps forwarder
+# And checked now they are up (SMD-2929): a network of the canary that forwards
+# nothing is mended by the script with nothing taken down, or the run stops
+# here and names it, where the wait below would give up on it after minutes.
+# It stops too where a check found one and no check after the clean could be
+# made. A first check that was not made is said, and the wait below holds.
+if ! forwarding_after_up "$RUNTIME" "$CANARY"; then
+  canary_compose stop api mcp app >/dev/null 2>&1 || true
+  ADVISED=1
+  echo "a network of the canary forwarded nothing, and no check after the clean passed (the lines above say which: it still does not forward, or that check could not be made). Where it does not forward, the canary's servers reach nothing on the host, or its port answers nothing. The canary's REST core, MCP server and operator GUI are stopped; see deploy/README.md, \"A fresh network that forwards nothing\", and re-run $RERUN.$COORD_SAID" >&2
+  exit 1
+fi
 BASE="http://127.0.0.1:$PORT/mcp"
 say "canary at $BASE"
 # Up when its keyed /health is the REST core's record: the MCP server built on
