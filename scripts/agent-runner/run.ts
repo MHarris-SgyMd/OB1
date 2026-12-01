@@ -30,6 +30,7 @@ import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, run
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
+import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -106,15 +107,29 @@ export type RunInput = {
 };
 
 /**
+ * How the one resume ended, for the PR body's line (publish.ts): `none`, no resume ran; `taken`, its commit is the one
+ * gated; `way-out`, it took the way out and wrote no bundle; `no-commit`, it made no new commit; `not-taken`, its
+ * changes weren't taken (its session didn't finish, its bundle was unusable or over the bounds, or the review's second
+ * read couldn't read it). In every case but `taken`, the commit gated is the reviewed one.
+ */
+export type ResumeKind = "none" | "taken" | "way-out" | "no-commit" | "not-taken";
+
+/**
  * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read,
- * which is what gets pushed, and the model text the PR body fences (the worker's last report, and the review's
- * findings).
+ * which is what gets pushed, the runner's own facts the PR body states (the diff's stat, how the resume ended), and the
+ * model text it fences (the worker's report, the resume's words, and the review's findings).
  */
 export type Publishable = {
   /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's. */
   head: string;
-  /** The worker's last report: the resumed run's when its commit was taken, or when it committed nothing (its words say why it left the findings); else the first run's. Either falls back to the first run's when the resume reported nothing. */
+  /** The worker's report on the commit gated: the resumed run's when its commit was taken (the first run's if it said nothing), else the first run's, whose commit is the one gated. */
   workerReport: string;
+  /** How the one resume ended (`none` when none ran). */
+  resume: ResumeKind;
+  /** The resumed worker's own words when it took the way out or made no new commit, so the PR shows why it left the findings; null otherwise, or when it said nothing. */
+  resumeReport: string | null;
+  /** `git diff --stat` of the commit gated over the base, as the runner took it (its file names are the branch's): empty if it couldn't be taken. */
+  diffStat: string;
   /**
    * The findings listed open in the PR body: the review's own that the second read didn't read as addressed (all of
    * them, as the first report gave them, when no resume was taken), each with the second read's answer when the resume
@@ -123,8 +138,8 @@ export type Publishable = {
   openFindings: string[];
   /**
    * The review's findings its second read found a taken resume addressed (SMD-4573): the review session itself,
-   * resumed, read the resume's changes against them. Cut 3b-2b's PR body is to list them as the review read them,
-   * beside the resume's report (publish.ts takes no such field yet).
+   * resumed, read the resume's changes against them. The PR body lists them as the review read them, beside the
+   * resume's report (publish.ts buildPrBody).
    */
   addressed: string[];
 };
@@ -411,29 +426,31 @@ function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, bra
 const RESUME_REF = "refs/runner/resume";
 
 /**
- * Whether the resume's commit can be taken, its commit and its staged bundle; else why not, and whether its report
- * still speaks for the branch. A takeable commit is taken only once the second review has read it (keepResumeBundle).
+ * Whether the resume's commit can be taken, its commit, its staged bundle and its net diff over the base; else why not,
+ * and how the resume ended (`kind`): it took the way out (wrote no bundle), made no new commit, or its changes weren't
+ * taken. A takeable commit is taken only once the second review has read it (keepResumeBundle).
  */
-type ResumeTake = { takeable: true; head: string; staged: string } | { takeable: false; why: string; report: boolean };
+type ResumeTake = { takeable: true; head: string; staged: string; diff: string } | { takeable: false; why: string; kind: Exclude<ResumeKind, "none" | "taken"> };
 
 /**
  * Read the resumed worker's bundle, or say why its commit can't be taken. Its bundle is copied into the run's directory
  * once (copyBundleIn), and that copy is verified as the first bundle's was, then imported with fsck into a staging ref
- * (RESUME_REF), never the branch. Its commit can be taken only when it is new and builds on the reviewed one: the copy
+ * (RESUME_REF), never the branch. Its commit can be taken only when it is new, builds on the reviewed one, and its
+ * branch stays within the runner's bounds with its diff under the size cap (size.ts, SMD-4635): the copy
  * is then left staged, for keepResumeBundle to rename over the first run's kept bundle once the second review has read
  * it, or for the run to discard; otherwise the copy is taken out here. Nothing here writes the branch: the run sets it
  * to whichever commit it gates. The staging ref is dropped on every path.
  */
-function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; head: string; git: GitRun }): ResumeTake {
-  const { dir, bundlePath, bareRepo, branch, head, git } = o;
-  const unusable = (why: string): ResumeTake => ({ takeable: false, why: `the resume's bundle was unusable (${trunc(why)})`, report: false });
-  // A resumed worker that wrote no bundle took the way out, or left the findings: said so, not as a bad bundle. The
-  // run keeps the reviewed commit and lists the findings open, as it has since cut 2b; whether a resume's way out
-  // should hand the ticket back instead, as the resume brief says, is 3b-2b's to decide (docs, "Cuts").
+function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; base: string; head: string; sizeCapBytes: number; git: GitRun }): ResumeTake {
+  const { dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git } = o;
+  const unusable = (why: string): ResumeTake => ({ takeable: false, why: `the resume's bundle was unusable (${trunc(why)})`, kind: "not-taken" });
+  // A resumed worker that wrote no bundle took the way out: said so, not as a bad bundle. The run keeps the reviewed
+  // commit and lists the findings open, and a publish shows the worker's reason beside them (the maintainer's
+  // decision for cut 3b-2b, 2026-11-30: publish when there is a reviewed commit).
   try {
     lstatSync(bundlePath);
   } catch {
-    return { takeable: false, why: "the resumed worker wrote no bundle", report: false };
+    return { takeable: false, why: "the resumed worker wrote no bundle (it took the way out)", kind: "way-out" };
   }
   const staged = `${bundleFile(dir)}.resume`;
   const copied = copyBundleIn(bundlePath, staged);
@@ -448,10 +465,24 @@ function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; bran
     if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
     const resumed = commitAt(git, bareRepo, RESUME_REF);
     if (resumed === null) return unusable("its ref doesn't resolve to a commit");
-    if (resumed === head) return { takeable: false, why: "the resumed worker made no new commit", report: true };
+    if (resumed === head) return { takeable: false, why: "the resumed worker made no new commit", kind: "no-commit" };
     if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
+    // A refusal said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short:
+    // the problem's own length is bounded (size.ts: at most five paths, each shown printable). A read that failed is
+    // the runner's, not a bound the branch is over.
+    const notTaken = (r: SizeRefusal): ResumeTake => ({
+      takeable: false,
+      why: r.bound === "unread" ? `the resume's branch couldn't be read (${r.problem})` : `the resume's branch is over the runner's bounds (${BOUND_WORDS[r.bound]}: ${r.problem})`,
+      kind: "not-taken",
+    });
+    // Before anything of it is read whole, as the first run's: a resume over the bounds is not takeable, so neither the
+    // review's second read nor the gate reads it.
+    const big = sizeProblem(git, bareRepo, base, resumed);
+    if (big) return notTaken(big);
+    const diff = boundedDiff(git, bareRepo, base, resumed, sizeCapBytes);
+    if (!diff.ok) return notTaken(diff);
     takeable = true;
-    return { takeable: true, head: resumed, staged };
+    return { takeable: true, head: resumed, staged, diff: diff.text };
   } finally {
     drop();
     if (!takeable) discard(staged);
@@ -471,13 +502,6 @@ function keepResumeBundle(dir: string, staged: string): { ok: boolean; problem: 
     discard(staged);
     return { ok: false, problem: trunc(`${(e as Error)?.message ?? e}`) };
   }
-}
-
-/** The textual diff of the imported commit over the base, with the gate's own flags (gate.ts checkDiff): --text, no external diff, no textconv. */
-function takeDiff(git: GitRun, bareRepo: string, base: string, head: string): { ok: boolean; text: string; problem: string | null } {
-  const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, head]);
-  if (d.code !== 0) return { ok: false, text: "", problem: trunc(d.stderr) };
-  return { ok: true, text: d.stdout, problem: null };
 }
 
 /** Write the diff beside the record, owner-only and never through a link. */
@@ -574,8 +598,19 @@ export async function run(input: RunInput): Promise<RunResult> {
   // push all see the same objects, whatever the ref holds later.
   let head = resolveHead(git, bareRepo, branch);
   if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
-  const diff1 = takeDiff(git, bareRepo, base, head);
-  if (!diff1.ok) return finish("review", "work-failure", `the diff couldn't be taken: ${diff1.problem}`, false);
+  // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
+  // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole
+  // (SMD-4635). The bound is recorded by its key, which the hand-back names in the runner's words; the note has the
+  // problem in full.
+  const big = sizeProblem(git, bareRepo, base, head);
+  const diff1 = big === null ? boundedDiff(git, bareRepo, base, head, sizeCapBytes) : { ok: false as const, ...big };
+  if (!diff1.ok) {
+    const bound = diff1.bound;
+    // A read that failed is the runner's, not a bound the branch is over: said as such, and no bound recorded.
+    if (bound === "unread") return finish("review", "work-failure", `the worker's branch couldn't be read: ${diff1.problem}`, false);
+    updateRecord(dir, (r) => { r.bound = bound; });
+    return finish("review", "work-failure", `the worker's branch is over the runner's bounds (${BOUND_WORDS[bound]}): ${diff1.problem}`, false);
+  }
   writeDiff(dir, diff1.text);
 
   const review = reviewCheckout(dir);
@@ -599,6 +634,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // A resume is not taken unless its second read finished and answered every finding; one that addressed none is
   // taken all the same (maintainer, 2026-11-30), its findings open with the read's answers.
   let workerReport = w.report;
+  let resumeKind: ResumeKind = "none";
+  let resumeReport: string | null = null;
   let addressed: boolean[] = findings.map(() => false);
   let answers: string[] = findings.map(() => "");
   let added: string[] = [];
@@ -616,20 +653,21 @@ export async function run(input: RunInput): Promise<RunResult> {
     rmSync(bundlePath, { force: true });
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, head, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, report: false };
+    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
       // over the reviewed one, against its findings. A resume that read doesn't finish, or that leaves a finding
       // without an answer (an empty report, the way out, answers the run can't read), is not taken: its staged bundle
       // is discarded, and the reviewed commit and its bundle stay.
-      const own = takeDiff(git, bareRepo, head, take.head);
+      // Read up to the size cap, as every diff the run takes (size.ts boundedDiff, SMD-4635).
+      const own = boundedDiff(git, bareRepo, head, take.head, sizeCapBytes);
       let refused: string | null = own.ok ? null : `the resume's changes couldn't be diffed for the review's second read (${own.problem})`;
       let second: ReturnType<typeof parseSecondReview> | null = null;
       if (refused === null) {
         updateRecord(dir, (r) => { r.notes.push(`the resume made ${take.head}; resuming the review to read its changes ($${room.budgetUsd.toFixed(2)} left)`); });
         // The answer code is made now, after the resumed worker ended: nothing it wrote can hold it.
         const code = answerCode();
-        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.text, code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
+        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
         const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
         if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;
         else {
@@ -646,20 +684,24 @@ export async function run(input: RunInput): Promise<RunResult> {
       }
       if (refused === null && second !== null) {
         head = take.head;
+        resumeKind = "taken";
         workerReport = r2.report || w.report;
         ({ addressed, answers, added } = second);
-        const diff2 = takeDiff(git, bareRepo, base, head);
-        if (diff2.ok) writeDiff(dir, diff2.text);
+        // Its net diff, taken within the bounds before the resume was takeable (takeResume).
+        writeDiff(dir, take.diff);
         const taken = head;
         const read = `the review's second read: ${addressed.filter(Boolean).length} of ${findings.length} finding(s) addressed, ${added.length} new`;
-        updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}; ${read}${diff2.ok ? "" : `; its diff couldn't be taken (${diff2.problem}), so the kept diff is the first run's`}`); });
+        updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}; ${read}`); });
       } else {
         const why = refused;
+        resumeKind = "not-taken";
         updateRecord(dir, (r) => { r.notes.push(`${why}; keeping the pre-resume commit, findings listed open`); });
       }
     } else {
-      // A resume that finished but committed nothing keeps its report: it says why the findings were left.
-      if (take.report) workerReport = r2.report || w.report;
+      // The reviewed commit stays, and the first run's report with it, since that is the commit gated. A resume that
+      // took the way out or made no new commit keeps its words apart: they say why it left the findings.
+      resumeKind = take.kind;
+      if ((take.kind === "way-out" || take.kind === "no-commit") && r2.report.trim() !== "") resumeReport = r2.report;
       updateRecord(dir, (r) => { r.notes.push(`${take.why}; keeping the pre-resume commit, findings listed open`); });
     }
   } else if (decision.resume && sessionId === null) {
@@ -708,5 +750,21 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
   const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
-  return { ...passed, publishable: { head: gated, workerReport, openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary), addressed: findings.filter((_, i) => addressed[i]) } };
+  // The diff's stat for the PR body, taken with the runner's own git as every diff is (no external diff, no textconv,
+  // renames read as a delete and an add, as the gate reads them). The commit is within the runner's bounds by now, so
+  // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
+  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", base, gated]);
+  const diffStat = stat.code === 0 ? stat.stdout : "";
+  return {
+    ...passed,
+    publishable: {
+      head: gated,
+      workerReport,
+      resume: resumeKind,
+      resumeReport,
+      diffStat,
+      openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
+      addressed: findings.filter((_, i) => addressed[i]),
+    },
+  };
 }

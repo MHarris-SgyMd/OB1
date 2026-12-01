@@ -1401,11 +1401,41 @@ export type WorkClaim = {
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
   state: "live" | "lapsed" | "released";
+  /**
+   * Whose move the claim is (migration 158, SMD-4596), on the reads that ask it: list_claims, the claimed label's read
+   * and set_claim_waiting's answer. Null there when it was not read: a brain before 158, or a server role without
+   * SELECT on work_claim_waits (the page's `waitingUnread` says which). Absent from every other answer (claim_work,
+   * renew_claim, release_claim, a refusal's claims), which do not read it.
+   */
+  waiting?: ClaimWaiting | null;
 };
+/** A holder's stamp as 158's reader gives it beneath a park or a lease reading: in work or waiting on the maintainer, since when, by which key, its note and the work it waits behind. */
+export type ClaimStamp = { state: "work" | "maintainer"; since: string | null; by: string | null; byKind: string | null; note: string | null; behind: ClaimBehind | null };
+/** The work a claim waits behind: a ticket, whole (`piece` null) or one piece of it. The holder's word; nothing checks that a claim on it exists. */
+export type ClaimBehind = { ticket: string; piece: string | null };
+/**
+ * A claim's state as migration 158's ob1_work_claim_waiting reads it (SMD-4596): `work` (in work), `maintainer`
+ * (waiting on the maintainer) or `parked`, and where that came from. `source` `stamp`: a stamp says it, `since` its
+ * time, `by` and `byKind` its key. `lease`: no fresh stamp speaks and the claim is live under a week's lease, read as
+ * `maintainer` with `since` null. `unknown`: neither, `state` null. `note` and `behind` are the stamper's words.
+ * `under` is the holder's newest stamp beneath a park, or the `work` stamp a lease reading is read over.
+ */
+export type ClaimWaiting = {
+  state: "work" | "maintainer" | "parked" | null;
+  source: "stamp" | "lease" | "unknown";
+  since: string | null;
+  by: string | null;
+  byKind: string | null;
+  note: string | null;
+  behind: ClaimBehind | null;
+  under: ClaimStamp | null;
+};
+/** Why a page's claims carry `waiting: null` (SMD-4596): the brain is before migration 158, or the server's role lacks SELECT on work_claim_waits. */
+export type WaitingUnread = "before_158" | "ungranted";
 /** A list_work_claims page's place on its order (SMD-3606 PR 2): a claim's issue, piece_key (folded, '' for a whole-ticket claim), claimed_at (Postgres's text) and id. The store's `after` and the page's `next`. */
 export type ClaimPosition = { issue: string; pieceKey: string; claimedAt: string; id: string };
 /** A page of work claims (SMD-3606 PR 2, migration 143's keyset cursor): the claims, the next page's position while more follow (else null) and how many follow this page. */
-export type ClaimPage = { claims: WorkClaim[]; next: ClaimPosition | null; remaining: number };
+export type ClaimPage = { claims: WorkClaim[]; next: ClaimPosition | null; remaining: number; waitingUnread: WaitingUnread | null };
 /** The refusal codes 115's writers answer with (SMD-3597). */
 export type ClaimRefusalCode = "WORK_CLAIMED" | "CLAIM_LIMIT" | "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELEASED";
 /** A claim's lease as a renewal starts from it (SMD-3654), and the work claim_work asks it about: store.claimLease. Its ticket as 115 keyed it, and the releaser's kind, read whether board-sync ended it (SMD-3600). `byAgentId` (claim_work's form): the claim was made under an agent id, so 115's holder test needs that id to read it as the caller's (SMD-3705). */
@@ -1439,7 +1469,7 @@ export class ClaimRefused extends Error {
     this.name = "ClaimRefused";
   }
 }
-export type ClaimProblem = "ticket" | "piece" | "label" | "reason" | "token" | "lease" | "key_name" | "ingested" | "other";
+export type ClaimProblem = "ticket" | "piece" | "label" | "reason" | "token" | "lease" | "key_name" | "ingested" | "note" | "behind" | "other";
 
 /** Which argument a 22023 from 115 names, by its message's opening words (115's own wording, one rule each). */
 export function claimProblemOf(message: string): ClaimProblem {
@@ -1450,6 +1480,9 @@ export function claimProblemOf(message: string): ClaimProblem {
   if (/^not a claim token|needs the claim's token/.test(message)) return "token";
   if (/^a lease is /.test(message)) return "lease";
   if (/a holder's key name is at most/.test(message)) return "key_name";
+  // 158's (set_work_claim_waiting): a note past its length, and the three rules of the work a claim waits behind.
+  if (/^a note is at most/.test(message)) return "note";
+  if (/^a piece to wait behind|^only a claim waiting on the maintainer waits behind|^a claim cannot wait behind its own work/.test(message)) return "behind";
   return "other";
 }
 
@@ -1476,7 +1509,57 @@ export function normaliseWorkClaim(r: unknown, what: string): WorkClaim {
     // 152's count: a whole number, or null where uncounted (a claim from before 152) or not read (a brain before it).
     renewals: typeof o.renewals === "number" && Number.isInteger(o.renewals) && o.renewals >= 0 ? o.renewals : null,
     state: o.state as WorkClaim["state"],
+    // 158's state, only where the read asked for it (a `waiting` column or key): null when it could not be read.
+    ...("waiting" in o ? { waiting: normaliseClaimWaiting(o.waiting) } : {}),
   };
+}
+
+const WAITING_STATES = new Set(["work", "maintainer", "parked"]);
+const WAITING_SOURCES = new Set(["stamp", "lease", "unknown"]);
+/**
+ * 158's ob1_work_claim_waiting jsonb as the contract's ClaimWaiting (snake to camel, `behind.issue` as `ticket`).
+ * Null for a value that is no such object: the read was not made, or answered a shape this server does not know,
+ * and a state is never guessed.
+ */
+export function normaliseClaimWaiting(r: unknown): ClaimWaiting | null {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  if (!o || !WAITING_SOURCES.has(o.source as string) || (o.state !== null && !WAITING_STATES.has(o.state as string))) return null;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const time = (v: unknown): string | null => (typeof v === "string" || v instanceof Date ? isoTimestamp(v) : null);
+  const behind = (v: unknown): ClaimBehind | null => {
+    const b = v !== null && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+    return b && typeof b.issue === "string" ? { ticket: b.issue, piece: text(b.piece) } : null;
+  };
+  const u = o.under !== null && typeof o.under === "object" ? (o.under as Record<string, unknown>) : undefined;
+  return {
+    state: o.state as ClaimWaiting["state"], source: o.source as ClaimWaiting["source"], since: time(o.since), by: text(o.by), byKind: text(o.by_kind),
+    note: text(o.note), behind: behind(o.behind),
+    under: u && (u.state === "work" || u.state === "maintainer")
+      ? { state: u.state, since: time(u.since), by: text(u.by), byKind: text(u.by_kind), note: text(u.note), behind: behind(u.behind) } : null,
+  };
+}
+
+/** The refusal codes 158's set_work_claim_waiting answers with (SMD-4596). */
+export type WaitingRefusalCode = "CLAIM_NOT_FOUND" | "CLAIM_RELEASED" | "CLAIM_NOT_YOURS" | "NOT_OPERATOR";
+/**
+ * set_work_claim_waiting's jsonb answer, read (158, SMD-4596): `stamped`, `unchanged` (nothing written), or `refused`
+ * with its code. The claim carries its `waiting`. `kind` on NOT_OPERATOR: what the registry classifies the key
+ * (null: unclassified, or named by its name alone). Never a token: the function answers none.
+ */
+export type WaitingAnswer = { outcome: "stamped" | "unchanged" | "refused"; code: WaitingRefusalCode | null; claim: WorkClaim | null; kind?: string | null };
+const WAITING_OUTCOMES = new Set(["stamped", "unchanged", "refused"]);
+const WAITING_CODES = new Set(["CLAIM_NOT_FOUND", "CLAIM_RELEASED", "CLAIM_NOT_YOURS", "NOT_OPERATOR"]);
+/** set_work_claim_waiting's jsonb as the store's WaitingAnswer. An outcome or code it does not name throws, the answer unprinted, as 115's. */
+export function normaliseWaitingAnswer(r: unknown, what: string): WaitingAnswer {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  if (!o || !WAITING_OUTCOMES.has(o.outcome as string) || (o.code !== null && o.code !== undefined && !WAITING_CODES.has(o.code as string))
+      || ((o.outcome === "refused") !== (typeof o.code === "string"))) {
+    throw new Error(`${what} answered no envelope this server reads`);
+  }
+  const claim = o.claim === null || o.claim === undefined ? null : normaliseWorkClaim({ ...(o.claim as object), waiting: o.waiting ?? null }, what);
+  // 158 words NOT_OPERATOR `…; <name> is <kind>`: the kind is its last word, read off 158's own closed list.
+  const kind = o.code === "NOT_OPERATOR" ? (/ is (agent|ingested)$/.exec(String(o.message ?? ""))?.[1] ?? null) : undefined;
+  return { outcome: o.outcome as WaitingAnswer["outcome"], code: (o.code ?? null) as WaitingRefusalCode | null, claim, ...(kind !== undefined ? { kind } : {}) };
 }
 
 /**
@@ -2304,6 +2387,108 @@ function keyedOf(v: unknown, what: string): AgendaResult["keyed"] {
 }
 
 /**
+ * The item that gave a review-list row its key (migration 159, SMD-4596): `gated`, the open item the claim's ticket
+ * gates, as the agenda reads it; or `queued`, the ticket of a ranked row that waits behind this one, with that row's
+ * `piece`. Its level and due time are the ones compared.
+ */
+export type ReviewGate = { key: string; piece: string | null; level: number; dueAt: string | null; from: "gated" | "queued" };
+/**
+ * The work a review-list row waits behind, as its stamp names it, and where that put it: `front` is the claim id of
+ * the ranked row on exactly that work, null when no ranked row is (unclaimed, in work, parked, merged). The row is
+ * placed after its front unless `ring` (the rows wait behind each other) or `deep` (more than 10 links back) says it
+ * is ranked on its own.
+ */
+export type ReviewBehind = { ticket: string; piece: string | null; front: string | null; ring: boolean; deep: boolean };
+/**
+ * One row of the review list (migration 159): a live claim, its state as 158's reader gives it, and why it stands
+ * where it does. `rank` is null for a row of unknown state, which is listed after the ranked ones. `level` is the level
+ * of the claim's ticket as the agenda counts it and `levelTerm` the term that gave it (stated, inherited or unknown).
+ * `waitedSeconds` is a stamped row's wait; null for a row read from its lease, whose wait is not known, and which
+ * never rises. `size` is null until a size is stated (SMD-4600).
+ */
+export type ReviewItem = {
+  rank: number | null;
+  id: string;
+  issue: string;
+  piece: string | null;
+  holder: string;
+  holderKind: string | null;
+  label: string | null;
+  claimedAt: string;
+  expiresAt: string;
+  waiting: ClaimWaiting;
+  level: number;
+  levelTerm: PriorityTerm;
+  effective: number | null;
+  gates: ReviewGate | null;
+  waitedSeconds: number | null;
+  risen: boolean;
+  behind: ReviewBehind | null;
+  queued: number;
+  size: "small" | "large" | null;
+};
+/**
+ * The review list (migration 159): the first `limit` rows, the ranked ones in order and then those of unknown state;
+ * how many there are of each; the live claims left out, in work and parked; and the rise age applied, in hours (null:
+ * no row rises).
+ */
+export type ReviewListResult = {
+  items: ReviewItem[];
+  total: number;
+  ranked: number;
+  unknown: number;
+  leftOut: { inWork: number; parked: number };
+  riseHours: number | null;
+  now: string;
+};
+
+const LEVEL_TERMS = new Set(["level", "from_items", "inherited", "unknown"]);
+/** Migration 159's review_list answer; anything else throws, naming the call and nothing of the answer. */
+export function normaliseReviewList(r: unknown, what: string): ReviewListResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const lo = o?.left_out !== null && typeof o?.left_out === "object" ? (o.left_out as Record<string, unknown>) : undefined;
+  const num = (v: unknown): number => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  const count = (v: unknown): boolean => Number.isInteger(num(v)) && num(v) >= 0;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const isTime = (v: unknown): v is string | Date => typeof v === "string" || v instanceof Date;
+  if (!o || !Array.isArray(o.items) || !count(o.total) || !count(o.ranked) || !count(o.unknown) || !lo || !count(lo.in_work) || !count(lo.parked)
+      || (o.rise_hours !== null && !Number.isFinite(num(o.rise_hours))) || !isTime(o.now)) {
+    throw new Error(`${what} answered no review list this server reads`);
+  }
+  const bad = () => new Error(`${what} answered a review-list row this server cannot read`);
+  const items = (o.items as unknown[]).map((it): ReviewItem => {
+    const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
+    const waiting = normaliseClaimWaiting(i?.waiting);
+    const term = i?.level_term !== null && typeof i?.level_term === "object" ? (i.level_term as Record<string, unknown>) : undefined;
+    if (!i || typeof i.id !== "string" || typeof i.issue !== "string" || typeof i.holder !== "string" || !isTime(i.claimed_at) || !isTime(i.expires_at) || !waiting
+        || (i.rank !== null && (!Number.isInteger(num(i.rank)) || num(i.rank) < 1)) || !Number.isFinite(num(i.level)) || !term || !LEVEL_TERMS.has(term.term as string)
+        || !Number.isFinite(num(term.value)) || typeof i.risen !== "boolean" || !count(i.queued) || (i.waited_s !== null && !count(i.waited_s))
+        || (i.size !== null && i.size !== "small" && i.size !== "large")) throw bad();
+    // A row is ranked only as waiting on the maintainer; a state read from the lease carries no wait and never rises.
+    if ((i.rank !== null) !== (waiting.state === "maintainer") || (waiting.source !== "stamp" && (i.waited_s !== null || i.risen))) throw bad();
+    const g = i.gates === null || i.gates === undefined ? null : typeof i.gates === "object" ? (i.gates as Record<string, unknown>) : undefined;
+    if (g === undefined || (g && (typeof g.key !== "string" || !Number.isFinite(num(g.level)) || (g.from !== "gated" && g.from !== "queued") || (g.due !== null && g.due !== undefined && !isTime(g.due))))) throw bad();
+    const b = i.behind === null || i.behind === undefined ? null : typeof i.behind === "object" ? (i.behind as Record<string, unknown>) : undefined;
+    if (b === undefined || (b && (typeof b.issue !== "string" || typeof b.ring !== "boolean" || typeof b.deep !== "boolean" || (b.front !== null && typeof b.front !== "string")))) throw bad();
+    const { term: termName, value: termValue, ...detail } = term;
+    return {
+      rank: i.rank === null ? null : num(i.rank), id: i.id, issue: i.issue, piece: text(i.piece), holder: i.holder, holderKind: text(i.holder_kind), label: text(i.label),
+      claimedAt: isoTimestamp(i.claimed_at), expiresAt: isoTimestamp(i.expires_at), waiting,
+      level: num(i.level), levelTerm: { term: termName as PriorityTerm["term"], value: num(termValue), detail },
+      effective: i.effective === null || i.effective === undefined ? null : num(i.effective),
+      gates: g ? { key: g.key as string, piece: text(g.piece), level: num(g.level), dueAt: isTime(g.due) ? isoTimestamp(g.due) : null, from: g.from as ReviewGate["from"] } : null,
+      waitedSeconds: i.waited_s === null ? null : num(i.waited_s), risen: i.risen,
+      behind: b ? { ticket: b.issue as string, piece: text(b.piece), front: text(b.front), ring: b.ring as boolean, deep: b.deep as boolean } : null,
+      queued: num(i.queued), size: (i.size ?? null) as ReviewItem["size"],
+    };
+  });
+  return {
+    items, total: num(o.total), ranked: num(o.ranked), unknown: num(o.unknown), leftOut: { inWork: num(lo.in_work), parked: num(lo.parked) },
+    riseHours: o.rise_hours === null ? null : num(o.rise_hours), now: isoTimestamp(o.now),
+  };
+}
+
+/**
  * Every statement a writer's answer says it closed, newest first: 138's list, or from a brain before it the one it
  * named — a clear's own statement, a statement's `replaced`. One rule for set_priority, clear_priority and a finding's
  * accept (SMD-3671 PR 2: it was written three times).
@@ -3055,9 +3240,17 @@ export interface ThoughtStore {
    */
   listClaims(opts: { issue?: string; holder?: string; includeEnded?: boolean; limit?: number; after?: ClaimPosition }): Promise<ClaimPage>;
   /**
+   * Stamps whose move a claim is (migration 158's set_work_claim_waiting, SMD-4596): `work` and `maintainer` are the
+   * holder's, by its key and the claim's token; `parked` and `lifted` an operator key's, by its agent id, with no
+   * token. One statement in its own transaction, every value a bind parameter. A malformed argument throws
+   * ClaimRefused; any other raise is the store's fault. A database before 158 throws.
+   */
+  setClaimWaiting(opts: { id: string; state: "work" | "maintainer" | "parked" | "lifted"; token?: string; behindIssue?: string; behindPiece?: string; note?: string; actor?: Actor }): Promise<WaitingAnswer>;
+  /**
    * The unreleased claims — live, and lapsed but never released — on the tickets `issues` names, keyed as 115 keys
    * them (SMD-3599: a read's whole page at once, so a result says who holds a ticket it names, or held it and may
-   * have paused). By ticket, piece and claim time; at most `limit`. Never a token or its hash.
+   * have paused). By ticket, piece and claim time; at most `limit`. Never a token or its hash. Each carries its
+   * `waiting` (158), read in the same statement; null where the brain is before 158 or the role lacks the grant.
    */
   unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
@@ -3195,6 +3388,14 @@ export interface ThoughtStore {
     /** A ceiling on the call's statement, in ms (plan_context's deadline, SMD-2684); a stricter role or database setting is kept. Past it the call throws 57014. */
     timeoutMs?: number;
   }): Promise<AgendaResult>;
+  /**
+   * The review list (migration 159, SMD-4596): the live claims that wait on the maintainer, ranked, then those of
+   * unknown state; the ones in work and parked counted. `riseHours` absent is the database's default, 24. One
+   * statement. A database before 159 throws (42883), and so does any raise of 159's: 22023 for a weight 122
+   * refuses, which the core answers REFUSED_WEIGHTS, and 42501 for a role that may not read the claims (naming the
+   * table and the claims group) or what the score reads (naming the priority and items groups).
+   */
+  reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult>;
   /** One agenda row in query_log (migration 123): the scope and the items returned, in order. */
   logAgenda(row: QueryAgendaLog): Promise<void>;
   /** One plan_context row in query_log (migration 126, SMD-2684): the request, the knowledge hits and the board's tickets, in order. */
@@ -3571,7 +3772,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, jobSink: false, close: false,
 };

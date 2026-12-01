@@ -343,7 +343,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and fifty-eight (158) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and fifty-nine (159) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -384,7 +384,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2797,6 +2797,34 @@ alone, so a restatement of the one a racing delete left open is `unchanged`. Nee
 by name without any function the writers call; a re-apply is a no-op. test-schema
 [125], test-upgrade [20cc].
 
+Migration 159 adds the review list (SMD-4596's third PR): of the work already
+claimed, what the maintainer should review or merge next. The agenda orders what
+to start and leaves a claimed ticket out; nothing ordered the work that waits on
+the maintainer. `review_list(p_limit, p_rise_hours, p_weights, p_now)` reads the
+live claims, each with its state from `ob1_work_claim_waiting`. A claim waiting
+on the maintainer is ranked, by a stamp or read from its week's lease. A claim
+of unknown state is listed after the ranked rows, unranked, the oldest first. A
+claim in work and a parked one are left out and counted. The ranked order: the
+level of the claim's ticket as the agenda counts it, read through
+`effective_priority`; a row past the rise age, a stamped wait of at least
+`p_rise_hours` (24 by default, NULL for none), which a row read from its lease
+never is; SMD-4589's key, the higher level and then the sooner due time of one
+item among what the ticket gates (`ob1_gated_keys`) and the tickets of the rows
+queued behind it; the size, NULL for every row until SMD-4600 states one; a
+stamped row before one read from its lease, the longer wait first, then the
+older claim; ticket, piece and claim id. A row whose stamp names the work it
+waits behind is placed after its front, the ranked row on exactly that work,
+whatever its own keys. A chain is followed 10 links; a row further back, a row
+on a ring, and a row whose front is not on the list are each ranked on their own
+and say so. The function reads `work_claims` and `work_claim_waits`, and a role
+that may not read one is refused by the table's name (42501), never answered an
+empty list; one refused inside the score, for want of the priority or the items
+group, is told those groups. One function added, nothing redefined, and the agenda's answer is
+the same text before and after. Needs 115, 122, 128, 156 and 158; a re-apply is
+a no-op. The REST and MCP operation is `review_list`
+(server-portable/README.md, Work claims; docs/priority.md, "As built
+(SMD-4596)"). test-schema [144], test-upgrade [20cv].
+
 Migration 158 has a work claim say whose move it is (SMD-4596's first PR). A
 claim said who holds a piece of work and until when, and the length of its lease
 was the only hint of whether it was in work or waiting on the maintainer.
@@ -2817,7 +2845,9 @@ a claim made after. A stamp of an ended claim is refused, so the table's history
 is not copied row by row with the trigger on. 115's functions are
 left as 152 made them, and nothing is written on the upgrade. The `claims` group
 gains `SELECT, INSERT` on the table, carried to the roles that hold the group
-already. Needs 046 and 115; a re-apply is a no-op. test-schema [143],
+already. Needs 046 and 115; a re-apply is a no-op. The REST and MCP operation
+is `set_claim_waiting`, and `list_claims` and the `claimed` label read the state
+(SMD-4596's second PR; server-portable/README.md, Work claims). test-schema [143],
 test-upgrade [20cu].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
@@ -6181,8 +6211,8 @@ one a raw `BEGIN` opened); a transaction's handle is refused for one.
 
 ## Sleep: the passes in work periods (SMD-1794)
 
-`sleep.ts` runs re-embed, extraction, consolidation and, since SMD-3306 PR
-6b-2, the subject sweep in work periods: a
+`sleep.ts` runs re-embed, extraction, consolidation, since SMD-3306 PR 6b-2
+the subject sweep and, since SMD-2298 PR 4b-3, re-tag in work periods: a
 period begins once a pass has work and no live write has landed for
 `--capture` seconds, its passes pause within `--poll` seconds of a live write
 until `--capture` seconds pass with none, and it ends once its pools drain —
@@ -6197,8 +6227,9 @@ bun sleep.ts --url … --dry-run     # the idle reading and each pass's pool; wr
 #   --statement-timeout SECONDS (300; 0: the role's or database's own)   --work-mem MB (4)   --maintenance-work-mem MB (64)
 #   --max-wait SECONDS (60; 1 to 86,400): among the scheduler's own calls waiting for a share of a model server's slots, consolidation's go first, and one queued this long goes first at the next turn, after older ones that go first; not a timeout (SMD-3379 PR 2c-2); also the most one stretch of extraction's calls holds consolidation and a model subject sweep back where they yield to it (SMD-4495)
 #   --dump-dir DIR (none): each consolidation pass appends every verdict to DIR/<its pass key>.jsonl, consolidate.ts's --dump, each file created 0600 (SMD-3203)
+#   --retag on|off (on): off keeps re-tag out of the periods — its check, its pool, its key on the row — the maintainer's opt-out; re-tag is then a hand run's, a follower by hand not refused (SMD-2298 PR 4b-3)
 #   --quiet and --budget were removed in 2.0.0, refused with 2 (Upgrading to 2.0.0, below)
-#   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left, or with a pass a statement held or the subject sweep held or set down, or no work but a backlog a model switch leaves aside or the sweep held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (each pass's start, checked before the first period, included, but the subject sweep's, which sets it down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start before, which is retried) · 75 a migration seen (under the coordinator its supervisor starts it again at once; run by hand, run it again once the migration is done) · 130 a signal before one period ended, or a second signal
+#   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left, or with a pass a statement held or the subject sweep or re-tag held or set down, or no work but a backlog a model switch leaves aside or the sweep or re-tag held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (each pass's start, checked before the first period, included, but the subject sweep's and re-tag's, which set each down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start before, which is retried) · 75 a migration seen (under the coordinator its supervisor starts it again at once; run by hand, run it again once the migration is done) · 130 a signal before one period ended, or a second signal
 ```
 
 **Running it.** On the compose stack, as a pass of the coordinator: `sleep`
@@ -6209,7 +6240,8 @@ in `deploy/.env`'s `OB1_PASSES` runs `sleep.ts --follow` as its child
 numbers, and
 `OB1_SLEEP_STATEMENT_TIMEOUT`, `OB1_SLEEP_WORK_MEM` and
 `OB1_SLEEP_MAINTENANCE_WORK_MEM` for its budget, digits only, and
-`OB1_SLEEP_DUMP_DIR` for `--dump-dir`, passed only when set (SMD-2678, SMD-3203;
+`OB1_SLEEP_DUMP_DIR` for `--dump-dir` and `OB1_SLEEP_RETAG` for `--retag`, each
+passed only when set (SMD-2678, SMD-3203, SMD-2298;
 `deploy/README.md`, "The `sleep` pass instead", has the first start, the
 move from the `workers` pass and the dump's volume). Before its first period
 on a release with the subject sweep, settle the sweep's first pool
@@ -6286,8 +6318,9 @@ lineage rows a whole read, an empty window moving it on, so on an idle brain
 an orphan far into a large table is found one whole read a window later — a
 one-shot run, and `--dry-run`, walk up to 100 windows, having no later read. A
 pass held begins none: one a statement held (**Its budget**, below), re-embed
-set aside or set down, the subject sweep held or set down (a set-down is tried
-again at the next period's start, or by the next rescan). The subject sweep's
+set aside or set down, the subject sweep or re-tag held or set down (a
+set-down is tried again at the next period's start, or by the next rescan).
+The subject sweep's
 claims are read forward (**The subject sweep**, below): a thought it set back
 behind the rest begins no period. A one-shot run exits 0 once a read finds no work — at
 once, or when what it found has been done elsewhere; `--dry-run` says whether a
@@ -6713,6 +6746,50 @@ behind a sweep call past it on a model server of one slot meets, its claim
 failed for `--retry-failed` (2 of 200 measured calls, the reasoning on); and
 a row that shows a hung judgement before its limit has passed.
 
+**Re-tag** (SMD-2298 PR 4b-3). `retag.ts`'s following run ([`retag.ts`](#retagts),
+below) gives each thought whose tags are behind its text or the recorded key's
+recipe the capture's tag extractor's answer, one call to the metadata model a
+thought. It starts where the subject sweep does, once extraction's whole pool
+has drained or a statement holds it, once a period: it calls extraction's own
+model, so a capture's extraction goes first. It yields to extraction's calls
+wherever the judge's passes do (SMD-4495's rule), and where the judge's model
+is another on one local model server it also waits between its calls while a
+judge call, consolidation's or a model subject sweep's, is in flight, each
+turn between the two models able to load the other (on test-live [38t]'s stub,
+2 model changes in 52 calls with the wait and 23 in 47 without). Its run pools
+the backlog again at every pass — no capture trigger feeds it;
+`rebuild_derived`'s requeue does — and the period stays open until what is
+behind is re-tagged. Where `ob1_config.retag_key` records no key, the first
+period records this stack's (the metadata model and this tree's tag prompt
+version), as a first run by hand does, and re-tags the corpus behind it: on a
+brain tagged at capture under that model, the thoughts tagged before 061 and
+the captures that fell back. **Upgrading to the release that brings it:**
+`--dry-run`'s `retag` line counts that first period (in the stack, `podman
+compose -f deploy/compose.yaml run --rm --no-deps coordinator
+db/coordinator.ts run sleep --dry-run`); a `retag.ts --follow` run by hand
+keeps the scheduler down while it runs re-tag, as a re-embed follower does, so
+stop it and retire its row as preflight's `workers` row says, or set
+`OB1_SLEEP_RETAG=off` to keep it. The scheduler never switches a key: while
+`ob1_config.retag_key` records another — a model changed in `deploy/.env`, a
+new prompt version — re-tag is held (`key`), its log and preflight's `sleep`
+row giving the ways out: `cd db && OB1_METADATA_MODEL=<the stack's model> bun
+retag.ts --url $DATABASE_URL --switch-key --limit 1` from a checkout at the
+stack's release, the scheduler's runs taking the rest; where the recorded key
+is another model's at this prompt version, that model set back in
+`deploy/.env` and `api` and the coordinator recreated (`up -d api
+coordinator`); a newer tree's key left to that tree. The hold is read before
+the start's check, at each idle poll, each period's start and each poll while
+re-tag runs: its run reads the key once, so a key recorded under it stops it
+after the thought in hand. Anything else that ends it sets it down for the
+period alone, by the sweep's rule — its start's refusal by its kind, any other
+end of its own `failed` — said on the row, the others running on, re-armed at
+the next period or rescan; a statement past its timeout holds it until a
+restart. Its follower's edits are marked background, as re-embed's are, so
+they pause no period. `--retag off` (`OB1_SLEEP_RETAG=off`) keeps it out, the
+maintainer's opt-out, and so does a metadata model name no row carries
+(`retagKeyUnfit`), said once: re-tag is then a hand run's, a follower by hand
+its runner, not refused.
+
 **Its budget** (SMD-2679, SMD-1794's step 2; stated until SMD-1499 derives it
 from the brain's size) — its session settings; the clock went in 2.0.0:
 
@@ -6798,7 +6875,10 @@ passes meet their start's refusals again, and each names which it is:
 - but the subject sweep's: whatever refuses it, at the check, a period's
   start or mid-pass, sets it down for the period alone, or holds it — another
   pool named, a trip on its judge model — and the scheduler runs on (**The
-  subject sweep**, above; SMD-3306 PR 6b-2).
+  subject sweep**, above; SMD-3306 PR 6b-2);
+- and re-tag's, by the sweep's rule: whatever refuses it sets it down for the
+  period alone, or holds it — another key recorded — and the scheduler runs on
+  (**Re-tag**, above; SMD-2298 PR 4b-3).
 
 **Heartbeat.** `--follow` stamps `heartbeat:sleep` at least every minute,
 with `slept`, the current or last period's start and, once it is over, its
@@ -6874,7 +6954,7 @@ stopped one by the configuration its restart takes),
 `retagJob` is its own re-tag key (`retag:<model>@p<version>`, bounded as
 re-embed's is: the name in the alphabet, `<model>@p<version>` at most 120
 characters; kept by the parse since SMD-2298 PR 4b-2, written by a
-scheduler that runs re-tag since PR 4b-3, and acted on by preflight from PR
+scheduler that runs re-tag since PR 4b-3, and acted on by preflight since PR
 4b-4 — a row without one is from a scheduler that runs no re-tag: before 4b-3,
 under --retag off, or under a metadata model's name no row carries),
 and `aside` carries re-embed set aside on a model switch —
