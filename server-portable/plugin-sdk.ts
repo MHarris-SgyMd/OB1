@@ -19,6 +19,7 @@ import { UUID_RE, type PluginSql } from "./store.ts";
 import { ITEM_STATUSES, type ItemStatus } from "./open-items.ts";
 import { dueInstant, levelOf, reasonOf, type PriorityScale } from "./priority-scale.ts";
 import { withCallWaits, type CallWaits } from "./model-call.ts";
+import { sensitivityOf } from "../db/sensitivity.ts";
 
 export { z };
 export type { PluginSql, PriorityScale, ModelAnswer, ModelRefusal, ModelRequest };
@@ -606,6 +607,18 @@ export async function keepItemPriority(ctx: Pick<PluginContext, "call">, itemId:
     console.error(`keepItemPriority: the priority of item ${itemId} was not kept: ${err instanceof Error ? err.message : String(err)}`);
     return { did: "failed", code: "fault" };
   }
+}
+
+/**
+ * The label of the first restricted pattern a text holds, or null: the brain's own classifier (db/sensitivity.ts's
+ * sensitivityOf, the patterns its backfill tiers a thought by and its weekly digest holds a row back by), so a plugin
+ * that keeps a text from a model refuses what the core would, and a rule the core gains reaches it (SMD-4721: a
+ * plugin's own list had drifted, and let provider keys the core marks restricted reach a model). A denylist: it
+ * narrows what leaves the box, it does not prove nothing does.
+ */
+export function restrictedIn(text: string): string | null {
+  const found = sensitivityOf(text);
+  return found.tier === "restricted" ? found.labels[0] ?? null : null;
 }
 
 /** A GUI page: its path under the plugin's (lower-case words and hyphens), and its nav label. */

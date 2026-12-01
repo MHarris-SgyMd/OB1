@@ -192,14 +192,15 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */
-const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
+export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 const RESTRICTED = [
   ...PATTERNS.restricted.map(([source, flags, label]) => [new RegExp(source, flags), label, false] as const),
   ...SECRET_SHAPES.map(([name, re]) => [new RegExp(re.source, re.flags.replace("d", "")), name, URL_BLIND.has(name)] as const),
 ];
+/** What the hook's blanking spaces out, in order: each URL, then each base64 payload. */
+export const URL_BLANKS: readonly RegExp[] = [/\bhttps?:\/\/[^\s)>\]"']+/gi, /\bbase64,[A-Za-z0-9+/=]+/g];
 /** The hook's blanking: each URL and base64 payload spaced out, offsets kept. */
-const blankUrls = (text: string) =>
-  text.replace(/\bhttps?:\/\/[^\s)>\]"']+/gi, (u) => " ".repeat(u.length)).replace(/\bbase64,[A-Za-z0-9+/=]+/g, (b) => " ".repeat(b.length));
+const blankUrls = (text: string) => URL_BLANKS.reduce((t, re) => t.replace(re, (m) => " ".repeat(m.length)), text);
 const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [new RegExp(source, flags), label] as const);
 /**
  * Characters that show nothing and hide inside a word: the soft hyphen, the combining grapheme joiner, the Hangul
@@ -207,7 +208,7 @@ const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [new RegExp(s
  * selectors and their supplement (U+E0100–E01EF), the BOM, and the tag characters (U+E0000–E007F; outside the BMP,
  * the class is read with the `u` flag).
  */
-const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
+export const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
   [0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160], [0x180e, 0x180e], [0x200b, 0x200f], [0x202a, 0x202e],
   [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xe0000, 0xe007f], [0xe0100, 0xe01ef],
 ];
@@ -215,9 +216,12 @@ const HIDDEN = new RegExp(`[${HIDDEN_RANGES.map(([a, b]) => `${String.fromCodePo
 
 export type Tier = "restricted" | "personal" | "standard";
 
+/** The Unicode normalization the text is read under; the browser's copy reads it from its file (SMD-4721). */
+export const FOLD_FORM = "NFKC";
+
 /** Text as the patterns read it: NFKC-folded, the HIDDEN characters dropped. */
 export function sensitivityText(text: string): string {
-  return text.normalize("NFKC").replace(HIDDEN, "");
+  return text.normalize(FOLD_FORM).replace(HIDDEN, "");
 }
 
 /** A thought's tier by the patterns, with the labels that set it: the first restricted match alone, else every personal one. */
