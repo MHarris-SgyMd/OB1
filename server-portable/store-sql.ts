@@ -29,11 +29,13 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
   ClaimAnswer,
+  WaitingAnswer,
+  WaitingUnread,
   WorkClaim,
   AuditChange,
   CaptureResult,
@@ -83,7 +85,9 @@ import type {
  * an ingested key (42501, by its words) as ClaimRefused, any other raise rethrown as the store's fault. The SQLSTATE
  * is Bun's PostgresError's errno.
  */
-async function claimCall(what: string, run: () => Promise<Record<string, unknown>[]>): Promise<ClaimAnswer> {
+async function claimCall(what: string, run: () => Promise<Record<string, unknown>[]>): Promise<ClaimAnswer>;
+async function claimCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T): Promise<T>;
+async function claimCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read?: (r: unknown, what: string) => T): Promise<T | ClaimAnswer> {
   let rows: Record<string, unknown>[];
   try {
     rows = await run();
@@ -94,7 +98,21 @@ async function claimCall(what: string, run: () => Promise<Record<string, unknown
     if (state === "42501" && /is an ingested key/.test(message)) throw new ClaimRefused("ingested", "ingested", message);
     throw e;
   }
-  return normaliseClaimAnswer(rows[0]?.r, what);
+  return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
+}
+
+/**
+ * Why a statement that reads 158's ob1_work_claim_waiting failed, when the reason is one the read gives way to
+ * (SMD-4596): the function is not there (42883, a brain before 158), or the server's role lacks SELECT on
+ * work_claim_waits (42501, a role holding the claims group's older grants alone: 158's header, WHO READS). Null for
+ * any other failure, which stays the store's fault. The claims are then read without their state, never refused.
+ */
+export function waitingUnreadWhy(e: unknown): WaitingUnread | null {
+  const state = String((e as { errno?: unknown }).errno ?? "");
+  const message = String((e as Error)?.message ?? "");
+  if (state === "42883" && /ob1_work_claim_waiting\(/.test(message)) return "before_158";
+  if (state === "42501" && /\bwork_claim_waits\b/.test(message)) return "ungranted";
+  return null;
 }
 
 /**
@@ -1083,6 +1101,13 @@ export class SqlStore implements ThoughtStore {
                                 ${actorPayload(opts.actor)}::jsonb) AS r`);
   }
 
+  async setClaimWaiting(opts: { id: string; state: "work" | "maintainer" | "parked" | "lifted"; token?: string; behindIssue?: string; behindPiece?: string; note?: string; actor?: Actor }): Promise<WaitingAnswer> {
+    // Migration 158 (SMD-4596): one statement, as 115's writers; the token a bind parameter. Its answer carries no token.
+    return claimCall("set_work_claim_waiting", () => this.sql`
+      SELECT set_work_claim_waiting(${opts.id}::uuid, ${opts.state}::text, ${opts.token ?? null}::text, ${opts.behindIssue ?? null}::text,
+                                    ${opts.behindPiece ?? null}::text, ${opts.note ?? null}::text, ${actorPayload(opts.actor)}::jsonb) AS r`, normaliseWaitingAnswer);
+  }
+
   async claimTokenIs(id: string, token: string): Promise<boolean> {
     const rows = await this.sql`
       SELECT EXISTS (SELECT 1 FROM work_claims WHERE id = ${id}::uuid AND token_hash = ob1_work_claim_token_hash(${token}::text)) AS mine` as { mine: boolean }[];
@@ -1096,20 +1121,33 @@ export class SqlStore implements ThoughtStore {
     // `*`: a migration that adds one to the function leaves this statement's result type as it was, so the connection's
     // prepared plan is re-planned rather than failing 0A000 (SMD-3302).
     const a = opts.after;
-    let rows: Record<string, unknown>[];
-    try {
-      rows = await this.sql`
+    // 158's state (SMD-4596) beside the listing, as 152's count is: by the claim's id, in the one statement. The
+    // function is not there on a brain before 158, and a role holding the claims group's older grants alone is refused
+    // work_claim_waits; either fails the whole statement, so it is then run again without the state, and the page says
+    // which (waitingUnread). A listing is never refused for it: who holds what is the read an agent starts from.
+    const listed = (waiting: boolean) => this.sql`
         SELECT l.id, l.issue, l.piece, l.holder, l.holder_agent_id, l.holder_kind, l.label, l.claimed_at, l.renewed_at, l.expires_at,
                l.released_at, l.released_by, l.released_by_kind, l.release_reason, l.state, l.page_key, l.remaining,
                -- 152's count (SMD-4540) beside the listing: list_work_claims keeps 143's columns, as 143's CREATE OR REPLACE,
                -- re-applied, would refuse a new one. Through the row's jsonb, so a brain before 152 lists with null, not a missing
                -- column (review pass 1); by the claim's id, the primary key, not a hash of every claim's row (pass 2).
-               (SELECT (to_jsonb(w) ->> 'renewals')::int FROM work_claims w WHERE w.id = l.id) AS renewals
+               (SELECT (to_jsonb(w) ->> 'renewals')::int FROM work_claims w WHERE w.id = l.id) AS renewals,
+               ${waiting ? this.sql`(SELECT ob1_work_claim_waiting(w, now()) FROM work_claims w WHERE w.id = l.id)` : this.sql`NULL::jsonb`} AS waiting
           FROM list_work_claims(${opts.issue === undefined ? null : this.sql.array([opts.issue], "TEXT")}::text[], ${opts.holder ?? null}::text,
                                 ${opts.includeEnded === true}::boolean, ${opts.limit ?? 100}::int,
                                 ${a?.issue ?? null}::text, ${a?.pieceKey ?? null}::text, ${a?.claimedAt ?? null}::timestamptz, ${a?.id ?? null}::uuid)
                WITH ORDINALITY AS l
-         ORDER BY l.ordinality` as Record<string, unknown>[];
+         ORDER BY l.ordinality` as Promise<Record<string, unknown>[]>;
+    let rows: Record<string, unknown>[];
+    let waitingUnread: WaitingUnread | null = null;
+    try {
+      try {
+        rows = await listed(true);
+      } catch (e) {
+        waitingUnread = waitingUnreadWhy(e);
+        if (waitingUnread === null) throw e;
+        rows = await listed(false);
+      }
     } catch (e) {
       // list_thoughts' rule (SMD-2995): a time cast that failed is read alone, and only a cursor time Postgres cannot
       // read is the caller's, refused; anything else is the store's fault.
@@ -1123,20 +1161,23 @@ export class SqlStore implements ThoughtStore {
     const remaining = rows.length ? Math.max(0, Number(rows[0].remaining) - rows.length) : 0;
     const lastKey = remaining > 0 ? JSON.parse(String(rows[rows.length - 1].page_key)) as string[] : null;
     const next: ClaimPosition | null = lastKey ? { issue: lastKey[0], pieceKey: lastKey[1], claimedAt: lastKey[2], id: lastKey[3] } : null;
-    return { claims: rows.map((r) => normaliseWorkClaim(r, "list_work_claims")), next, remaining };
+    return { claims: rows.map((r) => normaliseWorkClaim(r, "list_work_claims")), next, remaining, waitingUnread };
   }
 
   async unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]> {
     // SMD-3599: 115's partial index on the unreleased claims (work_claims_one_unreleased, issue and piece key) finds
     // them; list_work_claims gives live ones, or every one, released included, which would spend the limit on history.
     // The keys are the ones a hit is filed under and names, upper-case as 115 stores them; the server role's existing SELECT reads the table.
-    const rows = await this.sql`
-      SELECT ob1_work_claim_json(c, now()) AS j
+    // 158's state (SMD-4596) in the same statement, so the label costs no read more; where it cannot be read (a brain
+    // before 158, a role without the grant) the claims are read without it, as listClaims does, and say no state.
+    const read = (waiting: boolean) => this.sql`
+      SELECT ob1_work_claim_json(c, now()) AS j, ${waiting ? this.sql`ob1_work_claim_waiting(c, now())` : this.sql`NULL::jsonb`} AS w
         FROM work_claims c
        WHERE c.issue = ANY (${this.sql.array(issues, "TEXT")}::text[]) AND c.released_at IS NULL
        ORDER BY c.issue, c.piece_key, c.claimed_at, c.id
-       LIMIT ${limit}::int` as { j: unknown }[];
-    return rows.map((r) => normaliseWorkClaim(r.j, "ob1_work_claim_json"));
+       LIMIT ${limit}::int` as Promise<{ j: unknown; w: unknown }[]>;
+    const rows = await read(true).catch((e: unknown) => (waitingUnreadWhy(e) === null ? Promise.reject(e) : read(false)));
+    return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {
