@@ -7787,7 +7787,7 @@ built images.
 the brain's `/health`, or says the brain's keyed `/health` gave no readable
 answer, the project's `egress` network has likely come up with IP
 forwarding off: netavark leaves an internal network's `forwarding = 0`
-sysctl drop-in behind when the network is removed
+sysctl file behind when the network is removed
 ([netavark#1497](https://github.com/containers/netavark/issues/1497)), and a
 later network reusing the bridge name inherits it. The kit's own `--down`
 leaves three or four behind. `--down`, run

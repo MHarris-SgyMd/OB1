@@ -1800,14 +1800,15 @@ leaves the file behind when the network is removed. A later outward network
 that is given the same bridge name (`podmanN`) inherits it. Every `down` of
 this stack leaks a file for each of its internal networks. `/run` is a
 tmpfs, so left alone one goes at a restart of the machine, or when an
-outward network that took its name is torn down. netavark's main branch has
-removed an internal network's file at teardown since 2026-10-16 (its pull
-request 1522); no release holds that as of v2.1.0. The issue has the fault
-on rootful Linux hosts too; the script below reads a podman machine and
-nothing else.
+outward network that took its name is torn down. netavark's main branch
+removes an internal network's file at teardown (its pull request 1522); no
+release holds that as of v2.1.0. The issue has the fault on rootful Linux
+hosts too; the script below reads a podman machine and nothing else. Docker
+Engine on Linux has not shown the fault.
 
-`scripts/podman-forwarding.ts` reads it and mends it, from the repository's
-root:
+`scripts/podman-forwarding.ts` reads the fault and mends it. Run it from the
+repository's root, as yourself and not under `sudo` (root has no podman
+machine):
 
 ```bash
 bun scripts/podman-forwarding.ts check --project open-brain   # reads only
@@ -1815,61 +1816,52 @@ bun scripts/podman-forwarding.ts clean --dry-run              # what clean would
 bun scripts/podman-forwarding.ts clean                        # writes inside the machine
 ```
 
-- **`check`** lists each outward bridge network (of that compose project, or
-  every one), its bridge and whether it forwards. It exits 1 naming a
-  network whose bridge does not, and one not yet up whose bridge name
-  carries a no-forwarding file. An internal network is not listed: 0 is
-  right for it. A project name no network carries is exit 1 too, with the
-  projects there are (a canary's is `<stable's>-canary`), so a misspelt name
-  is no pass.
+- **`check`** lists each outward bridge network (of the compose project
+  `--project` names, or every one), its bridge and whether it forwards. It
+  exits 1 naming a network whose bridge does not, and one not yet up whose
+  bridge name carries a no-forwarding file. An internal network is not
+  listed: 0 is right for it. A project name no network carries is exit 1
+  too, with the projects there are (a canary's is `<stable's>-canary`), so a
+  misspelt name is no pass.
 - **`clean`** removes the netavark files of bridge names no network holds.
   On a bridge that outward networks alone name it removes a no-forwarding
   file, and where the bridge is up and does not forward it sets forwarding
   back to 1. By what it read, it touches neither the file nor the forwarding
   of a bridge an internal network names. It writes as root inside the
   machine, which every stack on it shares, then reads again and exits 1 if
-  anything is left: what it meant to do, an outward network that still
-  does not forward, or a file another stack's `down` has leaked since its
-  read. Exit 1 means run it again, unless it names a bridge an internal
-  network names too (one of the two networks has to go) or a file that will
-  not go. A dry run is exit 0 whatever it names. Run it as yourself, not
-  under `sudo`: root has no podman machine.
+  anything is left: what it meant to do, an outward network that still does
+  not forward, or a file another stack's `down` has leaked since its read.
+  Where the read after the write finds that an internal network has taken a
+  bridge whose forwarding this run set to 1, and it reads 1 still, a second
+  write sets it back to 0: exit 1. Exit 1 means run it again, unless it
+  names a bridge an internal network names too (one of the two networks has
+  to go) or a file that will not go. A dry run is exit 0 whatever it names.
 - **What it reads** is the machine's own: the networks, the files and each
-  bridge's forwarding in one step inside it, whatever connection the host's
-  podman is set to. A network list it cannot place is refused (exit 2),
-  and where that is its first read nothing is written. The machine is
-  podman's default one, or the one `--machine NAME` names. The script is
-  written for podman 5.5 and later: before it the login is the default
-  connection's user, or with `--machine` the machine's ordinary user, and a
-  rootful machine can be taken for a rootless one.
-- **Between its read and its write** another session can make a network.
-  It is judged by what was read. Where the read after the write finds that
-  an internal network has taken a bridge whose forwarding this run set to
-  1, and it reads 1 still, a second write sets it back to 0: exit 1. A file
-  removed from a name an internal network took meanwhile is not put back:
-  once a bridge is made its file is a record, and netavark writes it again
-  when it next makes the bridge.
+  bridge's forwarding, whatever connection the host's podman is set to. The
+  machine is podman's default one, or the one `--machine NAME` names. The
+  script is written for podman 5.5 and later: before it a rootful machine
+  can be taken for a rootless one.
 - **When:** `clean` before an `up` that makes a network (a first `up`, an
   upgrade that adds one, any `up` after a `down`), and `check` after it.
-  Where the check fails after an `up`, `clean` and check again. On a
-  machine several stacks share, run `clean` again while it exits 1, a few
-  times at most: where stacks come and go all the time it may not settle,
-  and a file can leak between the last `clean` and the `up` in any case.
-  So it is the `check` that holds; it reads only bridges that are up, so
-  run it once the stack's containers are. Setting the bridge back by
-  hand brought a running stack's reach to the host back at once on
-  2026-10-22, with nothing taken down.
+  Where the check fails after an `up`, `clean` and check again. Setting the
+  bridge back by hand has brought a running stack's reach to the host back
+  at once, with nothing taken down. On a machine several stacks share, run
+  `clean` again while it exits 1, a few times at most: where stacks come and
+  go all the time it may not settle, and a file can leak between the last
+  `clean` and the `up` in any case. So it is the `check` that holds. A
+  network whose bridge is not up yet passes it unless a leaked file sits on
+  that name, so run it once the stack's containers are up.
 
-Both exit 0, saying why, where there is nothing for them to read: podman is
-not installed, podman is run as root (which has no machine), the machine is
-neither running nor starting, or its login is not root and it holds no
-netavark file (netavark writes none for a rootless engine). Podman or the
-machine failing is exit 2 at any point of a run, never a pass: a call that
-fails, or is killed for giving no answer in two minutes, either write's
-included; a machine that stops after the write; a machine podman calls
-starting that is not up yet; the default machine stopped while another
-runs (name the one to read). Docker Engine on Linux has not shown the
-fault.
+Both verbs exit 0, saying why, where there is nothing for them to read:
+podman is not installed, podman is run as root, the machine is neither
+running nor starting, or its login is not root and it holds no netavark file
+(netavark writes none for a rootless engine). Podman or the machine failing
+is exit 2 at any point of a run, never a pass: a call that fails, or is
+killed for giving no answer in two minutes; a machine that stops after the
+write; a machine podman calls starting that is not up yet; the default
+machine stopped while another runs (name the one to read). A network list
+the script cannot place is refused: exit 2 too, as are a usage error and a
+fault of the script's own.
 
 ## Using smoke.sh against a real deployment
 

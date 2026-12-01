@@ -52,7 +52,8 @@
  * root on a machine that holds some is exit 2). The fault itself is not a machine's alone (the issue has it on
  * rootful Linux hosts), but this reads a machine and nothing else. Exit 2 is a usage error, or podman or the
  * machine failing, at any point of a run, either write's own call included: never a pass. A call is given two
- * minutes and then killed, which is such a failure whatever status it leaves.
+ * minutes and then killed, which is such a failure whatever status it leaves. A fault of this script's own is
+ * exit 2 too, said in a line.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,8 +64,8 @@ const VERBS = ["check", "clean"];
 const USAGE = "usage: bun scripts/podman-forwarding.ts check [--project NAME] | clean [--dry-run] | --self-check    (either verb: [--podman PATH] [--machine NAME])";
 type Opts = { error?: string; verb?: string; [name: string]: string | true | undefined };
 
-/** One verb, and options before or after it, each once. */
-export function parseArgs(argv: string[]): Opts {
+/** One verb at most, and options before or after it, each once. */
+function parseArgs(argv: string[]): Opts {
   const out: Opts = {};
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
@@ -98,21 +99,21 @@ export function parseArgs(argv: string[]): Opts {
 const plain = (text: string) => text.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 /** A value quoted for a line of output. */
 const quoted = (v: unknown) => plain(String(JSON.stringify(v)));
-/** A name or a label as printed: itself where it is plain text, quoted where it holds anything a terminal would act on. */
+/** A name or a label as printed: itself where it is one word of plain ASCII, quoted where it is anything else. */
 const shown = (text: string) => (/^[\x21-\x7e]+$/.test(text) ? text : quoted(text));
 const NOT_A_BRIDGE = new Set(["all", "default", "lo", ".", ".."]);
 /**
  * A bridge's name as this takes one into a path and a command inside the machine: letters, digits, `_`, `.` and
  * `-`, fifteen at most, and none of the names /proc/sys/net/ipv4/conf keeps for itself or a path does.
  */
-export const isBridge = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_.-]{1,15}$/.test(s) && !NOT_A_BRIDGE.has(s);
-export type Net = { name: string; bridge: string; internal: boolean; project: string | null };
+const isBridge = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_.-]{1,15}$/.test(s) && !NOT_A_BRIDGE.has(s);
+type Net = { name: string; bridge: string; internal: boolean; project: string | null };
 
 /**
  * `podman network ls --format json`, its bridge networks. Anything this cannot place throws, with why: a file is
  * stale only where no network holds its bridge, so a network left out would have its file removed.
  */
-export function parseNetworks(json: string): { nets: Net[]; projects: string[] } {
+function parseNetworks(json: string): { nets: Net[]; projects: string[] } {
   let list: unknown;
   try { list = JSON.parse(json); } catch { throw new Error("the network list is not JSON"); }
   if (!Array.isArray(list) || list.length === 0) throw new Error("the network list is no list, or an empty one (podman always has its own network)");
@@ -139,7 +140,7 @@ export function parseNetworks(json: string): { nets: Net[]; projects: string[] }
  * What is read inside the machine, in one go: who reads, the networks, every netavark file by its bridge with
  * whether it turns IPv4 forwarding off as netavark writes that, and every interface's forwarding.
  */
-export const READ_SCRIPT = `printf 'uid\\t%s\\n' "$(id -u)"
+const READ_SCRIPT = `printf 'uid\\t%s\\n' "$(id -u)"
 echo networks-begin
 podman network ls --format json || echo networks-failed
 echo
@@ -157,14 +158,14 @@ for d in /proc/sys/net/ipv4/conf/*/; do
 done
 echo read-whole
 `;
-export type Machine = { uid: string; networks: string | null; files: Map<string, "0" | "other">; odd: string[]; forwarding: Map<string, string> };
+type Machine = { uid: string; networks: string | null; files: Map<string, "0" | "other">; odd: string[]; forwarding: Map<string, string> };
 
 /**
  * READ_SCRIPT's output, or null where it is not that, line for line: the uid first, one block of networks, then
  * file and forwarding lines alone, one interface's at the least, and its last line. A read cut short, or one with
  * anything else in it, is no read. `odd` are netavark files whose names are no bridge's.
  */
-export function parseMachine(out: string): Machine | null {
+function parseMachine(out: string): Machine | null {
   const lines = out.replace(/\r/g, "").split("\n");
   while (lines.length && lines.at(-1) === "") lines.pop();
   const uid = /^uid\t(\d+)$/.exec(lines[0] ?? "")?.[1];
@@ -188,9 +189,9 @@ export function parseMachine(out: string): Machine | null {
   return interfaces ? m : null;
 }
 
-export type Verdict = { net: Net; state: "forwards" | "does not forward" | "not up, and would not forward" | "not up"; note: string };
+type Verdict = { net: Net; state: "forwards" | "does not forward" | "not up, and would not forward" | "not up"; note: string };
 /** Each outward network's state, and the no-forwarding files on names no network holds. */
-export function assess(nets: Net[], m: Machine, project?: string): { verdicts: Verdict[]; staleNoForwarding: string[] } {
+function assess(nets: Net[], m: Machine, project?: string): { verdicts: Verdict[]; staleNoForwarding: string[] } {
   const verdicts: Verdict[] = [];
   for (const net of nets) {
     if (net.internal || (project !== undefined && net.project !== project)) continue;
@@ -207,13 +208,13 @@ export function assess(nets: Net[], m: Machine, project?: string): { verdicts: V
 const failing = (v: Verdict) => v.state === "does not forward" || v.state === "not up, and would not forward";
 const byNumber = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
-export type Plan = { stale: string[]; unfile: string[]; forward: string[] };
+type Plan = { stale: string[]; unfile: string[]; forward: string[] };
 /**
  * What clean does: `stale`, the files of bridges no network holds; `unfile`, the no-forwarding files on bridges
  * outward networks alone name; `forward`, those of such bridges that are up and whose forwarding is set back to 1.
  * A bridge an internal network names is in none of them.
  */
-export function plan(nets: Net[], m: Machine): Plan {
+function plan(nets: Net[], m: Machine): Plan {
   const held = new Set(nets.map((n) => n.bridge));
   // A bridge is one network's as a rule; one that an internal network names too is left alone.
   const internal = new Set(nets.filter((n) => n.internal).map((n) => n.bridge));
@@ -230,7 +231,7 @@ const planned = (p: Plan) => p.stale.length + p.unfile.length + p.forward.length
  * The plan as the commands run inside the machine. Every name in it has passed isBridge. It ends 0 whatever a
  * line did: what was done is read afterwards, not taken from its status or its output.
  */
-export function writeScript(p: Plan): string {
+function writeScript(p: Plan): string {
   const lines: string[] = [];
   for (const b of [...p.stale, ...p.unfile]) lines.push(`rm -f /run/sysctl.d/10-netavark-${b}.conf`);
   for (const b of p.forward) lines.push(`echo 1 > /proc/sys/net/ipv4/conf/${b}/forwarding`);
@@ -247,8 +248,8 @@ let limitOf = (_args: string[]): number => 120_000;
 type Ran = { code: number; ended: string; out: string; err: string; missing: boolean };
 function run(podman: string, args: string[], stdin?: string): Ran {
   try {
-    // The environment as it is now: Bun hands a child the one this process started with unless told.
     const limit = limitOf(args);
+    // The environment as it is now: Bun hands a child the one this process started with unless told.
     const p = Bun.spawnSync([podman, ...args], { stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "pipe", env: process.env, timeout: limit, killSignal: "SIGKILL" });
     const ended = p.exitedDueToTimeout ? `no answer in ${limit / 1000} s` : p.exitCode === null ? `killed by ${p.signalCode ?? "a signal"}` : "";
     return { code: ended ? 1 : (p.exitCode as number), ended, out: p.stdout.toString(), err: p.stderr.toString(), missing: false };
@@ -318,11 +319,11 @@ const line = (v: Verdict) => `${shown(v.net.name)}: bridge ${v.net.bridge}, ${v.
 const inside = (lines: string[]) => `${lines.join("\n")}\nexit 0\n`;
 const ZERO = (b: string) => `echo 0 > /proc/sys/net/ipv4/conf/${b}/forwarding`;
 /** check and clean, printing through `say`; the exit status. */
-export function main(opts: Opts, say: (line: string) => void): number {
+function main(opts: Opts, say: (line: string) => void): number {
   const explicit = typeof opts["--podman"] === "string";
   const podman = explicit ? (opts["--podman"] as string) : "podman";
   const name = typeof opts["--machine"] === "string" ? opts["--machine"] : undefined;
-  const project = typeof opts["--project"] === "string" ? opts["--project"] : undefined;
+  const project = opts.verb === "check" && typeof opts["--project"] === "string" ? opts["--project"] : undefined;
   const dry = opts["--dry-run"] === true;
   const asRoot = (script: string) => run(podman, ["machine", "ssh", ...(name ? [name] : []), "--", "sudo", "-n", "sh", "-s"], script);
   let wrote = false, setTo1: string[] = [];
@@ -345,7 +346,7 @@ export function main(opts: Opts, say: (line: string) => void): number {
         let failed = w.code !== 0, open: string[] = [];
         // A call that ended with no status of its own may have handed its script over all the same.
         if (failed) say(`the write's call failed (${podman} machine ssh ${why(w)})${w.ended ? "; what it was sent may be carried out inside the machine yet" : ""}`);
-        else if (w.err.trim()) say(`inside the machine: ${w.err.trim().split("\n").slice(0, 3).map((l) => plain(l)).join(" | ")}`);
+        else if (w.err.trim()) say(`inside the machine: ${w.err.trim().split("\n").slice(0, 3).map(plain).join(" | ")}`);
         ({ nets, projects, machine } = read(podman, explicit, name));
         // A network made between the read and the write was judged by the read. Where an internal one now names
         // a bridge whose forwarding was set to 1, it is set back: 0 is what keeps that network in.
@@ -367,22 +368,26 @@ export function main(opts: Opts, say: (line: string) => void): number {
         // What was meant and is still to do: the same plan, read again.
         // A file is still to go under either head: a name no network held may be an outward network's by now.
         const left = plan(nets, machine), leftFiles = new Set([...left.stale, ...left.unfile]);
-        const still = [...p.stale.filter((b) => leftFiles.has(b)).map((b) => `the file of ${b}`), ...p.unfile.filter((b) => leftFiles.has(b)).map((b) => `the no-forwarding file of ${b}`), ...p.forward.filter((b) => left.forward.includes(b)).map((b) => `forwarding on ${b}`)];
+        const still = [
+          ...p.stale.filter((b) => leftFiles.has(b)).map((b) => `the file of ${b}`),
+          ...p.unfile.filter((b) => leftFiles.has(b)).map((b) => `the no-forwarding file of ${b}`),
+          ...p.forward.filter((b) => left.forward.includes(b)).map((b) => `forwarding on ${b}`),
+        ];
         if (still.length) { amiss = true; say(`not done: ${still.join(", ")}`); }
         if (failed) { if (!still.length && !open.length) say("nothing it meant to do is left undone, all the same"); return 2; }
       }
     }
-    if (opts.verb === "check" && project !== undefined && !projects.includes(project)) {
+    if (project !== undefined && !projects.includes(project)) {
       say(`no network carries compose project ${shown(project)}: is the name right? (${projects.map(shown).join(", ") || "none has a project"})`);
       return 1;
     }
-    const { verdicts, staleNoForwarding } = assess(nets, machine, opts.verb === "check" ? project : undefined);
+    const { verdicts, staleNoForwarding } = assess(nets, machine, project);
     const bad = verdicts.filter(failing);
     // check lists every outward network; clean those still failing, but for a dry run, whose plan has named each
     // it would mend already: there only the ones in no plan (a bridge an internal network names too).
     if (opts.verb === "check") for (const v of verdicts) say(line(v));
     else for (const v of bad) if (!dry || v.note) say(line(v));
-    const scope = project === undefined || opts.verb !== "check" ? "" : ` of project ${shown(project)}`;
+    const scope = project === undefined ? "" : ` of project ${shown(project)}`;
     if (opts.verb === "check" && verdicts.length === 0) say(`no outward network${scope} to check`);
     // After a write such a file is one that would not go, or one another stack's `down` has left since the read.
     // Either way an `up` now would take the name: exit 1, which a launcher answers by running this again.
@@ -420,7 +425,7 @@ export function main(opts: Opts, say: (line: string) => void): number {
  * read inside the machine, as the tool reads them, and whatever a script makes by a bare name lands in that
  * directory, not the caller's. A file named on-write-1 is run once, before the first write of a run: what another
  * session does between the tool's read and its write; on-write-2 before the second. sudo-fails and write-then-255
- * fail every write, and with -N after the name the Nth alone. after-write-1 is run once the first write's script
+ * fail every write, and with -N after the name the Nth alone. after-write-1 is run when the first write's script
  * has run: what the machine does to a value just set.
  */
 const STUB = `#!/bin/sh
@@ -508,6 +513,14 @@ function selfCheck(): number {
       writeFileSync(join(dir, "uid"), "0\n");
       for (const f of ["ssh-fails", "sudo-fails", "sudo-fails-2", "list-fails", "list-killed", "list-hangs", "list-lingers", "list-deaf", "outlived", "networks-fail", "on-write-1", "on-write-2", "on-write.ran", "after-write-1", "write-then-255", "write-then-255-1", "write-then-255-2", "write-killed", "write-hangs", "read-then-255"]) rmSync(join(dir, f), { force: true });
     };
+    /**
+     * What another session does between a run's read and its first write: the networks become `nets`, podman's own
+     * before them, and the shell lines of `also` are run.
+     */
+    const meanwhile = (nets: unknown[], also = "") => {
+      writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n${also}`);
+      writeFileSync(join(dir, "then.json"), JSON.stringify([own, ...nets]));
+    };
     const go = (...argv: string[]) => {
       const lines: string[] = [];
       writeFileSync(join(dir, "calls"), "");
@@ -523,8 +536,9 @@ function selfCheck(): number {
     const fwd = (b: string) => readFileSync(join(conf, b, "forwarding"), "utf8").trim();
     const READ = "machine ssh -- sh -s", WRITE = "machine ssh -- sudo -n sh -s", LIST = "machine list --format {{.Name}}\t{{.Running}}\t{{.Starting}}";
     // a: a sound stack. b: the fault (an outward network on a name with a leaked file). c: an outward network not
-    // up yet on such a name. d: an outward bridge that reads 0 with no file. podman7 and podman8: files of names no
-    // network holds, one of each kind. j_mac and j_ipv: networks that are no bridge, their interface one of the bridges.
+    // up yet on such a name. d: an outward bridge that reads 0 with no file. hand-made: a sound outward network of
+    // no project. podman7 and podman8: files of names no network holds, one of each kind. j_mac and j_ipv: networks
+    // that are no bridge, their interface one of the bridges.
     const NETS = [net("a_egress", "podman3", false), net("a_data", "podman4", true), net("b_egress", "podman5", false), net("c_edge", "podman6", false), net("d_egress", "podman9", false), net("hand-made", "podman10", false, null), { name: "j_mac", driver: "macvlan", network_interface: "podman9", internal: false, labels: { "com.docker.compose.project": "j" } }, { name: "j_ipv", driver: "ipvlan", network_interface: "podman9", internal: false }];
     const FILES = { podman3: OUTWARD_FILE("podman3"), podman4: NO_FORWARDING("podman4"), podman5: NO_FORWARDING("podman5"), podman6: NO_FORWARDING("podman6"), podman7: NO_FORWARDING("podman7"), podman8: OUTWARD_FILE("podman8") };
     const UP = { podman3: "1", podman4: "0", podman5: "0", podman9: "0", podman10: "1" };
@@ -571,7 +585,7 @@ function selfCheck(): number {
     ok(r.code === 0 && !r.out.includes("u_edge") && r.out.includes("1 bridge name(s) no network holds carry a no-forwarding file (podman5)") && r.out.includes('"v\\tedge": bridge podman6, forwards'), "a bridge netavark does not manage is passed over and holds no name, a netavark file on it counted as leaked; a network's name that is not plain text is shown quoted");
     r = go("clean");
     ok(r.code === 0 && filesNow() === "" && fwd("podman5") === "0" && r.out.includes("removing the file of podman5, which no network holds"), "…and clean removes that file, the bridge's forwarding left as its operator has it");
-    ok(shown("a" + String.fromCharCode(0x202e, 0x9b) + "b") === '"a' + "\\" + "u202e" + "\\" + 'u009bb"' && shown("plain") === "plain", "…with every character outside plain ASCII as its escape, a control or a mark that turns the line round among them");
+    ok(shown("a" + String.fromCharCode(0x202e, 0x9b) + "b") === '"a' + "\\" + "u202e" + "\\" + 'u009bb"' && shown("plain") === "plain", "a name shown quoted has every character outside plain ASCII as its escape, a control or a mark that turns the line round among them");
     machine([net("c1_edge", "podman6", false), net("c2_edge", "podman11", false)], { podman6: NO_FORWARDING("podman6"), podman11: NO_FORWARDING("podman11"), podman7: NO_FORWARDING("podman7"), podman12: NO_FORWARDING("podman12") }, {});
     r = go("check");
     ok(r.code === 1 && r.out.includes("2 outward network(s) not up yet on a bridge name with a no-forwarding file") && r.out.includes("2 bridge name(s) no network holds carry a no-forwarding file (podman7, podman12)"), "two of each are counted as two, and both names given");
@@ -638,14 +652,12 @@ function selfCheck(): number {
     limitOf = limitWas;
     ok(r.code === 2 && r.out.includes("machine ssh no answer in 0.5 s); what it was sent may be carried out inside the machine yet") && r.out.includes("not done: the file of podman7") && filesNow() === ALL, "a write that gets no answer in its time is killed: exit 2, and said to be one that may land yet");
     machine([], { podman7: NO_FORWARDING("podman7") }, {});
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("x_edge", "podman7", false)]));
+    meanwhile([net("x_edge", "podman7", false)]);
     writeFileSync(join(dir, "sudo-fails"), "");
     r = go("clean");
     ok(r.code === 2 && filesNow() === "podman7" && r.out.includes("not done: the file of podman7") && !r.out.includes("nothing it meant to do"), "a file the write left is not done still where an outward network has taken its name meanwhile");
     machine([net("c_edge", "podman6", false)], { podman6: NO_FORWARDING("podman6") }, {});
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own]));
+    meanwhile([]);
     writeFileSync(join(dir, "sudo-fails"), "");
     r = go("clean");
     ok(r.code === 2 && filesNow() === "podman6" && r.out.includes("not done: the no-forwarding file of podman6"), "…nor where the outward network whose it was has gone meanwhile");
@@ -660,8 +672,7 @@ function selfCheck(): number {
     r = go("clean");
     ok(r.code === 0 && filesNow() === "podman3 podman4 podman20" && !r.out.includes("carry a no-forwarding file"), "a file of the outward kind left since the read is no error: it turns nothing off, and the next run removes it");
     machine(NETS, FILES, UP);
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\necho 'net/ipv4/conf/podman20/forwarding = 0' > "${join(sysctl, "10-netavark-podman20.conf")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, ...NETS, net("y_edge", "podman20", false)]));
+    meanwhile([...NETS, net("y_edge", "podman20", false)], `echo 'net/ipv4/conf/podman20/forwarding = 0' > "${join(sysctl, "10-netavark-podman20.conf")}"\n`);
     r = go("clean");
     ok(r.code === 1 && r.out.includes("y_edge: bridge podman20, not up, and would not forward") && r.out.includes("1 outward network(s) not up yet still on a bridge name with a no-forwarding file") && r.out.includes("Run clean again: a network that came up so since this run's read is mended by the next."), "an outward network that has taken a name with a file leaked since the read is named after the write: exit 1, with the word to run it again");
     r = go("clean");
@@ -669,57 +680,48 @@ function selfCheck(): number {
 
     console.log("[between the read and the write]");
     machine([net("p_edge", "podman5", false), net("d_edge", "podman9", false)], {}, { podman5: "0", podman9: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true), net("d_edge", "podman9", false)]));
+    meanwhile([net("q_data", "podman5", true), net("d_edge", "podman9", false)]);
     r = go("clean");
     ok(r.code === 1 && fwd("podman5") === "0" && fwd("podman9") === "1" && r.out.includes("internal network q_data took podman5 between the read and the write, and forwarding was set to 1 on it: setting it back to 0") && !r.out.includes("NOT set back") && !r.out.includes("call failed") && r.calls.join("|") === `${LIST}|${READ}|${WRITE}|${LIST}|${READ}|${WRITE}|${LIST}|${READ}`, "an internal network that takes a bridge between the read and the write has its forwarding set back to 0 by a second write, read after, and no other bridge's: said, exit 1");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "after-write-1"), `echo 0 > "${join(conf, "podman5", "forwarding")}"\n`);
     r = go("clean");
-    ok(r.code === 0 && r.calls.filter((c) => c === WRITE).length === 1 && !r.out.includes("setting it back"), "one that took the bridge where forwarding reads 0 after the write, its bridge made anew, is left as it is: no second write");
+    ok(r.code === 0 && r.calls.filter((c) => c === WRITE).length === 1 && !r.out.includes("setting it back"), "…one that took the bridge where forwarding reads 0 after the write, its bridge made anew, is left as it is: no second write");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "sudo-fails-2"), "");
     r = go("clean");
     ok(r.code === 2 && fwd("podman5") === "1" && r.out.includes("the set-back's call failed (") && r.out.includes("a password is required") && r.out.includes("NOT set back: podman5, which an internal network names and which reads 1 still. As root inside the machine: echo 0 > /proc/sys/net/ipv4/conf/podman5/forwarding") && !r.out.includes("nothing it meant to do"), "a set-back the machine refuses is exit 2: the bridge is named as not set back, with the command that sets it");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "on-write-2"), `cp "${join(dir, "was.json")}" "${join(dir, "networks.json")}"\n`);
     writeFileSync(join(dir, "was.json"), JSON.stringify([own, net("p_edge", "podman5", false)]));
     writeFileSync(join(dir, "sudo-fails-2"), "");
     r = go("clean");
     ok(r.code === 2 && fwd("podman5") === "1" && r.out.includes("the set-back's call failed (") && !r.out.includes("NOT set back") && !r.out.includes("not done"), "a set-back refused where the internal network has gone again by then: the bridge that reads 1 is an outward one's and is not said to be open");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "write-then-255-2"), "");
     r = go("clean");
     ok(r.code === 2 && fwd("podman5") === "0" && r.out.includes("the set-back's call failed (") && !r.out.includes("NOT set back") && r.out.includes("nothing it meant to do is left undone, all the same"), "a set-back whose call fails after doing its work is exit 2, and the bridge is not said to be open: it was read");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "write-then-255-1"), "");
     r = go("clean");
     ok(r.code === 2 && fwd("podman5") === "0" && r.out.includes("the write's call failed (") && r.out.includes("setting it back to 0") && !r.out.includes("the set-back's call failed"), "a write whose call failed is read back and set back all the same");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "sudo-fails-2"), "");
     writeFileSync(join(dir, "on-write-2"), `printf 'podman-machine-default\\tfalse\\tfalse\\n' > "${join(dir, "machine")}"\n`);
     r = go("clean");
     ok(r.code === 2 && r.out.includes("the set-back's call failed (") && r.out.includes("after the write the machine could not be read back") && r.out.includes("forwarding was to be set to 1 on podman5: should an internal network have taken one of them meanwhile, set it back there"), "a set-back that fails on a machine that then cannot be read is exit 2, with the failed call said and the bridge to look at");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("p_edge", "podman5", false), net("q_data", "podman5", true)]));
+    meanwhile([net("p_edge", "podman5", false), net("q_data", "podman5", true)]);
     r = go("clean");
     ok(r.code === 1 && fwd("podman5") === "0" && r.out.includes("setting it back to 0") && r.out.includes("p_edge: bridge podman5, does not forward (internal network q_data names this bridge too") && !r.out.includes("Run clean again"), "an internal network that comes to name the bridge beside the outward network has it set back too: 0 is right while an internal network names it, and no further run would change that");
     machine([net("p_edge", "podman5", false)], {}, { podman5: "0" });
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman5", true)]));
+    meanwhile([net("q_data", "podman5", true)]);
     writeFileSync(join(dir, "on-write-2"), `cp "${join(dir, "was.json")}" "${join(dir, "networks.json")}"\n`);
     writeFileSync(join(dir, "was.json"), JSON.stringify([own, net("p_edge", "podman5", false)]));
     r = go("clean");
@@ -727,18 +729,15 @@ function selfCheck(): number {
     r = go("clean");
     ok(r.code === 0 && fwd("podman5") === "1", "…and a second run mends it");
     machine([net("c_edge", "podman6", false)], { podman6: NO_FORWARDING("podman6") }, {});
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\nmkdir -p "${join(conf, "podman6")}"\necho 0 > "${join(conf, "podman6", "forwarding")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman6", true)]));
+    meanwhile([net("q_data", "podman6", true)], `mkdir -p "${join(conf, "podman6")}"\necho 0 > "${join(conf, "podman6", "forwarding")}"\n`);
     r = go("clean");
     ok(r.code === 0 && filesNow() === "" && fwd("podman6") === "0" && !r.out.includes("q_data"), "an internal network that takes an outward network's bridge name between the read and the write, its bridge up by then, is told nothing of the file removed: once a bridge is made its file is a record, which netavark writes again when it next makes the bridge");
     machine([], { podman7: NO_FORWARDING("podman7") }, {});
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\nmkdir -p "${join(conf, "podman7")}"\necho 0 > "${join(conf, "podman7", "forwarding")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman7", true)]));
+    meanwhile([net("q_data", "podman7", true)], `mkdir -p "${join(conf, "podman7")}"\necho 0 > "${join(conf, "podman7", "forwarding")}"\n`);
     r = go("clean");
     ok(r.code === 0 && filesNow() === "" && !r.out.includes("q_data"), "…nor is one that takes a name no network held");
     machine([], { podman7: NO_FORWARDING("podman7") }, {});
-    writeFileSync(join(dir, "on-write-1"), `cp "${join(dir, "then.json")}" "${join(dir, "networks.json")}"\nmkdir -p "${join(conf, "podman7")}"\necho 0 > "${join(conf, "podman7", "forwarding")}"\n`);
-    writeFileSync(join(dir, "then.json"), JSON.stringify([own, net("q_data", "podman7", true)]));
+    meanwhile([net("q_data", "podman7", true)], `mkdir -p "${join(conf, "podman7")}"\necho 0 > "${join(conf, "podman7", "forwarding")}"\n`);
     writeFileSync(join(dir, "sudo-fails"), "");
     r = go("clean");
     ok(r.code === 2 && filesNow() === "podman7" && !r.out.includes("not done") && r.out.includes("nothing it meant to do is left undone"), "a file the write left on a name an internal network has taken is that network's now: it is not named as still to do");
@@ -802,8 +801,8 @@ function selfCheck(): number {
       ["without the line that begins its networks", WHOLE("").replace("networks-begin\n", "")],
       ["without the line that ends them", WHOLE("").replace("networks-end\n", "")],
       ["without the uid", "networks-begin\n[]\nnetworks-end\nforwarding\tlo\t1\nread-whole\n"],
-      ["whose first line is not the uid's, though one further down is", "Last login: today\nnetworks-begin\nuid\t0\nnetworks-end\nforwarding\tlo\t1\nread-whole\n"],
-      ["with no interface's forwarding in it, not the loopback's", "uid\t0\nnetworks-begin\n[]\nnetworks-end\nfile\tpodman5\t0\nread-whole\n"],
+      ["whose uid's line is not its first but one further down", "Last login: today\nnetworks-begin\nuid\t0\nnetworks-end\nforwarding\tlo\t1\nread-whole\n"],
+      ["with no interface's forwarding in it, not the loopback's,", "uid\t0\nnetworks-begin\n[]\nnetworks-end\nfile\tpodman5\t0\nread-whole\n"],
       ["whose uid is empty", WHOLE("").replace("uid\t0", "uid\t")],
       ["whose uid is no number", WHOLE("").replace("uid\t0", "uid\troot")],
       ["with a line before the uid", `Last login: today\n${WHOLE("")}`],
@@ -876,6 +875,7 @@ function selfCheck(): number {
     writeFileSync(join(dir, "list-killed"), "");
     r = go("check");
     ok(r.code === 2 && r.out.includes("machine list failed (killed by SIGKILL)"), "a podman killed before it answers is exit 2, said so: not a list of no machines");
+    rmSync(join(dir, "list-killed"));
     writeFileSync(join(dir, "list-hangs"), "");
     limitOf = () => 500;
     r = go("check");
@@ -883,14 +883,12 @@ function selfCheck(): number {
     rmSync(join(dir, "list-hangs"));
     writeFileSync(join(dir, "list-deaf"), "");
     r = go("check");
-    ok(r.code === 2 && r.out.includes("machine list failed (no answer in 0.5 s)") && !existsSync(join(dir, "outlived")), "…one that ignores the first signal too: at the limit it is killed outright, and does nothing after");
+    ok(r.code === 2 && r.out.includes("machine list failed (no answer in 0.5 s)") && !existsSync(join(dir, "outlived")), "…one that ignores SIGTERM too: at the limit it is killed outright, and does nothing after");
     rmSync(join(dir, "list-deaf"));
     writeFileSync(join(dir, "list-lingers"), "");
     r = go("check");
     limitOf = limitWas;
     ok(r.code === 2 && r.out.includes("machine list failed (no answer in 0.5 s)"), "…and so is one that has exited 0 by then with its answer still held open: a call given up on is never one that passed");
-    rmSync(join(dir, "list-lingers"));
-    rmSync(join(dir, "list-killed"));
     machine(NETS, FILES, UP);
     writeFileSync(join(dir, "list-fails"), 'Error: cannot run command "podman machine list" as root\n');
     r = go("check");
@@ -914,7 +912,7 @@ function selfCheck(): number {
     machine([net("a_egress", "podman3", false)], {}, { podman3: "1" });
     writeFileSync(join(sysctl, "10-netavark-a b.conf"), NO_FORWARDING("x"));
     writeFileSync(join(dir, "uid"), "1000\n");
-    ok(go("check").code === 2, "…and so is one whose only netavark file has a name that is no bridge's");
+    ok(go("check").code === 2, "a rootless login on a machine whose only netavark file has a name that is no bridge's is exit 2 too");
     machine(NETS, FILES, UP);
     writeFileSync(join(dir, "ssh-fails"), "");
     r = go("check");
