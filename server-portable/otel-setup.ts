@@ -52,8 +52,8 @@ export type Signal = "traces" | "metrics" | "logs";
 
 /** One request's log record, as telemetry.ts hands it over: the line's checked fields, how bad its end was, its span's context and its end. */
 export interface RequestLog {
-  /** The record's event name where it is not a request's: a listen stream's end (SMD-4459). */
-  name?: "ob1.listen_end";
+  /** The record's event name where it is not a request's: a listen stream's end (SMD-4459), or a line of the pass that asks which callers of listen streams stand (SMD-4493). */
+  name?: "ob1.listen_end" | "ob1.listen_pass";
   body: Record<string, string | number>;
   severity: "INFO" | "WARN" | "ERROR";
   context: Context;

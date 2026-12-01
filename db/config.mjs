@@ -2798,9 +2798,14 @@ export const ROLE_GRANTS = Object.freeze({
   // on every new claim (SELECT), and set_work_claim_cap writes it (INSERT,
   // UPDATE), the trigger holding the write to an operator key by its agent id —
   // as the priority group holds priority_weight_settings (132).
+  // Whose move a claim is (158, SMD-4596): set_work_claim_waiting adds a stamp
+  // to work_claim_waits (INSERT) and ob1_work_claim_waiting reads the newest
+  // (SELECT). No UPDATE or DELETE: a stamp is history, and the trigger refuses
+  // both for the owner too.
   claims: Object.freeze([
     Object.freeze({ table: "work_claims", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "115" }),
     Object.freeze({ table: "work_claim_cap_settings", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "140" }),
+    Object.freeze({ table: "work_claim_waits", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
