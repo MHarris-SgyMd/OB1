@@ -18,8 +18,12 @@ import type { Bound } from "./size.ts";
 export const STEPS = ["lock", "gates", "select", "claim", "prepare", "work", "review", "gate", "publish", "end"] as const;
 export type Step = (typeof STEPS)[number];
 
-/** How a run ended, or null while it runs. A work failure hands the ticket to a person; an environment failure keeps the label (docs, "On a failure"). */
-export const OUTCOMES = ["published", "work-failure", "env-failure", "handed-over", "no-op"] as const;
+/**
+ * How a run ended, or null while it runs. A work failure hands the ticket to a person; an environment failure keeps the
+ * label (docs, "On a failure"). `passed`: the run passed its gate, was not asked to publish, and was handed back for a
+ * person to publish from its bundle (cut 3b-3a; before it, such a record kept no outcome and never read finished).
+ */
+export const OUTCOMES = ["published", "work-failure", "env-failure", "handed-over", "no-op", "passed"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before publishing): step 0 retries it each tick (cut 3). */
@@ -78,8 +82,14 @@ export type RunRecord = {
    * from it in the runner's own words (live.ts `stopWords`). A record without the field never stopped a publish.
    */
   stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean };
-  /** The worker session's process group, for the signal handling and reconcile (step 0). */
+  /** The worker session's process group, for the signal handling and reconcile (step 0). Nothing writes it yet: step 0's reconcile finds a dead run's processes by its run directory instead (reconcile.ts `strayProcesses`). */
   pgid: number | null;
+  /**
+   * Set by step 0's reconcile (cut 3b-3a) when it found the run dead, its record still open: the step it had reached,
+   * when it was found, and whether it left the ticket as it was (`left`: a person had moved or relabelled it since). Its
+   * hand-back comment, retried if owed, is said from it. A record without the field was never found dead.
+   */
+  died?: { step: Step; at: string; left?: boolean };
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

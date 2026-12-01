@@ -15,7 +15,7 @@
  * and a model, is cut 2c-3 (it needs SMD-4089's keys and stable's `/api`).
  */
 
-import { closeSync, constants, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
 import { isObject } from "./guard.ts";
@@ -282,6 +282,19 @@ export function writeToken(dir: string, t: StoredToken): void {
     writeSync(fd, `${JSON.stringify(t)}\n`);
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * Whether a claim's token file is there, read without following a link (cut 3b-3a). Step 0's reconcile reads it so: a
+ * run that died still holds its claim, its token kept; one that ended released it first, its token deleted once the
+ * release landed.
+ */
+export function hasToken(dir: string, id: string): boolean {
+  try {
+    return lstatSync(tokenFile(dir, id)).isFile();
+  } catch {
+    return false;
   }
 }
 

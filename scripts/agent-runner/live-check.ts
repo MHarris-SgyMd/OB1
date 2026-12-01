@@ -224,7 +224,7 @@ export async function selfCheck(): Promise<number> {
       const seen = { claimId: undefined as string | null | undefined };
       const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released" }, {}, null, seen);
       const r = await liveRun(m.input);
-      ok(r.stage === "ran" && r.outcome === null, `it ran to a pass${r.stage === "ran" ? "" : `: ${r.stage} ${r.detail}`}`);
+      ok(r.stage === "ran" && r.outcome === "passed", `it ran to a pass, its outcome \`passed\` (cut 3b-3a)${r.stage === "ran" ? "" : `: ${r.stage} ${r.detail}`}`);
       ok(seen.claimId === "claim-1", "run() was called with the real claim id");
       ok(r.handedBack && r.commented && r.released === "released", "handed back, commented, and the claim released");
       ok(r.owed.length === 0, `nothing left owed${r.owed.length ? `: ${r.owed.join("; ")}` : ""}`);
@@ -238,6 +238,22 @@ export async function selfCheck(): Promise<number> {
       ok(urls[0] === "GET /v1/brain" && urls[1] === "POST /v1/claims" && urls.some((u) => u.includes("/release")), "the order was brain, claim, …, release");
       const at = (t: string): number => m.seq.indexOf(t);
       ok(at("update:st-ip") >= 0 && at("update:st-ip") < at("run") && at("run") < at("release") && at("release") < at("update:st-bl") && at("update:st-bl") < at("comment"), "the sequence is In Progress, run, release first, then the Backlog hand-back and comment");
+    });
+
+    await section("a pass not asked to publish settles its record: outcome passed, its end time set, its step left at the gate, finished (cut 3b-3a)", async () => {
+      const m = makeInput(join(root, "plain-pass"), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const run = passedRun(root, "plain-pass-run");
+      updateRecord(run.dir, (rec) => { rec.step = "gate"; });
+      m.input.deps.run = async () => run;
+      await liveRun(m.input);
+      const rec = readRecord(run.dir);
+      ok(rec.outcome === "passed" && rec.endedAt !== null && rec.step === "gate" && rec.owed.length === 0 && isFinished(rec), "the record reads finished, so step 0's reconcile never takes it for a run that died after its gate");
+      const owing = makeInput(join(root, "plain-pass-owing"), { brain: "stable", claim: "claimed", release: "error" }, {}, null, { claimId: undefined });
+      const run2 = passedRun(root, "plain-pass-owing-run");
+      owing.input.deps.run = async () => run2;
+      await liveRun(owing.input);
+      const rec2 = readRecord(run2.dir);
+      ok(rec2.outcome === "passed" && rec2.owed.some((o) => o.kind === "release") && !isFinished(rec2), "one whose release didn't land settles too, the release owed, so it isn't finished until the reconcile retries it");
     });
 
     await section("a work failure relabels for a person and releases", async () => {

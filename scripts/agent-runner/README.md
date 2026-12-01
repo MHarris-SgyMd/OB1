@@ -266,7 +266,25 @@ On a run that passed the gate, the runner publishes as its GitHub App (cut 3a is
 
 Before a publish, the runner reads the ticket and its work again (`precheck.ts`, step 8): a person's act on either hands the ticket to a person, a ticket closed, archived or deleted is said `closed` (so the claim is released and the ticket left as it is), and an outage leaves the publish owed. A stop says whether it is someone's act (`acted`): a read the check couldn't complete (`readLimit`: the text not read again, a history past what it reads or holding a time it can't read, a claim list cut at its limit) is not, so the live run hands that ticket back rather than over. The run's own work (its claim, its branch at the gated commit, the App's PR from it) doesn't count against it, so a retried publish doesn't find itself. The reasons carry other people's text, so they are shown safe (`sayReasons`) and kept for the run's record, not posted. The selection gathers its "nobody's work" facts with the same `readWorkFacts`. `precheck-check.ts` tests the rules.
 
-`publish` on the live run is cut 3b-2b: its path in `live.ts` (3b-2b-1) and `live-run.ts --publish` (3b-2b-2) are built. Step 0's reconcile is 3b-3, and the launchd schedule 3c.
+`publish` on the live run is cut 3b-2b: its path in `live.ts` (3b-2b-1) and `live-run.ts --publish` (3b-2b-2) are built. Step 0's reconcile is 3b-3 (below), and the launchd schedule 3c.
+
+## Step 0's reconcile (`reconcile.ts`)
+
+Every tick, under the lock and before any new run, the runner reads every run record that isn't finished (an outcome set and nothing owed) and settles what it can (cut 3b-3a; docs, "Reconciling open runs"). Its self-check is `reconcile-check.ts`. Cut 3b-3d calls it from `live-run.ts`; until then nothing does.
+
+* **Leftover sessions.** A session's command line names its settings in its run's record directory, and a session leads its own process group, so the reconcile finds a dead run's leftover sessions by the run's directory and ends each with its group: SIGTERM, then SIGKILL after five seconds. Under the lock no run is live, so any such session is a leftover. A process that only reads a record (a person's `less`) carries no `--settings`, and is never a target.
+* **A run that died** (no outcome, no PR, its claim's token still kept): its clone and review checkout deleted (a user flag the agent set is cleared first, and a clone that still can't be deleted is left and said so), its claim released, and the ticket handed back with a comment. It is a work failure once its worker had started, and an environment failure otherwise (the label kept). Its record keeps the step it reached (`died`).
+* **A run that stopped before its claim** is settled `no-op`. One whose claim was released but whose record never settled had begun its hand-back, so it is settled (`passed` if its gate passed, else a work failure) with no write to Linear again.
+* **Owed steps** are retried, the release first and the comment last:
+  * a release, with the reason the record kept; the token is deleted once it lands, or once the claim had already ended;
+  * a move to Backlog, only while the ticket is still In Progress; a move to In Progress, only while it hasn't started;
+  * a relabel, only while the ticket is still labelled `agent-ready`;
+  * a comment, rebuilt from the record in the runner's own words: a dead run's, a published run's PR link, or the hand-back's, a stopped publish said from `stop`.
+
+  A step the ticket's state makes moot is dropped, said in the record's notes. An owed publish (cut 3b-3c) and an owed capture stay owed.
+* **A published run** has only these owed steps retried. Reading its PR is cut 3b-3b.
+
+A pass not asked to publish settles its own record as `passed`, so it reads finished and is never taken for a run that died after its gate.
 
 ## The GitHub App (`github.ts`)
 
@@ -328,5 +346,5 @@ A worker's bundle is imported only when it finished. A review that did not finis
 Cut 2's local run is built: the sessions' profile and its probes (2a, SMD-4088), and the run's local steps on it (2b) — the record, the clone, the brief, the worker and review sessions, the bundle and its import, the gate, and the orchestrator (`run.ts`) that ties them into one run on the record. The orchestrator drives the two sessions through a seam, so its self-check (`run-check.ts`) runs whole runs over a real bare repository with the sessions stubbed, offline and with no key. Driving real sessions end to end needs a model (cut 2c).
 
 * **2c:** the outward steps, over the runner's own keys (SMD-4089): the claim and its release with a reason, and the ticket's moves on Linear. It also covers the brain's identity, CLAUDE.md's amendment for a runner (decision 6), and a first real run with a model.
-* **3:** publishing, reconciliation and the launchd schedule, in three PRs — **3a, the publish step (`publish.ts`), is built** (offline); **3b** in three: **3b-1, the App's client (`github.ts`), is built** (offline); **3b-2** the wiring, in two: **3b-2a, what the publish needs, is built** (the gated commit resolved once and recorded, the reads before a publish, the App's commit identity), and **3b-2b** `publish` on the live run (its gates SMD-4573, SMD-4574 and SMD-4635 met): **3b-2b-1, the publish path in `live.ts`, is built** (offline), and **3b-2b-2, `live-run.ts --publish`, is built**; **3b-3** reconcile. **3c** the launchd schedule (SMD-3606 is done). A live publish needs the App (SMD-4089) and its fence (`.github/rulesets/main-merge.json` and `tags.json`).
+* **3:** publishing, reconciliation and the launchd schedule, in three PRs — **3a, the publish step (`publish.ts`), is built** (offline); **3b** in three: **3b-1, the App's client (`github.ts`), is built** (offline); **3b-2** the wiring, in two: **3b-2a, what the publish needs, is built** (the gated commit resolved once and recorded, the reads before a publish, the App's commit identity), and **3b-2b** `publish` on the live run (its gates SMD-4573, SMD-4574 and SMD-4635 met): **3b-2b-1, the publish path in `live.ts`, is built** (offline), and **3b-2b-2, `live-run.ts --publish`, is built**; **3b-3** reconcile, in four: **3b-3a, dead runs and owed steps (`reconcile.ts`), is built** (offline), then 3b-3b published runs, 3b-3c an owed publish retried, and 3b-3d the wiring. **3c** the launchd schedule (SMD-3606 is done). A live publish needs the App (SMD-4089) and its fence (`.github/rulesets/main-merge.json` and `tags.json`).
 * **4:** the pilot and its report (SMD-4091).

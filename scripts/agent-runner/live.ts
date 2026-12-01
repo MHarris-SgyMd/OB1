@@ -127,7 +127,7 @@ function claimWhy(reply: ClaimReply): string {
  * whose copy failed after the import left a branch and no bundle. So without one the runner says only that nothing
  * was kept to publish from, never that nothing was imported.
  */
-export const bundleKept = (result: RunResult): boolean => existsSync(bundleFile(result.dir));
+export const bundleKept = (result: Pick<RunResult, "dir">): boolean => existsSync(bundleFile(result.dir));
 
 /**
  * A clean, value-safe hand-back comment from the run's own computed fields — never the sessions' model text, and never
@@ -135,7 +135,7 @@ export const bundleKept = (result: RunResult): boolean => existsSync(bundleFile(
  * is a run asked to publish whose publish stopped short of a PR, said in the runner's words; `relabelled`, whether the
  * hand-back's Linear write landed, so the comment says the ticket is labelled for a person only when it is.
  */
-export function handbackComment(result: RunResult, unpublished: Unpublished | null = null, relabelled = true): string {
+export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "dir">, unpublished: Unpublished | null = null, relabelled = true): string {
   const r = result.record;
   const head = result.outcome === null ? (unpublished !== null ? "passed the gate, not published" : "passed the gate") : result.outcome === "env-failure" ? "an environment failure" : "a work failure";
   // A run asked to publish ends at the publish, though the record read here is the one run() returned at the gate.
@@ -319,10 +319,9 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   if (!back.ok) owed.push(`hand ${ident} back (${kind}): ${back.detail}`);
   const commented = await comment(d.gql, ident, handbackComment(result, unpublished, back.ok));
   if (!commented.ok) owed.push(`comment on ${ident}: ${commented.detail}`);
-  // What didn't land is owed in the run's record too, so step 0 retries it. A publish that stopped settles its record
-  // here, finished only once nothing is owed (record.ts isFinished). A pass not asked to publish keeps no outcome (as
-  // before this cut), so its record never reads finished: cut 3b-3's reconcile must tell it apart from a run that died
-  // after its gate (docs, 3b-3).
+  // What didn't land is owed in the run's record too, so step 0 retries it. A publish that stopped, and a pass not asked
+  // to publish (`passed`, cut 3b-3a), settle their record here, finished only once nothing is owed (record.ts
+  // isFinished). A run's own failure was settled by run(), so only its owed steps are added.
   const recordOwed: OwedStep[] = [
     ...(released === "owed" ? [owedStep("release", `release claim ${claimId}`, { reason })] : []),
     // A work hand-back's one write both moves and relabels: owed as both, so a retry from the record does both.
@@ -330,8 +329,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     ...(back.ok || kind === "env" ? [] : [owedStep("label", `hand ${ident} back (${kind}): relabel for a person: ${back.detail}`)]),
     ...(commented.ok ? [] : [owedStep("comment", `comment on ${ident}: ${commented.detail}`)]),
   ];
-  const outcome: Outcome | null = unpublished !== null ? (unpublished.over ? "handed-over" : "work-failure") : result.outcome;
-  if (unpublished !== null && outcome !== null) settleEnd(result.dir, outcome, recordOwed, stoppedRes);
+  const outcome: Outcome = unpublished !== null ? (unpublished.over ? "handed-over" : "work-failure") : (result.outcome ?? "passed");
+  if (unpublished !== null || result.outcome === null) settleEnd(result.dir, outcome, recordOwed, stoppedRes, unpublished !== null);
   else if (recordOwed.length > 0) settle(result.dir, (r) => { r.owed.push(...recordOwed); });
 
   return { stage: "ran", claimId, outcome, ran: true, handedBack: back.ok, commented: commented.ok, released, owed, notes, prUrl: null, detail: unpublished !== null ? `not published: ${unpublished.words}` : `ran: ${result.outcome ?? "gate passed"}` };
@@ -347,7 +346,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean };
 
 /** An owed step for the run's record, its words masked of tokens and cut short; a move's target and a release's reason kept whole beside them. */
-function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason"> = {}): OwedStep {
+export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason"> = {}): OwedStep {
   return { kind, why: maskTokens(why).slice(0, 300), at: new Date().toISOString(), ...extra };
 }
 
@@ -356,9 +355,10 @@ function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to
  * stop that ended a publish is kept (`stop`): an owed comment is rebuilt from it in the runner's words, never from the
  * publish's own reason.
  */
-function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: PublishResult | null = null): void {
+function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: PublishResult | null = null, published = true): void {
   settle(dir, (r) => {
-    r.step = "publish";
+    // A pass not asked to publish ends at its gate, where run() left its step.
+    if (published) r.step = "publish";
     r.outcome = outcome;
     r.endedAt = new Date().toISOString();
     r.owed.push(...owedSteps);
@@ -367,7 +367,7 @@ function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: Pu
 }
 
 /** A release reason cut to the brain's bound (release_claim refuses past 500 characters), on code points. */
-const cut = (s: string): string => {
+export const cut = (s: string): string => {
   const cps = [...s];
   return cps.length > REASON_MAX ? `${cps.slice(0, REASON_MAX - 1).join("")}…` : s;
 };

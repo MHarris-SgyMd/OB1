@@ -94,6 +94,20 @@ export async function handBack(gql: Gql, cfg: Config, input: { identifier: strin
   }
 }
 
+/** A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an owed move or relabel, so a late retry never undoes what a person did meanwhile. */
+export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[] } | { ok: false; detail: string };
+const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds } }`;
+export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow> {
+  try {
+    const data = await strict<{ issue: { identifier: string; state: { name: string; type: string } | null; labelIds: string[] } | null }>(gql, TICKET_NOW_QUERY, { id: identifier });
+    const issue = data.issue;
+    if (!issue || issue.identifier !== identifier || !issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}` };
+    return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds };
+  } catch (e) {
+    return { ok: false, detail: `reading ${identifier}'s state failed: ${oneLine(e)}` };
+  }
+}
+
 /**
  * Comment on the ticket on a hand-back (docs, "On a failure"; decision 12): the runner's computed text, no model text,
  * one `commentCreate` over the runner's key. Resolves the issue's uuid first (`CommentCreateInput.issueId` is the uuid,
