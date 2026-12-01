@@ -2228,7 +2228,7 @@ export const setSubjectRepoHint = (msg: string): string =>
     ? " — the server's role needs the structure group's grants (subject_repo_settings, thought_facets and the lineage a mapping writes; db/README.md, Grants for a capturing role; migrate.ts --grant issues them)"
     : "";
 
-// ── end_listen_streams (SMD-4493 PR 3a, migration 158) ───────────────────────
+// ── end_listen_streams (SMD-4493 PR 3a, migration 160) ───────────────────────
 export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCode>): Reply {
   return render(o, (v) =>
     // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
@@ -2247,10 +2247,10 @@ export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCod
   (v) => ({ order: { id: v.order.id, caller: v.order.name, orderedBy: v.order.orderedBy, orderedAt: v.order.orderedAt }, leastSeconds: v.leastSeconds, againAt: v.againAt }));
 }
 
-/** end_listen_streams' fault: a database before 158 has neither the function nor its table, and a role without the server group's grant cannot write the order. */
+/** end_listen_streams' fault: a database before 160 has neither the function nor its table, and a role without the server group's grant cannot write the order. */
 export const endListenStreamsHint = (msg: string): string =>
   /order_listen_streams_end|listen_stream_orders/.test(msg) && /does not exist|could not find/i.test(msg)
-    ? " — migration 158 (db/migrations/158_listen_stream_orders.sql) is not applied"
+    ? " — migration 160 (db/migrations/160_listen_stream_orders.sql) is not applied"
     : /permission denied for (table listen_stream_orders|function order_listen_streams_end)/i.test(msg)
     ? " — the server's role needs the server group's grant on listen_stream_orders (db/README.md, Grants for a capturing role; migrate.ts --grant issues it)"
     : "";

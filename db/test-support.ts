@@ -82,7 +82,7 @@ const TABLES = [
   // 153's subject-key repository (SMD-3887): the operator's settings, no
   // foreign key either way; its CASCADE takes its triggers.
   "subject_repo_settings",
-  // 158's orders that end one caller's listen streams (SMD-4493): the operator's
+  // 160's orders that end one caller's listen streams (SMD-4493): the operator's
   // orders, no foreign key either way; its CASCADE takes its triggers.
   "listen_stream_orders",
   // 116's priority assertions (SMD-3663): no foreign key either way — an
@@ -621,7 +621,7 @@ const FUNCTIONS = [
   // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
   // thought_validity, named above.)
   "settle_stale_part(uuid, text, text)",
-  // 158 (SMD-4493): an operator's order that ends one caller's listen streams.
+  // 160 (SMD-4493): an operator's order that ends one caller's listen streams.
   "ob1_listen_order_least_seconds()",
   "ob1_listen_stream_orders_guard()",
   "order_listen_streams_end(text, text, jsonb)",

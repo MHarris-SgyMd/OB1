@@ -8748,7 +8748,7 @@ console.log("\n[36f] The operator's holder-release in the core and the words (SM
     `a NO_HOLDER the schema should have caught throws as a divergence fault (${threw.slice(0, 70)})`);
 }
 
-console.log("\n[36f-2] An operator's order that ends one caller's listen streams, in the core and the words (SMD-4493 PR 3a, migration 158): the schema taking what the database takes and no more; endListenStreams passing the name as given, the reason and the caller's key to the store; the order said with its cost and when the next may be made; NOT_OPERATOR and TOO_SOON said; the no-agent-id paths (the registry away LISTEN_ORDER_UNATTRIBUTED, a principal with none by design REFUSED_NOT_OPERATOR) reaching no store; an argument the schema requires refused by the database a fault; the store's envelope read whole or thrown; the statuses; the fault's hint");
+console.log("\n[36f-2] An operator's order that ends one caller's listen streams, in the core and the words (SMD-4493 PR 3a, migration 160): the schema taking what the database takes and no more; endListenStreams passing the name as given, the reason and the caller's key to the store; the order said with its cost and when the next may be made; NOT_OPERATOR and TOO_SOON said; the no-agent-id paths (the registry away LISTEN_ORDER_UNATTRIBUTED, a principal with none by design REFUSED_NOT_OPERATOR) reaching no store; an argument the schema requires refused by the database a fault; the store's envelope read whole or thrown; the statuses; the fault's hint");
 {
   const { endListenStreams } = await import("./core/listen.ts");
   const { normaliseOrderListenEnd } = await import("./store.ts");
@@ -8758,7 +8758,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
 
-  // The operation's own words and its schema. The description carries the cost, the least time and that nothing applies an order yet (the maintainer's word: the cost in the tool's own description); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 158 cleans it; neither holds a NUL or a lone surrogate.
+  // The operation's own words and its schema. The description carries the cost, the least time and that nothing applies an order yet (the maintainer's word: the cost in the tool's own description); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
   const spec = SPECS.end_listen_streams;
   const input = z.object(spec.inputSchema).strict();
   const taken = (name: unknown, reason: unknown = "why") => input.safeParse({ name, reason }).success;
@@ -8783,7 +8783,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const asked: Record<string, unknown>[] = [];
   const core = (answer: unknown) => ({ door: "test", store: async () => ({ orderListenEnd: async (o: Record<string, unknown>) => { asked.push(o); return normaliseOrderListenEnd(answer); } }) });
   const P = { name: "op-key", scope: "write", agentId: "a1" } as never;
-  // 158's envelopes, as a scratch brain answers them.
+  // 160's envelopes, as a scratch brain answers them.
   const ID = "464cfc44-e73c-4a1f-b17f-aeb6e83c1472";
   const okA = { ok: true, least_seconds: 1200, again_at: "2026-11-30T20:41:13.75514+00:00", order: { id: ID, name: " Laptop", reason: "its client is gone", ordered_by: "op-key", ordered_at: "2026-11-30T20:21:13.75514+00:00" } };
   const agentA = { ok: false, error: "NOT_OPERATOR", key: "op-key", kind: "agent", message: "only an operator key, named by its agent id, may order a caller's listen streams ended; op-key is agent" };
@@ -8855,10 +8855,10 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
       && rAway.isError === true && text(rAway) === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly. Until it does, the lever is restarting the MCP server." && (rAway.structuredContent as Record<string, unknown>).cause === "registry_away"
       && rStuck.isError === true && /the agent registry cannot give this server until an operator acts/.test(text(rStuck)) && (rStuck.structuredContent as Record<string, unknown>).cause === "registry_misconfigured",
     `end_listen_streams' render: the order with its id, the name whole, in quotes and escaped as JSON escapes, its cost and when the next may be made; the value its id, time, maker and caller by name, each nulled where it is no plain name (a space, a letter outside ASCII) and the reason nowhere, a one-word one among them; and each refusal, with the order in the way and the registry's cause in its value (${text(rMade).slice(0, 80)} | ${text(rAgent).slice(0, 60)} | ${text(rSoon).slice(0, 50)})`);
-  assert(/migration 158/.test(say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist")) && /migration 158/.test(say.endListenStreamsHint("Could not find the function order_listen_streams_end in the schema cache")) && /migration 158/.test(say.endListenStreamsHint('relation "listen_stream_orders" does not exist'))
+  assert(/migration 160/.test(say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist")) && /migration 160/.test(say.endListenStreamsHint("Could not find the function order_listen_streams_end in the schema cache")) && /migration 160/.test(say.endListenStreamsHint('relation "listen_stream_orders" does not exist'))
       && /server group's grant on listen_stream_orders/.test(say.endListenStreamsHint("permission denied for table listen_stream_orders")) && /server group's grant/.test(say.endListenStreamsHint("permission denied for function order_listen_streams_end"))
       && say.endListenStreamsHint("permission denied for table ob1_agents") === "" && say.endListenStreamsHint("connection refused") === "",
-    `end_listen_streams' hint names a brain before 158 and a role without its own grant, and nothing for another table's denial or another fault (${say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist").slice(0, 60)})`);
+    `end_listen_streams' hint names a brain before 160 and a role without its own grant, and nothing for another table's denial or another fault (${say.endListenStreamsHint("function order_listen_streams_end(text, text, jsonb) does not exist").slice(0, 60)})`);
 }
 
 console.log("\n[36g] The priority review's findings in the core and the words (SMD-3671 PR 2, migration 142): the list passing its filters to the store and a row read from its evidence; a decision's arguments that do not go together refused before the store, a date due at its day's end, the id lower-cased and the key's scope in the envelope; each of 142's answers as a value or its refusal; the no-agent-id paths; an envelope the store cannot read a fault; the words and values; the hint for a brain before 142; brain_info's row");

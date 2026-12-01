@@ -364,7 +364,7 @@ const WORDS: Record<ToolName, Words> = {
   // The per-holder claim cap (SMD-3606 PR 1b, migration 140).
   set_work_claim_cap: { render: (o) => say.renderSetWorkClaimCap(o), fault: writeFault("set_work_claim_cap failed: ", say.setCapHint) },
   release_holder_claims: { render: (o) => say.renderReleaseHolderClaims(o), fault: writeFault("release_holder_claims failed: ", say.releaseHolderHint) },
-  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 158).
+  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 160).
   end_listen_streams: { render: (o) => say.renderEndListenStreams(o), fault: writeFault("end_listen_streams failed: ", say.endListenStreamsHint) },
   // The operator's subject-key repository (SMD-3887 PR 3b-2, migrations 153 and 155).
   set_subject_repo: { render: (o) => say.renderSetSubjectRepo(o), fault: writeFault("set_subject_repo failed: ", say.setSubjectRepoHint) },

@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 158: an operator's order that ends one caller's listen streams —
+-- Migration 160: an operator's order that ends one caller's listen streams —
 --                listen_stream_orders and order_listen_streams_end (SMD-4493 PR 3a)
 -- =============================================================================
 --
@@ -78,8 +78,8 @@
 --   SECURITY INVOKER, EXECUTE PUBLIC (115's claim functions). Nothing runs at
 --   apply time but the DDL and the grant's carry; no row moves; no existing
 --   table or function is changed. MINOR under the version rules: a new table, a
---   new function, a new operation. test-schema [143], test-upgrade [20cu],
---   test-rest-sql [30], test-rest [5b2] and test-server [36f-2].
+--   new function, a new operation. test-schema [145], test-upgrade [20cw],
+--   test-rest-sql [32], test-rest [5b2] and test-server [36f-2].
 --
 -- Prerequisites
 --   115 (ob1_work_claim_actor, ob1_work_claim_text and ob1_work_claim_isolation,
@@ -101,7 +101,7 @@ BEGIN
   ] LOOP
     IF to_regprocedure(v_need[1]) IS NULL THEN
       RAISE EXCEPTION USING
-        MESSAGE = format('migration 158 needs %s; this schema lacks it', v_need[2]),
+        MESSAGE = format('migration 160 needs %s; this schema lacks it', v_need[2]),
         -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
         HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
         ERRCODE = 'invalid_schema_definition';
@@ -109,7 +109,7 @@ BEGIN
   END LOOP;
   IF to_regclass('ob1_agent_keys') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 158 needs 010 (ob1_agent_keys); this schema lacks it',
+      MESSAGE = 'migration 160 needs 010 (ob1_agent_keys); this schema lacks it',
       HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
@@ -127,7 +127,7 @@ LANGUAGE sql
 STABLE
 AS $$ SELECT 1200 $$;
 COMMENT ON FUNCTION ob1_listen_order_least_seconds() IS
-  'The least time, in seconds, between two orders that end one caller''s listen streams: 1200, so five orders on one name span 80 minutes at the least and no hour holds more than four, under the five reopens in an hour after which a client''s documentation has it wait about six hours. order_listen_streams_end refuses a sooner one (TOO_SOON); a role writing the table directly is not held to it. Migration 158 / SMD-4493.';
+  'The least time, in seconds, between two orders that end one caller''s listen streams: 1200, so five orders on one name span 80 minutes at the least and no hour holds more than four, under the five reopens in an hour after which a client''s documentation has it wait about six hours. order_listen_streams_end refuses a sooner one (TOO_SOON); a role writing the table directly is not held to it. Migration 160 / SMD-4493.';
 
 -- ---------------------------------------------------------------------------
 -- 2. listen_stream_orders — the orders, each a row, history once written
@@ -141,7 +141,7 @@ CREATE TABLE IF NOT EXISTS listen_stream_orders (
   ordered_at          timestamptz NOT NULL
 );
 COMMENT ON TABLE listen_stream_orders IS
-  'An operator''s orders that end one caller''s listen streams (docs/mcp-listen-streams.md, decision 4): one row per order, the caller''s whole name as the operator gave it (not looked up: an order for a name that holds no stream is taken, and ends nothing), the reason, the operator key that ordered it by name and agent id, and when, by this database''s clock. The REST core''s POST /v1/callers/standing gives each name''s latest order to the MCP server that asks, which is to end that name''s streams opened before it, once for each order by its id (SMD-4493''s next change: at this migration nothing ends a stream on an order). History once written: a row is never updated or deleted and the table never truncated, each refused by trigger, for the owner too. Written by order_listen_streams_end. Migration 158 / SMD-4493.';
+  'An operator''s orders that end one caller''s listen streams (docs/mcp-listen-streams.md, decision 4): one row per order, the caller''s whole name as the operator gave it (not looked up: an order for a name that holds no stream is taken, and ends nothing), the reason, the operator key that ordered it by name and agent id, and when, by this database''s clock. The REST core''s POST /v1/callers/standing gives each name''s latest order to the MCP server that asks, which is to end that name''s streams opened before it, once for each order by its id (SMD-4493''s next change: at this migration nothing ends a stream on an order). History once written: a row is never updated or deleted and the table never truncated, each refused by trigger, for the owner too. Written by order_listen_streams_end. Migration 160 / SMD-4493.';
 
 CREATE INDEX IF NOT EXISTS listen_stream_orders_by_name ON listen_stream_orders (name, ordered_at DESC, id);
 
@@ -176,7 +176,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_listen_stream_orders_guard() IS
-  'Refuses a listen_stream_orders row whose ordered_by_agent_id the registry does not classify operator (42501) or whose ordered_at is not finite or is more than a minute ahead of the clock (22023), and every change to a row written, its removal, and the table being truncated (23001): an order is history once written. Migration 158 / SMD-4493.';
+  'Refuses a listen_stream_orders row whose ordered_by_agent_id the registry does not classify operator (42501) or whose ordered_at is not finite or is more than a minute ahead of the clock (22023), and every change to a row written, its removal, and the table being truncated (23001): an order is history once written. Migration 160 / SMD-4493.';
 
 CREATE OR REPLACE TRIGGER listen_stream_orders_history
   BEFORE INSERT OR UPDATE OR DELETE ON listen_stream_orders
@@ -187,7 +187,7 @@ CREATE OR REPLACE TRIGGER listen_stream_orders_no_truncate
 
 -- The server group's grant, carried to the roles that hold it already (140's
 -- carry): the REST core reads this table at every pass of every MCP server, so
--- a role granted the group before 158 would have no order read until
+-- a role granted the group before 160 would have no order read until
 -- `migrate.ts --grant` ran again. A role holding SELECT on ob1_agent_keys, the
 -- group's mark, gets SELECT here, and one holding INSERT there gets INSERT, as
 -- db/config.mjs's group lists them; the owner holds every privilege already. A
@@ -280,4 +280,4 @@ BEGIN
 END
 $$;
 COMMENT ON FUNCTION order_listen_streams_end(text, text, jsonb) IS
-  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON (one past 500 characters once cleaned raises 22023; a call without an actor envelope raises too, 42501), and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 158 / SMD-4493.';
+  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON (one past 500 characters once cleaned raises 22023; a call without an actor envelope raises too, 42501), and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 160 / SMD-4493.';

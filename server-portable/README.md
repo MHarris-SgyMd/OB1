@@ -1482,7 +1482,7 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
 - **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PR 3a,
-  migration 158): the operator orders one caller's listen streams ended, the lever short
+  migration 160): the operator orders one caller's listen streams ended, the lever short
   of restarting `mcp` (`docs/mcp-listen-streams.md`, decision 4). `name` is the caller's
   whole name, 1 to 512 characters, exactly as keyed `/health` shows it under `listen`; it
   is taken as given, white space and case counting, and is not looked up, so an order for
@@ -1977,12 +1977,12 @@ stripped (`X-Forwarded-Prefix`).
   forwarder, it is `BUSY` with `credential: "forwarder"`, after that lookup's
   retries, some two seconds. Each pair also carries `order` where an operator
   has ordered that name's listen streams ended (`end_listen_streams`,
-  migration 158): the name's latest order, as `{id, at, ageSeconds}`, its age
+  migration 160): the name's latest order, as `{id, at, ageSeconds}`, its age
   as its row was read, by the database's clock as `at` is. `ordersRead`
   is true where every order on a name asked of is in the answer, and false
   where the orders could not be read. They are read after the revocations,
   their lock wait capped at 250 ms and the read at a second, and are never
-  the answer's failure: where they cannot be read (a database before 158,
+  the answer's failure: where they cannot be read (a database before 160,
   a role without the server group's grant on `listen_stream_orders`, a
   held table) every pair is answered with its standing and no order,
   `ordersRead` is false, and the REST core says so in one line as that

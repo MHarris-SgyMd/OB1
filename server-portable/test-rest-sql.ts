@@ -4173,13 +4173,13 @@ console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migra
   }
 }
 
-console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migration 158): an operator orders one caller's listen streams ended — POST /v1/listen-streams/orders and MCP end_listen_streams — the order a row with the name as given and the reason, the REST answer whole and the tool's value its ids and names; a second on the name 409 LISTEN_ORDER_TOO_SOON with the order in the way and when the next may be made; an agent key 403 REFUSED_NOT_OPERATOR, a read key refused its scope, what the database would refuse a 400; the pass's route gives each pair of an ordered name its latest order and its age and says the orders were read, a name with none none; and with the orders' table held it answers inside the read's cap, each standing and no order");
+console.log("\n[32] end_listen_streams through both doors (SMD-4493 PR 3a, migration 160): an operator orders one caller's listen streams ended — POST /v1/listen-streams/orders and MCP end_listen_streams — the order a row with the name as given and the reason, the REST answer whole and the tool's value its ids and names; a second on the name 409 LISTEN_ORDER_TOO_SOON with the order in the way and when the next may be made; an agent key 403 REFUSED_NOT_OPERATOR, a read key refused its scope, what the database would refuse a 400; the pass's route gives each pair of an ordered name its latest order and its age and says the orders were read, a name with none none; and with the orders' table held it answers inside the read's cap, each standing and no order");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
   // A token caller's shape, with what a real name may hold, and a space at its end, which is part of it.
-  const NAME = "[30] oauth:someone+a client/α ";
-  const OTHER = "[30] laptop";
-  const rowsOf = async () => (await sql`SELECT name, reason, ordered_by FROM listen_stream_orders WHERE name LIKE '[30]%' ORDER BY ordered_at, id`).map((r: Record<string, unknown>) => `${String(r.name)}|${String(r.reason)}|${String(r.ordered_by)}`);
+  const NAME = "[32] oauth:someone+a client/α ";
+  const OTHER = "[32] laptop";
+  const rowsOf = async () => (await sql`SELECT name, reason, ordered_by FROM listen_stream_orders WHERE name LIKE '[32]%' ORDER BY ordered_at, id`).map((r: Record<string, unknown>) => `${String(r.name)}|${String(r.reason)}|${String(r.ordered_by)}`);
   const past = async (id: string, seconds: number) => {
     await sql`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`;
     await sql`UPDATE listen_stream_orders SET ordered_at = ordered_at - make_interval(secs => ${seconds}) WHERE id = ${id}::uuid`;
@@ -4208,13 +4208,13 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
       `an operator's order over REST is a row, its name as given, a space at its end kept, and its reason with its white space collapsed, answered whole with when the next may be made; a second on the name is 409 LISTEN_ORDER_TOO_SOON over both doors, naming the order in the way; another name's over MCP is taken, its value the order's id and its maker, a name with a space said in the text alone, and the reason not in the text (${made.status} ${JSON.stringify(order.name)} | ${String(again.sc.code)} ${againRest.status} | ${other.isError ? "refused" : "made"}; ${JSON.stringify(await rowsOf())})`);
 
     // Who may not: an agent key, by the database's gate; a read key, by its scope; and what the database would refuse or raise on is refused before it is asked.
-    const byAgent = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.rival);
+    const byAgent = await rest("POST", "/v1/listen-streams/orders", { name: "[32] phone", reason: "nope" }, KEYS.rival);
     const byAgentOfOrdered = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "nope" }, KEYS.rival);
-    const byAgentMcp = await mcp("end_listen_streams", { name: "[30] phone", reason: "nope" }, KEYS.rival);
-    const byReader = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.reader);
+    const byAgentMcp = await mcp("end_listen_streams", { name: "[32] phone", reason: "nope" }, KEYS.rival);
+    const byReader = await rest("POST", "/v1/listen-streams/orders", { name: "[32] phone", reason: "nope" }, KEYS.reader);
     const c = (...codes: number[]) => String.fromCharCode(...codes);
-    const refused = await Promise.all([{ name: "[30] phone", reason: "   " }, { name: "", reason: "x" }, { name: "n".repeat(513), reason: "x" }, { name: "[30] phone", reason: c(0x200b) }, { name: "[30] phone", reason: c(1) },
-      { name: `[30] ph${c(0)}ne`, reason: "x" }, { name: "[30] phone", reason: `x${c(0)}` }, { name: `[30] ph${c(0xd800)}ne`, reason: "x" }].map((body) => rest("POST", "/v1/listen-streams/orders", body)));
+    const refused = await Promise.all([{ name: "[32] phone", reason: "   " }, { name: "", reason: "x" }, { name: "n".repeat(513), reason: "x" }, { name: "[32] phone", reason: c(0x200b) }, { name: "[32] phone", reason: c(1) },
+      { name: `[32] ph${c(0)}ne`, reason: "x" }, { name: "[32] phone", reason: `x${c(0)}` }, { name: `[32] ph${c(0xd800)}ne`, reason: "x" }].map((body) => rest("POST", "/v1/listen-streams/orders", body)));
     assert(byAgent.status === 403 && byAgent.body.code === "REFUSED_NOT_OPERATOR" && byAgentOfOrdered.status === 403 && byAgentOfOrdered.body.code === "REFUSED_NOT_OPERATOR" && !("againAt" in byAgentOfOrdered.body) && !("orderId" in byAgentOfOrdered.body)
         && byAgentMcp.isError === true && byAgentMcp.sc.code === "REFUSED_NOT_OPERATOR"
         && byReader.status === 403 && byReader.body.code !== "REFUSED_NOT_OPERATOR" && refused.every((r) => r.status === 400) && (await rowsOf()).length === 2,
@@ -4225,9 +4225,9 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     const aged = await standing([{ name: NAME, digest: hashKey(KEYS.reader) }]);
     const second = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "a second, after the least time" });
     const secondId = String((second.body.order as { id?: string } | undefined)?.id);
-    const asked = [{ name: NAME, digest: hashKey(KEYS.reader) }, { name: NAME, digest: "c".repeat(64) }, { name: OTHER, digest: hashKey(KEYS.writer) }, { name: "[30] no order", digest: hashKey(KEYS.reader) }, { name: NAME.trimEnd(), digest: hashKey(KEYS.reader) }];
+    const asked = [{ name: NAME, digest: hashKey(KEYS.reader) }, { name: NAME, digest: "c".repeat(64) }, { name: OTHER, digest: hashKey(KEYS.writer) }, { name: "[32] no order", digest: hashKey(KEYS.reader) }, { name: NAME.trimEnd(), digest: hashKey(KEYS.reader) }];
     const answered = await standing(asked);
-    const read = await (await db()).latestListenOrders([NAME, OTHER, "[30] no order", NAME]);
+    const read = await (await db()).latestListenOrders([NAME, OTHER, "[32] no order", NAME]);
     assert(aged.callers[0]?.order?.id === order.id && (aged.callers[0]?.order?.ageSeconds ?? -1) >= 1200 && (aged.callers[0]?.order?.ageSeconds ?? Infinity) < 1260
         && second.status === 200 && secondId !== order.id && answered.status === 200 && answered.ordersRead === true && answered.callers.length === 5
         && answered.callers[0].order?.id === secondId && same(answered.callers[1].order, answered.callers[0].order) && answered.callers[0].order.ageSeconds >= 0 && answered.callers[0].order.ageSeconds < 60
@@ -4238,21 +4238,21 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
 
     // A row dated ahead of the clock inside its minute's grace, written past the function: its age is nought, never below, and it is answered as an order.
     const writerId = String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`)[0].id);
-    await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) VALUES ('[30] ahead', 'r', 'writer', ${writerId}::uuid, now() + interval '50 seconds')`;
-    const aheadRead = await (await db()).latestListenOrders(["[30] ahead"]);
-    const aheadAnswer = await standing([{ name: "[30] ahead", digest: hashKey(KEYS.reader) }]);
+    await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) VALUES ('[32] ahead', 'r', 'writer', ${writerId}::uuid, now() + interval '50 seconds')`;
+    const aheadRead = await (await db()).latestListenOrders(["[32] ahead"]);
+    const aheadAnswer = await standing([{ name: "[32] ahead", digest: hashKey(KEYS.reader) }]);
     assert(aheadRead.length === 1 && aheadRead[0].ageSeconds === 0 && aheadAnswer.ordersRead === true && aheadAnswer.callers[0]?.order?.ageSeconds === 0,
       `a row dated 50 s ahead of the clock reads an age of nought, and is answered as an order (${JSON.stringify(aheadRead.map((o) => o.ageSeconds))}; ordersRead ${String(aheadAnswer.ordersRead)})`);
 
     // Two orders on one name at one instant, written past the function: the read and the function agree on which is the name's latest, the lower id.
-    const tied = (await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[30] tied', 'r', 'writer', ${writerId}::uuid, now() FROM generate_series(1, 2) RETURNING id::text AS id`).map((r: Record<string, unknown>) => String(r.id)).sort();
-    const tiedRead = await (await db()).latestListenOrders(["[30] tied"]);
-    const tiedSoon = await rest("POST", "/v1/listen-streams/orders", { name: "[30] tied", reason: "which is the last" });
+    const tied = (await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[32] tied', 'r', 'writer', ${writerId}::uuid, now() FROM generate_series(1, 2) RETURNING id::text AS id`).map((r: Record<string, unknown>) => String(r.id)).sort();
+    const tiedRead = await (await db()).latestListenOrders(["[32] tied"]);
+    const tiedSoon = await rest("POST", "/v1/listen-streams/orders", { name: "[32] tied", reason: "which is the last" });
     assert(tied.length === 2 && tied[0] < tied[1] && tiedRead.length === 1 && tiedRead[0].id === tied[0] && tiedSoon.status === 409 && tiedSoon.body.orderId === tied[0],
       `of two orders on a name at one instant the read gives the lower id, and the function refuses a third naming the same one as the order in the way (${tiedRead[0]?.id === tied[0]}, ${tiedSoon.status} ${tiedSoon.body.orderId === tied[0]})`);
 
     // A name that holds a NUL, on a real database: the store's read fails on it whole, which is why the route leaves it out, and beside it an ordered name is answered its order.
-    const nul = `[30] n${c(0)}ul`;
+    const nul = `[32] n${c(0)}ul`;
     const nulRead = await (await db()).latestListenOrders([OTHER, nul]).then(() => "read", (e: unknown) => `failed: ${String((e as { errno?: unknown }).errno ?? (e as Error).message).slice(0, 60)}`);
     const nulAnswer = await standing([{ name: OTHER, digest: hashKey(KEYS.writer) }, { name: nul, digest: hashKey(KEYS.reader) }]);
     assert(nulRead.startsWith("failed") && nulAnswer.status === 200 && nulAnswer.ordersRead === true && nulAnswer.callers.length === 2 && nulAnswer.callers[0].order?.id === otherOrder.id && nulAnswer.callers[1].order === undefined,
@@ -4295,7 +4295,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     // The read's cost: one probe of the index a name, whatever the name's history. A hundred orders on each of four names, written past the function; the store's read on a
     // connection of its own, whose count of index entries read is flushed and looked at before and after. A read that walked each name's every order by the index reads
     // 400, and one that scans the table, as this Postgres does for the form the read replaced, none: the count is held from both sides.
-    await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[30] busy ' || n, 'r', 'writer', ${writerId}::uuid, clock_timestamp() - make_interval(secs => g) FROM generate_series(1, 4) n, generate_series(1, 100) g`;
+    await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[32] busy ' || n, 'r', 'writer', ${writerId}::uuid, clock_timestamp() - make_interval(secs => g) FROM generate_series(1, 4) n, generate_series(1, 100) g`;
     await sql`ANALYZE listen_stream_orders`;
     const lone = new SqlStore(URL_, { max: 1 });
     const loneConn = (lone as unknown as { sql: SQL }).sql;
@@ -4304,7 +4304,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
       return Number((await loneConn`SELECT COALESCE(idx_tup_read, 0)::bigint AS n FROM pg_stat_user_indexes WHERE indexrelname = 'listen_stream_orders_by_name'`)[0]?.n ?? -1);
     };
     const entriesBefore = await entriesRead();
-    const busyRead = await lone.latestListenOrders(["[30] busy 1", "[30] busy 2", "[30] busy 3", "[30] busy 4"]);
+    const busyRead = await lone.latestListenOrders(["[32] busy 1", "[32] busy 2", "[32] busy 3", "[32] busy 4"]);
     const entries = (await entriesRead()) - entriesBefore;
     await lone.close();
     assert(busyRead.length === 4 && busyRead.every((o) => o.ageSeconds >= 1 && o.ageSeconds < 60) && entries >= 4 && entries < 100,
@@ -4325,7 +4325,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
   } finally {
     // This section's orders, removed past the guard that keeps an order for ever.
     await sql`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`;
-    await sql`DELETE FROM listen_stream_orders WHERE name LIKE '[30]%'`;
+    await sql`DELETE FROM listen_stream_orders WHERE name LIKE '[32]%'`;
     await sql`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`;
   }
 }

@@ -889,8 +889,8 @@ export const SPECS = {
       reason: z.string().min(1).max(500).refine((v) => v.trim() !== "", "may not be blank").describe("Why the claims are released; kept on each released claim as history"),
     },
   },
-  // SMD-4493 PR 3a (migration 158): an operator's order that ends one caller's listen streams. The gate past the scope
-  // is the database's, as the cap's. The name's and the reason's rules are 158's, read here as it reads them: a name
+  // SMD-4493 PR 3a (migration 160): an operator's order that ends one caller's listen streams. The gate past the scope
+  // is the database's, as the cap's. The name's and the reason's rules are 160's, read here as it reads them: a name
   // of 1 to 512 characters, a reason not blank once 115's ob1_work_claim_text has cleaned it, and in neither a NUL,
   // which Postgres's text cannot hold, nor a lone surrogate, which it would store as another character.
   // So NO_NAME, BAD_NAME and NO_REASON are unreachable from here (review pass 1: a reason of one zero-width space, a

@@ -1340,7 +1340,7 @@ export class SqlStore implements ThoughtStore {
     return normaliseReleaseHolder(rows[0]?.r);
   }
 
-  // SMD-4493 PR 3a: 158's operator write, one statement. The name rides as given, whole; the function decides who may,
+  // SMD-4493 PR 3a: 160's operator write, one statement. The name rides as given, whole; the function decides who may,
   // holds the least time between two orders on a name, and writes the order's row.
   async orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult> {
     const rows = await this.sql`
@@ -1620,7 +1620,7 @@ export class SqlStore implements ThoughtStore {
   async latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]> {
     const distinct = [...new Set(names)];
     if (distinct.length === 0) return [];
-    // A plain read of 158's table, by name exactly. It runs at every pass of every MCP server, in the answer that
+    // A plain read of 160's table, by name exactly. It runs at every pass of every MCP server, in the answer that
     // carries the revocations, so it must not hold that answer: capListenOrdersRead caps its lock wait and its
     // statements, each ending the read with an error, which is no order. One probe of the index a name, for the
     // name's newest order by the database's clock, ties by id: every order is kept, and a read that visited all of a

@@ -49,7 +49,7 @@ export interface RestDeps {
   revoked?(keyHashes: readonly string[]): Promise<string[]>;
   /**
    * The latest order an operator made to end each of these names' listen streams, for the names that have one (the
-   * store's `latestListenOrders`, migration 158; SMD-4493 PR 3a); a throw is orders that could not be read. Absent,
+   * store's `latestListenOrders`, migration 160; SMD-4493 PR 3a); a throw is orders that could not be read. Absent,
    * the route that asks it answers with no order.
    */
   orders?(names: readonly string[]): Promise<{ name: string; id: string; orderedAt: string; ageSeconds: number }[]>;
@@ -599,13 +599,13 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // after its retries, some two seconds). A name is taken on the asker's word:
   // one that begins `oauth:` is answered as a token caller's.
   //   Each pair also carries `order` where an operator has ordered that name's
-  // listen streams ended (decision 4, migration 158): the name's latest order,
+  // listen streams ended (decision 4, migration 160): the name's latest order,
   // its `id`, when it was made (`at`) and how long ago that was as its row was
   // read (`ageSeconds`), both by the database's clock, so the asker need
   // compare no clock of its own with it. The MCP server is to end that name's
   // streams once for each id. The orders are read after the revocations and
   // are never this answer's failure: where they cannot be read (a database
-  // before 158, a role without the grant, a held table, a read past its
+  // before 160, a role without the grant, a held table, a read past its
   // second) every pair is answered with its standing and no order, the answer
   // says so (`ordersRead: false`; true says every order on a name asked of is
   // in the answer), and one line here says so as that begins and one as it
@@ -689,7 +689,7 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
           ordersRead = false;
           if (begun > ordersHeard) {
             ordersHeard = begun;
-            if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${faultWords(err)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 158 applied? the server group's grant on listen_stream_orders held?)`);
+            if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${faultWords(err)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 160 applied? the server group's grant on listen_stream_orders held?)`);
             ordersUnread = true;
           }
         }

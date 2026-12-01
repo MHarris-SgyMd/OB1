@@ -97,10 +97,10 @@ export type Refusal =
   | { code: "REFUSED_SUBJECT_REPO_INPUT"; retryable: false; problem: "remap_needs_repo" } // set_subject_repo: remap_previous with no repository to move the keys to
   | { code: "RELEASE_HOLDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // release_holder_claims needs the operator's agent id to classify the key, and the registry does not give it just now (SMD-3606 PR 3)
   | { code: "RELEASE_HOLDER_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
-  // An operator's order that ends one caller's listen streams (158, SMD-4493 PR 3a).
+  // An operator's order that ends one caller's listen streams (160, SMD-4493 PR 3a).
   | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // end_listen_streams needs the operator's agent id to classify the key, and the registry does not give it just now
   | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
-  // The name's latest order is younger than the least time between two (158's ob1_listen_order_least_seconds): that
+  // The name's latest order is younger than the least time between two (160's ob1_listen_order_least_seconds): that
   // order's id and when it was made, the least time, and when the next may be. Not retryable as it stands: the caller
   // waits until `againAt`.
   | { code: "LISTEN_ORDER_TOO_SOON"; retryable: false; orderId: string; orderedAt: string; leastSeconds: number; againAt: string }

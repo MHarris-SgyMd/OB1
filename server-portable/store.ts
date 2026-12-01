@@ -1723,7 +1723,7 @@ export function normaliseReleaseHolder(r: unknown): ReleaseHolderResult {
   throw new Error(`release_holder_claims answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
 }
 
-/** An operator's order that ends one caller's listen streams, as migration 158's order_listen_streams_end made it: the caller's whole name as given, and when, by the database's clock. */
+/** An operator's order that ends one caller's listen streams, as migration 160's order_listen_streams_end made it: the caller's whole name as given, and when, by the database's clock. */
 export type ListenOrder = { id: string; name: string; reason: string; orderedBy: string; orderedAt: string };
 
 /**
@@ -1735,7 +1735,7 @@ export type ListenOrder = { id: string; name: string; reason: string; orderedBy:
 export type LatestListenOrder = { name: string; id: string; orderedAt: string; ageSeconds: number };
 
 /**
- * order_listen_streams_end's answer (158, SMD-4493 PR 3a). Made: the order, the least time between two orders on one
+ * order_listen_streams_end's answer (160, SMD-4493 PR 3a). Made: the order, the least time between two orders on one
  * name, and when the next may be made. Refused: NOT_OPERATOR (not a key the registry classifies operator by its agent
  * id; `kind` what it is), TOO_SOON (the name's latest order is younger than the least time: that order, and when the
  * next may be), NO_NAME, BAD_NAME or NO_REASON (an argument the surface's schema already refuses, so from a client
@@ -1747,7 +1747,7 @@ export type OrderListenEndResult =
   | { ok: false; error: "TOO_SOON"; name: string; leastSeconds: number; last: { id: string; orderedBy: string; orderedAt: string }; againAt: string; message: string }
   | { ok: false; error: "NO_NAME" | "BAD_NAME" | "NO_REASON"; message: string };
 
-/** order_listen_streams_end's jsonb (158) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
+/** order_listen_streams_end's jsonb (160) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
 export function normaliseOrderListenEnd(r: unknown): OrderListenEndResult {
   const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
   const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -3196,10 +3196,10 @@ export interface ThoughtStore {
    */
   releaseHolderClaims(opts: { holder: string; reason: string; actor?: Actor }): Promise<ReleaseHolderResult>;
   /**
-   * An operator orders one caller's listen streams ended (migration 158's order_listen_streams_end, SMD-4493 PR 3a):
+   * An operator orders one caller's listen streams ended (migration 160's order_listen_streams_end, SMD-4493 PR 3a):
    * the caller's whole name, taken as given, and a reason; the order is a row, kept. The function decides who may — a
    * key the registry classifies operator, by its agent id — and refuses a second order on a name inside its least
-   * time. A database before 158 throws.
+   * time. A database before 160 throws.
    */
   orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult>;
   /**
@@ -3330,10 +3330,10 @@ export interface ThoughtStore {
   revokedKeys(keyHashes: readonly string[]): Promise<string[]>;
 
   /**
-   * The latest order on each of these names that has one (migration 158's listen_stream_orders, SMD-4493 PR 3a): a
+   * The latest order on each of these names that has one (migration 160's listen_stream_orders, SMD-4493 PR 3a): a
    * read, by name exactly, and nothing written. A name with no order is not among the rows. Its lock wait is capped
    * as revokedKeys' is and the statement itself at a second, since the route that asks it answers for revocations
-   * too; a failure throws, a database before 158 among them, and the caller decides what that means.
+   * too; a failure throws, a database before 160 among them, and the caller decides what that means.
    */
   latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]>;
 
