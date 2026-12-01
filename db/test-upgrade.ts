@@ -8084,7 +8084,7 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
   const hid = String((await sql`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = 'up-h'`)[0].id);
   const OP = JSON.stringify({ name: "up-op", agent_id: opid });
   const H = JSON.stringify({ name: "up-h", agent_id: hid });
-  // A role granted the server group's mark before 158, to see the grant carried.
+  // Two roles that hold the server group's mark before 158, SELECT on ob1_agent_keys, one of them INSERT there too: to see each one's grants carried.
   await sql.unsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_server158') THEN CREATE ROLE ob1_upgrade_server158 NOLOGIN; END IF; END $$`);
   await sql.unsafe(`GRANT SELECT, INSERT ON ob1_agent_keys TO ob1_upgrade_server158`);
   await sql.unsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_reader158') THEN CREATE ROLE ob1_upgrade_reader158 NOLOGIN; END IF; END $$`);
@@ -8130,7 +8130,7 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
   assert(pairs.every((p) => p === "TOO_SOON+made") && bothRows === 5 && /order_listen_streams_end must run under READ COMMITTED/.test(isolated),
     `two orders made at once on one name are one order and one TOO_SOON, five names over, a row each; above READ COMMITTED the function raises (${pairs.join(", ")}; ${bothRows} rows; ${isolated.slice(0, 70)})`);
 
-  // A re-apply is a no-op: the row kept, the least time still held, another name's order taken.
+  // A re-apply is a no-op: the rows kept, the least time still held, another name's order taken.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the158 });
   const after = await order("up-laptop", "after re-apply", OP);
   const other = await order("up-phone", "after re-apply", OP);

@@ -4194,7 +4194,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     // Over REST: the order whole, its name as given, and when the next may be made.
     const made = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "  its client   is gone " });
     const order = (made.body.order ?? {}) as { id?: string; name?: string; reason?: string; orderedBy?: string; orderedAt?: string };
-    // A second on the name, over MCP: refused, with when the next may be made. Another name's, over MCP, is taken.
+    // A second on the name, over MCP and then over REST: refused, with when the next may be made. Another name's, over MCP, is taken.
     const again = await mcp("end_listen_streams", { name: NAME, reason: "again" });
     const againRest = await rest("POST", "/v1/listen-streams/orders", { name: NAME, reason: "again" });
     const other = await mcp("end_listen_streams", { name: OTHER, reason: "over MCP" });
@@ -4205,7 +4205,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
         && againRest.status === 409 && againRest.body.code === "LISTEN_ORDER_TOO_SOON" && againRest.body.againAt === made.body.againAt && againRest.body.orderedAt === order.orderedAt && againRest.body.orderId === order.id && againRest.body.leastSeconds === 1200
         && !other.isError && /^[0-9a-f-]{36}$/.test(String(otherOrder.id)) && otherOrder.caller === null && otherOrder.orderedBy === "writer" && other.text.includes(`held under ${JSON.stringify(OTHER)} are ended`) && !other.text.includes("over MCP")
         && same(await rowsOf(), [`${NAME}|its client is gone|writer`, `${OTHER}|over MCP|writer`]),
-      `an operator's order over REST is a row, its name as given, a space at its end kept, and its reason kept, answered whole with when the next may be made; a second on the name is 409 LISTEN_ORDER_TOO_SOON over both doors, naming the order in the way; another name's over MCP is taken, its value the order's id and its maker, a name with a space said in the text alone (${made.status} ${JSON.stringify(order.name)} | ${String(again.sc.code)} ${againRest.status} | ${other.isError ? "refused" : "made"}; ${JSON.stringify(await rowsOf())})`);
+      `an operator's order over REST is a row, its name as given, a space at its end kept, and its reason with its white space collapsed, answered whole with when the next may be made; a second on the name is 409 LISTEN_ORDER_TOO_SOON over both doors, naming the order in the way; another name's over MCP is taken, its value the order's id and its maker, a name with a space said in the text alone, and the reason not in the text (${made.status} ${JSON.stringify(order.name)} | ${String(again.sc.code)} ${againRest.status} | ${other.isError ? "refused" : "made"}; ${JSON.stringify(await rowsOf())})`);
 
     // Who may not: an agent key, by the database's gate; a read key, by its scope; and what the database would refuse or raise on is refused before it is asked.
     const byAgent = await rest("POST", "/v1/listen-streams/orders", { name: "[30] phone", reason: "nope" }, KEYS.rival);
@@ -4322,7 +4322,7 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
     const freed = await standing(asked);
     assert(held?.status === 200 && held.ordersRead === false && held.callers.length === 5 && held.callers.every((c) => typeof c.standing === "string" && c.order === undefined) && waited < 3000
         && freed.ordersRead === true && freed.callers[0].order?.id === secondId,
-      `with the orders' table held the route answers inside the read's cap, each caller's standing and no order, saying the orders were not read, and gives them again once the table is free (${held?.status} in ${Math.round(waited)} ms, ordersRead ${String(held?.ordersRead)}; then ${String(freed.ordersRead)})`);
+      `with the orders' table held the route answers inside three seconds, not waiting for the table, each caller's standing and no order, saying the orders were not read, and gives them again once the table is free (${held?.status} in ${Math.round(waited)} ms, ordersRead ${String(held?.ordersRead)}; then ${String(freed.ordersRead)})`);
   } finally {
     // This section's orders, removed past the guard that keeps an order for ever.
     await sql`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`;

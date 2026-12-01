@@ -1340,7 +1340,8 @@ export class SqlStore implements ThoughtStore {
     return normaliseReleaseHolder(rows[0]?.r);
   }
 
-  // SMD-4493 PR 3a: 158's operator write, one statement. The name rides as given, whole; the function decides who may, holds the least time between two orders on a name, and writes the order's row.
+  // SMD-4493 PR 3a: 158's operator write, one statement. The name rides as given, whole; the function decides who may,
+  // holds the least time between two orders on a name, and writes the order's row.
   async orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult> {
     const rows = await this.sql`
       SELECT order_listen_streams_end(${opts.name}::text, ${opts.reason}::text, ${actorPayload(opts.actor)}::jsonb) AS r`;
@@ -1624,8 +1625,8 @@ export class SqlStore implements ThoughtStore {
     // statements, each ending the read with an error, which is no order. One probe of the index a name, for the
     // name's newest order by the database's clock, ties by id: every order is kept, and a read that visited all of a
     // name's would grow with its history (review pass 2: for 256 names of 100 orders it read 25,600 index entries on
-    // PGlite; the suite's Postgres scans the table for it). Its age is by
-    // that clock too, as its row is read, and never below nought.
+    // PGlite; the suite's Postgres scans the table for it). Its age is by that clock too, as its row is read, and
+    // never below nought.
     return await this.sql.begin(async (tx) => {
       await capListenOrdersRead(tx);
       const rows = await tx`SELECT n.name, o.id, o.ordered_at, GREATEST(0, extract(epoch FROM clock_timestamp() - o.ordered_at))::float8 AS age_seconds

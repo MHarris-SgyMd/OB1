@@ -25142,7 +25142,7 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
   const AG = { name: "[143] ag", agent_id: await idOf("[143] ag") };
   const PLAIN = { name: "[143] plain", agent_id: await idOf("[143] plain") };
 
-  // The function: one of the name, SECURITY INVOKER (not DEFINER), VOLATILE, 158's comment, 158 the last definer; the least time a function of its own.
+  // The function: one of the name, SECURITY INVOKER (not DEFINER), VOLATILE, 158's comment, 158 the last definer; the least time a function of its own; the index by name, newest first.
   const meta = await one<{ d: boolean; v: string; c: string | null }>(
     `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'order_listen_streams_end(text, text, jsonb)'::regprocedure`);
   const least = Number((await one<{ s: number }>(`SELECT ob1_listen_order_least_seconds() AS s`)).s);
@@ -25177,7 +25177,7 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
          && /needs a holder: no actor envelope names one/.test(noEnvelope)
          && noName.error === "NO_NAME" && nullName.error === "NO_NAME" && longName.error === "BAD_NAME" && /at most 512 characters; this one has 513/.test(String(longName.message)) && noReason.error === "NO_REASON" && cleanedAway.every((a) => a.error === "NO_REASON") && /^22023 a reason is at most 500 characters/.test(longReason)
          && (await rows()).length === 0,
-    `an agent key, a name alone, an unclassified key, an unknown id and an agent's id under an operator's name answer NOT_OPERATOR, before the name or the reason is looked at, a reason or a name too long among them, each answer its error, key, kind and message and no more; no envelope raises; an empty name is NO_NAME, one of 513 characters BAD_NAME, a reason blank or blank once cleaned NO_REASON and a long one raises 22023, nothing written (${byAgent.error}:${byAgent.kind}, ${byName.kind}, ${byPlain.kind}, ${noName.error}, ${nullName.error}, ${longName.error}, ${noReason.error}, ${longReason.slice(0, 40)}, ${noEnvelope.slice(0, 40)}; ${(await rows()).length} row(s))`);
+    `an agent key, a name alone, an unclassified key, an unknown id and an agent's id under an operator's name answer NOT_OPERATOR, before the name or the reason is looked at, a reason or a name too long among them, each answer its error, key, kind and message and no more; no envelope raises; an empty name, or none, is NO_NAME, one of 513 characters BAD_NAME, a reason blank or blank once cleaned NO_REASON and a long one raises 22023, nothing written (${byAgent.error}:${byAgent.kind}, ${byName.kind}, ${byPlain.kind}, ${noName.error}, ${nullName.error}, ${longName.error}, ${noReason.error}, ${longReason.slice(0, 40)}, ${noEnvelope.slice(0, 40)}; ${(await rows()).length} row(s))`);
 
   // The operator's order: a row with the name as given, whole (a space before it kept, its case kept), the reason with its white space collapsed, who made it, and when the next may be.
   const made = await order(" [143] Laptop", "  its client   is gone ", OP);
@@ -25192,8 +25192,8 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
   const agentOfOrdered = await order(" [143] Laptop", "again", AG);
   const otherName = await order("[143] Laptop", "another name", OP);
   const otherCase = await order(" [143] laptop", "another case", OP);
-  // The first order dated 1,197 s before the clock and then 1,200, by a writer the guard does not see: the table's own trigger put aside for a statement. Dated from the clock as it is moved, so the
-  // three seconds are the two statements after's to use, not every statement's since the order was made (review pass 3).
+  // The first order dated 1,197 s before the clock and then 1,200, by a writer the guard does not see: the table's own trigger put aside for a statement.
+  // Dated from the clock as it is moved, so the three seconds are the two statements after's to use, not every statement's since the order was made.
   await db.exec(`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`);
   await db.query(`UPDATE listen_stream_orders SET ordered_at = clock_timestamp() - interval '1197 seconds' WHERE id = $1::uuid`, [made.order!.id]);
   await db.exec(`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`);
@@ -25241,7 +25241,7 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
          && /^22023 listen_stream_orders: ordered_at .* is no time an order is made at/.test(ahead) && /^22023 /.test(forEver) && /^22023 /.test(never) && justAhead === "taken" && /^22023 /.test(pastGrace)
          && ofGrace.error === "TOO_SOON" && /was made 0 seconds ago/.test(String(ofGrace.message)) && /^23514 /.test(longReasonDirect) && /^23514 /.test(blankMaker) && /^23514 /.test(longMaker) && /^23514 /.test(emptyName) && /^23514 /.test(blankReason) && /^23514 /.test(longDirect)
          && /^23001 /.test(updateName) && /^23001 /.test(updateTime) && (await rows()).length === 6,
-    `the orders are history: a change of any column, a removal and a truncation each refused 23001; a row naming a key that is no operator's or an id the registry does not know refused 42501, one dated more than a minute ahead of the clock, or at no time at all, 22023, where one 58 s ahead is taken, one 62 s ahead is not, and an order then asked for on the first's name is told 0 seconds ago; and an empty name, a blank or long reason, a blank or long maker and a name past 512 characters by the table's own checks (${ahead.slice(0, 30)} | ${emptyName.slice(0, 12)} | ${update.slice(0, 30)} | ${remove.slice(0, 30)} | ${truncate.slice(0, 30)} | ${direct.slice(0, 30)})`);
+    `the orders are history: a change of the reason, the name or the time, a removal and a truncation each refused 23001; a row naming a key that is no operator's or an id the registry does not know refused 42501, one dated more than a minute ahead of the clock, or at no time at all, 22023, where one 58 s ahead is taken, one 62 s ahead is not, and an order then asked for on the first's name is told 0 seconds ago; and an empty name, a blank or long reason, a blank or long maker and a name past 512 characters by the table's own checks (${ahead.slice(0, 30)} | ${emptyName.slice(0, 12)} | ${update.slice(0, 30)} | ${remove.slice(0, 30)} | ${truncate.slice(0, 30)} | ${direct.slice(0, 30)})`);
 
   // A re-apply is a no-op: one function, 158 still its last definer, the rows as they were, and a third order on the name still too soon.
   await reapply(file);

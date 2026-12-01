@@ -2243,7 +2243,7 @@ export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCod
     : r.code === "LISTEN_ORDER_TOO_SOON"
       ? `Refused: an order on this name (${r.orderId}) was made at ${r.orderedAt}, and the least time between two is ${r.leastSeconds} seconds, since each order has every live client of the caller open its stream again. The next may be made after ${r.againAt}.`
     : unknownRefusal(r),
-  // The order's id, its caller and its maker by name, and its time: the reason is the caller's own sentence, and stays out of the value.
+  // The order's id, its caller and its maker by name, and its time: the reason is its maker's own sentence, and stays out of the value.
   (v) => ({ order: { id: v.order.id, caller: v.order.name, orderedBy: v.order.orderedBy, orderedAt: v.order.orderedAt }, leastSeconds: v.leastSeconds, againAt: v.againAt }));
 }
 

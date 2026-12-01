@@ -372,7 +372,7 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const ordersAsked: string[][] = [];
     const faults: string[] = [];
     let ordersRead: "read" | "thrown" | "no order" | "ahead" | "no name" | "no time" | "not finite" | "zero" | "long" | "held" | "held to fail" | "odd" = "read";
-    // A read that is held open until it is let go, the reads after it failing meanwhile.
+    // A read that is held open until it is let go: `held` is read in the end, the reads after it failing meanwhile; `held to fail` fails in the end, the reads after it read.
     let letGo = () => {};
     let revokedRead: "read" | "thrown" = "read";
     const ordered = createRestApp({
@@ -414,8 +414,8 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const withOrders = await askOrdered(four);
     assert(withOrders.status === 200 && withOrders.body.ordersRead === true && same(orderOf(withOrders.body), [["r", "stands", ORDER], ["r", "unknown", ORDER], ["w", "revoked", ORDER], ["gone", "unknown", null]])
         && ordersAsked.length === 1 && same(ordersAsked[0], ["r", "w", "gone"]) && faults.length === 0,
-      `a name's latest order rides on each pair of that name, whatever the pair's standing, as its id, its time and its age; a name with none carries none, and an order for a name not asked of is not answered; the orders are read once, each name once, and the answer says they were read (${JSON.stringify(orderOf(withOrders.body))}; asked ${JSON.stringify(ordersAsked)})`);
-    // The orders unread: every pair answered with its standing and no order, the answer saying so, in one line as it begins and one as it ends.
+      `a name's latest order rides on each pair of that name, whatever the pair's standing, as its id, its time and its age; a name with none carries none, and an order for a name not asked of is not answered; the orders are read once, each name once, the answer says they were read, and no line is written (${JSON.stringify(orderOf(withOrders.body))}; asked ${JSON.stringify(ordersAsked)})`);
+    // The orders unread: every pair answered with its standing and no order, the answer saying so, and the log one line as that begins and one as it ends.
     ordersRead = "thrown";
     const unread1 = await askOrdered(four);
     const unread2 = await askOrdered(four);
@@ -451,7 +451,7 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const plain = await json(await ask({ callers: four }));
     assert(plain.status === 200 && !("ordersRead" in plain.body) && orderOf(plain.body).every((c) => c[2] === null),
       `a REST core given no read of the orders answers each standing, no order and no word of whether they were read (${plain.status}; ${JSON.stringify(Object.keys(plain.body))})`);
-    // A question whose names all hold a NUL, asked while the orders cannot be read: nothing is read, the answer says so of no outage (no name asked of can have an order),
+    // A question whose names all hold a NUL, asked while the orders cannot be read: nothing is read, the answer is `ordersRead: true` all the same (no name asked of can have an order),
     // and the outage's line is neither ended by it nor begun again by the pass after it.
     const nul = `n${String.fromCharCode(0)}ul`;
     const askedSoFar = ordersAsked.length, linesSoFar = faults.length;

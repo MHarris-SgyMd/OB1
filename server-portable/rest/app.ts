@@ -272,9 +272,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   /** Whether the standing route's read of the orders last failed: its line is written as that begins and as it ends, not at every pass of every MCP server. */
   let ordersUnread = false;
   /**
-   * The reads of the orders begun, and the latest begun of those whose end set `ordersUnread`. Several MCP servers ask at
-   * once, and a read begun before another may end after it: such a straggler says nothing of now, and neither ends an
-   * outage that lasts nor begins one that is over (review pass 4).
+   * `ordersBegun` counts the reads of the orders begun; `ordersHeard` is the latest begun of those whose end set
+   * `ordersUnread`. Several MCP servers ask at once, and a read begun before another may end after it: such a straggler
+   * says nothing of now, and neither ends an outage that lasts nor begins one that is over (review pass 4).
    */
   let ordersBegun = 0;
   let ordersHeard = 0;
@@ -609,11 +609,12 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // second) every pair is answered with its standing and no order, the answer
   // says so (`ordersRead: false`; true says every order on a name asked of is
   // in the answer), and one line here says so as that begins and one as it
-  // ends, by the read begun last where several overlap. So an order made meanwhile
-  // waits for a pass that can read it, and a revocation is never failed by an
-  // order. It can wait on one: the read's statement is cut at a second and its
-  // lock wait sooner, and what is outside those (a connection from the pool,
-  // the transaction's own round trips) has no bound here but the asker's.
+  // ends, by the read begun last where several overlap. So an order made
+  // meanwhile waits for a pass that can read it, and a revocation is never
+  // failed by an order. It can wait on one: the read's statement is cut at a
+  // second and its lock wait sooner, and what is outside those (a connection
+  // from the pool, the transaction's own round trips) has no bound here but
+  // the asker's.
   app.post("/v1/callers/standing", async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;

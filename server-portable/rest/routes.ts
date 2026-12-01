@@ -175,7 +175,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // The operator's repository for the brain's pr: and version: subject keys (SMD-3887 PR 3b-2, migrations 153 and 155).
   set_subject_repo: { method: "POST", path: "/v1/subject-repo", ok: 200, call: CALLS.set_subject_repo },
   release_holder_claims: { method: "POST", path: "/v1/claims/release-holder", ok: 200, call: CALLS.release_holder_claims },
-  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 158): the order is a row, which the MCP server is to read on its pass (its next change: nothing does yet).
+  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 158): the order is a row,
+  // which the MCP server is to read on its pass (its next change: nothing does yet).
   end_listen_streams: { method: "POST", path: "/v1/listen-streams/orders", ok: 200, call: CALLS.end_listen_streams },
   priority_history: { method: "GET", path: "/v1/priorities/{kind}/{key}", ok: 200, call: CALLS.priority_history },
   // The priority review's findings (SMD-3671 PR 2, migration 142): the list's filters in the query, a decision in the body.

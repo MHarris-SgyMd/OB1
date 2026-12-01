@@ -22,19 +22,17 @@
 --   database's clock. History from the moment it is written: an UPDATE, a DELETE
 --   and a TRUNCATE are refused by trigger, for the owner too, and an INSERT must
 --   name a key the registry classifies operator by its agent id (140's guard, for
---   this table) and a finite time no more than a minute ahead of the clock: a
---   row dated ahead would be its name's latest order, and refuse every order on
---   the name, until then; one dated at no time at all, `-infinity`, has no age,
---   and failed the read of every name asked beside its own (review pass 2).
+--   this table) and a finite time no more than a minute ahead of the clock (the
+--   guard's body, below, says why).
 --     order_listen_streams_end(p_name, p_reason, p_actor): an operator key, named
 --   by its agent id (046's registry kind; a name alone lends none, SMD-2608's
 --   rule, as 115's forced release and 145 read it), writes one order. The reply
 --   is {ok: true, order: {id, name, reason, ordered_by, ordered_at},
 --   least_seconds, again_at}. A key that is no operator, or reaches the brain
 --   with no agent id, is refused {ok: false, error: NOT_OPERATOR, …}, before
---   the name, the reason or the name's orders are looked at; an
---   empty name is NO_NAME, one past 512 characters BAD_NAME, a reason blank
---   once cleaned NO_REASON; and an order on a name whose latest order is younger than
+--   the name, the reason or the name's orders are looked at; an empty name is
+--   NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned
+--   NO_REASON; and an order on a name whose latest order is younger than
 --   ob1_listen_order_least_seconds() is TOO_SOON, with that order and when the
 --   next may be made. Nothing is written by a refusal.
 --
@@ -149,7 +147,8 @@ CREATE INDEX IF NOT EXISTS listen_stream_orders_by_name ON listen_stream_orders 
 
 -- A row is checked when written, and is history after (140's guard, for an
 -- order): it names an operator key by its agent id, as order_listen_streams_end
--- admits one, so a role writing the table directly cannot name any other.
+-- admits one, so a role writing the table directly cannot name any other, and
+-- a finite time no more than a minute ahead of the clock (why is in the body).
 CREATE OR REPLACE FUNCTION ob1_listen_stream_orders_guard()
 RETURNS trigger
 LANGUAGE plpgsql
