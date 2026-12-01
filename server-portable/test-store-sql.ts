@@ -1500,7 +1500,7 @@ console.log("\n[10] listSupersessionProposals reads migration 029's queue throug
   await admin5.close();
 }
 
-console.log("\n[10b] listSettledParts reads migration 156's listing through the one read the CLI makes (SMD-4446 PR 3a)");
+console.log("\n[10b] listSettledParts reads migration 159's listing through the one read the CLI makes (SMD-4446 PR 3a)");
 {
   // The pass writes the rows (its call, made directly here); the store reads them back as the tool prints them.
   const older = await store.captureThought({ content: "parts: we bill monthly; the cap is 40 seats", payload: { metadata: {} }, embedding: unit(7) });

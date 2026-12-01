@@ -1109,7 +1109,7 @@ console.log("\n[9] list_supersession_proposals renders the queue for a client: b
   await sql.close();
 }
 
-console.log("\n[9b] list_settled_parts lists the settled parts for a client: each quote in its thought's text between its marks, both ids and the part's, the value with no word of a thought in it, a page and its cursor, a cursor that is not this listing's or was made under other filters refused, one pass's by its key, an edit since judged, the whole-thought proposal on the pair, a decision's reviewer, and a brain without the listing named by its file (migration 156, SMD-4446)");
+console.log("\n[9b] list_settled_parts lists the settled parts for a client: each quote in its thought's text between its marks, both ids and the part's, the value with no word of a thought in it, a page and its cursor, a cursor that is not this listing's or was made under other filters refused, one pass's by its key, an edit since judged, the whole-thought proposal on the pair, a decision's reviewer, and a brain without the listing named by its file (migration 159, SMD-4446)");
 {
   const sql = new SQL({ url: URL_, max: 1 });
   const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 5 ? 1 : 0)).join(",")}]`;
@@ -1219,11 +1219,11 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
 
   // A brain without the listing: the tool's error names the file.
   await sql`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`;
-  const pre156 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
+  const pre159 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
   await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_listing\.sql$/.test(f) });
-  assert(/list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre156) && /the settled parts' listing needs migration 156 \(db\/migrations\/156_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre156)
+  assert(/list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre159) && /the settled parts' listing needs migration 159 \(db\/migrations\/159_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre159)
       && (await call("list_settled_parts", {})).startsWith("1 pending settled part(s)"),
-    `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre156.replace(/\n/g, " ").slice(0, 160)})`);
+    `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre159.replace(/\n/g, " ").slice(0, 160)})`);
 
   await sql`DELETE FROM supersession_proposals WHERE id = ${whole}::uuid`;
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid)`;
