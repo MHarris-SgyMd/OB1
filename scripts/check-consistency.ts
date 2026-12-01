@@ -683,10 +683,11 @@
  *      scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts,
  *      and its lib/sensitivity.js reads each of the generator's probes (one
  *      at least for every rule of the core) as sensitivityOf does (SMD-4721);
- *      and gmail-smart-pull's tagger, which imports the core, restricts as
- *      sensitivityOf does, its contact rules adding personal reasons alone.
- *      Its probes: the file with the core's first rule dropped, and a tagger
- *      that reads everything standard, each fail
+ *      and gmail-smart-pull's tagger, which imports the core, gives
+ *      sensitivityOf's verdict, its contact rules adding personal reasons
+ *      alone. Its probes: the file with the core's first rule dropped, a
+ *      tagger that reads everything standard, and one that adds an email
+ *      where none is, each fail
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -3247,11 +3248,11 @@ await checkToolsManifest();
  * and is held to exactly what the generator renders; its reader,
  * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
  * probes, one at least for every rule of the core. gmail-smart-pull's tagger
- * imports the core under Bun; it is held to restrict as sensitivityOf does,
- * its own contact rules (email, phone) adding personal reasons alone. Its
- * probes: the rendered file with the core's first rule dropped must fail the
- * reader's row, and a tagger reading everything standard the recipe's. Bun-only, as
- * the tools.json round-trip is.
+ * imports the core under Bun; it is held to sensitivityOf's verdict, its own
+ * contact rules (email, phone) adding personal reasons alone. Its probes: the
+ * rendered file with the core's first rule dropped must fail the reader's
+ * row, and a tagger reading everything standard, or adding an email where
+ * none is, the recipe's. Bun-only, as the tools.json round-trip is.
  */
 async function checkSensitivityPatterns() {
   let gen: typeof import("./gen-sensitivity-patterns.ts");
@@ -3281,7 +3282,7 @@ async function checkSensitivityPatterns() {
   if (typeof recipe.detectSensitivity !== "function") return fail(gen.RECIPE_SENSITIVITY_FILE, "exports no detectSensitivity — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)");
   const detect = recipe.detectSensitivity as (t: string) => { tier: string; reasons: string[] };
   for (const problem of gen.recipeSensitivityProblems(detect)) fail(gen.RECIPE_SENSITIVITY_FILE, `${problem} (check 58, SMD-4721)`);
-  const mutants: [string, (t: string) => { tier: string; reasons: string[] }][] = [
+  const mutants: [string, typeof detect][] = [
     ["reads every text standard", () => ({ tier: "standard", reasons: [] })],
     ["adds an email where none is", (t) => { const r = detect(t); return r.tier === "restricted" ? r : { tier: "personal", reasons: [...r.reasons, "email"] }; }],
   ];

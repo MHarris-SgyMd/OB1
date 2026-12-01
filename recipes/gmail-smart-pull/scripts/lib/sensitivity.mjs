@@ -1,11 +1,12 @@
 /**
  * sensitivity.mjs — the brain's own sensitivity patterns, read for the pack.
  *
- * Each pack record is tiered as the brain tiers a thought: this imports
- * sensitivityOf from db/sensitivity.ts, so a rule the core gains reaches the
- * pack. The core is TypeScript, so the recipe runs under Bun, from a checkout
- * of the repository: copied out alone, the import fails (SMD-4721; before, a
- * private list here had drifted from the core and let provider keys through).
+ * Each pack record is tiered by the brain's own rules, plus the recipe's two
+ * contact markers (below): this imports sensitivityOf from db/sensitivity.ts,
+ * so a rule the core gains reaches the pack. The core is TypeScript, so the
+ * recipe runs under Bun, from a checkout of the repository: copied out alone,
+ * the import fails (SMD-4721; before, a private list here had drifted from the
+ * core and let provider keys through).
  *
  * Tiers:
  *   - restricted: the core's verdict, exactly — national ids, passports, bank

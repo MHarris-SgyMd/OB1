@@ -163,7 +163,7 @@ The pack file is the handoff. Your ingest pipeline (whatever it is — a `supaba
 
 ## Sensitivity routing
 
-Every message body is tiered locally by the brain's own sensitivity patterns: [`scripts/lib/sensitivity.mjs`](./scripts/lib/sensitivity.mjs) imports `sensitivityOf` from [`db/sensitivity.ts`](../../db/sensitivity.ts), the rules the brain's backfill tiers a thought by, so a rule the core gains reaches the pack (SMD-4721). The repository's consistency check 58 holds the tagger to the core's verdict.
+Each pack record — a message's subject with its body, or with one atom of it — is tiered locally by the brain's own sensitivity patterns: [`scripts/lib/sensitivity.mjs`](./scripts/lib/sensitivity.mjs) imports `sensitivityOf` from [`db/sensitivity.ts`](../../db/sensitivity.ts), the rules the brain's backfill tiers a thought by, so a rule the core gains reaches the pack (SMD-4721). The repository's consistency check 58 holds the tagger to the core's verdict.
 
 - **restricted** — the core's verdict, exactly: national ids, passports, bank and card numbers, passwords and PINs, provider keys and tokens (Anthropic, OpenAI, AWS, GitHub, Slack, Google and more), private keys, JWTs, keys in a URL, raw hex keys. `sensitiveReasons` holds the core's label for the first rule found.
 - **personal** — the core's personal rules (medication, health measurements, diagnoses, financial detail), plus two of the recipe's own: an email address and a phone number, since the core does not mark contact details.
@@ -178,7 +178,7 @@ The pack record carries `sensitivity: <tier>` and `sensitiveReasons: [...]`. **T
 > [!CAUTION]
 > In Daemonic Brain the default deployment keeps every thought on your box (local models, the egress gate's `deny` default — `SETUP.md`, "What may leave the box"), but this recipe's atomizer sends every long email to Anthropic or OpenRouter (`--atomize-provider`), and the pack is embedded wherever your ingest pipeline runs — so "restricted stays local" is not automatic here; you have to wire it up. If you intend to treat restricted content as off-cloud, write the policy into your ingest pipeline before you run this recipe on a large mailbox.
 
-The patterns are a denylist: they narrow what is tagged standard, they do not prove nothing sensitive is. To tune them, change the core's rules in `db/sensitivity.ts` (the brain's backfill and the Chrome extension read them too), or the two contact rules in `sensitivity.mjs`. Some of the core's rules are slow on a long run without spaces (SMD-4704).
+The patterns are a denylist: they narrow what is tagged standard, they do not prove nothing sensitive is. To tune them, change the core's rules in `db/sensitivity.ts` (the brain's backfill, smart-ingest and the Chrome extension read them too), or the two contact rules in `sensitivity.mjs`. Some of the core's rules are slow on a long run without spaces (SMD-4704).
 
 ## Engagement filter
 

@@ -11,6 +11,8 @@
  * This generates the file instead, and check-consistency.ts check 58 holds the
  * committed copy to exactly what it renders, and holds the extension's reader
  * (lib/sensitivity.js) to sensitivityOf's verdict over a table of probes.
+ * gmail-smart-pull needs no file: it imports the core under Bun, and
+ * recipeSensitivityProblems holds its tagger to the same probes (PR 3).
  *
  * The file carries all that sensitivityOf does, so the reader can do the same:
  * the fold (NFKC, the hidden characters dropped), the URL blanking the hex-key
@@ -21,8 +23,9 @@
  *
  *   bun scripts/gen-sensitivity-patterns.ts   # rewrite the extension's file
  *
- * `renderSensitivityPatterns` and `sensitivityProblems` are exported so check 58
- * compares the file and runs the reader without writing.
+ * `renderSensitivityPatterns`, `sensitivityProblems` and
+ * `recipeSensitivityProblems` are exported so check 58 compares the file and
+ * runs both readers without writing.
  */
 import { writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -133,7 +136,6 @@ export async function sensitivityProblems(readerSource: string, json: string): P
   return problems;
 }
 
-type RecipeDetect = (text: string) => { tier: string; reasons: string[] };
 /**
  * Texts holding contact details, each with the contact reasons the recipe must
  * add to the core's verdict: alone, beside a personal marker, and beside a key
@@ -144,6 +146,7 @@ export const CONTACT_PROBES: readonly (readonly [string, readonly string[]])[] =
   ["glucose was 110, write to ana.b@example.com", ["email"]], [`key sk-ant-api03-${"a".repeat(40)} from ana.b@example.com`, ["email"]],
 ];
 
+type RecipeDetect = (text: string) => { tier: string; reasons: string[] };
 /**
  * What keeps gmail-smart-pull's tagger from the core's verdict, as text. Each
  * probe's answer is fixed: a text the core restricts is restricted with the
@@ -155,7 +158,7 @@ export const CONTACT_PROBES: readonly (readonly [string, readonly string[]])[] =
  */
 export function recipeSensitivityProblems(detect: RecipeDetect): string[] {
   const problems: string[] = [];
-  const cases: [string, readonly string[]][] = [...SENSITIVITY_PROBES.map((p): [string, readonly string[]] => [p, []]), ...CONTACT_PROBES.map(([p, c]): [string, readonly string[]] => [p, c])];
+  const cases: (readonly [string, readonly string[]])[] = [...SENSITIVITY_PROBES.map((p) => [p, []] as const), ...CONTACT_PROBES];
   for (const [probe, contacts] of cases) {
     const core = sensitivityOf(probe);
     const reasons = core.tier === "restricted" ? core.labels : [...core.labels, ...contacts];
