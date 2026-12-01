@@ -3147,7 +3147,7 @@ const waitedWords = (seconds: number): string => {
 };
 /** The work a review-list row is on, or waits behind: the ticket (the database holds it to a key's shape), and the piece quoted. */
 const reviewWork = (ticket: string, piece: string | null) => `${oneLine(snipText(ticket, 40))}${piece ? ` piece ${quoted(piece, 100)}` : ""}`;
-/** Why a ranked row stands where it does: risen, its key and the item that gave it, the row it waits behind, and its queue. */
+/** Why a ranked row stands where it does: risen, its key and the item that gave it, where the row it waits behind stands, and its queue. The work it waits behind is in its state's words (waitingText), said once. */
 function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string[] {
   // A level that is no whole number (an inherited one, or a call's own unknown weight) has no word.
   const lv = (n: number) => (Number.isInteger(n) ? levelText(n) : String(n));
@@ -3160,10 +3160,10 @@ function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string
       : g.from === "gated" ? `its ticket gates ${quoted(g.key, 80)}, ${lv(g.level)}${due}`
       : `${reviewWork(g.key, g.piece)} is queued behind it, ${lv(g.level)}${due}`,
     !b ? null
-      : b.ring ? `it waits behind ${reviewWork(b.ticket, b.piece)} on a ring that comes back to it: ranked on its own`
+      : b.ring ? `that work waits behind this row in turn, a ring: ranked on its own`
       : b.deep ? `more than 10 links behind the front of its chain: ranked on its own`
-      : b.front === null ? `${reviewWork(b.ticket, b.piece)}, which it waits behind, is not on this list: ranked on its own`
-      : `after ${front === undefined ? "its front" : `place ${front}`}, which it waits behind`,
+      : b.front === null ? `that work is not on this list: ranked on its own`
+      : `placed after ${front === undefined ? "its front" : `place ${front}`}`,
     i.queued > 0 ? `${i.queued} queued behind it` : null,
   ].filter((n): n is string => n !== null);
 }

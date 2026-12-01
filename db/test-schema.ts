@@ -25580,6 +25580,17 @@ console.log("\n[144] Migration 159: the review list — review_list reads the li
     assert(rows(lapsed) === "" && counts(lapsed) === "0=0+0 out 0/0" && rows(released) === "1:RVJ-1" && counts(released) === "1=1+0 out 0/0",
       `only a live claim is a row: past its lease's end, or released, it is neither listed nor counted (eight days on: ${counts(lapsed)}; one released: ${rows(released)})`);
 
+    // --- A chain stands at its front's level: a High piece behind a Low front is listed after it, below a Medium row, and the front names it as its key.
+    await ticket("RVX-1"); await ticket("RVX-2"); await ticket("RVX-3");
+    await put("RVX-1", 1); await put("RVX-2", 4); await put("RVX-3", 3);
+    const xLow = await claim("RVX-1", "PR 1"), xHigh = await claim("RVX-2", "PR 1"), xMed = await claim("RVX-3");
+    await stamp(xLow, "maintainer"); await stamp(xMed, "maintainer"); await stamp(xHigh, "maintainer", { issue: "RVX-1", piece: "PR 1" });
+    const xl = await list({ limit: 100 });
+    const xs = xl.items.filter((i) => i.issue.startsWith("RVX-")).map((i) => `${name(i)}@${i.level}`).join(" ");
+    assert(xs === "RVX-3@3 RVX-1/PR 1@1 RVX-2/PR 1@4" && gate(of(xl, "RVX-1", "PR 1")) === "queued:RVX-2/PR 1@4" && of(xl, "RVX-2", "PR 1").behind?.front === xLow.id && of(xl, "RVX-1", "PR 1").queued === 1,
+      `a chain stands at its front's level: the High piece that waits behind a Low front is listed after it, below the Medium row, and the front names it as its key (${xs}; ${gate(of(xl, "RVX-1", "PR 1"))})`);
+    await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'RVX-%'`);
+
     // --- The claims are the subject: a role that may not read them is refused by the table's name, never answered an empty list.
     await db.exec(`DROP ROLE IF EXISTS ob1_t144_reader; CREATE ROLE ob1_t144_reader NOLOGIN; GRANT USAGE ON SCHEMA public TO ob1_t144_reader`);
     const asReader = async () => {
@@ -25591,7 +25602,12 @@ console.log("\n[144] Migration 159: the review list — review_list reads the li
     const half = await asReader();
     assert(none === "42501: review_list reads work_claims and work_claim_waits, which this role may not: it needs the claims group (migrate.ts --grant gives it)" && half === "42501: review_list reads work_claim_waits, which this role may not: it needs the claims group (migrate.ts --grant gives it)",
       `a role without SELECT on the claims is refused, 42501, naming each table it may not read and the fix (${none}; with work_claims alone: ${half})`);
-    await db.exec(`REVOKE ALL ON work_claims FROM ob1_t144_reader; REVOKE USAGE ON SCHEMA public FROM ob1_t144_reader; DROP ROLE ob1_t144_reader`);
+    // …and a role that reads the claims and not what the score reads is told the groups, the database's own message kept.
+    await db.exec(`GRANT SELECT ON work_claim_waits TO ob1_t144_reader`);
+    const unscored = await asReader();
+    assert(/^42501: review_list scores each claim's ticket as the agenda does, which this role may not \(permission denied for \w+ [\w.]+\): it needs the priority and items groups beside claims \(migrate\.ts --grant gives them\)$/.test(unscored),
+      `a role that reads the claims and not what the score reads is refused, 42501, naming the priority and items groups and keeping the database's message (${unscored})`);
+    await db.exec(`REVOKE ALL ON work_claims FROM ob1_t144_reader; REVOKE ALL ON work_claim_waits FROM ob1_t144_reader; REVOKE USAGE ON SCHEMA public FROM ob1_t144_reader; DROP ROLE ob1_t144_reader`);
 
     // --- A re-apply changes no answer.
     const fixed = after(new Date().toISOString(), 1);

@@ -215,6 +215,10 @@ The ranked rows are ordered by, in turn:
 
 A stamp may name the work its claim waits behind. That row's front is the ranked row whose claim is on exactly that work, and the row is placed after its front whatever its own keys: a chain is sorted by its front-most row's keys, then by depth in the chain, then by each row's own keys. A front counts the rows queued behind it.
 
+So a chain stands at its front's level. A High piece that waits behind a Low one is listed after it, among the Low rows and below every Medium row; the front names it as its key and moves up within its own level for it. That is D7 applied to the list: a blocker does not take the level of what it gates, and the lift that would change it is SMD-4601's, off by default.
+
+A claim is a row for as long as it is live. The brain holds no pull request's state, so a claim stamped waiting whose pull request has merged, and which its holder did not release, is listed until its lease runs out.
+
 The maintainer decided two points on 2026-12-01:
 
 | Point | Decided |

@@ -18,6 +18,9 @@
 --   * UNKNOWN: no stamp and no week's lease says whose move it is. Listed
 --     after the ranked rows, unranked, the oldest claim first.
 --   * LEFT OUT, AND COUNTED: in work, and parked.
+--   A claim is a row for as long as it is live. The brain holds no pull
+--   request's state: a claim stamped waiting whose pull request has merged,
+--   and which its holder did not release, is listed until its lease runs out.
 --
 --   THE ORDER of the ranked rows (the maintainer, 2026-11-30 and 2026-12-01):
 --   1. The level of the claim's ticket as the agenda counts it, higher first:
@@ -46,6 +49,12 @@
 --   whole ticket). A row with a front is placed after it, whatever its own
 --   keys: a chain is sorted by its front-most row's keys, then by depth in
 --   the chain, then by each row's own keys.
+--   * So a chain stands at its front's level. A High piece that waits behind
+--     a Low one is listed after it, among the Low rows and below every Medium
+--     row; the front names it as its key (`gates`, from `queued`) and moves
+--     up within its own level for it. A blocker does not take the level of
+--     what it gates (docs/priority.md, D7: the lift is SMD-4601's, off by
+--     default), and a front is a blocker.
 --   * A chain is followed 10 links. A row further back is ranked on its own
 --     and says so (`behind.deep`).
 --   * Rows on a ring are ranked on their own, each saying so (`behind.ring`).
@@ -90,7 +99,9 @@
 --   the agenda does. The agenda is soft about claims (`claims_read`). Here
 --   the claims are the subject: a role that may not read one of the two
 --   tables is refused (42501) by the table's name and the fix, never
---   answered an empty list.
+--   answered an empty list; and one refused inside the score, for want of
+--   the priority or the items group, is told those groups, the database's
+--   own message kept.
 --
 -- SAFETY
 --   One function added. No table, no row, no grant; nothing existing is
@@ -187,39 +198,49 @@ BEGIN
       HINT = 'Grant the claims group to the role: cd db && bun migrate.ts --url <url> --grant <role>',
       ERRCODE = 'insufficient_privilege';
   END IF;
-  -- The weights checked whatever the claims hold: 122 refuses a bad one, and a brain with no claim would never call it.
-  IF p_weights IS NOT NULL THEN
-    PERFORM count(*) FROM effective_priority('[]'::jsonb, p_weights, p_now);
-  END IF;
-  v_w := ob1_priority_defaults() || COALESCE(p_weights, '{}');
+  -- The score reads what the agenda's reads (122's weights and open items, 156's links). A role the claims group
+  -- alone was given is refused there by a table's name and no more: said here with the groups that mend it, the
+  -- database's own words kept (review pass 1).
+  BEGIN
+    -- The weights checked whatever the claims hold: 122 refuses a bad one, and a brain with no claim would never call it.
+    IF p_weights IS NOT NULL THEN
+      PERFORM count(*) FROM effective_priority('[]'::jsonb, p_weights, p_now);
+    END IF;
+    v_w := ob1_priority_defaults() || COALESCE(p_weights, '{}');
 
-  -- The live claims, each with its state, read once.
-  SELECT COALESCE(jsonb_agg(jsonb_build_object(
-           'id', c.id, 'issue', c.issue, 'piece', c.piece, 'piece_key', c.piece_key, 'holder', c.holder_name, 'holder_kind', c.holder_kind,
-           'label', c.label, 'claimed_at', c.claimed_at, 'expires_at', c.expires_at, 'waiting', ob1_work_claim_waiting(c, p_now))), '[]')
-    INTO v_live
-    FROM work_claims c
-   WHERE c.released_at IS NULL AND c.expires_at > p_now;
+    -- The live claims, each with its state, read once.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'id', c.id, 'issue', c.issue, 'piece', c.piece, 'piece_key', c.piece_key, 'holder', c.holder_name, 'holder_kind', c.holder_kind,
+             'label', c.label, 'claimed_at', c.claimed_at, 'expires_at', c.expires_at, 'waiting', ob1_work_claim_waiting(c, p_now))), '[]')
+      INTO v_live
+      FROM work_claims c
+     WHERE c.released_at IS NULL AND c.expires_at > p_now;
 
-  -- The tickets of the rows listed (in work and parked are counted alone), scored by 122, a thousand at a time (its bound).
-  SELECT array_agg(DISTINCT x->>'issue') INTO v_keys
-    FROM jsonb_array_elements(v_live) x
-   WHERE COALESCE(x->'waiting'->>'state', '') NOT IN ('work', 'parked');
-  v_n := COALESCE(cardinality(v_keys), 0);
-  WHILE v_off < v_n LOOP
-    SELECT COALESCE(jsonb_agg(to_jsonb(e)), '[]') INTO v_rows
-      FROM effective_priority(
-             (SELECT jsonb_agg(jsonb_build_object('kind', 'ticket', 'key', k)) FROM unnest(v_keys[v_off + 1 : v_off + 1000]) k),
-             p_weights, p_now) e;
-    v_scored := v_scored || v_rows;
-    v_off := v_off + 1000;
-  END LOOP;
+    -- The tickets of the rows listed (in work and parked are counted alone), scored by 122, a thousand at a time (its bound).
+    SELECT array_agg(DISTINCT x->>'issue') INTO v_keys
+      FROM jsonb_array_elements(v_live) x
+     WHERE COALESCE(x->'waiting'->>'state', '') NOT IN ('work', 'parked');
+    v_n := COALESCE(cardinality(v_keys), 0);
+    WHILE v_off < v_n LOOP
+      SELECT COALESCE(jsonb_agg(to_jsonb(e)), '[]') INTO v_rows
+        FROM effective_priority(
+               (SELECT jsonb_agg(jsonb_build_object('kind', 'ticket', 'key', k)) FROM unnest(v_keys[v_off + 1 : v_off + 1000]) k),
+               p_weights, p_now) e;
+      v_scored := v_scored || v_rows;
+      v_off := v_off + 1000;
+    END LOOP;
 
-  -- What each ranked row's ticket gates, read exactly as the agenda reads it (156): to the walk's depth, under the weights this read scores with.
-  SELECT COALESCE(jsonb_object_agg(g.key, jsonb_build_object('key', g.gate_key, 'level', g.gate_level, 'due', g.gate_due)), '{}')
-    INTO v_gates
-    FROM ob1_gated_keys(ARRAY(SELECT DISTINCT x->>'issue' FROM jsonb_array_elements(v_live) x WHERE x->'waiting'->>'state' = 'maintainer'),
-                        (v_w->>'depth')::numeric::int, (v_w->>'count_inferred')::boolean) g;
+    -- What each ranked row's ticket gates, read exactly as the agenda reads it (156): to the walk's depth, under the weights this read scores with.
+    SELECT COALESCE(jsonb_object_agg(g.key, jsonb_build_object('key', g.gate_key, 'level', g.gate_level, 'due', g.gate_due)), '{}')
+      INTO v_gates
+      FROM ob1_gated_keys(ARRAY(SELECT DISTINCT x->>'issue' FROM jsonb_array_elements(v_live) x WHERE x->'waiting'->>'state' = 'maintainer'),
+                          (v_w->>'depth')::numeric::int, (v_w->>'count_inferred')::boolean) g;
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE EXCEPTION USING
+      MESSAGE = format('review_list scores each claim''s ticket as the agenda does, which this role may not (%s): it needs the priority and items groups beside claims (migrate.ts --grant gives them)', SQLERRM),
+      HINT = 'Grant the groups to the role: cd db && bun migrate.ts --url <url> --grant <role>',
+      ERRCODE = 'insufficient_privilege';
+  END;
 
   RETURN (
     WITH RECURSIVE live AS MATERIALIZED (
@@ -359,4 +380,4 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION review_list(int, numeric, jsonb, timestamptz) IS
-  'The review list: of the work already claimed, what the maintainer should review or merge next. Its rows are the live claims at p_now, each with its state (ob1_work_claim_waiting): ranked when waiting on the maintainer, by a stamp or read from the lease; unknown when nothing says whose move it is, listed after the ranked rows, unranked, the oldest claim first; in work and parked left out and counted. The ranked order: the level of the claim''s ticket as the agenda counts it (effective_priority''s stated, inherited or unknown term, under p_weights or the brain''s defaults), higher first; a row past the rise age first (a stamped wait of at least p_rise_hours, 0 to 8760, default 24; NULL for no rise; a row read from its lease never rises); SMD-4589''s key, the higher level then the sooner due time of one item among what the ticket gates (ob1_gated_keys) and the tickets of the ranked rows queued behind it; the size, a large change later (NULL for every row until SMD-4600 states one); a stamped row before one read from its lease, the longer wait first among stamped rows and the older claim first among the others; ticket key, piece key, claim id. A row whose stamp names the work it waits behind is placed after its front, the ranked row whose claim is on exactly that work: a chain is sorted by its front-most row''s keys, then depth, then each row''s own. A chain is followed 10 links; a row further back (behind.deep) and a row on a ring (behind.ring) are ranked on their own, and a front that is no ranked row leaves behind.front NULL. Returns {items (the first p_limit, 1 to 100, default 20), total, ranked, unknown, left_out {in_work, parked}, rise_hours, weights, now}; each item {rank (NULL for an unknown row), id, issue, piece, holder, holder_kind, label, claimed_at, expires_at, waiting, level, level_term (the term that gave the level, as effective_priority answers it), effective, gates {key, piece, level, due, from: gated or queued}, waited_s (a stamped row''s seconds from since to p_now, else NULL), risen, behind {issue, piece, front, ring, deep}, queued, size}. Raises 22023 on a bad limit, rise age, clock or weight; 42501, naming the table, for a role that may not read work_claims or work_claim_waits. Redefines nothing. Migration 159 / SMD-4596.';
+  'The review list: of the work already claimed, what the maintainer should review or merge next. Its rows are the live claims at p_now, each with its state (ob1_work_claim_waiting): ranked when waiting on the maintainer, by a stamp or read from the lease; unknown when nothing says whose move it is, listed after the ranked rows, unranked, the oldest claim first; in work and parked left out and counted. The ranked order: the level of the claim''s ticket as the agenda counts it (effective_priority''s stated, inherited or unknown term, under p_weights or the brain''s defaults), higher first; a row past the rise age first (a stamped wait of at least p_rise_hours, 0 to 8760, default 24; NULL for no rise; a row read from its lease never rises); SMD-4589''s key, the higher level then the sooner due time of one item among what the ticket gates (ob1_gated_keys) and the tickets of the ranked rows queued behind it; the size, a large change later (NULL for every row until SMD-4600 states one); a stamped row before one read from its lease, the longer wait first among stamped rows and the older claim first among the others; ticket key, piece key, claim id. A row whose stamp names the work it waits behind is placed after its front, the ranked row whose claim is on exactly that work: a chain is sorted by its front-most row''s keys, then depth, then each row''s own. A chain is followed 10 links; a row further back (behind.deep) and a row on a ring (behind.ring) are ranked on their own, and a front that is no ranked row leaves behind.front NULL. Returns {items (the first p_limit, 1 to 100, default 20), total, ranked, unknown, left_out {in_work, parked}, rise_hours, weights, now}; each item {rank (NULL for an unknown row), id, issue, piece, holder, holder_kind, label, claimed_at, expires_at, waiting, level, level_term (the term that gave the level, as effective_priority answers it), effective, gates {key, piece, level, due, from: gated or queued}, waited_s (a stamped row''s seconds from since to p_now, else NULL), risen, behind {issue, piece, front, ring, deep}, queued, size}. Raises 22023 on a bad limit, rise age, clock or weight; 42501, naming the table, for a role that may not read work_claims or work_claim_waits, and naming the priority and items groups for one refused inside the score. Redefines nothing. Migration 159 / SMD-4596.';
