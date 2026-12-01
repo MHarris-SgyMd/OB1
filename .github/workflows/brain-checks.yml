@@ -363,6 +363,15 @@ jobs:
       # tree's, so a flag canary.sh drops fails here.
       - name: canary-upgrade.sh against a stub runtime, a stub git and git
         run: bun deploy/test-canary-upgrade.ts
+      # SMD-2929: deploy/forwarding.sh, which a launcher sources to run
+      # scripts/podman-forwarding.ts around its `up`, against a stub docker,
+      # a stub podman and a stub script: the script is run where the engine
+      # is podman's and not where it is another's, and each function's
+      # return for each of the script's statuses. One row runs the real
+      # script against a podman with no machine, and one reads canary.sh for
+      # where its `up` calls the two.
+      - name: forwarding.sh against stub runtimes and a stub script
+        run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone
       # are code=false, and anything else (a path off the list, another event,
       # an empty change, a name holding a newline) is code=true.

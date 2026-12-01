@@ -1814,6 +1814,8 @@ machine):
 bun scripts/podman-forwarding.ts check --project open-brain   # reads only
 bun scripts/podman-forwarding.ts clean --dry-run              # what clean would do
 bun scripts/podman-forwarding.ts clean                        # writes inside the machine
+bun scripts/podman-forwarding.ts before-up                    # what a launcher runs before its up
+bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
 ```
 
 - **`check`** lists each outward bridge network (of the compose project
@@ -1851,6 +1853,17 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   `clean` and the `up` in any case. So it is the `check` that holds. A
   network whose bridge is not up yet passes it unless a leaked file sits on
   that name, so run it once the stack's containers are up.
+- **`before-up` and `after-up --project NAME`** are that rule as two
+  commands, for a launcher. `before-up` is `clean`, run again while it exits
+  1, three times at most. `after-up` is `check` for the stack just brought
+  up and, where it exits 1, one `clean` and the check again: exit 1 then
+  says a network of that stack still forwards nothing. `deploy/canary.sh up`
+  and the eval kit's `--up` run both where their engine is podman's
+  (`deploy/forwarding.sh`): the canary's `up` goes on whatever `before-up`
+  finds, and where `after-up` exits 1 it stops the canary's servers and
+  exits 1, in seconds, where its wait for the canary's answer would give up
+  after minutes. A stack brought up by hand, stable's among them, has them
+  run by hand.
 
 Both verbs exit 0, saying why, where there is nothing for them to read:
 podman is not installed, podman is run as root, the machine is neither

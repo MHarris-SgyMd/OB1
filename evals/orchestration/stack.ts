@@ -174,6 +174,17 @@ export function compose(tool: string, args: string[], env: Record<string, string
   return run(["docker", ...composeArgs(tool), ...args], env, input);
 }
 
+/**
+ * scripts/podman-forwarding.ts around this candidate's `up` (SMD-2929, netavark#1497): `before-up`, or `after-up`
+ * for the candidate's project. Null where the engine behind `docker` is not podman's: the script reads a podman
+ * machine, which under another engine holds none of these networks, and would fail the project as one it has never
+ * seen. deploy/forwarding.sh makes the same choice for the launchers in shell.
+ */
+export function forwarding(tool: string, verb: "before-up" | "after-up"): Run | null {
+  if (!run(["docker", "version", "--format", "{{range .Server.Components}}{{.Name}}|{{end}}"]).out.includes("Podman Engine")) return null;
+  return run([process.execPath, "--no-env-file", join(REPO, "scripts", "podman-forwarding.ts"), verb, ...(verb === "after-up" ? ["--project", project(tool)] : [])]);
+}
+
 /** One SQL statement on the brain's database, unaligned, tuples only. */
 export function brainSql(tool: string, sql: string): string {
   const r = compose(tool, ["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "openbrain", "-Atc", sql]);
