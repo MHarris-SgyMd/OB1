@@ -6,8 +6,9 @@
   // this reads it as the brain's sensitivityOf does: the text NFKC-folded with
   // the hidden characters dropped, the rules marked urlBlind run over it with
   // each URL and base64 payload spaced out, the first restricted rule found
-  // alone, else every personal one. The repository's consistency check 58 holds this
-  // reader to sensitivityOf's verdict over a table of probes.
+  // alone, else every personal one. The repository's consistency check 58
+  // holds this reader to sensitivityOf's verdict over a table of probes.
+
   const EMPTY_PATTERNS = {
     normalize: null,
     hidden: null,
@@ -15,6 +16,15 @@
     restricted: [],
     personal: []
   };
+
+  let compiledPatternsPromise = null;
+
+  function getPatternsUrl() {
+    if (global.chrome && global.chrome.runtime && typeof global.chrome.runtime.getURL === 'function') {
+      return global.chrome.runtime.getURL('data/sensitivity-patterns.json');
+    }
+    return 'data/sensitivity-patterns.json';
+  }
 
   function compileOne(entry) {
     if (!entry || typeof entry.pattern !== 'string') {
@@ -26,15 +36,6 @@
       console.warn('[Daemonic Brain Capture] Invalid sensitivity pattern skipped', entry, error);
       return null;
     }
-  }
-
-  let compiledPatternsPromise = null;
-
-  function getPatternsUrl() {
-    if (global.chrome && global.chrome.runtime && typeof global.chrome.runtime.getURL === 'function') {
-      return global.chrome.runtime.getURL('data/sensitivity-patterns.json');
-    }
-    return 'data/sensitivity-patterns.json';
   }
 
   function compileGroup(entries) {

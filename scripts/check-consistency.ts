@@ -3239,13 +3239,13 @@ await checkToolsManifest();
 
 // ── 58: the Chrome extension's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
 /**
- * The Chrome capture extension refuses a capture in the
- * browser by the brain's own sensitivity patterns. Its data file is generated
- * from db/sensitivity.ts, and is held to exactly what the generator renders;
- * its reader, lib/sensitivity.js, is held to sensitivityOf's verdict over the
- * generator's probes, one at least for every rule of the core. Its probe: the
- * rendered file with the core's first rule dropped must fail the reader's row.
- * Bun-only, as the tools.json round-trip is.
+ * The Chrome capture extension refuses a capture in the browser by the brain's
+ * own sensitivity patterns. Its data file is generated from db/sensitivity.ts,
+ * and is held to exactly what the generator renders; its reader,
+ * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
+ * probes, one at least for every rule of the core. Its probe: the rendered file
+ * with the core's first rule dropped must fail the reader's row. Bun-only, as
+ * the tools.json round-trip is.
  */
 async function checkSensitivityPatterns() {
   let gen: typeof import("./gen-sensitivity-patterns.ts");

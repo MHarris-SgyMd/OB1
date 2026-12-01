@@ -21,7 +21,8 @@
  *
  *   bun scripts/gen-sensitivity-patterns.ts   # rewrite the extension's file
  *
- * `renderSensitivityPatterns` is exported so the check compares without writing.
+ * `renderSensitivityPatterns` and `sensitivityProblems` are exported so check 58
+ * compares the file and runs the reader without writing.
  */
 import { writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -35,6 +36,8 @@ const NOTE =
 
 /** The extension's path for the file, from the repository's root. */
 export const SENSITIVITY_PATTERNS_FILE = "integrations/chrome-capture-extension/data/sensitivity-patterns.json";
+/** The extension's reader, from the repository's root. */
+export const SENSITIVITY_READER_FILE = "integrations/chrome-capture-extension/lib/sensitivity.js";
 
 const flagsOf = (flags: string) => flags.replace("d", "");
 /** The hidden characters as a class of `\\u{…}` escapes: the core builds its class from the raw code points, which would put invisible and bidirectional characters into a tracked file. */
@@ -100,9 +103,10 @@ function loadReader(source: string, json: string): Reader {
 }
 
 /**
- * What keeps the extension from reading as the core does, as text: a rule of
- * the core that no probe meets, and each probe the reader (over the given
- * JSON) judges otherwise than sensitivityOf — tier or labels.
+ * What keeps the extension from reading as the core does, as text: each rule
+ * of the core with a global or sticky flag or that no probe meets, and each
+ * probe the reader (over the given JSON) judges otherwise than sensitivityOf —
+ * tier or labels.
  */
 export async function sensitivityProblems(readerSource: string, json: string): Promise<string[]> {
   const problems: string[] = [];
@@ -110,7 +114,7 @@ export async function sensitivityProblems(readerSource: string, json: string): P
   const blanked = folded.map((t) => URL_BLANKS.reduce((v, re) => v.replace(re, (m) => " ".repeat(m.length)), t));
   const rules: [string, RegExp, boolean][] = [
     ...[...PATTERNS.restricted, ...PATTERNS.personal].map(([source, flags, label]) => [label, new RegExp(source, flags), false] as [string, RegExp, boolean]),
-    ...SECRET_SHAPES.map(([label, re]) => [label, new RegExp(re.source, re.flags.replace("d", "")), URL_BLIND.has(label)] as [string, RegExp, boolean]),
+    ...SECRET_SHAPES.map(([label, re]) => [label, new RegExp(re.source, flagsOf(re.flags)), URL_BLIND.has(label)] as [string, RegExp, boolean]),
   ];
   rules.forEach(([label, re, urlBlind], n) => {
     if (/[gy]/.test(re.flags)) problems.push(`the core's rule ${n} (${label}) is global or sticky (${re.flags}): test() would keep its place between texts, in the core and in the browser alike`);
@@ -126,9 +130,6 @@ export async function sensitivityProblems(readerSource: string, json: string): P
   }
   return problems;
 }
-
-/** The extension's reader, from the repository's root. */
-export const SENSITIVITY_READER_FILE = "integrations/chrome-capture-extension/lib/sensitivity.js";
 
 if (import.meta.main) {
   const out = join(dirname(fileURLToPath(import.meta.url)), "..", SENSITIVITY_PATTERNS_FILE);
