@@ -1492,7 +1492,7 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
 }
 
 /**
- * The hint a parts listing's fault carries in the tool's text: a brain short of 156 fails naming the listing, and the
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 159 fails naming the listing, and the
  * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the

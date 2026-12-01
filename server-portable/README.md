@@ -873,7 +873,7 @@ can be in both counts; `board pairs ?` says the count was not read. Each reads `
 answer and `no table` before its table's migration.
 The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
 their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
-`consolidate.ts --parts`, one read (`part-listing.ts`, migration 156). Each part
+`consolidate.ts --parts`, one read (`part-listing.ts`, migration 159). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
 `«` and `»`; a side edited since the part was judged says so, an ingested side
 carries the outside-text notice before its text, a side another thought
