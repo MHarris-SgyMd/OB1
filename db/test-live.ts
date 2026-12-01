@@ -26637,6 +26637,20 @@ if (want("29")) {
       const A = await tagged("[29] A, the text the tags were made from");
       await move(A, "[29] A, the text moved under its tags");
       const [{ r: rebuilt }] = (await sql`SELECT rebuild_derived(${A}::uuid, 'live: raw move') AS r`) as { r: { ok: boolean; unqueued: number } }[];
+      // Preflight's lineage row counts A's marked row now, and none once a run has re-tagged it (the Verify's last
+      // clause, SMD-2298 PR 5): server-portable/preflight.ts against this database, configured as the run is. Its
+      // provider probe reaches the stub, so the stub's record of calls is put back as it was: the worker's are counted.
+      const lineageMarked = async (): Promise<string | undefined> => {
+        const penv: Record<string, string | undefined> = { ...base, OB1_STORE: "sql", MCP_ACCESS_KEY: "x".repeat(64) };
+        for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
+        const dir = join(HERE, "..", "server-portable");
+        const calls = bodies.length;
+        const { out } = await runScript(["bun", join(dir, "preflight.ts")], { env: penv as Record<string, string>, cwd: dir });
+        bodies.length = calls;
+        const row = out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "";
+        return /(\d+) marked for a re-run by rebuild_derived/.exec(row)?.[1] ?? row.trim().slice(0, 300);
+      };
+      const markedBefore = await lineageMarked();
       const M = await tagged("[29] M, marked at its own text");
       await sql`UPDATE derivations SET stale_since = now(), stale_reason = 'live: marked by hand' WHERE artifact_kind = 'metadata' AND artifact_id = ${M}::uuid`;
       const S = await tagged("[29] S, the tags' text");
@@ -26691,6 +26705,9 @@ if (want("29")) {
         `under OB1_EGRESS_DENY=marker:secret-29 the run re-tags the rest and fails R naming the term, nothing of it sent, exit 1 (${gatedRun.code}: ${line(gatedRun.out, "re-tagged (")}; R ${byId.get(R)?.status}: ${byId.get(R)?.last_error?.slice(0, 90)})`);
       assert(JSON.stringify(aMeta.topics) === '["ledger"]' && aMeta.type === "task" && JSON.stringify(aMeta.people) === '["Ada"]' && settled(await tagsRow(A)) && settled(await tagsRow(M)) && settled(await tagsRow(S)),
         `A's tags rewritten from its moved text, and A's, M's and S's rows re-recorded at the text under the extractor's recipe, stale_since NULL (${JSON.stringify(await tagsRow(A))})`);
+      const markedAfter = await lineageMarked();
+      assert(markedBefore === "1" && markedAfter === "0",
+        `preflight's lineage row counts A's row marked by rebuild_derived, 1, and none once the run re-tagged it, 0 (SMD-2298's Verify; ${markedBefore} → ${markedAfter})`);
       assert(settled(await tagsRow(B)) && canon(bMeta) === canon(ANSWER) && bAfter.events === bBefore.events && bAfter.updated_at.getTime() === bBefore.updated_at.getTime(),
         `B, tagged before 061 with the stub's own answer, gets its row (148), its tags, updated_at and audit events as they were (${bBefore.events} → ${bAfter.events} event(s))`);
       assert(eMeta.metadata_extraction_failed === null && JSON.stringify(eMeta.topics) === '["ledger"]' && settled(await tagsRow(E)),
