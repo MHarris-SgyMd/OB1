@@ -1113,16 +1113,17 @@ export class SqlStore implements ThoughtStore {
 
   /**
    * Null when 158's state can be read, else why not: the reader is not there (a brain before 158), or this role holds
-   * no SELECT on work_claim_waits (158's header, WHO READS). Read from the catalog, by name and through to_regclass,
-   * so neither a missing function nor a missing table raises. A brain before 158 or a role without the grant so costs
+   * no SELECT on work_claim_waits (158's header, WHO READS). Read from the catalog through to_regproc and
+   * to_regclass, so neither a missing function nor a missing table raises, and each is found along the search path,
+   * as the statement itself finds it: asked of current_schema() alone, a schema named for the login role, first on
+   * the default path, hid a reader that stands in public (review pass 2). A brain before 158 or a role without the grant so costs
    * one small catalog read at each listing and each labelled page, never a failed statement and its ERROR line in the
    * Postgres log; and once it is fixed (the migration, `migrate.ts --grant`) the next read carries the state.
    */
   private async waitingUnreadNow(): Promise<WaitingUnread | null> {
     if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
     const [r] = await this.sql`
-      SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                      WHERE p.proname = 'ob1_work_claim_waiting' AND n.nspname = current_schema()) AS reader,
+      SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
              CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as { reader: boolean; granted: boolean | null }[];
     const unread: WaitingUnread | null = !r?.reader ? "before_158" : r.granted === false ? "ungranted" : null;
     if (unread === null) this.waitingReadableAt = Date.now();

@@ -2003,6 +2003,21 @@ console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, m
       await mine.close(); await late.close();
     }
 
+    // A schema named for the login role stands first on the default search path ("$user", public), and current_schema()
+    // is then it, not public. The reader is found as the statement finds it, along the path: the state is read.
+    const me = String((await admin`SELECT current_user AS u`)[0].u);
+    await admin.unsafe(`CREATE SCHEMA IF NOT EXISTS "${me}"`);
+    const pathed = new SqlStore(URL_, { max: 1 });
+    try {
+      const first = String((await admin`SELECT current_schema() AS s`)[0].s);
+      const page = await pathed.listClaims({ issue: "SMD-9341" });
+      assert(first === me && page.waitingUnread === null && of(page, weekId)?.source === "stamp",
+        `with a schema named for the login role first on the path, the reader in public is still found and the state read (current_schema ${first}; ${JSON.stringify([page.waitingUnread, of(page, weekId)?.source])})`);
+    } finally {
+      await pathed.close();
+      await admin.unsafe(`DROP SCHEMA "${me}"`);
+    }
+
     // A role holding the claims group's older grants alone (158's header, WHO READS): work_claims, not work_claim_waits.
     const { grantStatements } = await import("../db/config.mjs");
     await admin.unsafe(`DROP ROLE IF EXISTS smd4596_older_grants`);
