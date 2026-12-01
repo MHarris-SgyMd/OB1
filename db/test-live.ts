@@ -26638,17 +26638,20 @@ if (want("29")) {
       await move(A, "[29] A, the text moved under its tags");
       const [{ r: rebuilt }] = (await sql`SELECT rebuild_derived(${A}::uuid, 'live: raw move') AS r`) as { r: { ok: boolean; unqueued: number } }[];
       // Preflight's lineage row counts A's marked row now, and none once a run has re-tagged it (the Verify's last
-      // clause, SMD-2298 PR 5): server-portable/preflight.ts against this database, configured as the run is. Its
+      // clause, SMD-2298 PR 5): server-portable/preflight.ts against this database, under [29]'s base settings. Its
       // provider probe reaches the stub, so the stub's record of calls is put back as it was: the worker's are counted.
-      const lineageMarked = async (): Promise<string | undefined> => {
+      // The count, or what preflight said instead — the clause around it, or the end of its output (review pass 1).
+      const lineageMarked = async (): Promise<string> => {
         const penv: Record<string, string | undefined> = { ...base, OB1_STORE: "sql", MCP_ACCESS_KEY: "x".repeat(64) };
         for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
         const dir = join(HERE, "..", "server-portable");
         const calls = bodies.length;
         const { out } = await runScript(["bun", join(dir, "preflight.ts")], { env: penv as Record<string, string>, cwd: dir });
         bodies.length = calls;
-        const row = out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "";
-        return /(\d+) marked for a re-run by rebuild_derived/.exec(row)?.[1] ?? row.trim().slice(0, 300);
+        const row = out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l));
+        if (row === undefined) return `no lineage row: ${out.trim().slice(-300)}`;
+        const at = row.indexOf("marked for a re-run");
+        return /(\d+) marked for a re-run by rebuild_derived/.exec(row)?.[1] ?? (at >= 0 ? row.slice(Math.max(0, at - 120), at + 120) : row.trim().slice(0, 300));
       };
       const markedBefore = await lineageMarked();
       const M = await tagged("[29] M, marked at its own text");
