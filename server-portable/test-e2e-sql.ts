@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 import { mcpUnderTest, servedByMcpServer, SUITE_CARRIER } from "./test-support.ts";
 import { createCore, newMendState } from "./core/index.ts";
 import { createStore, type ThoughtStore } from "./store.ts";
-import { parseListCursor, parsePartsCursor as partsCursorOf } from "./core/list-cursor.ts";
+import { parseListCursor, parsePartsCursor as readPartsCursor, parseProposalCursor as readProposalCursor, parseRelationsCursor as readRelationsCursor, parseThreadCursor as readThreadCursor } from "./core/list-cursor.ts";
 
 const URL_ = process.env.DATABASE_URL;
 if (!URL_) {
@@ -1182,11 +1182,12 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
       && movedLines.filter((l) => l === "   WAITS: a text has moved since this part was judged").length === 2
       && moved.text.split("A part marked WAITS is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting").length === 2
       && movedLines.filter((l) => l === `   WHOLE: this pair also holds a whole-thought proposal, pending (the newer thought supersedes the older) — proposal ${whole}`).length === 2
-      && moved.sc?.parts?.[1].newer.edited === true && moved.sc.parts[1].newer.quoteInText === false && moved.sc.parts[0].newer.quoteInText === true && moved.sc.parts[1].older.edited === false
-      && moved.sc.parts[0].whole?.id === whole && moved.sc.parts[0].whole.status === "pending" && moved.sc.parts[0].whole.verdict === "newer_supersedes_older"
+      // (Review pass 3: these reads went into parts[1] and parts[0] unguarded, and a value of another shape threw.)
+      && moved.sc?.parts?.[1]?.newer?.edited === true && moved.sc?.parts?.[1]?.newer?.quoteInText === false && moved.sc?.parts?.[0]?.newer?.quoteInText === true && moved.sc?.parts?.[1]?.older?.edited === false
+      && moved.sc?.parts?.[0]?.whole?.id === whole && moved.sc?.parts?.[0]?.whole?.status === "pending" && moved.sc?.parts?.[0]?.whole?.verdict === "newer_supersedes_older"
       // Review pass 1: what the listing says of a side and of a whole reaches the tool's value from the store: no reviewer's
       // decision here is the pass's settle, and nothing supersedes either thought.
-      && moved.sc.parts[0].whole.byPass === false && moved.sc.parts[0].older.supersededBy === null && moved.sc.parts[0].newer.supersededBy === null,
+      && moved.sc?.parts?.[0]?.whole?.byPass === false && moved.sc?.parts?.[0]?.older?.supersededBy === null && moved.sc?.parts?.[0]?.newer?.supersededBy === null,
     "after an edit of the newer text each part says that side was edited and that it waits for the pass, the quote that left is said gone and the one still there is shown; the whole-thought proposal on the pair is named under each, in the text and the value");
 
   // A decision made in the store: the part leaves the pending listing and is listed under its status with who decided it.
@@ -1230,7 +1231,9 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
 }
 
 console.log("\n[9c] fetch shows the accepted settled parts standing on a thought (SMD-4446 PR 3c): each statement a later record settled, in the order the text says them, with the words that show it and the thought they are from; the title says how many; a pending or rejected part, and a statement edited out of its thought, on no read; the thought that shows a part marked where it is outside text; a brain without the read says the parts were not read, and fetch goes on");
-{
+// Review pass 3: the section is a try, so a reply that does not parse or a row that reads past what a value holds
+// is a failed row here and not the suite's end with no tally. Its body is the block it was.
+try {
   const sql = new SQL({ url: URL_, max: 1 });
   const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 6 ? 1 : 0)).join(",")}]`;
   const seed = async (content: string, daysAgo: number, event?: Record<string, unknown>) => {
@@ -1308,16 +1311,38 @@ console.log("\n[9c] fetch shows the accepted settled parts standing on a thought
   try { pre157 = await fetched(older); } catch (e) { pre157Threw = (e as Error).message; }
   finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const back = await fetched(older);
-  assert(pre157 !== null && pre157.v.settled === null && pre157.v.title.startsWith("[settled parts not read] ") && /^Whether a statement of this thought is settled could not be read \(for instance, a brain before migration 157/.test(pre157.v.settledNote ?? "")
+  assert(pre157 !== null && pre157.v.settled === null && pre157.v.title.startsWith("[settled parts not read] ") && (pre157.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read (for instance, a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)},`)
       && pre157.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
     `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre157 ? pre157.v.title.slice(0, 40) : `the fetch faulted: ${pre157Threw.slice(0, 120)}`})`);
 
+  // Review pass 3. fetch shows the first twenty of its thought's parts and counts the rest, and a part's time is
+  // when it was accepted, not when it was judged. No row held any of the three through fetch or the store's own
+  // statement: the third code review asked three, dropped `settledMore` and read `judged_at AS accepted_at`, and
+  // each passed every suite. Twenty-three accepted parts on one thought, written as an accept leaves them, each
+  // judged a day before it was accepted.
+  const many = await seed(`on-thought many: ${Array.from({ length: 23 }, (_, i) => `item ${String(i + 1).padStart(2, "0")} stands;`).join(" ")}`, 3);
+  const manyOther = await seed("on-thought many, later: every item was closed", 1);
+  await sql`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+            SELECT ${many}::uuid, ${manyOther}::uuid, 'older', 'item ' || lpad(g::text, 2, '0') || ' stands', 'every item was closed', 'resolves', 'a made-up reason',
+                   (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${many}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${manyOther}::uuid), ${KEY},
+                   timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00'
+              FROM generate_series(1, 23) g`;
+  const twenty = await fetched(many);
+  await sql`DELETE FROM thoughts WHERE id IN (${many}::uuid, ${manyOther}::uuid)`;
+  assert(twenty.v.settled?.length === 20 && twenty.v.settledMore === 3 && twenty.v.title.startsWith("[settled in part: 23] ")
+      && twenty.v.settled[0]?.statement === "item 01 stands" && twenty.v.settled[19]?.statement === "item 20 stands" && twenty.v.settled.every((p) => p.acceptedAt === "2026-10-02T00:00:00.000Z"),
+    `fetch shows the first twenty of a thought's twenty-three parts, in the order its text says them, and counts the other three, the title counting all; each part's time is when it was accepted, a day after it was judged (${twenty.v.settled?.length} + ${twenty.v.settledMore}; ${twenty.v.title.slice(0, 26)}; ${twenty.v.settled?.[0]?.acceptedAt})`);
+
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid)`;
   await sql.close();
+} catch (e) {
+  assert(false, `[9c] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
 }
 
 console.log("\n[9d] the search and list pages mark a result that holds an accepted settled part (SMD-4446 PR 3c-2): one line a result, each statement with what settled it and the thought that shows it by its place on the page or its id; the rank, order and scores, the same with the part as without; no word of the other thought on a page, a filtered one included; the ChatGPT-shape search carries none; a brain without the read says the parts were not read, and each page goes on");
-{
+// Review pass 3: the section is a try, as [9c] is, so a reply that does not parse or a row that reads past what a
+// value holds is a failed row here and not the suite's end with no tally. Its body is the block it was.
+try {
   const sql = new SQL({ url: URL_, max: 1 });
   const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 7 ? 1 : 0)).join(",")}]`;
   const seed = async (content: string, daysAgo: number, event?: Record<string, unknown>) => {
@@ -1484,6 +1509,8 @@ console.log("\n[9d] the search and list pages mark a result that holds an accept
 
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid, ${kept}::uuid, ${left}::uuid, ${many}::uuid, ${manyBy}::uuid)`;
   await sql.close();
+} catch (e) {
+  assert(false, `[9d] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
 }
 
 // ── The opt-in query log (034, SMD-1295), through the real handlers ──────────
@@ -3113,8 +3140,11 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
     try {
       const f = await (await import("./brain-info.ts")).readDatabaseFacts(asServer);
       assert(f.proposals?.pending === want.pending && f.proposals?.boardPairs === want.board && !("proposals" in f.unread) && f.relations?.related === wantRel.related && !("relations" in f.unread)
-          && f.findings?.accepted === 1 && !("findings" in f.unread),
-        `a role granted capture and server alone reads the queue, the relations and what became of the findings posted (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.unread)})`);
+          && f.findings?.accepted === 1 && !("findings" in f.unread)
+          // SMD-4446 PR 3a-3, review pass 3: and the settled parts' queue, the server group's SELECT on settled_parts
+          // (151). The fact was read as the owner alone, and refused only under a role granted by hand.
+          && f.settledParts !== null && Number.isInteger(f.settledParts.pending) && Number.isInteger(f.settledParts.stale) && !("settledParts" in f.unread),
+        `a role granted capture and server alone reads the queue, the relations, what became of the findings posted and the settled parts' queue (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.settledParts)}, ${JSON.stringify(f.unread)})`);
     } finally {
       await asServer.close();
       await sql.unsafe(`DROP OWNED BY e2e_server_only`);
@@ -3530,7 +3560,9 @@ const wordless = (v: unknown, at = ""): string[] => {
   // list_thoughts' cursor (SMD-2995) is a token by construction: what it decodes to is a sort word, a time and a uuid, read by the core's own rule.
   // …and so is the settled parts' listing's (SMD-4446 PR 3a-2, review pass 2: the rule knew list_thoughts' alone, and
   // the row for that listing passed because its page carried no cursor): a selection, a time and a uuid.
-  if (typeof v === "string" && at === "cursor" && (parseListCursor(v) || partsCursorOf(v))) return [];
+  // Review pass 3: and the three other cursors the reply's guard passes (the proposals', the relations' and a
+  // thread's). The rule knew two of the five, so a correct proposals page that carried a cursor would have failed its row.
+  if (typeof v === "string" && at === "cursor" && [parseListCursor, readPartsCursor, readProposalCursor, readRelationsCursor, readThreadCursor].some((read) => read(v) !== null)) return [];
   // A proposal's pass (SMD-3248) is one token by pass-key.ts's rule — 1–200 letters, digits and . _ : / @ + -, the first a
   // letter or digit, no space — spelled here apart from the guard's, so a guard widened past it fails this rule.
   if (typeof v === "string" && /(?:^|\.)judgeKey$/.test(at) && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(v)) return [];
@@ -3604,14 +3636,16 @@ console.log("\n[15] Every read tool answers its typed result beside the text, an
       await sql`SELECT review_settled_part(${(rec as { id: string }).id}::uuid, 'reject', ${"a note of several words, not a token"}, ${JSON.stringify({ name: "a reviewer of several words" })}::text::jsonb)`;
       const parts1 = await result("list_settled_parts", { status: "all" });
       const part1 = parts1.sc?.parts?.find((x: { id: string }) => x.id === (rec as { id: string }).id);
-      assert(part1?.status === "rejected" && part1.holder === "newer" && part1.newer.id === newer && parts1.sc?.status === "all" && parts1.text.includes("note: a note of several words, not a token") && !parts1.text.includes("\x1b"),
+      // (Review pass 3: the row said the reason is in the text, and no clause read it: a reply with no reason line passed.)
+      assert(part1?.status === "rejected" && part1.holder === "newer" && part1.newer?.id === newer && parts1.sc?.status === "all" && parts1.text.includes("note: a note of several words, not a token") && !parts1.text.includes("\x1b")
+          && parts1.text.split("\n").some((l: string) => l.startsWith("   reason: a reason of several words ") && l.endsWith("red")),
         `list_settled_parts: the part's ids, status and holder in the value, under the status asked; its note and its reason, cleaned, in the text`);
       holds("list_settled_parts", parts1);
       // …and a page that carries a cursor (review pass 2): a second part on the pair, then one part a page.
       await sql`SELECT record_settled_part(${id}::uuid, ${newer}::uuid, 'newer', ${"another sentence of the newer thought"}, ${"other words of the other thought"}, 'updates', ${"a second reason of several words"}, 'consolidate:stub+writer@p4d6',
           (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer}::uuid), '{"deterministic": false}'::jsonb)`;
       const partsPaged = await result("list_settled_parts", { status: "all", limit: 1 });
-      assert(partsPaged.sc?.parts?.length === 1 && typeof partsPaged.sc.cursor === "string" && partsCursorOf(partsPaged.sc.cursor) !== null && partsPaged.sc.remaining >= 1,
+      assert(partsPaged.sc?.parts?.length === 1 && typeof partsPaged.sc.cursor === "string" && readPartsCursor(partsPaged.sc.cursor) !== null && partsPaged.sc.remaining >= 1,
         `list_settled_parts: a page of one with more to follow carries a cursor of this listing's own (${String(partsPaged.sc?.cursor).slice(0, 24)}…, ${String(partsPaged.sc?.remaining)} follow)`);
       holds("list_settled_parts, a page with a cursor", partsPaged);
     } finally {

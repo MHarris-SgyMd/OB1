@@ -127,6 +127,6 @@ export const partListingRow = (over: Record<string, unknown> = {}): Record<strin
     newer_id: N, newer_created_at: "2026-11-24T10:00:00.000Z", newer_head: "Status on Monday: the exporter shipped on Thursday, a day early.", newer_edited: false, newer_trust: "operator", newer_superseded_by: null,
     statement_in_text: true, statement_before: "Plan for the exporter. ", statement_after: ".", statement_more_before: false, statement_more_after: false,
     shown_by_in_text: true, shown_by_before: "Status on Monday: ", shown_by_after: ", a day early.", shown_by_more_before: false, shown_by_more_after: false,
-    whole_id: null, whole_status: null, whole_verdict: null, whole_superseding_id: null, whole_by_pass: null, page_key: "[]", remaining: 1, ...over,
+    whole_id: null, whole_status: null, whole_verdict: null, whole_superseding_id: null, whole_by_pass: null, whole_note: null, page_key: "[]", remaining: 1, ...over,
   };
 };

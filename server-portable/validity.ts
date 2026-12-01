@@ -57,7 +57,7 @@ export type FreshnessKind = { kind: string; state: FreshnessState; produced_by: 
  * A page's part (SettledMark) less its statement, with the id alone of the thought that shows it: the one type, so a
  * field renamed there is renamed here (review pass 1: the fields were declared a second time).
  */
-export type ValidityPart = Omit<SettledMark, "statement" | "by"> & { by: Pick<SettledMark["by"], "id"> };
+export type ValidityPart = Omit<SettledMark, "statement" | "by"> & { statement?: never; by: Pick<SettledMark["by"], "id"> };
 
 /** A thought the brain holds, on its three axes. */
 export type ValidityFound = {
@@ -69,9 +69,10 @@ export type ValidityFound = {
    * VALIDITY_PARTS in the order its text says them, and `settledMore` how many more stand. It sits beside the state
    * and moves none: the state is as it reads, a superseded thought with a part superseded. Null: the read did not
    * read the parts, because the server's role may not read them (`unread` names `part`) or because migration 157's
-   * read of them could not be run (`part` read). Absent: the answer carries no mark at all, from a thought_validity
-   * before migration 158 or a REST core older than this server (review pass 2: absent and null were one null, so a
-   * read without the mark under a role without the table named the role alone).
+   * read of them could not be run (`part` read). Absent, beside a `settledMore` of 0: the brain's read carries no
+   * mark, a thought_validity from before migration 158 (review pass 2: absent and null were one null, so a read
+   * without the mark under a role without the table named the role alone). A REST core from before the mark sends
+   * neither key, which the MCP reply tells from this (review pass 3).
    */
   validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled?: ValidityPart[] | null; settledMore: number };
   review: { state: ReviewState; records: ValidityRecord[] };

@@ -68,7 +68,7 @@ export const PART_WAITS_KEY =
 /** What an accepted part whose text has moved says, in the listing's words: what the row can know. */
 export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read';
 /** What a whole-thought proposal the pass itself settled says, in the listing's words: no reviewer made that rejection. */
-export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no reviewer decided (its note, in the proposals' listing, says why)";
+export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no reviewer decided";
 /** The notice an ingested thought's text carries wherever it is shown: the core's own, imported (review pass 2: a typed copy stood here). */
 export const PART_INGESTED = INGESTED_NOTICE;
 /** What a quote that is not found in place says before the part's own words. */

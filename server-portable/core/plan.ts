@@ -23,6 +23,7 @@ import { TOOLS, unlocks, visibleToolNames, type ToolScope } from "../tools.ts";
 import type { Ctx } from "./context.ts";
 import { loadPlugins } from "./plugins.ts";
 import { knownMarks, labelHitsRead, markItems, runSearch, sqlState, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
+import { cutByCodePoint, oneLine } from "../consolidate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
 import type { Unreviewed } from "../store.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
@@ -42,10 +43,11 @@ export const BOARD_KEYS = 500;
 export const BOARD_LIMIT = 100;
 
 /**
- * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,500 characters for that
- * answer's shape at the default 8 hits, 17,200 with claims and every hit's topics; every list capped by count and every
+ * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,600 characters for that
+ * answer's shape at the default 8 hits, 17,300 with claims and every hit's topics; every list capped by count and every
  * item by length, so a reply is bounded — the largest shape tested, 20 hits and every list full of items at their
- * longest, comes to about 55,500. Every cap here is applied in
+ * longest, comes to about 55,700 (SMD-4446 PR 3c-2's review pass 3: these were the figures from before each hit's
+ * value carried its settled parts' two keys). Every cap here is applied in
  * the core, so REST and MCP still give one record. What is left out is counted in the `trimmed` gap, and so is a
  * text or a title cut short; a metadata item or a settled statement cut short ends in an ellipsis and is counted
  * nowhere (SMD-4446 PR 3c-2's review pass 2: this said each cut is counted). A hit's `moved`, `demoted` and
@@ -65,8 +67,9 @@ export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3, settled: 1 } 
  * text's line. One part a hit now, the rest counted in `settledMore` and in the `trimmed` gap's labels, its
  * statement to this many characters. Measured on the shapes test-server holds, each part with every mark a part
  * prints (review pass 2: the first figures were of parts that print none): three long parts on each of the default
- * 8 hits add about 3,300 characters to the reply (18,970 against 15,650), and on each of 20, in the largest shape
- * tested, about 8,000 (63,800 against 55,800).
+ * 8 hits add about 3,400 characters to the reply (18,980 against 15,630), and on each of 20, in the largest shape
+ * tested, about 8,100 (63,840 against 55,720). (Review pass 3: measured again with the statement cut as its line
+ * reads it, which keeps this many characters before the ellipsis where it kept one fewer.)
  */
 export const HIT_STATEMENT = 80;
 /**
@@ -104,14 +107,18 @@ export function headOf(s: string, n: number): string {
 const shortTitle = (t: string): { title: string; cut: boolean } =>
   t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
 /**
- * A kept part with its statement held to HIT_STATEMENT. A longer one is read as its line reads it, runs of white
- * space folded, and only then cut: its cut shows as the ellipsis (review pass 2: the cut was of the raw characters,
- * so a statement wrapped over indented lines lost words its line had room for).
+ * A kept part with its statement held to HIT_STATEMENT characters. A longer one is read as its line reads it, by the
+ * line's own two steps (oneLine, then a cut by code point, as render.ts's snipText), and only then cut: its cut shows
+ * as the ellipsis after HIT_STATEMENT characters. Review pass 2 folded before it cut, where the cut was of the raw
+ * characters and a statement wrapped over indented lines lost words its line had room for. Review pass 3: that fold
+ * was `\s+` and the cut in UTF-16 units, so it held for spaces alone. A statement wrapped by a next-line mark or a
+ * control, which a line reads as a space, was still cut where the line shows it whole, and one of 45 emoji, under
+ * the bound in characters, was cut to 39.
  */
 const shortStatement = <P extends { statement: string }>(part: P): P => {
-  if (part.statement.length <= HIT_STATEMENT) return part;
-  const said = part.statement.replace(/\s+/g, " ").trim();
-  return { ...part, statement: said.length <= HIT_STATEMENT ? said : `${headOf(said, HIT_STATEMENT - 1)}…` };
+  if ([...part.statement].length <= HIT_STATEMENT) return part;
+  const said = oneLine(part.statement), cut = cutByCodePoint(said, HIT_STATEMENT);
+  return { ...part, statement: cut === said ? said : `${cut}…` };
 };
 
 /** A list cut to its first `n`, the rest added to its count of more. */
@@ -134,9 +141,8 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     const claimed = capped(h.claimed, h.claimedMore ?? 0, HIT_LABELS.claimed);
     const relations = capped(h.relations, h.relationsMore ?? 0, HIT_LABELS.relations);
     const priority = capped(h.priority, h.priorityMore ?? 0, HIT_LABELS.priority);
-    // A hit that carries no settled field at all (a record from before the label) keeps none.
-    const settled = h.settled === undefined ? undefined : capped(h.settled, h.settledMore ?? 0, HIT_LABELS.settled);
-    trimmed.labels += claimed.cut + relations.cut + priority.cut + (settled?.cut ?? 0);
+    const settled = capped(h.settled, h.settledMore ?? 0, HIT_LABELS.settled);
+    trimmed.labels += claimed.cut + relations.cut + priority.cut + settled.cut;
     // The metadata lists the block prints, each to its first few (a copy: the thought's own metadata is untouched).
     const metadata: Record<string, unknown> = { ...(h.metadata ?? {}) };
     for (const [k, n] of Object.entries(HIT_META)) {
@@ -155,7 +161,7 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     return {
       ...rest, metadata, content: headOf(h.content, share), contentChars,
       claimed: claimed.list, claimedMore: claimed.more, relations: relations.list, relationsMore: relations.more, priority: priority.list, priorityMore: priority.more,
-      ...(settled ? { settled: settled.list === null ? null : settled.list.map(shortStatement), settledMore: settled.more } : {}),
+      settled: settled.list === null ? null : settled.list.map(shortStatement), settledMore: settled.more,
       ...(unchecked.length ? { unreviewedUnchecked: unchecked } : {}),
     };
   });

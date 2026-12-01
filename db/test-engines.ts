@@ -460,10 +460,10 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   ok(reviewProblem({ accept: ID, status: true, dryRun: true })?.startsWith("--dry-run writes nothing, and --accept writes a decision") === true && reviewProblem({ reject: ID, list: "all", status: true })?.startsWith("--status writes nothing, and --reject") === true,
      "…refuses the pass's report beside a decision first — before a listing beside it");
   // SMD-4446 PR 3a: --parts is a listing of its own, with --key and a cursor of its own.
-  const { partsCursor, proposalCursor: aProposalsCursor } = await import("../server-portable/core/list-cursor.ts");
+  const { partsCursor, PART_SELECTION_WORDS, proposalCursor: aProposalsCursor } = await import("../server-portable/core/list-cursor.ts");
   const PCUR = partsCursor({ list: "parts", status: "pending", judgeKey: null }, "2026-11-27 00:00:00.5+00", ID);
-  ok(reviewProblem({ parts: "pending" }) === null && reviewProblem({ parts: "all", key: "consolidate:a+b@p4d6" }) === null && reviewProblem({ parts: "pending", after: PCUR }) === null && reviewProblem({ parts: "stale", accept: ID }) === null,
-     "consolidate's reviewProblem admits --parts alone, with --key, with a --parts page's own cursor, and beside a decision");
+  ok(PART_SELECTION_WORDS.every((w) => reviewProblem({ parts: w }) === null) && reviewProblem({ parts: "pending" }) === null && reviewProblem({ parts: "all", key: "consolidate:a+b@p4d6" }) === null && reviewProblem({ parts: "pending", after: PCUR }) === null && reviewProblem({ parts: "stale", accept: ID }) === null,
+     "consolidate's reviewProblem admits --parts alone, with each word of the one list a parts selection takes, with --key, with a --parts page's own cursor, and beside a decision");
   ok(reviewProblem({ parts: "lineage" })?.startsWith("--parts takes pending, accepted, rejected, stale or all") === true
       && reviewProblem({ parts: "pending", list: "pending" })?.startsWith("--list and --parts are one listing each") === true
       && reviewProblem({ key: "consolidate:a@p4" })?.startsWith("--key goes with --list or --parts") === true,

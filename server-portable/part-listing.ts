@@ -29,9 +29,12 @@ export const PART_CONTEXT = 120;
 
 /**
  * One of a part's two quotes, as its thought holds it now. `text` is the row's own: its thought's characters as the
- * pass read them. `inText`: the thought's text still holds it as whole words, no letter or digit on either side (the
- * pass's own rule for a quote, 156's ob1_quote_place), read as the part's identity reads a statement (case and white
- * space folded). `before` and `after`: up to PART_CONTEXT characters either side of its first place in the text,
+ * pass read them. `inText`: the thought's text holds it, read as the part's identity reads a statement (case and
+ * white space folded). A text that has not moved since the part was judged is not judged again: the pass found the
+ * quote there by its own rule. One that has moved is asked for whole words, no letter or digit on either side, by
+ * the database's classes (156's ob1_part_quote_place; review pass 3: every text was asked, and where the database's
+ * classes differ from the pass's an unmoved text read as having lost its quote).
+ * `before` and `after`: up to PART_CONTEXT characters either side of its first place in the text,
  * where the text holds the row's characters exactly; null where it holds them only as the fold reads them, or not at
  * all. `moreBefore` and `moreAfter`: the text goes on beyond that context; false where the context reaches the
  * text's edge, and where there is none.
@@ -50,9 +53,11 @@ export type PartSide = { id: string; created_at: string | null; head: string; ed
 /**
  * The whole-thought proposal on a part's pair (029 holds one a pair): `supersedingId` the thought an accept made
  * stand, null unless accepted; `byPass` a rejection that is the pass's own settle (067's marker on the note), which
- * no reviewer made.
+ * no reviewer made; `note` that settle's own note, marker and all, which says why, and null for any other proposal
+ * (review pass 3: the listing read the note for its marker and dropped it, and a reader was sent to the proposals'
+ * listing for the cause, where no door reads one proposal).
  */
-export type PartWhole = { id: string; status: string; verdict: string; supersedingId: string | null; byPass: boolean };
+export type PartWhole = { id: string; status: string; verdict: string; supersedingId: string | null; byPass: boolean; note: string | null };
 
 /**
  * One row of migration 156's listing: a settled part (151), with its two quotes as its thoughts hold them now. The
@@ -115,12 +120,16 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
     older: side("older"),
     newer: side("newer"),
     whole: r.whole_id == null ? null
-      : { id: String(r.whole_id), status: String(r.whole_status), verdict: String(r.whole_verdict), supersedingId: text(r.whole_superseding_id), byPass: r.whole_by_pass === true },
+      : { id: String(r.whole_id), status: String(r.whole_status), verdict: String(r.whole_verdict), supersedingId: text(r.whole_superseding_id), byPass: r.whole_by_pass === true, note: text(r.whole_note) },
   };
 }
 
-/** The error a brain short of migration 156 answers the listing with. */
-export const PARTS_LISTING_MISSING = /list_settled_parts\(.*\) does not exist/;
+/**
+ * The error a brain short of migration 156 answers the listing with: the function by the six arguments listParts
+ * calls it with. A later file that gives the listing other arguments is another error on a brain that holds 156,
+ * and is not answered with this file's name (review pass 3 of PR 3a-2: any signature read as this one).
+ */
+export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text, ?timestamp with time zone, ?uuid, ?integer\) does not exist/;
 /** What a reader says then: the file to apply. */
 export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 156 (db/migrations/156_parts_listing.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>";
 
@@ -141,7 +150,7 @@ export async function listParts(sql: SQL, opts: { status?: PartStatus | null; li
              newer_id, newer_created_at, newer_head, newer_edited, newer_trust, newer_superseded_by,
              statement_in_text, statement_before, statement_after, statement_more_before, statement_more_after,
              shown_by_in_text, shown_by_before, shown_by_after, shown_by_more_before, shown_by_more_after,
-             whole_id, whole_status, whole_verdict, whole_superseding_id, whole_by_pass, page_key, remaining
+             whole_id, whole_status, whole_verdict, whole_superseding_id, whole_by_pass, whole_note, page_key, remaining
         FROM list_settled_parts(${opts.status === undefined ? "pending" : opts.status}::text, ${opts.limit ?? null}::int, ${opts.judgeKey ?? null}::text,
                                 ${a?.judgedAt ?? null}::timestamptz, ${a?.id ?? null}::uuid, ${PART_CONTEXT}::int)`) as Record<string, unknown>[];
   } catch (e) {
