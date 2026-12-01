@@ -5012,6 +5012,20 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
          UUID.test(String(lostLease.body.thought_id)) && slowThought?.content === "a capture slower than its lease" && rowSlow.user_accepted === false && rowSlow.thought_id === null && rowSlow.claimed_at === null,
     `a completion whose capture outlasts the lease loses the outcome to a later decline, which completes it; the first is answered OUTCOME_TAKEN with the thought it captured, never told the outcome is its (${decline.status} ${JSON.stringify(decline.body).slice(0, 120)}; ${lostLease.status} ${JSON.stringify(lostLease.body).slice(0, 200)})`);
 
+  // ── …and one that took the outcome over is not robbed by the first finishing while it runs ──
+  classifying = said({ type: "journal", title: "Taken over", confidence: 10 });
+  const over = await ac("classify", { text: "a capture another completion takes over" });
+  chatDelayMs = 1500;
+  const first = ac("complete", { outcome_id: over.body.outcome_id, accepted: true });
+  await Bun.sleep(400);
+  await sql`UPDATE plugin_adaptive_capture.classification_outcomes SET claimed_at = now() - ${AC.LEASE_S + 5}::int * interval '1 second' WHERE id = ${over.body.outcome_id}::uuid`;
+  const second = ac("complete", { outcome_id: over.body.outcome_id, accepted: true });
+  const [firstDone, secondDone] = [await first, await second];
+  chatDelayMs = 0;
+  const rowOver = await outcome(over.body.outcome_id);
+  assert(firstDone.status === 409 && firstDone.body.code === "OUTCOME_TAKEN" && secondDone.status === 200 && secondDone.body.already === false && rowOver.thought_id === secondDone.body.thought_id && rowOver.user_accepted === true,
+    `the first completion, finishing while the one that took the outcome over still runs, completes nothing (OUTCOME_TAKEN): its claim's token is no longer the outcome's, so the second completes it (${firstDone.status} ${JSON.stringify(firstDone.body).slice(0, 120)}; ${secondDone.status} ${JSON.stringify(secondDone.body).slice(0, 120)})`);
+
   // ── A capture the core refuses gives the outcome back ──
   classifying = said({ type: "reference", title: "Refused", confidence: 10 });
   const refusedOne = await ac("classify", { text: "a capture the core refuses this once" });
@@ -5039,7 +5053,7 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   // ── Each type's threshold and outcomes, every key's counted ──
   const ths = await ac("thresholds", {}, { as: KEYS.reader });
   const rows = ((ths.body.types ?? []) as Body[]).map((t) => [t.item_type, t.threshold, t.sample_count, t.classified, t.accepted, t.declined, t.open].join(":"));
-  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.77:1:1:0:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
+  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.75:2:2:1:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
     `thresholds, for a read key: each type in order, a type with no completion at 0.75 and no samples, its outcomes counted (${rows.join(" ")})`);
   assert(AC.defang("<Capture>") === "<_capture>" && AC.TYPES.length === 8 && AC.wellFormed("a\uD800b\uDC00c😀") === "a�b�c😀",
     "the plugin's own helpers, as exported: a lone surrogate either way round is U+FFFD, a pair is kept");
