@@ -630,11 +630,11 @@
  * preflight's `sleep` row reads idle, or retry the claims consolidation failed
  * beside it (the maintainer's choice). No row shows a hung judgement before its
  * limit has passed (review pass 3, walkthrough).
- * Of re-tag (SMD-2298 PR 4b-3): deploy/README.md's words (PR 4b-5) —
- * preflight reads its holds, its set-downs and its run of the retag pass, and
- * deploy/.env.example documents OB1_SLEEP_RETAG, since PR 4b-4; N12's cap a
- * period's hour, which consolidation's and the subject sweep's long calls
- * have, and a tags call is short.
+ * Of re-tag (SMD-2298 PR 4b-3): N12's cap a period's hour, which
+ * consolidation's and the subject sweep's long calls have, and a tags call is
+ * short. Preflight reads its holds, its set-downs and its run of the retag
+ * pass since PR 4b-4, and deploy/README.md and db/README.md's Sleep say it
+ * since PR 4b-5.
  */
 
 import type { SQL } from "bun";
