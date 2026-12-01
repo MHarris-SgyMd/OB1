@@ -165,7 +165,7 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
       seen.deps = deps;
       await input.precheck();
       if (res === "throw") throw new Error("a bug in the publish wiring");
-      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
+      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
     },
     async precheck(input) {
       seen.precheck = input;
@@ -630,7 +630,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
       const steps: PublishResult["step"][] = ["precheck", "renew", "push", "pr", "done"];
-      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
+      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
       ok(words.every((w) => w.length > 0 && w.length <= 200) && new Set(words).size >= 9, "each step, final or not, has its own words, none over 200 characters");
       const p = publishing("long", { pushed: true, handToPerson: false, step: "pr", reason: "x" });
       p.run.record.branch = `agent/smd-9-${"a".repeat(300)}`;

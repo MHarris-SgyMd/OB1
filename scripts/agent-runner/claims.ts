@@ -228,6 +228,41 @@ export async function releaseClaim(fetchImpl: Fetch, base: string, key: string, 
   return refusal(r.status, r.body);
 }
 
+/**
+ * What a stamp came to (SMD-4596). A stamp says whose move a claim is; it is not a renewal and moves no lease, so no
+ * reply here changes what the runner does with the claim. `no-route` is a brain from before the stamps (a release
+ * without migrations 158 and 159): its REST core answers 404 `NO_ROUTE` to the path.
+ */
+export type StampReply =
+  /** The brain took it: `changed` false when the claim's last stamp already said the same and nothing was written. */
+  | { kind: "stamped"; changed: boolean }
+  /** The brain has no such route yet. */
+  | { kind: "no-route" }
+  /** The brain refused it by a code: CLAIM_RELEASED, CLAIM_NOT_YOURS, CLAIM_UNATTRIBUTED, CLAIM_NOT_FOUND, REFUSED_CLAIM_INPUT, FORBIDDEN. */
+  | { kind: "refused"; code: string; detail: string }
+  /** A transport failure, a fault, or an answer in a shape the client doesn't know. */
+  | { kind: "error"; detail: string };
+
+/**
+ * Stamp a claim the runner holds as waiting on the maintainer (`POST /v1/claims/{id}/waiting`, SMD-4596): the id, the
+ * token, and a note saying what is asked. The runner stamps when it publishes (publish.ts); the session it starts does
+ * not stamp, as it does not renew or release. Never throws, and never carries the token in a reply.
+ */
+export async function stampWaiting(fetchImpl: Fetch, base: string, key: string, input: { id: string; token: string; note: string }): Promise<StampReply> {
+  const r = await call(fetchImpl, `${base}/v1/claims/${encodeURIComponent(input.id)}/waiting`, init(key, "POST", { state: "maintainer", token: input.token, note: input.note }));
+  if ("error" in r) return { kind: "error", detail: `set_claim_waiting failed: ${r.error}` };
+  const b = isObject(r.body) ? r.body : {};
+  if (r.status === 200) {
+    const outcome = str(b.outcome);
+    if (outcome === "stamped" || outcome === "unchanged") return { kind: "stamped", changed: outcome === "stamped" };
+    return { kind: "error", detail: "set_claim_waiting answered 200 in a shape the runner doesn't know" };
+  }
+  const code = str(b.code) ?? "";
+  if (r.status === 404 && code === "NO_ROUTE") return { kind: "no-route" };
+  if (/^(CLAIM_[A-Z_]+|REFUSED_[A-Z_]+|FORBIDDEN)$/.test(code)) return { kind: "refused", code, detail: detail(str(b.message) ?? str(b.problem) ?? `status ${r.status}`) };
+  return { kind: "error", detail: detail(`the brain answered ${r.status}${code ? ` ${code}` : ""}${str(b.message) ? `: ${str(b.message)}` : ""}`) };
+}
+
 // ── The token files, under <RUNNER_DIR>/claims/ (decision 6) ──────────────────────────────────────────────────────
 
 /** The directory the runner keeps its claim tokens in, beside its secrets. */
