@@ -272,8 +272,9 @@ test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717). Use it
 before pushing. Beside them it runs the suites and self-checks of CI's jobs
 with no database (`DATABASE_URL` unset, as in CI) and every typecheck
 (SMD-3638), shared between two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9,
-SMD-4440). Check 35 holds it to the workflow, both ways: a script a step runs, from the same directory, with the same flags
-and environment, or an excuse with its reason (SMD-2903).
+SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
+runs, from the same directory, with the same flags and environment, or an
+excuse with its reason (SMD-2903).
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
