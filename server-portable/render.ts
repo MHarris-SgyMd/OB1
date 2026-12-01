@@ -2600,9 +2600,13 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
   const agent = r ? ("agentRecorded" in r ? r.agentRecorded : id !== null) : false;
-  if (!r || (!r.name && !agent)) return decision ? "not recorded — no actor named the decision" : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
+  // The name as it is printed. One that is white space or controls alone names nobody (SMD-4446 PR 3d-1, review pass
+  // 3: the raw name was tested, so such a row with no agent read "an agent with no name", where the GUI's settled
+  // parts page, which cleans the name first since its second review, says no actor was recorded).
+  const said = r?.name ? snipText(r.name, 80) : "";
+  if (!r || (!said && !agent)) return decision ? "not recorded — no actor named the decision" : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
-  const name = r.name ? `${snipText(r.name, 80)}${caller !== undefined && r.name.trim() === caller.trim() ? " (your key)" : ""}` : null;
+  const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded (${decision ? "the key did not resolve in the registry" : "run with no key — the CLI's or a worker's — or a key that did not resolve"})` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
 

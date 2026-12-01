@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
-	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX } from '$lib/parts';
+	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_INTRO, PARTS_LIMIT_MAX } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import type { PageData } from './$types';
 
@@ -31,9 +31,7 @@
 	</form>
 
 	<div class="bg-bg-card border border-white/10 rounded-xl p-5 space-y-4">
-		<p class="text-sm text-text-muted">
-			Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open, as the consolidation pass judged it. Both thoughts stand whatever is decided, and a part writes no thought. Oldest judged first. This page lists them; nothing decides a part through a surface yet.
-		</p>
+		<p class="text-sm text-text-muted" data-testid="intro">{PARTS_INTRO}</p>
 		{#if data.empty !== null}
 			<p class="text-sm text-text-muted" data-testid="empty">{data.empty}</p>
 		{:else}
@@ -59,10 +57,11 @@
 								     marked. The three pieces are one run for the text's direction (bdi): they are consecutive words of
 								     one thought, laid out by its own letters and apart from the page's. Review pass 2: each piece was a
 								     run of its own, so a right-to-left text's pieces stood in reverse order; no piece holds a direction
-								     control, which the library drops (review pass 1). -->
+								     control, which the library drops (review pass 1). The line's first words are the page's own in every
+								     state, outside the run: a text that reads as one of them cannot stand first (review pass 3). -->
 								<div data-testid="quote" data-state={s.quote.state}>
-									{#if s.quote.said === null}
-										<bdi><span class="text-text-muted">{s.quote.lead}</span><mark class="bg-transparent text-inherit font-semibold">«{s.quote.words}»</mark><span class="text-text-muted">{s.quote.trail}</span></bdi>
+									{#if s.quote.state === 'in'}
+										<span>{s.quote.said}</span> <bdi><span class="text-text-muted">{s.quote.lead}</span><mark class="bg-transparent text-inherit font-semibold">«{s.quote.words}»</mark><span class="text-text-muted">{s.quote.trail}</span></bdi>
 									{:else}
 										<span class="text-amber-300">{s.quote.said}</span> <bdi>«{s.quote.words}»</bdi>
 									{/if}
@@ -92,6 +91,8 @@
 							<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="whole">
 								This pair also holds a whole-thought proposal, {p.whole.said}: proposal <span class="font-mono" data-testid="whole-id">{p.whole.id}</span>. The <a href="{base}/proposals?status={p.whole.listedUnder}&limit=200#proposal-{p.whole.id}" class="hover:text-primary-light underline" data-testid="whole-link">proposals page</a> lists the 200 most confident {p.whole.listedUnder === 'all' ? '' : `${p.whole.listedUnder} `}proposals, and has this one if it is among them.
 							</div>
+							<!-- Why the pass settled it, in the settle's own note, as the listing prints it under its WHOLE line (review pass 3). -->
+							{#if p.whole.settleNote !== null}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="whole-note">The settle’s note: {p.whole.settleNote}</div>{/if}
 						{/if}
 					</li>
 				{/each}

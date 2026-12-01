@@ -2838,7 +2838,8 @@ jobs:
       # unless the proposals, settled parts and workers pages render rows, which
       # the step plants through the brain's own producers (PR 2b; the parts,
       # one of them then set stale, and a second proposal on their pair,
-      # SMD-4446 PR 3d-1, removed again once the smoke has run), and --notes off
+      # SMD-4446 PR 3d-1, removed again once the smoke has run: of the settled
+      # parts the smoke then holds exactly these two), and --notes off
       # unless no nav names the example plugin's Notes page and its route is a
       # 404, the plugin off (PR 3). The smoke holds the
       # sign-in wall; a wrong and a capture-only key, a cookie the server never
@@ -2902,9 +2903,18 @@ jobs:
           # is set stale, as a rebuild sets one, so its row says why it waits; and a whole-thought proposal on the same
           # pair, which the proposal above is not on, so each row names it and the smoke follows its link. No thought
           # is touched.
+          # Review pass 3. The two parts are one statement's, so they share a judged_at and list in the order of their
+          # ids, which changes with the run: what the page says wherever a waiting part stands is held offline
+          # (dashboard/test-parts-page.ts). The proposal on their pair is recorded at a confidence of 0.5, under the
+          # 0.9 of the one above: the proposals page lists by confidence, and the smoke's write arm decides the first
+          # proposal it is offered, which must stay the one above. And what an earlier run of this step left on a kept
+          # stack, a rehearsal whose smoke failed, is removed first, by the keys the step removes it by below, so both
+          # writes answer `recorded` again.
+          (cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "DELETE FROM settled_parts WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6'; DELETE FROM supersession_proposals WHERE judge_key = 'ci-gui-smoke-parts'") > /dev/null
           planted=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "WITH t AS (SELECT (SELECT id FROM thoughts WHERE content LIKE 'Thought 2 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS o, (SELECT id FROM thoughts WHERE content LIKE 'The operator GUI smoke reads this thought on its own page%' ORDER BY created_at LIMIT 1) AS n), f AS (SELECT t.o, t.n, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.o)) AS ofp, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.n)) AS nfp FROM t) SELECT (record_settled_part(f.o, f.n, 'older', 'Thought 2 with no trust', 'its ingested notice before it', 'updates', 'The operator GUI smoke''s first part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') || ' ' || (record_settled_part(f.o, f.n, 'newer', 'The operator GUI smoke reads this thought on its own page', 'Thought 2 with no trust for the operator', 'resolves', 'The operator GUI smoke''s second part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') FROM f")
-          [ "$planted" = "recorded recorded" ] || { echo "the GUI smoke's two settled parts were not recorded: \"$planted\""; exit 1; }
+          [ "$planted" = "recorded recorded" ] || { echo "the GUI smoke's two settled parts were not recorded: \"$planted\" (empty where a write answered a refusal, which carries no action)"; exit 1; }
           varied=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "WITH stale AS (UPDATE settled_parts SET status = 'stale' WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' AND holder = 'newer' RETURNING older_id, newer_id) SELECT (SELECT count(*) FROM stale) || ' ' || (record_supersession_proposal((SELECT older_id FROM stale), (SELECT newer_id FROM stale), 'newer_supersedes_older', 0.5, 'The operator GUI smoke''s whole-thought proposal on its parts'' pair (SMD-4446).', 0.5, 'ci-gui-smoke-parts', p_recipe => '{\"deterministic\": false, \"key\": \"ci-gui-smoke-parts\"}'::jsonb) IS NOT NULL)::text")
           [ "$varied" = "1 true" ] || { echo "the GUI smoke's stale part and its pair's whole-thought proposal were not made: \"$varied\""; exit 1; }

@@ -51,6 +51,14 @@ const VERDICT_WORDS: Record<string, string> = {
 	older_supersedes_newer: 'the older thought supersedes the newer',
 };
 const VERDICT_UNDIRECTED = 'one is out of date, which not stated';
+/** What a settled part is, in the listing's own sentence (render.ts's PARTS_ARE, which test-server [40] holds this to). */
+export const PARTS_ARE = 'Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought';
+/**
+ * What the page says above its list: what a part is, who judged it, the order, and that the page decides nothing.
+ * Review pass 3: the paragraph was typed in the markup, a reworded copy of the listing's sentence, and no suite read
+ * it. Its last sentence turns false with the decision's controls (PR 3b), and test-parts-page.ts holds it by value.
+ */
+export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them; nothing decides a part through a surface yet.`;
 /** Why an undecided part waits (the listing's WAITS line, its first clause). */
 export const PART_WAITS = {
 	stale: 'a rebuild marked this part stale',
@@ -67,12 +75,23 @@ export const PART_WAITS_KEY =
 	'A part marked Waits is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting (consolidate.ts --status counts the parts it sees, by what each waits for).';
 /** What an accepted part whose text has moved says, in the listing's words: what the row can know. */
 export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read';
-/** What a whole-thought proposal the pass itself settled says, in the listing's words: no reviewer made that rejection. */
+/**
+ * What a whole-thought proposal the pass itself settled says, in the listing's words: no reviewer made that rejection.
+ * Why is the settle's own note, which the row carries and the page shows under this (review pass 3: the words ended
+ * "(its note, in the proposals' listing, says why)", and no door reads one proposal).
+ */
 export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no reviewer decided";
 /** The notice an ingested thought's text carries wherever it is shown: the core's own, imported (review pass 2: a typed copy stood here). */
 export const PART_INGESTED = INGESTED_NOTICE;
-/** What a quote that is not found in place says before the part's own words. */
+/**
+ * What a quote says before its words, by where the listing found it: the listing's own three openings (render.ts's
+ * partQuoteText), a capital first. One in place has words too. Review pass 3: it had none, so its line opened with
+ * the thought's own text, and a text that reads "No longer in its text: " before the quote printed the very line a
+ * gone quote prints, told apart by colour and weight alone. The first words of a quote's line are now always the
+ * page's.
+ */
 const QUOTE_SAID = {
+	in: 'In its text:',
 	folded: 'In other capitals or spacing than the part recorded:',
 	gone: 'No longer in its text:',
 } as const;
@@ -104,9 +123,9 @@ const ownMarks = (s: string): string => s.replace(/«/g, '‹').replace(/»/g, '
  * as the thought stands, each on one line, and where it was found. `in`: the text holds the row's characters, and
  * `lead` and `trail` are its context, an ellipsis where the listing says the text goes on beyond it.
  * `folded`: the text holds the quote only in other capitals or spacing. `gone`: the text no longer holds it. The last
- * two have no context, and `said` is what the page says before the part's own words.
+ * two have no context. `said` is what the page says before the quote, whichever it is: its own words, first on the line.
  */
-export type QuoteShown = { words: string; lead: string; trail: string; state: 'in' | 'folded' | 'gone'; said: string | null };
+export type QuoteShown = { words: string; lead: string; trail: string; state: 'in' | 'folded' | 'gone'; said: string };
 
 export function quoteShown(q: Part['statement']): QuoteShown {
 	const words = ownMarks(shownLine(q.text, PART_QUOTE_MAX));
@@ -121,7 +140,7 @@ export function quoteShown(q: Part['statement']): QuoteShown {
 	// the quote and left no mark.
 	const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1));
 	const after = ownMarks(oneLine(`x${q.after}`).slice(1));
-	return { words, lead: `${q.moreBefore ? '…' : ''}${before}`, trail: `${after}${q.moreAfter ? '…' : ''}`, state: 'in', said: null };
+	return { words, lead: `${q.moreBefore ? '…' : ''}${before}`, trail: `${after}${q.moreAfter ? '…' : ''}`, state: 'in', said: QUOTE_SAID.in };
 }
 
 /**
@@ -133,7 +152,7 @@ export function quoteShown(q: Part['statement']): QuoteShown {
  * with no name").
  */
 function decidedBy(r: Part['reviewer']): string {
-	const name = r?.name ? shownLine(r.name, 80) : '';
+	const name = r?.name ? ownMarks(shownLine(r.name, 80)) : '';
 	if (!r || (!name && !r.agentRecorded)) return 'not recorded: no actor named the decision';
 	const UNKNOWN = 'a kind this page does not know';
 	const then = wordOf(TRUST_WORDS, r.kind);
@@ -147,10 +166,11 @@ function decidedBy(r: Part['reviewer']): string {
 /**
  * A part as the page shows it. `waits` says why an undecided part is not a reviewer's to read yet (what the pass does
  * with one is PART_WAITS_KEY, the page's to say once); `movedSince`, that an accepted part's text has moved since it
- * was judged; `whole`, the whole-thought proposal on the same pair, by its id, with what it says and the status the
- * proposals page lists it under. A decision's time and maker are the row's own: the store keeps both off an undecided
- * row (151's checks), so only the note, which a hand can write on one, is held back here. Whether a row is decided is
- * `decidedBy !== null`: the row carries no field the page does not read (review pass 2: `decided` rode beside it).
+ * was judged; `whole`, the whole-thought proposal on the same pair, by its id, with what it says, the status the
+ * proposals page lists it under and, where the pass itself settled it, that settle's note. A decision's time and
+ * maker are the row's own: the store keeps both off an undecided row (151's checks), so only the note, which a hand
+ * can write on one, is held back here. Whether a row is decided is `decidedBy !== null`: the row carries no field the
+ * page does not read (review pass 2: `decided` rode beside it).
  */
 export function partRow(p: Part) {
 	const decided = p.status === 'accepted' || p.status === 'rejected';
@@ -204,6 +224,10 @@ export function partRow(p: Part) {
 					said: w.byPass
 						? PART_WHOLE_BY_PASS
 						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${Object.hasOwn(VERDICT_WORDS, w.verdict) ? VERDICT_WORDS[w.verdict] : VERDICT_UNDIRECTED})`}`,
+					// The settle's own note, which says why the pass rejected it: the listing's "the settle's note" line, of a
+					// rejection that is the pass's own alone, as the listing prints it. One line, cut as a reason is. Null with
+					// no note, an empty one, or a core from before the row carried it.
+					settleNote: (w.byPass && typeof w.note === 'string' && ownMarks(shownLine(w.note, PART_TEXT_MAX))) || null,
 				}
 			: null,
 		sides: [side('older'), side('newer')],

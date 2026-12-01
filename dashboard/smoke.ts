@@ -111,7 +111,13 @@ const REQUIRE_THOUGHT = args.includes("--require-thought");
 const REQUIRE_INGESTED = args.includes("--require-ingested");
 /** Fail, not skip, when the brain holds fewer than three thoughts: CI captures three, so browse walks three pages and search pages past its first. */
 const REQUIRE_PAGES = args.includes("--require-pages");
-/** Fail unless the proposals, settled parts and workers pages render rows, not their empty words: CI plants one proposal, two parts (their newer thought the ingested capture, one set stale, a whole-thought proposal on their pair) and one pool. */
+/**
+ * CI's flag. Fail unless the proposals, settled parts and workers pages render rows, not their empty words; and of the
+ * settled parts, hold exactly what CI plants: two parts and no other, every quote in place, their newer thought the
+ * ingested capture, one set stale, one whole-thought proposal on their pair, and none rejected. A brain that holds
+ * settled parts of its own fails it (review pass 3 of SMD-4446 PR 3d-1: this said the first half alone). CI plants
+ * two proposals, the second on the parts' pair, and one pool.
+ */
 const REQUIRE_ROWS = args.includes("--require-rows");
 /** The example plugin's Notes page (PR 3): `on` requires it in the nav and drives it, `off` requires it absent and its route a 404; unset, the nav decides which. */
 const NOTES = flag("notes");
@@ -656,7 +662,7 @@ let searchWord = "";
   assert(workers.status === 200 && (pools || (!REQUIRE_ROWS && workers.html.includes('data-testid="empty"'))), `the worker queue renders its pools${REQUIRE_ROWS ? " (--require-rows: CI queued one)" : " or says none is queued"} (${workers.status}, ${pools ? "rows" : "empty"})`);
   const proposals = await get("/proposals?status=all&limit=5");
   const proposed = proposals.html.includes('data-testid="proposals"');
-  assert(proposals.status === 200 && (proposed || (!REQUIRE_ROWS && proposals.html.includes('data-testid="empty"'))), `the proposals render${REQUIRE_ROWS ? " (--require-rows: CI recorded one)" : ", or say there are none"} (${proposals.status}, ${proposed ? "rows" : "empty"})`);
+  assert(proposals.status === 200 && (proposed || (!REQUIRE_ROWS && proposals.html.includes('data-testid="empty"'))), `the proposals render${REQUIRE_ROWS ? " (--require-rows: CI recorded two, one of them on the settled parts' pair)" : ", or say there are none"} (${proposals.status}, ${proposed ? "rows" : "empty"})`);
   assert(/data-testid="proposals"[^>]*data-sveltekit-preload-data="off"/.test(proposals.html) || proposals.html.includes('data-testid="empty"'), "…their thought links not preloaded on hover");
   // The settled parts (SMD-4446 PR 3d-1): the listing's rows, or its empty words. A row shows each thought of its pair
   // with the quote the part takes from it in that thought's text; the page lists and offers no decision. Each part is
@@ -1055,6 +1061,9 @@ async function writesArm() {
   // The proposal decisions (PR 4), on the proposal CI plants: rejected, accepted — through "Accept anyway" when the core's
   // checks refuse it — and rejected again, so the pointer the accept wrote does not outlive the arm. Each by its row's
   // own form, under the page's filters, answered by a redirect back to them and a flash cookie, as the workers' are.
+  // That proposal is the first the page offers a decision on: the listing orders by confidence, and CI records it at
+  // 0.9, above the 0.5 of the proposal on the settled parts' pair, which is pending beside it for the whole smoke
+  // (review pass 3 of SMD-4446 PR 3d-1: nothing said what keeps it first).
   const ALL = "/proposals?status=all&limit=200";
   const [planted] = proposalsIn((await get(ALL)).html, "review");
   if (!planted) bad("the proposals page offers the write key a decision: --writes needs a proposal, which CI plants");

@@ -65,7 +65,8 @@ const text = (v: string | null, max = TEXT_MAX) => {
 const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as readonly string[]).includes(v ?? '') ? (v as TrustWord) : undefined;
 /**
  * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
- * rather than sent. One rule for every list that follows the core's cursor (the settled parts page reads it too).
+ * rather than sent. One rule for the lists whose cursor has that shape, this one and the settled parts page (the
+ * change feed's cursor is an audit row's id, read by a pattern of its own).
  */
 export const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 

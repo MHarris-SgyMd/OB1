@@ -26,8 +26,8 @@ export function cleanForDisplay(v: unknown): string {
  * information separators Python's splitlines() breaks on (FS, GS, RS), NEL,
  * and Unicode's line and paragraph separators (SMD-2483, review pass 1).
  * render.ts fences a text's lines on it, and oneLine makes each a space. It
- * lives here, beside cleanForDisplay, so parseJudgement can use it without
- * importing render.ts, which imports this file (SMD-2536).
+ * lives here, beside cleanForDisplay, so consolidate.ts's parseJudgement can
+ * use it without importing render.ts, which imports consolidate.ts (SMD-2536).
  */
 export const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 /**

@@ -10921,7 +10921,7 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
 console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-4446 PR 3d-1): dashboard/src/lib/parts.ts holds the listing's own constants and words, cleans a text as the listing's reply does, shows a quote in its thought's text as that reply shows it, and gives the page each part as it shows it and no more — one line a text, cut; a word only where the page knows it; who decided; why an undecided part waits; the whole-thought proposal on its pair by its id — with the page's address read, what it asks of the core, and everything the page is given");
 {
   const { normalisePart, PART_CONTEXT, PART_GROUP_WORDS, PART_STATUSES } = await import("./part-listing.ts");
-  const { partQuoteText, partBlock, PARTS_WAIT_KEY } = await import("./render.ts");
+  const { partQuoteText, partBlock, PARTS_ARE, PARTS_WAIT_KEY, reviewerText } = await import("./render.ts");
   const { oneLine: listingLine } = await import("./consolidate.ts");
   const { judgeKeyText } = await import("./pass-key.ts");
   const { partsCursor } = await import("./core/list-cursor.ts");
@@ -10991,22 +10991,29 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     // at the store's bound. The page cut both at 300, and printed after the cut the text after the quote's true end.
     { ...Q, text: `The nightly export ${"runs and ".repeat(35)}finishes at 04:10`, before: "Operations. ", after: ", every night." },
     { ...Q, text: "q".repeat(2000), before: "before ", after: " after" },
+    // Review pass 3: a text that reads, before a quote in place, as the page's words for one that is gone.
+    { ...Q, text: "We ship the exporter by Friday", before: "No longer in its text: ", after: "" },
   ];
   const joined = quotes.map((q) => { const s = gui.quoteShown(q); return `${s.lead}«${s.words}»${s.trail}`; });
-  assert(quotes.every((q, i) => `in its text: ${joined[i]}` === partQuoteText(q)) && quotes.every((q) => gui.quoteShown(q).state === "in" && gui.quoteShown(q).said === null)
+  // The page's opening words for a quote, as the listing's line has them: the first letter small.
+  const small = (said: string) => `${said.slice(0, 1).toLowerCase()}${said.slice(1)}`;
+  // Review pass 3: a quote in place opens with the page's own words, the listing's own. It had none, the row typed
+  // the listing's in front to equate the two, and a text could then print the very line of a quote that is gone.
+  assert(quotes.every((q, i) => `${small(gui.quoteShown(q).said)} ${joined[i]}` === partQuoteText(q)) && quotes.every((q) => gui.quoteShown(q).state === "in" && gui.quoteShown(q).said === "In its text:")
+      && joined[12] === "No longer in its text: «We ship the exporter by Friday»" && partQuoteText(quotes[12]) === `in its text: ${joined[12]}`
       && joined[1].startsWith("…x") && joined[1].endsWith("y…") && joined[5] === `${"x".repeat(PART_CONTEXT)}«the count stands at 40»${"y".repeat(PART_CONTEXT)}`
       && joined[0] === "Plan for the exporter. «We ship the exporter by Friday»." && joined[6] === "Plan for the exporter. Note: «we ship the exporter», as agreed with the team.[0m"
       && joined[8].split(LG).length === 2 && joined[8].split(RG).length === 2 && joined[9] === "…«the count stands at 40»…"
       && quotes[10].text.length > 300 && joined[10].endsWith("finishes at 04:10», every night.") && joined[11] === `before «${"q".repeat(2000)}» after` && gui.PART_QUOTE_MAX === 2000,
-    `a quote the text holds is shown with the text either side as the listing's reply shows it: an ellipsis where the listing says the text goes on and none at a context of its whole length that reached the edge, the space at each join the cleaned text's own, each piece one line, a control in one piece never left to turn the next, the text's own guillemets shown as single ones, and the quote whole, past a reason's length and at the store's bound (${joined[0]} | ${joined[6]})`);
+    `a quote the text holds is shown with the text either side as the listing's reply shows it, after the listing's own opening words, which a text that reads as another opening cannot stand before: an ellipsis where the listing says the text goes on and none at a context of its whole length that reached the edge, the space at each join the cleaned text's own, each piece one line, a control in one piece never left to turn the next, the text's own guillemets shown as single ones, and the quote whole, past a reason's length and at the store's bound (${joined[0]} | ${joined[6]})`);
   const folded = gui.quoteShown({ ...Q, text: "We ship the exporter by Friday", before: null, after: null });
   const gone = gui.quoteShown({ ...Q, text: "We ship\nthe exporter by Friday", inText: false, before: null, after: null });
   const halfContext = gui.quoteShown({ ...Q, text: "x", before: "before ", after: null });
   assert(folded.state === "folded" && folded.said === "In other capitals or spacing than the part recorded:" && folded.lead === "" && folded.trail === "" && folded.words === "We ship the exporter by Friday"
       && gone.state === "gone" && gone.said === "No longer in its text:" && gone.words === "We ship the exporter by Friday" && gone.lead === "" && halfContext.state === "folded" && halfContext.lead === ""
       // The page's words for each are the listing's own, its first letter a capital (review pass 2: typed here alone).
-      && partQuoteText({ ...Q, text: "We ship the exporter by Friday", before: null, after: null }) === `${folded.said?.[0].toLowerCase()}${folded.said?.slice(1)} «${folded.words}»`
-      && partQuoteText({ ...Q, text: "We ship\nthe exporter by Friday", inText: false, before: null, after: null }) === `${gone.said?.[0].toLowerCase()}${gone.said?.slice(1)} «${gone.words}»`,
+      && partQuoteText({ ...Q, text: "We ship the exporter by Friday", before: null, after: null }) === `${small(folded.said)} «${folded.words}»`
+      && partQuoteText({ ...Q, text: "We ship\nthe exporter by Friday", inText: false, before: null, after: null }) === `${small(gone.said)} «${gone.words}»`,
     "a quote the text holds only in other capitals or spacing, and one it no longer holds, are each said so in the listing's words, with the row's own words and no context; a row with half a context has none");
 
   // The row the page shows, and no more: its keys, a side's, a quote's, a whole's.
@@ -11015,8 +11022,8 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   const withWhole = shown({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older" });
   assert(Object.keys(plain).sort().join() === "decidedBy,group,id,judgeKey,judgedAt,movedSince,reason,reviewNote,reviewedAt,sides,status,waits,whole,word"
       && Object.keys(older).sort().join() === "begins,created_at,edited,holds,id,ingested,label,quote,supersededBy,supersededByOther" && Object.keys(older.quote).sort().join() === "lead,said,state,trail,words"
-      && Object.keys(withWhole.whole ?? {}).sort().join() === "id,listedUnder,said",
-    `a part's row carries what the page shows alone: the part's own fields, each side, each side's quote, and a whole-thought proposal's id, words and the status it is listed under; no field the page does not read (${Object.keys(plain).sort().join()})`);
+      && Object.keys(withWhole.whole ?? {}).sort().join() === "id,listedUnder,said,settleNote",
+    `a part's row carries what the page shows alone: the part's own fields, each side, each side's quote, and a whole-thought proposal's id, words, the status it is listed under and the settle's note; no field the page does not read (${Object.keys(plain).sort().join()})`);
   assert(plain.id === P && plain.status === "pending" && plain.group === "done or settled" && plain.word === "implements" && plain.reason === "the plan was carried out"
       && plain.judgeKey === "consolidate:h2o+writer@p4d6" && plain.judgedAt === "2026-11-27T07:30:00.000Z" && plain.reviewedAt === null && plain.reviewNote === null && plain.decidedBy === null
       && plain.waits === null && plain.movedSince === false && plain.whole === null
@@ -11035,6 +11042,8 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   // other thought said as that. And the page's sentences for a part that waits, an accepted one whose text moved and
   // a whole the pass settled are the listing's own words, read here from its block.
   const sideOf = (over: Record<string, unknown>, i: number) => shown(over).sides[i];
+  const SETTLED_WHOLE = { whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true };
+  const SETTLE_NOTE = `settled by the pass: the newer text\nno longer says ${LG}Friday${RG}`;
   const blockLines = (over: Record<string, unknown>) => partBlock(part(over), 1).split("\n");
   assert(sideOf({ older_trust: "ingested" }, 0).ingested === true && sideOf({ older_trust: "ingested" }, 1).ingested === false && sideOf({ newer_trust: "agent" }, 1).ingested === false
       && sideOf({ older_superseded_by: W }, 0).supersededBy === W && sideOf({ older_superseded_by: W }, 0).supersededByOther === null && sideOf({ older_superseded_by: N }, 0).supersededByOther === "newer"
@@ -11044,11 +11053,21 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && blockLines({ newer_edited: true }).includes(`   WAITS: ${gui.PART_WAITS.moved}`)
       && blockLines({ status: "stale" }).includes(`   WAITS: ${gui.PART_WAITS.stale}`) && blockLines({ status: "stale", older_edited: true }).includes(`   WAITS: ${gui.PART_WAITS.staleMoved}`)
       && gui.PART_WAITS_KEY === PARTS_WAIT_KEY.replace("A part marked WAITS ", "A part marked Waits ") && gui.PART_WAITS_KEY.startsWith("A part marked Waits ")
+      // Review pass 3: what a part is, above the page's list, is the listing's own sentence (it was typed in the markup).
+      && gui.PARTS_ARE === PARTS_ARE && gui.PARTS_INTRO.startsWith(`${PARTS_ARE}. `)
       && blockLines({ ...DECIDED, older_edited: true }).includes(`   MOVED: ${gui.PART_MOVED}`)
       && shown({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).whole?.said === gui.PART_WHOLE_BY_PASS
       && blockLines({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, ${gui.PART_WHOLE_BY_PASS} — proposal ${W}`
-      && shown({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: false }).whole?.said === "rejected (the newer thought supersedes the older)",
-    "a side says that its thought is outside text (the notice is the core's own, imported), and the thought that supersedes it, the pair's other thought said as that; what the page says of a part that waits, of an accepted one whose text moved and of a whole the pass settled are the listing's own words");
+      && shown({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: false }).whole?.said === "rejected (the newer thought supersedes the older)"
+      // Review pass 3: why the pass settled one is the settle's own note, the listing's line under WHOLE. The page's is
+      // that line's text for a note a reason's length holds; none where the row has no note, where the note is empty, and
+      // for a proposal the pass did not settle.
+      && shown({ ...SETTLED_WHOLE, whole_note: SETTLE_NOTE }).whole?.settleNote === "settled by the pass: the newer text no longer says ‹Friday›"
+      && blockLines({ ...SETTLED_WHOLE, whole_note: SETTLE_NOTE }).at(-1) === `      the settle's note: ${shown({ ...SETTLED_WHOLE, whole_note: SETTLE_NOTE }).whole?.settleNote}`
+      && shown(SETTLED_WHOLE).whole?.settleNote === null && shown({ ...SETTLED_WHOLE, whole_note: " \n " }).whole?.settleNote === null
+      && shown({ ...SETTLED_WHOLE, whole_by_pass: false, whole_note: SETTLE_NOTE }).whole?.settleNote === null
+      && [...(shown({ ...SETTLED_WHOLE, whole_note: "n".repeat(500) }).whole?.settleNote ?? "")].length === gui.PART_TEXT_MAX,
+    "a side says that its thought is outside text (the notice is the core's own, imported), and the thought that supersedes it, the pair's other thought said as that; what the page says of a part that waits, of an accepted one whose text moved and of a whole the pass settled are the listing's own words, and the settle's own note is the listing's line, cut as a reason is");
 
   // Why an undecided part waits, in the page's words, and an accepted one whose text has moved.
   const waits = [shown({ status: "stale" }).waits, shown({ status: "stale", newer_edited: true }).waits, shown({ older_edited: true }).waits, shown().waits,
@@ -11072,9 +11091,16 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && by({ reviewed_by: "x", reviewed_by_agent: true, reviewed_by_kind: "wizard\nof a later registry", reviewed_by_kind_now: "agent" }) === "x (a kind this page does not know)"
       && by({ reviewed_by: "x", reviewed_by_agent: true, reviewed_by_kind: null, reviewed_by_kind_now: "wizard" }) === "x (a kind this page does not know — classified after it decided)"
       && by({ reviewed_by: "  \n ", reviewed_by_agent: false }) === "not recorded: no actor named the decision" && by({ reviewed_by: "  \n ", reviewed_by_agent: true, reviewed_by_kind: "agent" }) === "an agent with no name (agent)"
+      // Review pass 3: the listing says the same of each. Its line tested the raw name, so the first read "an agent
+      // with no name, a key the registry has not classified", of a row that records no agent.
+      && reviewerText(part({ ...DECIDED, reviewed_by: "  \n ", reviewed_by_agent: false }).reviewer).startsWith("not recorded — no actor named the decision")
+      && reviewerText(part({ ...DECIDED, reviewed_by: "  \n ", reviewed_by_agent: true, reviewed_by_kind: "agent" }).reviewer) === "an agent with no name, agent"
+      && reviewerText(part({ ...DECIDED, reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" }).reviewer) === "op-key, operator"
+      // A name's own guillemets are shown as single ones, as every text on the page is.
+      && by({ reviewed_by: `${LG}op${RG}`, reviewed_by_agent: true, reviewed_by_kind: "operator" }) === "‹op› (operator)"
       && SAID_BY.every((k) => by({ reviewed_by: "x", reviewed_by_agent: true, reviewed_by_kind: k }) === `x (${k})`)
       && by({ reviewed_by: longName, reviewed_by_agent: true, reviewed_by_kind: "operator" }) === `${`op key ${"k".repeat(200)}`.slice(0, 79)}… (operator)`,
-    `who decided a part, in the dashboard's words: the key's name with its kind then, else its kind now, said so; a name with no agent, an agent with no name, and a decision that named nobody, a name of white space alone among them; a kind that is none of the registry's words said to be unknown, the kind then and the kind now; the name one line and cut (${by({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" })})`);
+    `who decided a part, in the dashboard's words: the key's name with its kind then, else its kind now, said so; a name with no agent, an agent with no name, and a decision that named nobody, a name of white space alone among them, which the listing's own line says too; a kind that is none of the registry's words said to be unknown, the kind then and the kind now; the name one line and cut, its own guillemets single (${by({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" })})`);
   const decided = shown({ ...DECIDED, status: "rejected", review_note: `not settled\n${"n".repeat(500)}` });
   // A note a hand wrote on an undecided row, which the table takes: held back, as the listing holds it back.
   const undecidedWithNote = shown({ review_note: "a note on a pending row" });
@@ -11103,7 +11129,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && WHOLES.map((over) => whole(over)?.listedUnder).join() === "pending,accepted,accepted,accepted,rejected,stale,pending,pending,rejected"
       && whole({ whole_status: "a status\nfrom a later core" })?.listedUnder === "all" && whole({ whole_status: "constructor" })?.listedUnder === "all" && whole({ whole_status: "all" })?.listedUnder === "all",
     `a pair's whole-thought proposal is said in the listing's own words, for each status, each verdict, the side an accept made stand and the pass's own settle, and is listed under its own status where the page knows it, else under all (${WHOLES.length} cases)`);
-  assert(JSON.stringify(whole({})) === JSON.stringify({ id: W, listedUnder: "pending", said: "pending (the newer thought supersedes the older)" })
+  assert(JSON.stringify(whole({})) === JSON.stringify({ id: W, listedUnder: "pending", said: "pending (the newer thought supersedes the older)", settleNote: null })
       && whole({ whole_status: "accepted", whole_superseding_id: N })?.said === "accepted, the newer thought standing" && whole({ whole_status: "accepted", whole_superseding_id: O })?.said === "accepted, the older thought standing"
       && whole({ whole_status: "accepted", whole_superseding_id: W })?.said === "accepted (the newer thought supersedes the older)"
       && whole({ whole_status: "rejected", whole_superseding_id: N })?.said === "rejected (the newer thought supersedes the older)" && whole({ whole_verdict: "older_supersedes_newer" })?.said === "pending (the older thought supersedes the newer)"
