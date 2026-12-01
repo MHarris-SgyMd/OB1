@@ -25,8 +25,14 @@
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 
-/** How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config and environment; a test stands in for it. */
-export type GitRun = (args: string[]) => { code: number; stdout: string; stderr: string };
+/**
+ * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
+ * and environment; a test stands in for it. With `maxBytes`, git is stopped once either output passes that many bytes,
+ * and `overflow` says so: the answer held stops near that bound (size.ts, SMD-4635). `stdoutBytes` is how many bytes
+ * git wrote to stdout, as read, before they were decoded; `boundBytes` is the bound the answer was read under, which a
+ * bounded read checks is the one it asked for.
+ */
+export type GitRun = (args: string[], opts?: { maxBytes?: number }) => { code: number; stdout: string; stderr: string; overflow?: boolean; stdoutBytes?: number; boundBytes?: number };
 /** commitlint on one message: whether it passed and the problems it named. The runner wires it to the install's commitlint with origin/main's config. */
 export type Commitlint = (message: string) => { ok: boolean; problems: string[] };
 /** The session hook's `scanForSecrets` over a text: the reasons it found (empty = clean). The runner wires it to session-capture.mjs. */
@@ -277,7 +283,8 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
     found.get(key)?.add(commit.slice(0, 8));
   };
   const unread: string[] = [];
-  // The gate reads every commit and every blob one adds or changes; what bounds that work is SMD-4635's.
+  // The gate reads every commit and every blob one adds or changes: run.ts checks the branch against size.ts's
+  // bounds before the gate reads it (SMD-4635), so that work is bounded.
   const perCommit: { c: CommitInfo; entries: RawEntry[] }[] = [];
   for (const c of commits) {
     // A merge or a root prints nothing to diff-tree without -m or --root: read as nothing, it would pass. The branch
