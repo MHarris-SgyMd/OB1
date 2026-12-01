@@ -4294,8 +4294,8 @@ console.log("\n[30] end_listen_streams through both doors (SMD-4493 PR 3a, migra
       `the read's caps: a lock wait of 250 ms and a statement of 1 s, a stricter setting of either kept and a looser one capped, the connection's own left as they were, and a statement cut at the second (${JSON.stringify(capped)}, ${JSON.stringify(stricter)}, ${JSON.stringify(looser)}; ${cut} after ${Math.round(cutMs)} ms)`);
 
     // The read's cost: one probe of the index a name, whatever the name's history. A hundred orders on each of four names, written past the function; the store's read on a
-    // connection of its own, whose count of index entries read is flushed and looked at before and after. A read that visited each name's every order reads 400, and one
-    // that scanned the table none.
+    // connection of its own, whose count of index entries read is flushed and looked at before and after. A read that walked each name's every order by the index reads
+    // 400, and one that scans the table, as this Postgres does for the form the read replaced, none: the count is held from both sides.
     await sql`INSERT INTO listen_stream_orders (name, reason, ordered_by, ordered_by_agent_id, ordered_at) SELECT '[30] busy ' || n, 'r', 'writer', ${writerId}::uuid, clock_timestamp() - make_interval(secs => g) FROM generate_series(1, 4) n, generate_series(1, 100) g`;
     await sql`ANALYZE listen_stream_orders`;
     const lone = new SqlStore(URL_, { max: 1 });

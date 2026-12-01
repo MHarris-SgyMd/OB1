@@ -1486,7 +1486,7 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   of restarting `mcp` (`docs/mcp-listen-streams.md`, decision 4). `name` is the caller's
   whole name, 1 to 512 characters, exactly as keyed `/health` shows it under `listen`; it
   is taken as given, white space and case counting, and is not looked up, so an order for
-  a name that holds no stream is taken and ends nothing. `reason` is kept with the order,
+  a name that holds no stream is taken and ends nothing. `reason`, 500 characters at most, is kept with the order,
   its white space collapsed, and may not be blank once cleaned of control and zero-width
   characters; neither may hold a NUL or a lone surrogate. The order is a row in `listen_stream_orders`, kept
   for ever; no operation lists them, and a reader of the database does. The answer says
@@ -1978,7 +1978,8 @@ stripped (`X-Forwarded-Prefix`).
   has ordered that name's listen streams ended (`end_listen_streams`,
   migration 158): the name's latest order, as `{id, at, ageSeconds}`, its age
   as its row was read, by the database's clock as `at` is. `ordersRead`
-  says whether the orders were read for the answer. They are read after the
+  is true where every order on a name asked of is in the answer, and false
+  where the orders could not be read. They are read after the
   revocations, their lock wait capped at 250 ms and the read at a second, and
   are never the answer's failure: where they cannot be read (a database before
   158, a role without the server group's grant on `listen_stream_orders`, a
@@ -1986,7 +1987,9 @@ stripped (`X-Forwarded-Prefix`).
   standing and no order, `ordersRead` is false, and the REST core says so in
   one line as that begins and one as it ends. (Behind a pooler in statement
   mode the revocations' own read fails first, and the answer is the 503.) A
-  name that holds a NUL can have no order and is left out of the read. A name has no bound but the body's, 1 MiB, so 256
+  name that holds a NUL can have no order and is left out of the read; a
+  question of such names alone reads nothing and is answered `ordersRead:
+  true`, which says nothing of whether the orders can be read. A name has no bound but the body's, 1 MiB, so 256
   names of some four thousand characters each are a 413 for all of them. A
   digest read as revoked also loses the REST core's cached answer, so its key's
   next request is looked up and refused then, not up to
@@ -2033,7 +2036,8 @@ stripped (`X-Forwarded-Prefix`).
   (SMD-4493), where a key or a bearer token in a caller's header is refused
   403, whatever it is. So a holder of a forwarder key can ask of any digest
   whether its key is revoked or still listed, and so try guesses at a key, 256
-  a request. Guessing finds no key `keygen.ts` minted; it could find an old
+  a request; and of any caller's name, whether an operator has ordered that
+  name's listen streams ended, with the order's id and when. Guessing finds no key `keygen.ts` minted; it could find an old
   single key someone chose.
   The public `/api` route deletes the header, so it is read only inside the
   stack (`rest-client/` sends it, and nothing in the stack does until the MCP

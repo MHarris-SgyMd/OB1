@@ -371,7 +371,9 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const ROW = { id: ORDER.id, orderedAt: ORDER.at, ageSeconds: ORDER.ageSeconds };
     const ordersAsked: string[][] = [];
     const faults: string[] = [];
-    let ordersRead: "read" | "thrown" | "no order" | "ahead" | "no name" | "no time" | "not finite" | "zero" | "long" = "read";
+    let ordersRead: "read" | "thrown" | "no order" | "ahead" | "no name" | "no time" | "not finite" | "zero" | "long" | "held" | "held to fail" | "odd" = "read";
+    // A read that is held open until it is let go, the reads after it failing meanwhile.
+    let letGo = () => {};
     let revokedRead: "read" | "thrown" = "read";
     const ordered = createRestApp({
       core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:read:${R},w:write:${W},f:forward:${F}` }), resolve: async () => ({ status: "ok" }),
@@ -379,6 +381,20 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
       orders: async (names) => {
         ordersAsked.push([...names]);
         if (ordersRead === "thrown") throw new Error('relation "listen_stream_orders" does not exist\nLINE 1: a second line the log does not need');
+        if (ordersRead === "held") {
+          const held = new Promise<void>((resolve) => { letGo = resolve; });
+          ordersRead = "thrown";
+          await held;
+          return [{ name: "r", ...ROW }];
+        }
+        if (ordersRead === "held to fail") {
+          const held = new Promise<void>((resolve) => { letGo = resolve; });
+          ordersRead = "read";
+          await held;
+          throw new Error("a read that failed late");
+        }
+        // Something thrown whose words cannot be read: no message, and no way to a string.
+        if (ordersRead === "odd") throw Object.create(null);
         // A row that is no order, after one that is: the read has failed, and the one read before it is not answered either.
         if (ordersRead === "no order") return [{ name: "r", ...ROW }, { name: "w", orderedAt: ORDER.at, ageSeconds: 1 } as never];
         if (ordersRead === "ahead") return [{ name: "r", ...ROW, ageSeconds: -1 }];
@@ -449,6 +465,47 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     const withNul = await askOrdered([{ name: "r", digest: R }, { name: nul, digest: W }]);
     assert(withNul.status === 200 && withNul.body.ordersRead === true && same(ordersAsked[ordersAsked.length - 1], ["r"]) && same(orderOf(withNul.body), [["r", "stands", ORDER], [nul, "revoked", null]]),
       `a name that holds a NUL is left out of the orders' read, the names beside it read, and is answered with its standing and no order (asked ${JSON.stringify(ordersAsked[ordersAsked.length - 1])}; ${String(withNul.body.ordersRead)})`);
+    // Such a question when nothing is wrong begins no outage either: the good read after it writes no line.
+    const linesAtRest = faults.length;
+    const quietNul = await askOrdered([{ name: nul, digest: W }]);
+    const afterQuiet = await askOrdered(four);
+    assert(quietNul.body.ordersRead === true && afterQuiet.body.ordersRead === true && faults.length === linesAtRest,
+      `a question whose names all hold a NUL, asked while the orders can be read, begins no outage: the read after it writes no line (${String(quietNul.body.ordersRead)}, ${String(afterQuiet.body.ordersRead)}; ${faults.length - linesAtRest} line(s))`);
+    // Reads that overlap, as several MCP servers' do: one begun while the orders could be read, and ended, read, after a later one had failed. The line follows the read begun
+    // last: the straggler's answer is its own, with its order, and it neither ends the outage in the log nor has the next failure begin it again.
+    ordersRead = "held";
+    const begunSoFar = ordersAsked.length;
+    const straggler = askOrdered(four);
+    while (ordersAsked.length === begunSoFar) await new Promise((resolve) => setTimeout(resolve, 1));
+    const laterFailed = await askOrdered(four);
+    const linesInOutage = faults.length;
+    letGo();
+    const late = await straggler;
+    const stillFailed = await askOrdered(four);
+    assert(laterFailed.body.ordersRead === false && linesInOutage === linesAtRest + 1 && late.status === 200 && late.body.ordersRead === true && same(orderOf(late.body)[0], ["r", "stands", ORDER])
+        && stillFailed.body.ordersRead === false && faults.length === linesInOutage,
+      `of two reads that overlap, the one begun first and ended last, read, is answered its own orders and writes no line: the outage the later read began is not said over, nor begun again by the next (${String(laterFailed.body.ordersRead)}, ${String(late.body.ordersRead)}, ${String(stillFailed.body.ordersRead)}; ${linesInOutage - linesAtRest} then ${faults.length - linesInOutage} line(s))`);
+    // And the other way round, once the orders are read again: a read begun first that fails after a later one was read is answered unread, and begins no outage in the log.
+    ordersRead = "read";
+    await askOrdered(four);
+    const linesOnceOver = faults.length;
+    ordersRead = "held to fail";
+    const begunBeforeFailure = ordersAsked.length;
+    const lateFailure = askOrdered(four);
+    while (ordersAsked.length === begunBeforeFailure) await new Promise((resolve) => setTimeout(resolve, 1));
+    const laterRead = await askOrdered(four);
+    letGo();
+    const failedLate = await lateFailure;
+    const readAfter = await askOrdered(four);
+    assert(linesOnceOver === linesInOutage + 1 && laterRead.body.ordersRead === true && failedLate.status === 200 && failedLate.body.ordersRead === false && same(orderOf(failedLate.body), orderOf(unread1.body))
+        && readAfter.body.ordersRead === true && faults.length === linesOnceOver,
+      `of two reads that overlap, the one begun first and ended last, failed, is answered its orders unread and writes no line: no outage is begun, and the read after it says none over (${String(laterRead.body.ordersRead)}, ${String(failedLate.body.ordersRead)}, ${String(readAfter.body.ordersRead)}; ${faults.length - linesOnceOver} line(s))`);
+    // A fault whose words cannot be read is a read that failed like any other: the answer is the 200 it was, and the line says so.
+    ordersRead = "odd";
+    const odd = await askOrdered(four);
+    assert(odd.status === 200 && odd.body.ordersRead === false && same(orderOf(odd.body), orderOf(unread1.body)) && faults[faults.length - 1].includes("could not be read (a fault whose words could not be read)"),
+      `something thrown whose words cannot be read is a read that failed: each standing, no order, and a line that says so (${odd.status}, ${String(odd.body.ordersRead)}; ${faults[faults.length - 1].slice(0, 110)})`);
+    ordersRead = "read";
     // No caller asked of reads no order and says nothing of them; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
     const askedBefore = ordersAsked.length;
     const none = await askOrdered([]);
@@ -556,6 +613,11 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   assert(who.status === 200 && who.body.digest === W && who.body.digest !== F, "…forwarded, the caller's and not the forwarder's");
   const doc = await (await app.fetch(new Request("http://api/openapi.json"))).json() as { paths: Record<string, Record<string, { operationId: string; security: unknown }>> };
   assert(doc.paths["/v1/callers/standing"]?.post?.operationId === "callers_standing" && same(doc.paths["/v1/callers/standing"].post.security, [{ forwarder: [] }]), `the document has the route, under the forwarder's slot alone (${JSON.stringify(doc.paths["/v1/callers/standing"]?.post?.security)})`);
+  // The answer's words in the document: `ordersRead`, said as what it is, and each pair's `order`.
+  const answered = (doc.paths["/v1/callers/standing"]?.post as unknown as { responses?: Record<string, { content?: Record<string, { schema?: { properties?: Record<string, { type?: string; description?: string; items?: { properties?: Record<string, { required?: string[] }> } }> } }> }> })?.responses?.["200"]?.content?.["application/json"]?.schema?.properties;
+  assert(answered?.ordersRead?.type === "boolean" && /every order on a name asked of is in this answer/.test(answered.ordersRead.description ?? "") && /says nothing of whether they can be/.test(answered.ordersRead.description ?? "")
+      && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"]),
+    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age (${String(answered?.ordersRead?.type)})`);
   revokedNow.clear();
 }
 

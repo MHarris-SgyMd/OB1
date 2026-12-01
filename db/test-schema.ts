@@ -25146,10 +25146,9 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
   const meta = await one<{ d: boolean; v: string; c: string | null }>(
     `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'order_listen_streams_end(text, text, jsonb)'::regprocedure`);
   const least = Number((await one<{ s: number }>(`SELECT ob1_listen_order_least_seconds() AS s`)).s);
-  const leastVolatility = String((await one<{ v: string }>(`SELECT p.provolatile AS v FROM pg_proc p WHERE p.oid = 'ob1_listen_order_least_seconds()'::regprocedure`)).v);
   const indexDef = String((await one<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('listen_stream_orders_by_name')) AS d`)).d);
-  assert(meta.d === false && meta.v === "v" && /[Mm]igration 158 \/ SMD-4493/.test(meta.c ?? "") && lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && least === 1200 && leastVolatility === "s" && /\(name, ordered_at DESC, id\)/.test(indexDef),
-    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 158's comment, 158 its last definer and the only one of the name; the least time between two orders 1,200 s, of a STABLE function, which a later migration may move; the index by name, newest first, that the pass's read probes (${meta.d}/${meta.v}/${lastDefinerOf("order_listen_streams_end")}/${await functionsNamed("order_listen_streams_end")}/${least})`);
+  assert(meta.d === false && meta.v === "v" && /[Mm]igration 158 \/ SMD-4493/.test(meta.c ?? "") && lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && least === 1200 && /\(name, ordered_at DESC, id\)/.test(indexDef),
+    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 158's comment, 158 its last definer and the only one of the name; the least time between two orders 1,200 s; the index by name, newest first, that the pass's read probes (${meta.d}/${meta.v}/${lastDefinerOf("order_listen_streams_end")}/${await functionsNamed("order_listen_streams_end")}/${least})`);
 
   // Who may: an operator key by its agent id; an agent's key, a name alone, an unclassified key, an unknown id, and an agent's id under an operator's name refused NOT_OPERATOR saying what it is; no envelope raises. What it takes: a name, at most 512 characters, and a reason, at most 500 and not blank once cleaned. Nothing written.
   const byAgent = await order("[143] laptop", "nope", AG);
@@ -25194,7 +25193,7 @@ console.log("\n[143] Migration 158: an operator's order that ends one caller's l
   const otherName = await order("[143] Laptop", "another name", OP);
   const otherCase = await order(" [143] laptop", "another case", OP);
   // The first order dated 1,197 s before the clock and then 1,200, by a writer the guard does not see: the table's own trigger put aside for a statement. Dated from the clock as it is moved, so the
-  // three seconds are the statement after's to use, not every statement's since the order was made (review pass 3).
+  // three seconds are the two statements after's to use, not every statement's since the order was made (review pass 3).
   await db.exec(`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`);
   await db.query(`UPDATE listen_stream_orders SET ordered_at = clock_timestamp() - interval '1197 seconds' WHERE id = $1::uuid`, [made.order!.id]);
   await db.exec(`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`);

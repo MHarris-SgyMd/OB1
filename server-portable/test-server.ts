@@ -8758,7 +8758,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
 
-  // The operation's own words and its schema. The description carries the cost, the least time and that nothing applies an order yet (the maintainer's word: the cost in the tool's own description); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 158 cleans it; neither holds a NUL, nor the name a lone surrogate.
+  // The operation's own words and its schema. The description carries the cost, the least time and that nothing applies an order yet (the maintainer's word: the cost in the tool's own description); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 158 cleans it; neither holds a NUL or a lone surrogate.
   const spec = SPECS.end_listen_streams;
   const input = z.object(spec.inputSchema).strict();
   const taken = (name: unknown, reason: unknown = "why") => input.safeParse({ name, reason }).success;
@@ -8766,6 +8766,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
   assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && /No MCP server applies an order yet \(SMD-4493's next change\)/.test(spec.description)
+      && spec.description.indexOf("No MCP server applies an order yet") > 0 && spec.description.indexOf("No MCP server applies an order yet") < spec.description.indexOf("the MCP server ends that name's streams at its next pass")
       && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
       && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute, each with a closing frame, and gives their places back/.test(spec.description)
       && /a client that reopens five times in an hour may then wait about six hours for a new list of tools \(Claude Code's documentation\), its calls going on meanwhile/.test(spec.description) && spec.annotations.openWorldHint === false
@@ -8774,7 +8775,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
       && taken("n".repeat(512)) && !taken("n".repeat(513)) && !taken("") && taken(" ") && !taken(`a${c(0)}b`) && !taken(`a${c(0xd800)}b`) && !taken(`a${c(0xdc00)}`) && taken(`a${c(0xd83d, 0xde00)}b`)
       && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && !taken("x", `why${c(0xd800)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
       && !input.safeParse({ name: "x", reason: "why", force: true }).success,
-    `end_listen_streams' spec: its description says the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the 512 characters, what keeps a caller out and that nothing applies an order yet; not read-only, not idempotent, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
+    `end_listen_streams' spec: its description says the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the 512 characters, what keeps a caller out and, before what an order is to do, that nothing applies one yet; not read-only, not idempotent, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
   assert(REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED === 503 && REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON === 409 && REFUSAL_STATUS.REFUSED_NOT_OPERATOR === 403
       && ROUTES.end_listen_streams.method === "POST" && ROUTES.end_listen_streams.path === "/v1/listen-streams/orders" && ROUTES.end_listen_streams.ok === 200,
     `the route is POST /v1/listen-streams/orders, answering 200; the registry away is a 503, an order too soon a 409, a key that is no operator's a 403 (${REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED}/${REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON})`);
@@ -8842,7 +8843,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   // A name with what JSON escapes: a quote, a backslash, a line's end. The text has it as JSON writes it.
   const tricky = 'a"b\\c\nd';
   const escaped = text(valueOf(tricky, "op", "gone"));
-  assert(text(rMade) === `Ordered: the listen streams held under " Laptop" are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z. No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing.`
+  assert(text(rMade) === `No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. Ordered: the listen streams held under " Laptop" are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
       && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 1200 && sv.againAt === "2026-11-30T20:41:13.755Z"
       && !JSON.stringify(rMade).includes("its client is gone") && !JSON.stringify(plain).includes("gone")
       && (plain.structuredContent as Value).order.caller === "oauth:op+gui" && (plain.structuredContent as Value).order.orderedBy === "claude-code@laptop"

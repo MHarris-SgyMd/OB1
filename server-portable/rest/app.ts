@@ -77,6 +77,15 @@ export const STANDING_CALLERS_MAX = 256;
  * turn every question that names it into a refusal, which answers for no caller.
  */
 const STANDING_BODY_LIMIT = 1024 * 1024;
+/** A fault's first line for a log line, 200 characters at the most: of anything thrown, one whose words cannot be read among them. */
+function faultWords(err: unknown): string {
+  try {
+    return String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200);
+  } catch {
+    return "a fault whose words could not be read";
+  }
+}
+
 /** The question: each caller by its name and the digest `whoami` gave for it. */
 const STANDING_INPUT = z.object({
   callers: z.array(z.object({ name: z.string().min(1), digest: z.string().regex(/^[0-9a-f]{64}$/, "not 64 lower-case hex digits") }).strict()).max(STANDING_CALLERS_MAX),
@@ -262,6 +271,13 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const faultLog = deps.faultLog ?? ((line: string) => console.error(line));
   /** Whether the standing route's read of the orders last failed: its line is written as that begins and as it ends, not at every pass of every MCP server. */
   let ordersUnread = false;
+  /**
+   * The reads of the orders begun, and the latest begun of those whose end set `ordersUnread`. Several MCP servers ask at
+   * once, and a read begun before another may end after it: such a straggler says nothing of now, and neither ends an
+   * outage that lasts nor begins one that is over (review pass 4).
+   */
+  let ordersBegun = 0;
+  let ordersHeard = 0;
 
   // The enabled plugins' operations (SMD-2310), read at the first request that
   // needs them — the environment is seeded by then — and the document with
@@ -591,8 +607,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // are never this answer's failure: where they cannot be read (a database
   // before 158, a role without the grant, a held table, a read past its
   // second) every pair is answered with its standing and no order, the answer
-  // says so (`ordersRead: false`, where an order read says true), and one line
-  // here says so as that begins and one as it ends. So an order made meanwhile
+  // says so (`ordersRead: false`; true says every order on a name asked of is
+  // in the answer), and one line here says so as that begins and one as it
+  // ends, by the read begun last where several overlap. So an order made meanwhile
   // waits for a pass that can read it, and a revocation is never failed by an
   // order. It can wait on one: the read's statement is cut at a second and its
   // lock wait sooner, and what is outside those (a connection from the pool,
@@ -640,8 +657,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     }
     const listed = callerDigests(keys);
     const orders = new Map<string, { id: string; at: string; ageSeconds: number }>();
-    // Whether the orders were read for this answer: absent where the REST core was given no read of them, or no caller
-    // was asked of; true where no name asked of can have an order, with nothing read.
+    // Whether every order on a name asked of is in this answer: true where the orders were read, and where no name
+    // asked of can have one, with nothing read (so true says nothing of whether the orders can be read); false where
+    // they could not be; absent where the REST core was given no read of them, or no caller was asked of.
     let ordersRead: boolean | undefined;
     if (deps.orders && callers.length > 0) {
       // Each name once; and none that holds a NUL. Postgres's text cannot hold one, so no order is on such a name,
@@ -649,21 +667,31 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       const names = [...new Set(callers.map((p) => p.name))].filter((name) => !name.includes(String.fromCharCode(0)));
       // No name left to ask of: nothing is read and there is no order to give, which is an answer and not an outage.
       // The line that says the orders are unread is neither begun nor ended by it (review pass 3).
-      if (names.length === 0) ordersRead = true;
-      else try {
-        for (const o of await deps.orders(names)) {
-          // A row that is no order, from a store that is not the SQL store's, is a read that failed.
-          if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
-          orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });
-        }
-        if (ordersUnread) faultLog("callers/standing: an operator's orders to end listen streams are read again");
-        ordersUnread = false;
+      if (names.length === 0) {
         ordersRead = true;
-      } catch (err) {
-        orders.clear();
-        ordersRead = false;
-        if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 158 applied? the server group's grant on listen_stream_orders held?)`);
-        ordersUnread = true;
+      } else {
+        const begun = ++ordersBegun;
+        try {
+          for (const o of await deps.orders(names)) {
+            // A row that is no order, from a store that is not the SQL store's, is a read that failed.
+            if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
+            orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });
+          }
+          ordersRead = true;
+          if (begun > ordersHeard) {
+            ordersHeard = begun;
+            if (ordersUnread) faultLog("callers/standing: an operator's orders to end listen streams are read again");
+            ordersUnread = false;
+          }
+        } catch (err) {
+          orders.clear();
+          ordersRead = false;
+          if (begun > ordersHeard) {
+            ordersHeard = begun;
+            if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${faultWords(err)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 158 applied? the server group's grant on listen_stream_orders held?)`);
+            ordersUnread = true;
+          }
+        }
       }
     }
     return c.json({

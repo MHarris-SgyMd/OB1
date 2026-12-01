@@ -121,8 +121,8 @@ $qc$;
 -- ---------------------------------------------------------------------------
 -- 1. ob1_listen_order_least_seconds — the least time between two orders on one name
 -- ---------------------------------------------------------------------------
--- STABLE, not IMMUTABLE as a constant would be: a later migration may move the value, and an IMMUTABLE function's
--- may be folded into a plan or an index expression that outlives it (review pass 2).
+-- STABLE: a later migration may move the value, so it is no IMMUTABLE fact. The label is the truer one and no more:
+-- nothing was seen to differ under either, a replaced function's plans being made again (review pass 4).
 CREATE OR REPLACE FUNCTION ob1_listen_order_least_seconds()
 RETURNS integer
 LANGUAGE sql
@@ -192,7 +192,8 @@ CREATE OR REPLACE TRIGGER listen_stream_orders_no_truncate
 -- `migrate.ts --grant` ran again. A role holding SELECT on ob1_agent_keys, the
 -- group's mark, gets SELECT here, and one holding INSERT there gets INSERT, as
 -- db/config.mjs's group lists them; the owner holds every privilege already. A
--- re-apply grants what is held already, which changes nothing.
+-- re-apply grants by that ACL again: nothing changes for a role that holds its
+-- grant here, and one whose grant here was revoked by hand has it back.
 DO $grant$
 DECLARE
   v_item record;
@@ -280,4 +281,4 @@ BEGIN
 END
 $$;
 COMMENT ON FUNCTION order_listen_streams_end(text, text, jsonb) IS
-  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON (one past 500 characters once cleaned raises 22023, as a call without an actor envelope raises), and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 158 / SMD-4493.';
+  'An operator key orders one caller''s listen streams ended (docs/mcp-listen-streams.md, decision 4): one row in listen_stream_orders, p_name the caller''s whole name as given (not looked up; an order for a name that holds no stream is taken and ends nothing), with p_reason. Only a key the registry classifies operator by its agent id in p_actor (a name alone lends no kind, SMD-2608); any other answers {ok: false, error: NOT_OPERATOR, key, kind, message}, nothing written. An empty name answers NO_NAME, one past 512 characters BAD_NAME, a reason blank once cleaned NO_REASON (one past 500 characters once cleaned raises 22023; a call without an actor envelope raises too, 42501), and an order on a name whose latest is younger than ob1_listen_order_least_seconds() TOO_SOON, with {name, least_seconds, last: {id, ordered_by, ordered_at}, again_at}. Otherwise {ok: true, order: {id, name, reason, ordered_by, ordered_at}, least_seconds, again_at}. Orders on one name are serialized by an advisory lock; READ COMMITTED. The answer says the order was made, never what it ended: ending that name''s streams is the MCP server''s, at its next pass (SMD-4493''s next change; at this migration nothing does). Migration 158 / SMD-4493.';

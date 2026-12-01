@@ -1622,8 +1622,9 @@ export class SqlStore implements ThoughtStore {
     // A plain read of 158's table, by name exactly. It runs at every pass of every MCP server, in the answer that
     // carries the revocations, so it must not hold that answer: capListenOrdersRead caps its lock wait and its
     // statements, each ending the read with an error, which is no order. One probe of the index a name, for the
-    // name's newest order by the database's clock, ties by id: every order is kept, and a read that sorted all of a
-    // name's would grow with its history (review pass 2: 256 names of 100 orders sorted 25,600 rows). Its age is by
+    // name's newest order by the database's clock, ties by id: every order is kept, and a read that visited all of a
+    // name's would grow with its history (review pass 2: for 256 names of 100 orders it read 25,600 index entries on
+    // PGlite; the suite's Postgres scans the table for it). Its age is by
     // that clock too, as its row is read, and never below nought.
     return await this.sql.begin(async (tx) => {
       await capListenOrdersRead(tx);
