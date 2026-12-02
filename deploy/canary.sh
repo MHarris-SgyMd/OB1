@@ -983,14 +983,31 @@ CONFIG_ERR="$(mktemp "${TMPDIR:-/tmp}/ob1-canary-config.XXXXXX")"
 said="$(canary_compose config --format json 2>"$CONFIG_ERR" | python3 -c '
 import json, sys
 from urllib.parse import urlparse
-env = json.load(sys.stdin)["services"]["api"].get("environment") or {}
+services = json.load(sys.stdin)["services"]
+env = services["api"].get("environment") or {}
 for k in ("OB1_LLM_BASE_URL", "OB1_CHAT_BASE_URL", "OB1_JEV_BASE_URL"):
     host = urlparse(env.get(k) or "").hostname or ""
     if host and "." not in host and ":" not in host and host != "localhost":
         print(f"{k}={env[k]}")
 print("OTLP=" + (env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or ""))
+# For the probe after the up (SMD-2929): the image a container is run from on
+# each outward network, and the host as the REST core dials it. Where its
+# provider is on the host, that host and port. Elsewhere the host by the name
+# an engine gives it, at a port nothing listens on: a refusal is an answer of
+# the host too, and a provider out on the internet is no measure of this
+# network. (No apostrophe here: this is one single-quoted word of the shell.)
+HOSTS = ("host.containers.internal", "host.docker.internal")
+try:
+    url = urlparse(env.get("OB1_LLM_BASE_URL") or "")
+    host, port = url.hostname or "", url.port or {"http": 80, "https": 443}.get(url.scheme, 0)
+except ValueError:
+    host, port = "", 0
+print("IMAGE=" + str(services["api"].get("image") or ""))
+print("REACH=" + (f"{host}:{port}" if host in HOSTS and port else f"{HOSTS[0]}:1"))
 ')" || { echo "could not read the canary's configuration through \`$RUNTIME compose config --format json\` (Docker Compose v2): $(head -c 400 "$CONFIG_ERR")" >&2; exit 2; }
-unreachable="$(grep -v -e '^OTLP=' <<<"$said" || true)"
+unreachable="$(grep -v -e '^OTLP=' -e '^IMAGE=' -e '^REACH=' <<<"$said" || true)"
+PROBE_IMAGE="$(sed -n 's/^IMAGE=//p' <<<"$said")"
+PROBE_REACH="$(sed -n 's/^REACH=//p' <<<"$said")"
 # Stable's observability collector, by its name on stable's mesh (SMD-1849
 # PR 3a), in any case: the canary is not on that mesh, so each of its servers
 # would say ENOTFOUND once a minute per signal.
@@ -1358,10 +1375,15 @@ canary_compose up -d --no-deps forwarder
 # here and names it, where the wait below would give up on it after minutes.
 # It stops too where a check found one and no check after the clean could be
 # made. A first check that was not made is said, and the wait below holds.
-if ! forwarding_after_up "$RUNTIME" "$CANARY"; then
+# Once the check has passed the script probes: a container on each outward
+# network, from the canary's server image, opens a connection to the host as
+# the REST core dials it, and the canary's port is asked for a byte. A probe
+# that fails stops the run as the check does; one that could not be made is
+# said.
+if ! forwarding_after_up "$RUNTIME" "$CANARY" "$PROBE_IMAGE" "$PROBE_REACH" "$PORT"; then
   canary_compose stop api mcp app >/dev/null 2>&1 || true
   ADVISED=1
-  echo "a network of the canary forwarded nothing, and no check after the clean passed (the lines above say which: it still does not forward, or that check could not be made). Where it does not forward, the canary's servers reach nothing on the host, or its port answers nothing. The canary's REST core, MCP server and operator GUI are stopped; see deploy/README.md, \"A fresh network that forwards nothing\", and re-run $RERUN.$COORD_SAID" >&2
+  echo "a network of the canary failed its check after the up (the lines above say which and how: it forwarded nothing and no check after the clean passed, or a container on it did not reach the host, or the canary's port sent nothing back). Through such a network the canary's servers reach nothing on the host, or its port answers nothing. The canary's REST core, MCP server and operator GUI are stopped; see deploy/README.md, \"A fresh network that forwards nothing\", and re-run $RERUN.$COORD_SAID" >&2
   exit 1
 fi
 BASE="http://127.0.0.1:$PORT/mcp"
