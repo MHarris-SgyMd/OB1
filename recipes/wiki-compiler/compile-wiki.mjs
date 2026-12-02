@@ -36,6 +36,9 @@ function loadEnv() {
   };
 }
 
+/** Why the retired extraction flags do nothing, or stop the run (SMD-3319). */
+const EXTRACTION_GONE = "the entity-extraction phase is gone — its worker retired (SMD-3319); the brain's own extract pass writes entities";
+
 function defaultArgs() {
   return {
     outDir: DEFAULT_OUT_DIR,
@@ -95,9 +98,9 @@ function parseArgs(argv) {
     // it, asks for what now always happens, so it runs on with a warning; one that required it cannot be served.
     else if (current === "--skip-extraction" || current === "--extract-limit") {
       if (current === "--extract-limit") next();
-      console.warn(`[wiki-compiler] ${current} ignored: the entity-extraction phase is gone — its worker retired (SMD-3319); the brain's own extract pass writes entities`);
+      console.warn(`[wiki-compiler] ${current} ignored: ${EXTRACTION_GONE}`);
     } else if (current === "--require-extraction") {
-      throw new Error(`${current}: the entity-extraction phase is gone — its worker retired (SMD-3319); the brain's own extract pass writes entities`);
+      throw new Error(`${current}: ${EXTRACTION_GONE}`);
     } else throw new Error(`Unknown flag: ${current}`);
   }
   if (!args.skipTopicWiki && args.topics.length === 0) {
