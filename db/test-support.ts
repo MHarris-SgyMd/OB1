@@ -84,6 +84,9 @@ const TABLES = [
   // 153's subject-key repository (SMD-3887): the operator's settings, no
   // foreign key either way; its CASCADE takes its triggers.
   "subject_repo_settings",
+  // 160's orders that end one caller's listen streams (SMD-4493): the operator's
+  // orders, no foreign key either way; its CASCADE takes its triggers.
+  "listen_stream_orders",
   // 116's priority assertions (SMD-3663): no foreign key either way — an
   // assertion names its item by a kind and a key, not a reference — so their
   // place is free. The first's CASCADE takes the helpers whose arguments or
@@ -448,6 +451,8 @@ const FUNCTIONS = [
   "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
   "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
   "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
+  // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
+  "review_list(integer, numeric, jsonb, timestamp with time zone)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
   // reader, the operator setter (which maps the standing keys), the brain_info getter, the mapping's cap, the guard's
   // check that the setter writes, and a scoped key's bare form.
@@ -625,6 +630,10 @@ const FUNCTIONS = [
   // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
   // thought_validity, named above.)
   "settle_stale_part(uuid, text, text)",
+  // 160 (SMD-4493): an operator's order that ends one caller's listen streams.
+  "ob1_listen_order_least_seconds()",
+  "ob1_listen_stream_orders_guard()",
+  "order_listen_streams_end(text, text, jsonb)",
   // 161 (SMD-4446): the settled parts' listing, where a text says a quote as whole words, and where a part's quote
   // stands in its thought's text.
   "list_settled_parts(text, int, text, timestamptz, uuid, int)",

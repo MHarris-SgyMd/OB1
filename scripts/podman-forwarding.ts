@@ -12,7 +12,9 @@
  *
  *   bun scripts/podman-forwarding.ts check [--project NAME]   # reads only
  *   bun scripts/podman-forwarding.ts clean [--dry-run]        # writes inside the machine
- *   bun scripts/podman-forwarding.ts --self-check             # both, against a stub podman and a made-up machine
+ *   bun scripts/podman-forwarding.ts before-up                # what a launcher runs before its `up`
+ *   bun scripts/podman-forwarding.ts after-up --project NAME  # and after it
+ *   bun scripts/podman-forwarding.ts --self-check             # every verb, against a stub podman and a made-up machine
  *
  * check   For each outward bridge network netavark manages (of compose project NAME, or every one): its bridge
  *         and whether it forwards. Exit 1 names each one that does not, and each not yet up whose bridge name
@@ -30,6 +32,16 @@
  *         has to go, or a file that will not go. Where stacks come and go all the time it may not settle, and
  *         another file can come the moment a run ends: check after the `up` is what holds a network to
  *         forwarding. --dry-run says what it would do, writes nothing, and is exit 0 whatever it names.
+ * before-up, after-up   What a stack's launcher runs around its `up`, so the rule is in one place. before-up is
+ *         clean, run again while it exits 1, three times at most; its status is the last run's, and a launcher
+ *         goes on to its `up` whatever that is, since a file can leak the moment after. after-up is check for
+ *         project NAME, the stack just brought up, and where that fails, one clean and the check again, whatever
+ *         the clean's own status. That second check decides: exit 0 where it passes, and 3 where it does not,
+ *         which is a network of that stack still not forwarding, or a check that could not be made (the machine
+ *         not read, nothing there to read any more, the stack's networks gone) and so the first one standing.
+ *         3 and not 1, which is also what bun gives a script it could not run; a launcher stops on it. Where
+ *         the first check could not be made it is exit 2; so too where it finds no network on the machine
+ *         carrying NAME, the stack being on another engine: said, and nothing is written.
  *
  * Options: --podman PATH (default `podman`); --machine NAME (default podman-machine-default, the one podman
  * enters when none is named). Run it as the user whose machine it is, not under sudo: root has no podman machine.
@@ -51,17 +63,17 @@
  * login is not root and it holds no netavark file (netavark writes none for a rootless engine; a login that is not
  * root on a machine that holds some is exit 2). The fault itself is not a machine's alone (the issue has it on
  * rootful Linux hosts), but this reads a machine and nothing else. Exit 2 is a usage error, or podman or the
- * machine failing, at any point of a run, either write's own call included: never a pass. A call is given two
- * minutes and then killed, which is such a failure whatever status it leaves. A fault of this script's own is
- * exit 2 too, said in a line.
+ * machine failing, at any point of a run, either write's own call included: never a pass (after-up, once its
+ * first check has failed, answers such a failure with its 3). A call is given two minutes and then killed, which
+ * is such a failure whatever status it leaves. A fault of this script's own is exit 2 too, said in a line.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const KNOWN: Record<string, "value" | "flag"> = { "--project": "value", "--podman": "value", "--machine": "value", "--dry-run": "flag", "--self-check": "flag" };
-const VERBS = ["check", "clean"];
-const USAGE = "usage: bun scripts/podman-forwarding.ts check [--project NAME] | clean [--dry-run] | --self-check    (either verb: [--podman PATH] [--machine NAME])";
+const VERBS = ["check", "clean", "before-up", "after-up"];
+const USAGE = "usage: bun scripts/podman-forwarding.ts check [--project NAME] | clean [--dry-run] | before-up | after-up --project NAME | --self-check    (any verb: [--podman PATH] [--machine NAME])";
 type Opts = { error?: string; verb?: string; [name: string]: string | true | undefined };
 
 /** One verb at most, and options before or after it, each once. */
@@ -91,7 +103,8 @@ function parseArgs(argv: string[]): Opts {
   }
   if (out["--self-check"] && Object.keys(out).length > 1) return { error: "--self-check goes alone" };
   if (out["--dry-run"] && out.verb !== "clean") return { error: "--dry-run goes with clean" };
-  if (out["--project"] && out.verb !== "check") return { error: "--project goes with check: clean looks at every network, since a file is stale only where no network at all holds its bridge" };
+  if (out["--project"] && out.verb !== "check" && out.verb !== "after-up") return { error: "--project goes with check and after-up: clean looks at every network, since a file is stale only where no network at all holds its bridge" };
+  if (out.verb === "after-up" && !out["--project"]) return { error: "after-up needs --project NAME: it judges the stack just brought up" };
   return out;
 }
 
@@ -379,6 +392,9 @@ function main(opts: Opts, say: (line: string) => void): number {
     }
     if (project !== undefined && !projects.includes(project)) {
       say(`no network carries compose project ${shown(project)}: is the name right? (${projects.map(shown).join(", ") || "none has a project"})`);
+      // A launcher names the stack it has just brought up. Where the machine holds none of it the stack is on
+      // another engine; or, at the check after the clean, its networks have gone since the check before.
+      if (opts.launcher) { say(opts.mended ? "the stack's networks have gone since the check before the clean, so this check was not made" : "the stack just brought up is not on this machine, so the check was not made"); return 2; }
       return 1;
     }
     const { verdicts, staleNoForwarding } = assess(nets, machine, project);
@@ -398,7 +414,7 @@ function main(opts: Opts, say: (line: string) => void): number {
       const still = opts.verb === "clean" && !dry ? "still " : "";
       if (down) say(`${down} outward network(s)${scope} ${still}without forwarding: their containers reach nothing on the host and their published ports answer nothing (netavark#1497).`);
       if (doomed) say(`${doomed} outward network(s)${scope} not up yet ${still}on a bridge name with a no-forwarding file: each would come up without forwarding.`);
-      if (opts.verb === "check" && bad.some((v) => !v.note)) say(`\`${CLEAN}\` removes the files and sets forwarding back on, with nothing taken down.`);
+      if (opts.verb === "check" && !opts.mended && bad.some((v) => !v.note)) say(`\`${CLEAN}\` removes the files and sets forwarding back on, with nothing taken down.`);
       if (wrote && bad.some((v) => !v.note)) say("Run clean again: a network that came up so since this run's read is mended by the next.");
       return opts.verb === "clean" && dry ? 0 : 1;
     }
@@ -415,9 +431,46 @@ function main(opts: Opts, say: (line: string) => void): number {
       return 2;
     }
     say(e.code === 2 && opts.verb === "clean" && !dry ? `${e.message}; nothing was written` : e.message);
-    return e.code;
+    // Nothing to read is no pass for the check after a clean: the check before it read a network that failed.
+    return e.code === 0 && opts.mended ? 2 : e.code;
   }
 }
+
+const TRIES = 3;
+/** after-up's status where its second check does not pass. Not 1: bun exits 1 for a script it could not run. */
+const STILL = 3;
+/**
+ * before-up and after-up: clean and check as a launcher runs them around its `up`. A file another stack leaks
+ * while clean runs is exit 1, and the next run removes it: so before-up runs clean up to three times. A network of
+ * the stack just brought up that forwards nothing is mended by a clean with nothing taken down: so after-up makes
+ * one, and checks again. That check does not send the operator, for a network that fails, to the clean just run.
+ */
+function around(opts: Opts, say: (line: string) => void): number {
+  const one = (verb: string, more: Opts = {}) => main({ verb, "--podman": opts["--podman"], "--machine": opts["--machine"], ...more }, say);
+  if (opts.verb === "before-up") {
+    for (let run = 1; ; run++) {
+      const code = one("clean");
+      if (code !== 1) return code;
+      if (run === TRIES) break;
+      say(`clean again: run ${run + 1} of ${TRIES}`);
+    }
+    say(`not settled after ${TRIES} runs of clean: stacks are coming and going, or a line above names what no run mends. after-up is what holds a network to forwarding.`);
+    return 1;
+  }
+  const check = { "--project": opts["--project"], launcher: true as const };
+  const first = one("check", check);
+  if (first !== 1) return first;
+  say("mending: clean, then the check again");
+  // Once a check has failed, only a check that reads the stack's networks forwarding clears it. The clean's own
+  // status decides nothing: one whose write landed before its call failed has mended, and one that exited 0 was
+  // no check of this stack. A check after it that could not be made leaves the network not known to forward.
+  one("clean");
+  const second = one("check", { ...check, mended: true });
+  if (second === 2) say("the check after the clean could not be made, and the check before it stands");
+  return second === 0 ? 0 : STILL;
+}
+/** A verb, run: the exit status. */
+const act = (opts: Opts, say: (line: string) => void) => (opts.verb === "before-up" || opts.verb === "after-up" ? around(opts, say) : main(opts, say));
 
 /**
  * A stub podman whose machine is a directory. `machine ssh` runs the script it is handed with /run/sysctl.d and
@@ -426,7 +479,8 @@ function main(opts: Opts, say: (line: string) => void): number {
  * directory, not the caller's. A file named on-write-1 is run once, before the first write of a run: what another
  * session does between the tool's read and its write; on-write-2 before the second. sudo-fails and write-then-255
  * fail every write, and with -N after the name the Nth alone. after-write-1 is run when the first write's script
- * has run: what the machine does to a value just set.
+ * has run: what the machine does to a value just set. reads-left holds how many reads pass before the rest fail as
+ * ssh-fails does. after-read-1 is run once, when a read has been made: what happens to the machine after a check.
  */
 const STUB = `#!/bin/sh
 S="$STUB_DIR"
@@ -460,7 +514,13 @@ case "$1 $2" in
       [ ! -e "$S/write-hangs" ] || exec sleep 5
       [ ! -e "$S/sudo-fails" ] && [ ! -e "$S/sudo-fails-$n" ] || { echo "sudo: a password is required" >&2; exit 1; }
       [ ! -e "$S/write-then-255" ] && [ ! -e "$S/write-then-255-$n" ] || after=255 ;;
-      *) [ ! -e "$S/read-then-255" ] || after=255 ;;
+      *)
+        if [ -e "$S/reads-left" ]; then
+          left=$(cat "$S/reads-left")
+          [ "$left" != 0 ] || { echo "ssh: connect to host localhost port 49152: Connection refused" >&2; exit 255; }
+          echo $((left - 1)) > "$S/reads-left"
+        fi
+        [ ! -e "$S/read-then-255" ] || after=255 ;;
     esac
     {
       printf 'id() { cat "%s/uid"; }\\n' "$S"
@@ -468,6 +528,7 @@ case "$1 $2" in
       printf '%s\\n' "$script" | sed "s#/run/sysctl.d#$S/root/run/sysctl.d#g; s#/proc/sys#$S/root/proc/sys#g"
     } | (cd "$S/root" && sh)
     [ -z "$n" ] || [ ! -e "$S/after-write-$n" ] || sh "$S/after-write-$n"
+    if [ -z "$n" ] && [ -e "$S/after-read-1" ]; then mv "$S/after-read-1" "$S/after-read.ran"; sh "$S/after-read.ran"; fi
     [ "$after" = 0 ] || exit "$after" ;;
   *) unexpected "$@" ;;
 esac
@@ -495,6 +556,14 @@ function selfCheck(): number {
     writeFileSync(podman, STUB, { mode: 0o755 });
     chmodSync(podman, 0o755);
     process.env.STUB_DIR = dir;
+    // A trap first on PATH for the whole self-check. Its runs name the stub, or a path that is no program's, or
+    // leave PATH with nothing on it; one that named none would reach whatever podman this host has, and its
+    // machine. The trap fails that call, and the last row looks for it.
+    mkdirSync(join(dir, "path"));
+    writeFileSync(join(dir, "path", "podman"), `#!/bin/sh\necho "$*" >> "${join(dir, "trapped")}"\necho "the self-check's trap: a call that named no podman" >&2\nexit 97\n`, { mode: 0o755 });
+    chmodSync(join(dir, "path", "podman"), 0o755);
+    const pathHere = `${join(dir, "path")}:${pathWas}`;
+    process.env.PATH = pathHere;
     const sysctl = join(dir, "root", "run", "sysctl.d"), conf = join(dir, "root", "proc", "sys", "net", "ipv4", "conf");
     const net = (name: string, bridge: unknown, internal: unknown, project: string | null = name.split("_")[0]) =>
       ({ name, driver: "bridge", network_interface: bridge, internal, ...(project ? { labels: { "com.docker.compose.project": project } } : {}) });
@@ -511,7 +580,7 @@ function selfCheck(): number {
       writeFileSync(join(dir, "machine"), "podman-machine-default\ttrue\tfalse\n");
       writeFileSync(join(dir, "machine-name"), "\n");
       writeFileSync(join(dir, "uid"), "0\n");
-      for (const f of ["ssh-fails", "sudo-fails", "sudo-fails-2", "list-fails", "list-killed", "list-hangs", "list-lingers", "list-deaf", "outlived", "networks-fail", "on-write-1", "on-write-2", "on-write.ran", "after-write-1", "write-then-255", "write-then-255-1", "write-then-255-2", "write-killed", "write-hangs", "read-then-255"]) rmSync(join(dir, f), { force: true });
+      for (const f of ["ssh-fails", "sudo-fails", "sudo-fails-2", "sudo-fails-3", "reads-left", "after-read-1", "after-read.ran", "list-fails", "list-killed", "list-hangs", "list-lingers", "list-deaf", "outlived", "networks-fail", "on-write-1", "on-write-2", "on-write-3", "on-write.ran", "after-write-1", "write-then-255", "write-then-255-1", "write-then-255-2", "write-killed", "write-hangs", "read-then-255"]) rmSync(join(dir, f), { force: true });
     };
     /**
      * What another session does between a run's read and its first write: the networks become `nets`, podman's own
@@ -526,7 +595,7 @@ function selfCheck(): number {
       writeFileSync(join(dir, "calls"), "");
       writeFileSync(join(dir, "writes"), "0\n");
       const opts = parseArgs(argv.includes("--podman") ? argv : [...argv, "--podman", podman]);
-      const code = opts.error ? (lines.push(opts.error), 2) : main(opts, (l) => lines.push(l));
+      const code = opts.error ? (lines.push(opts.error), 2) : act(opts, (l) => lines.push(l));
       // The script turns a fault of its own into exit 2 and a line. Here that is a row that threw, or a row that
       // asks only for exit 2 would pass on one.
       if (lines.some((l) => l.includes("this script failed where it should not"))) throw new Error(lines.join(" | "));
@@ -864,7 +933,7 @@ function selfCheck(): number {
     process.env.PATH = join(dir, "nowhere");
     const lines: string[] = [];
     const bare = main(parseArgs(["check"]), (l) => lines.push(l));
-    process.env.PATH = pathWas;
+    process.env.PATH = pathHere;
     ok(bare === 0 && lines.join("").includes("podman is not installed here"), "no podman on PATH: said, exit 0");
     r = go("check", "--podman", join(dir, "no-such-podman"));
     ok(r.code === 2 && r.out.includes("there is no such program"), "a --podman PATH that is not there is exit 2: a mistyped path is no pass");
@@ -918,8 +987,101 @@ function selfCheck(): number {
     r = go("check");
     ok(r.code === 2 && r.out.includes("the machine could not be read (") && r.out.includes("exit 255: ssh: connect to host localhost port 49152: Connection refused") && !r.out.includes("nothing was written") && !go("clean", "--dry-run").out.includes("nothing was written") && go("clean").out.includes("; nothing was written"), "a machine that cannot be reached is exit 2 with ssh's own reason, the last line it gave, not a pass; only a clean that would have written says nothing was");
 
+    console.log("[around an up]");
+    const leak = (n: number, b: string) => writeFileSync(join(dir, `on-write-${n}`), `echo 'net/ipv4/conf/${b}/forwarding = 0' > "${join(sysctl, `10-netavark-${b}.conf`)}"\n`);
+    const writes = () => r.calls.filter((c) => c === WRITE).length;
+    machine(NETS, FILES, UP);
+    r = go("before-up");
+    ok(r.code === 0 && writes() === 1 && filesNow() === "podman3 podman4" && fwd("podman5") === "1" && !r.out.includes("clean again"), "before-up is clean: where one run settles the machine, one run, exit 0");
+    r = go("before-up");
+    ok(r.code === 0 && writes() === 0 && r.out.includes("nothing to clean") && r.calls.join("|") === `${LIST}|${READ}`, "…and on a clean machine it reads once and writes nothing");
+    machine(NETS, FILES, UP);
+    leak(1, "podman20");
+    r = go("before-up");
+    ok(r.code === 0 && writes() === 2 && filesNow() === "podman3 podman4" && r.out.includes("clean again: run 2 of 3") && !r.out.includes("run 3 of 3"), "a file another stack leaks during its first run is removed by a second: exit 0");
+    machine(NETS, FILES, UP);
+    leak(1, "podman20");
+    leak(2, "podman21");
+    r = go("before-up");
+    ok(r.code === 0 && writes() === 3 && filesNow() === "podman3 podman4" && r.out.includes("clean again: run 3 of 3") && !r.out.includes("not settled"), "its status is its last run's: a third run that settles the machine is exit 0");
+    machine(NETS, FILES, UP);
+    leak(1, "podman20");
+    leak(2, "podman21");
+    writeFileSync(join(dir, "sudo-fails-3"), "");
+    r = go("before-up");
+    ok(r.code === 2 && r.out.includes("clean again: run 3 of 3") && !r.out.includes("not settled"), "…and a third run that fails is exit 2");
+    machine(NETS, FILES, UP);
+    leak(1, "podman20");
+    leak(2, "podman21");
+    leak(3, "podman22");
+    r = go("before-up");
+    ok(r.code === 1 && writes() === 3 && filesNow() === "podman3 podman4 podman22" && r.out.includes("clean again: run 3 of 3") && !r.out.includes("run 4") && r.out.includes("not settled after 3 runs of clean") && r.out.includes("after-up is what holds a network to forwarding."), "where a file leaks during every run it stops at three, exit 1, and says the check after the up is what holds");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "ssh-fails"), "");
+    r = go("before-up");
+    ok(r.code === 2 && r.calls.join("|") === `${LIST}|${READ}` && !r.out.includes("clean again"), "a run that fails is not run again: exit 2 once");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "machine"), "podman-machine-default\tfalse\tfalse\n");
+    r = go("before-up");
+    ok(r.code === 0 && r.calls.join("|") === LIST && r.out.includes("nothing to read"), "…and where there is nothing to read it says so once, exit 0");
+    r = go("after-up", "--project", "b");
+    ok(r.code === 0 && r.calls.join("|") === LIST && r.out.includes("nothing to read") && !r.out.includes("could not be made"), "…and so does after-up at its first check: no machine is no stop, and nothing follows");
+    machine(NETS, FILES, UP);
+    r = go("after-up", "--project", "a");
+    ok(r.code === 0 && r.calls.join("|") === `${LIST}|${READ}` && filesNow() === ALL && !r.out.includes("mending"), "after-up is check for the stack just brought up: where its networks forward, one read, nothing written, exit 0");
+    r = go("after-up", "--project", "b");
+    ok(r.code === 0 && fwd("podman5") === "1" && r.out.includes("b_egress: bridge podman5, does not forward") && r.out.includes("mending: clean, then the check again") && r.out.includes("1 outward network(s) of project b: every bridge that is up forwards") && r.calls.join("|") === `${LIST}|${READ}|${LIST}|${READ}|${WRITE}|${LIST}|${READ}|${LIST}|${READ}`, "where one does not forward it makes one clean and checks again: mended with nothing taken down, exit 0");
+    machine([net("f_edge", "podman5", false), net("f_also", "podman5", true)], { podman5: NO_FORWARDING("podman5") }, { podman5: "0" });
+    r = go("after-up", "--project", "f");
+    ok(r.code === 3 && writes() === 0 && fwd("podman5") === "0" && r.out.includes("mending") && !r.out.includes("the check before it stands") && r.out.split("\n").filter((l) => l.includes("one of the two has to go")).length === 3, "a network no clean mends is exit 3 after the one clean, with why: the status a launcher stops on");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "after-write-1"), `echo 0 > "${join(conf, "podman5", "forwarding")}"\n`);
+    r = go("after-up", "--project", "b");
+    ok(r.code === 3 && writes() === 1 && r.out.includes("not done: forwarding on podman5") && r.out.split("\n").filter((l) => l.includes("removes the files and sets forwarding back on")).length === 1, "…and so is one the clean could not set: the second check does not send the operator to the clean that has just run");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "sudo-fails"), "");
+    r = go("after-up", "--project", "b");
+    ok(r.code === 3 && fwd("podman5") === "0" && r.calls.filter((c) => c === READ).length === 4 && r.out.includes("the write's call failed") && r.out.includes("1 outward network(s) of project b without forwarding") && !r.out.includes("the check before it stands"), "a clean that fails decides nothing: the check after it is made all the same, and where the network still forwards nothing it is exit 3");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "write-then-255"), "");
+    r = go("after-up", "--project", "b");
+    ok(r.code === 0 && writes() === 1 && fwd("podman5") === "1" && r.out.includes("the write's call failed") && r.out.includes("1 outward network(s) of project b: every bridge that is up forwards"), "…and where the clean's write landed before its call failed, the check after it passes: exit 0, with no stop over a network that forwards");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "reads-left"), "3\n");
+    r = go("after-up", "--project", "b");
+    ok(r.code === 3 && writes() === 1 && fwd("podman5") === "1" && r.calls.filter((c) => c === READ).length === 4 && r.out.includes("the machine could not be read (") && r.out.includes("the check after the clean could not be made, and the check before it stands"), "a check after the clean that could not be made is exit 3: once a check has failed, only one that passes clears it");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "after-read-1"), `printf 'podman-machine-default\\tfalse\\tfalse\\n' > "${join(dir, "machine")}"\n`);
+    r = go("after-up", "--project", "b");
+    ok(r.code === 3 && writes() === 0 && fwd("podman5") === "0" && r.calls.join("|") === `${LIST}|${READ}|${LIST}|${LIST}` && r.out.split("\n").filter((l) => l.includes("nothing to read")).length === 2 && r.out.includes("the check after the clean could not be made, and the check before it stands"), "…and so is one that finds nothing to read any more, the machine having stopped: nothing to read is no pass after a check that failed");
+    machine(NETS, FILES, UP);
+    meanwhile([]);
+    r = go("after-up", "--project", "b");
+    ok(r.code === 3 && r.out.includes("no network carries compose project b") && r.out.includes("the stack's networks have gone since the check before the clean, so this check was not made") && !r.out.includes("is not on this machine") && r.out.includes("the check before it stands"), "…and one that finds the stack's networks gone, said as that and not as a stack on another engine");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "ssh-fails"), "");
+    r = go("after-up", "--project", "b");
+    ok(r.code === 2 && r.calls.join("|") === `${LIST}|${READ}` && !r.out.includes("mending"), "a first check that could not be made is exit 2, and nothing follows it: no clean on a machine it could not read");
+    machine(NETS, FILES, UP);
+    r = go("after-up", "--project", "open-brian");
+    ok(r.code === 2 && writes() === 0 && r.calls.join("|") === `${LIST}|${READ}` && r.out.includes("no network carries compose project open-brian") && r.out.includes("the stack just brought up is not on this machine, so the check was not made") && !r.out.includes("mending"), "a project no network on the machine carries is a stack on another engine: said, exit 2 as a check not made, and no clean of a machine that holds none of it");
+    ok(go("check", "--project", "open-brian").code === 1, "…while check, for a person who may have misspelt it, is exit 1 still");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "machine"), "podman-machine-default\tfalse\tfalse\nother\ttrue\tfalse\n");
+    writeFileSync(join(dir, "machine-name"), "other\n");
+    leak(1, "podman20");
+    r = go("before-up", "--machine", "other");
+    const named = (script: string) => r.calls.filter((c) => c === `machine ssh other -- ${script}`).length;
+    const onlyOther = () => r.calls.every((c) => c === LIST || c.startsWith("machine ssh other -- "));
+    ok(r.code === 0 && named("sudo -n sh -s") === 2 && named("sh -s") === 4 && onlyOther() && filesNow() === "podman3 podman4", "before-up hands on the machine it was given, to its second run as to its first");
+    machine(NETS, FILES, UP);
+    writeFileSync(join(dir, "machine"), "podman-machine-default\tfalse\tfalse\nother\ttrue\tfalse\n");
+    writeFileSync(join(dir, "machine-name"), "other\n");
+    r = go("after-up", "--project", "b", "--machine=other");
+    ok(r.code === 0 && named("sudo -n sh -s") === 1 && named("sh -s") === 4 && onlyOther() && fwd("podman5") === "1", "…and after-up to its check, its clean and its check again");
+
     console.log("[arguments]");
-    for (const [argv, says] of [[["purge"], "unknown verb purge"], [["check", "clean"], "one verb"], [["check", "--dry-run"], "--dry-run goes with clean"], [["clean", "--project", "a"], "--project goes with check"], [["check", "--project"], "--project needs a value"], [["check", "--project", "--dry-run"], "--project needs a value"], [["check", "--all"], "unknown option --all"], [["clean", "--dry-run=yes"], "--dry-run takes no value"], [["check", "--project", "a", "--project", "b"], "--project is given twice"], [["check", "--machine="], "--machine needs a value"], [["clean", "--self-check"], "--self-check goes alone"], [["--self-check", "--podman", "x"], "--self-check goes alone"]] as const)
+    for (const [argv, says] of [[["purge"], "unknown verb purge"], [["check", "clean"], "one verb"], [["check", "--dry-run"], "--dry-run goes with clean"], [["clean", "--project", "a"], "--project goes with check"], [["check", "--project"], "--project needs a value"], [["check", "--project", "--dry-run"], "--project needs a value"], [["check", "--all"], "unknown option --all"], [["clean", "--dry-run=yes"], "--dry-run takes no value"], [["check", "--project", "a", "--project", "b"], "--project is given twice"], [["check", "--machine="], "--machine needs a value"], [["clean", "--self-check"], "--self-check goes alone"], [["after-up"], "after-up needs --project NAME"], [["before-up", "--project", "a"], "--project goes with check and after-up"], [["before-up", "--dry-run"], "--dry-run goes with clean"], [["after-up", "--project", "a", "--dry-run"], "--dry-run goes with clean"], [["--self-check", "--podman", "x"], "--self-check goes alone"]] as const)
       ok(parseArgs([...argv]).error?.includes(says) === true, `${argv.join(" ")}: refused (${says})`);
     ok(parseArgs(["--project=a", "check"]).verb === "check" && parseArgs(["--project=a", "check"])["--project"] === "a" && parseArgs(["clean", "--dry-run"])["--dry-run"] === true && parseArgs([]).verb === undefined, "an option may come before the verb; no verb is none");
     const self = (...argv: string[]) => Bun.spawnSync([process.execPath, import.meta.path, ...argv], { stdout: "pipe", stderr: "pipe", env: process.env });
@@ -931,9 +1093,16 @@ function selfCheck(): number {
     ok(prog.exitCode === 1 && prog.stdout.toString().includes("b_egress: bridge podman5, does not forward"), "…a check that fails is exit 1, its lines on stdout");
     ok(self("clean", "--podman", podman).exitCode === 0 && filesNow() === "podman3 podman4" && self("check", "--podman", podman).exitCode === 0, "…and clean, and the check after it, are exit 0");
     machine(NETS, FILES, UP);
+    const mends = self("after-up", "--project", "b", "--podman", podman).exitCode === 0 && fwd("podman5") === "1";
+    machine(NETS, FILES, UP);
+    ok(mends && filesNow() === ALL && self("before-up", "--podman", podman).exitCode === 0 && filesNow() === "podman3 podman4", "…and so are the two verbs a launcher runs, each doing its work on a machine of its own: after-up mends, before-up cleans");
+    machine([net("f_edge", "podman5", false), net("f_also", "podman5", true)], { podman5: NO_FORWARDING("podman5") }, { podman5: "0" });
+    ok(self("after-up", "--project", "f", "--podman", podman).exitCode === 3, "…and an after-up that leaves a network not forwarding is exit 3");
+    machine(NETS, FILES, UP);
     const said: string[] = [];
     const broke = main(parseArgs(["check", "--podman", podman]), (l) => { if (l.includes("bridge podman0")) throw new Error("the sink broke"); said.push(l); });
     ok(broke === 2 && said.join("\n").includes("this script failed where it should not (the sink broke)"), "a fault of the script's own is exit 2, said in a line: not a stack trace beside an exit status that means run it again");
+    ok(!existsSync(join(dir, "trapped")), "no run of this self-check reached the podman on PATH");
   } catch (e) {
     // A row that reads a file the tool should have left, and finds none, is a failed row: the tally still comes.
     ok(false, `a row threw: ${String((e as Error).message ?? e).split("\n")[0]}`);
@@ -951,5 +1120,5 @@ if (import.meta.main) {
   if (opts.error) { console.error(`${opts.error}\n${USAGE}`); process.exit(2); }
   if (opts["--self-check"]) process.exit(selfCheck());
   if (!opts.verb) { console.error(USAGE); process.exit(2); }
-  process.exit(main(opts, (line) => console.log(line)));
+  process.exit(act(opts, (line) => console.log(line)));
 }

@@ -73,21 +73,54 @@ export async function moveToInProgress(gql: Gql, cfg: Config, identifier: string
 }
 
 /**
- * Hand a ticket back, moving it to Backlog (docs, "On a failure"; decision 12). A work failure takes the runner's
+ * Hand a ticket back (docs, "On a failure"; decision 12). A work failure moves it to Backlog, takes the runner's
  * `agent-ready` off and puts `agent-handed-back` on, so a person takes it next and the runner won't; an environment
- * failure keeps the label and moves only the state, so a later tick can take it. One `issueUpdate` either way.
+ * failure keeps the label and moves only the state, so a later tick can take it. A hand-over (`label`, cut 3b-2b: a
+ * publish stopped by someone's act) relabels alone and leaves the state as that person or holder left it. One
+ * `issueUpdate` each.
  */
-export async function handBack(gql: Gql, cfg: Config, input: { identifier: string; kind: "work" | "env"; readyLabelId: string; handedBackLabelId: string }): Promise<MoveResult> {
+export async function handBack(gql: Gql, cfg: Config, input: { identifier: string; kind: "work" | "env" | "label"; readyLabelId: string; handedBackLabelId: string }): Promise<MoveResult> {
   try {
-    const state = await stateId(gql, cfg, BACKLOG);
-    if (!state.ok) return state;
+    // A hand-over moves no state, so it doesn't read Backlog's: a failed read there would leave its relabel owed.
+    const state = input.kind === "label" ? null : await stateId(gql, cfg, BACKLOG);
+    if (state !== null && !state.ok) return state;
     const issue = await issueFacts(gql, input.identifier);
     if (!issue.ok) return issue;
     const relabelled = [...new Set([...issue.labelIds.filter((l) => l !== input.readyLabelId), input.handedBackLabelId])];
-    const mutation = input.kind === "work" ? { stateId: state.id, labelIds: relabelled } : { stateId: state.id };
+    const mutation = state === null ? { labelIds: relabelled } : input.kind === "work" ? { stateId: state.id, labelIds: relabelled } : { stateId: state.id };
     return await update(gql, issue.uuid, mutation);
   } catch (e) {
     return { ok: false, detail: `handing ${input.identifier} back (${input.kind}) failed: ${oneLine(e)}` };
+  }
+}
+
+/**
+ * Linear's answer for an issue that doesn't exist (deleted), in both forms db/linear-api.ts throws it: as a GraphQL
+ * error (`strict`), or with HTTP 400 and the error in the body, as db/board-findings.ts reads it.
+ */
+export function entityNotFound(message: string): boolean {
+  return /^Linear GraphQL error: .*\bEntity not found\b/i.test(message) || (/^Linear returned HTTP 400\b/.test(message) && /"message"\s*:\s*"Entity not found/i.test(message));
+}
+
+/**
+ * A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an
+ * owed move or relabel, so a late retry never undoes what a person did meanwhile. `gone` when Linear has no such ticket
+ * (deleted), or answers it under another identifier (moved to another team): a person's act, so what was owed on it is
+ * dropped.
+ */
+export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[] } | { ok: false; detail: string; gone?: true };
+const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds } }`;
+export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow> {
+  try {
+    const data = await strict<{ issue: { identifier: string; state: { name: string; type: string } | null; labelIds: string[] } | null }>(gql, TICKET_NOW_QUERY, { id: identifier });
+    const issue = data.issue;
+    if (issue && issue.identifier !== identifier) return { ok: false, detail: `${identifier} is ${cut(String(issue.identifier))} now`, gone: true };
+    if (!issue) return { ok: false, detail: `Linear has no ${identifier}`, gone: true };
+    if (!issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}` };
+    return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds };
+  } catch (e) {
+    const detail = `reading ${identifier}'s state failed: ${oneLine(e)}`;
+    return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : { ok: false, detail };
   }
 }
 
