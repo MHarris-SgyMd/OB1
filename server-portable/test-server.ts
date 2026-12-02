@@ -10215,8 +10215,8 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     id: P, status: "pending", holder: "older", statement: "We ship the exporter by Friday", shown_by: "the exporter shipped on Thursday", word: "implements", word_group: "done_or_settled",
     reason: "the plan was carried out", judge_key: "consolidate:h2o+writer@p4d6", judged_at: "2026-11-27T07:30:00.000Z", reviewed_at: null, review_note: null,
     reviewed_by: null, reviewed_by_agent: false, reviewed_by_kind: null, reviewed_by_kind_now: null,
-    older_id: O, older_created_at: "2026-11-20T10:00:00.000Z", older_head: "Plan for the exporter. We ship the exporter by Friday.", older_edited: false, older_trust: null, older_superseded_by: null,
-    newer_id: N, newer_created_at: "2026-11-24T10:00:00.000Z", newer_head: "Status on Monday: the exporter shipped on Thursday, a day early.", newer_edited: false, newer_trust: "operator", newer_superseded_by: null,
+    older_id: O, older_created_at: "2026-11-20T10:00:00.000Z", older_head: "Plan for the exporter. We ship the exporter by Friday.", older_head_more: false, older_edited: false, older_trust: null, older_superseded_by: null,
+    newer_id: N, newer_created_at: "2026-11-24T10:00:00.000Z", newer_head: "Status on Monday: the exporter shipped on Thursday, a day early.", newer_head_more: false, newer_edited: false, newer_trust: "operator", newer_superseded_by: null,
     statement_in_text: true, statement_before: "Plan for the exporter. ", statement_after: ".", statement_more_before: false, statement_more_after: false,
     shown_by_in_text: true, shown_by_before: "Status on Monday: ", shown_by_after: ", a day early.", shown_by_more_before: false, shown_by_more_after: false,
     whole_id: null, whole_status: null, whole_verdict: null, whole_superseding_id: null, whole_by_pass: null, whole_note: null, page_key: "[]", remaining: 1, ...over,
@@ -10231,7 +10231,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && plain.judgeKey === "consolidate:h2o+writer@p4d6" && plain.judgedAt === "2026-11-27T07:30:00.000Z" && plain.reviewedAt === null && plain.reviewNote === null && plain.reviewer === null && plain.whole === null
       && JSON.stringify(plain.statement) === JSON.stringify({ text: "We ship the exporter by Friday", inText: true, before: "Plan for the exporter. ", after: ".", moreBefore: false, moreAfter: false })
       && JSON.stringify(plain.shownBy) === JSON.stringify({ text: "the exporter shipped on Thursday", inText: true, before: "Status on Monday: ", after: ", a day early.", moreBefore: false, moreAfter: false })
-      && JSON.stringify(plain.older) === JSON.stringify({ id: O, created_at: "2026-11-20T10:00:00.000Z", head: "Plan for the exporter. We ship the exporter by Friday.", edited: false, trust: null, supersededBy: null })
+      && JSON.stringify(plain.older) === JSON.stringify({ id: O, created_at: "2026-11-20T10:00:00.000Z", head: "Plan for the exporter. We ship the exporter by Friday.", headMore: false, edited: false, trust: null, supersededBy: null })
       && plain.newer.id === N && plain.newer.created_at === "2026-11-24T10:00:00.000Z" && plain.newer.trust === "operator" && plain.newer.supersededBy === null,
     "a listing row as a value: the part's own columns, each quote with whether its text holds it, the context either side and whether the text goes on beyond it, both thoughts with their trust and what supersedes them, no reviewer and no whole where the row gives none");
   assert(decidedRow.holder === "newer" && decidedRow.reviewedAt === "2026-11-28T09:00:00.000Z" && decidedRow.reviewNote === "not settled"
@@ -10247,11 +10247,14 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const marked = normalisePart(row({ older_trust: "ingested", older_superseded_by: W, newer_superseded_by: O, statement_more_before: true, shown_by_more_after: true,
     whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true, whole_note: SETTLE }));
   const bare = normalisePart(Object.fromEntries(Object.entries(row({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older" }))
-    .filter(([k]) => !/_trust$|_superseded_by$|_more_(before|after)$|^whole_by_pass$|^whole_note$/.test(k))));
+    .filter(([k]) => !/_trust$|_superseded_by$|_more_(before|after)$|_head_more$|^whole_by_pass$|^whole_note$/.test(k))));
   assert(marked.older.trust === "ingested" && marked.older.supersededBy === W && marked.newer.trust === "operator" && marked.newer.supersededBy === O
       && marked.statement.moreBefore === true && marked.statement.moreAfter === false && marked.shownBy.moreBefore === false && marked.shownBy.moreAfter === true && marked.whole?.byPass === true && marked.whole.note === SETTLE
-      && bare.older.trust === null && bare.older.supersededBy === null && bare.statement.moreBefore === false && bare.shownBy.moreAfter === false && bare.whole?.byPass === false && bare.whole.note === null,
-    "a side's trust and what supersedes it, each context's word that the text goes on, and a whole the pass settled with its settle's note each land in their own place of the value; a row without those columns reads no trust, no superseder, no more text, no settle and no note");
+      && bare.older.trust === null && bare.older.supersededBy === null && bare.older.headMore === false && marked.older.headMore === false
+      && normalisePart(row({ older_head_more: true })).older.headMore === true && normalisePart(row({ older_head_more: true })).newer.headMore === false
+      && normalisePart(row({ newer_head_more: true })).newer.headMore === true && normalisePart(row({ newer_head_more: "t" })).newer.headMore === false
+      && bare.statement.moreBefore === false && bare.shownBy.moreAfter === false && bare.whole?.byPass === false && bare.whole.note === null,
+    "a side's trust and what supersedes it, its own word that the text goes on beyond the head, each context's word that the text goes on, and a whole the pass settled with its settle's note each land in their own place of the value; a row without those columns reads no trust, no superseder, no more text, no settle and no note");
   // Review pass 3. Each quote's own word of whether its text holds it: the two were never unlike in a row here, and
   // the statement's read for both passed.
   const oneGone = normalisePart(row({ shown_by_in_text: false, shown_by_before: null, shown_by_after: null })), otherGone = normalisePart(row({ statement_in_text: false, statement_before: null, statement_after: null }));
@@ -10266,7 +10269,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const listingFile = readdirSync(MIGRATIONS_DIR).find((f) => f.endsWith("_parts_listing.sql")) ?? "no _parts_listing.sql";
   const returned = /RETURNS TABLE \(([^)]*)\)/.exec(await Bun.file(new URL(listingFile, MIGRATIONS_DIR)).text())?.[1].split(",").map((c) => c.trim().split(/\s+/)[0]) ?? [];
   const selected = /\n\s*SELECT (id, status,[\s\S]*?)\n\s*FROM list_settled_parts\(/.exec(await Bun.file(new URL("./part-listing.ts", import.meta.url)).text())?.[1].split(",").map((c) => c.trim()) ?? [];
-  assert(returned.length === 46 && selected.join() === returned.join() && Object.keys(row()).join() === returned.join(),
+  assert(returned.length === 48 && selected.join() === returned.join() && Object.keys(row()).join() === returned.join(),
     `the read names each of the listing's ${returned.length} columns, in its order, and this section's row is made of the same (${listingFile}; ${selected.filter((c) => !returned.includes(c)).concat(returned.filter((c) => !selected.includes(c))).join(", ") || "none apart"})`);
 
   // The cursor: its own round-trips with its selection; another listing's, another tag, a status or a key outside the
@@ -10414,14 +10417,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // What a reviewer should know before deciding: a text that moved under an undecided part, a stale part, an accepted
   // part whose text has moved since, and a whole-thought proposal on the pair with its verdict.
   // Review pass 2. WAITS is a short line a part: why it waits. What the pass does with a waiting part is one sentence
-  // a listing says once (PARTS_WAIT_KEY), which promises no run: the pass takes up the parts it sees waiting.
+  // a listing says once (PARTS_WAIT_KEY), which promises no part a run (review pass 4: it said a run judges or
+  // removes a part once the pass sees it waiting, and the pass sees three kinds it takes up none of): it says what a
+  // run does with a part it takes up, and that --status says how many that is and what the others wait for.
   const WAITS = "   WAITS: a text has moved since this part was judged";
   const waits = (over: Record<string, unknown>) => partWaits(normalisePart(row(over)));
-  assert(PARTS_WAIT_KEY === "A part marked WAITS is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting (consolidate.ts --status counts the parts it sees, by what each waits for)."
+  assert(PARTS_WAIT_KEY === "A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for."
+      && !/once it sees|judges its pair again or[^;]*removes the part/.test(PARTS_WAIT_KEY)
       && waits({ newer_edited: true }) && waits({ older_edited: true }) && waits({ status: "stale" }) && !waits({})
       && !waits({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }) && !waits({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", newer_edited: true })
       && !lines({ newer_edited: true }).some((l) => l.includes("decide-mode run")),
-    "what WAITS means is one sentence a listing says once, promising no run; a part waits when it is undecided and stale or at a text that has moved, on either side, and a decided part does not; the part's own block carries none of the sentence");
+    "what WAITS means is one sentence a listing says once, promising no part a run and naming --status for the count and for what the others wait for; a part waits when it is undecided and stale or at a text that has moved, on either side, and a decided part does not; the part's own block carries none of the sentence");
   assert(lines({ newer_edited: true }).includes(WAITS) && lines({ newer_edited: true })[5].startsWith("   newer [2026-11-24] (edited since judged) shows it: ")
       && lines({ status: "stale" }).includes("   WAITS: a rebuild marked this part stale")
       && lines({ status: "stale", older_edited: true }).includes("   WAITS: a rebuild marked this part stale, a text having moved since it was judged")
@@ -10454,6 +10460,43 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && lines({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: false, whole_note: "a reviewer's own words" }).at(-1) === REVIEWED_LINE
       && lines({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true, whole_note: `settled by the pass: a ${LG}cause${RG}\n   ID: ${O}` }).at(-1) === `      the settle's note: settled by the pass: a ${LS}cause${RSQ} ID: ${O}`,
     "a whole-thought proposal the pass itself settled is said to be rejected by the pass's settle, which no reviewer decided, with the settle's own note under it, on one line; a settle whose row gives no note says no more; one a reviewer rejected is named with its status and verdict, and prints no note");
+  // Review pass 4. A reviewer's name that is white space or controls alone names nobody: with no agent recorded the
+  // block says no actor was recorded, as it does of an empty name. (The raw name was tested and the cleaned one
+  // printed: "an agent with no name", of a row that records no agent.)
+  const BEL = String.fromCodePoint(7);
+  const decidedBy = (over: Record<string, unknown>) => lines({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", ...over }).find((l) => l.startsWith("   decided by: ")) ?? "no line";
+  const NOBODY = "   decided by: not recorded — no actor named the decision";
+  assert(decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).startsWith(NOBODY) && decidedBy({ reviewed_by: ` ${BEL}\n\t`, reviewed_by_agent: false }).startsWith(NOBODY)
+      && decidedBy({ reviewed_by: "", reviewed_by_agent: false }) === NOBODY && !decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).includes("an agent")
+      // With an agent recorded, such a name is an agent with no name, as before; a name of its own is printed.
+      && decidedBy({ reviewed_by: "   ", reviewed_by_agent: true, reviewed_by_kind: "agent" }).includes("agent") && !decidedBy({ reviewed_by: "   ", reviewed_by_agent: true, reviewed_by_kind: "agent" }).startsWith(NOBODY)
+      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }).startsWith("   decided by: op-key, no agent id recorded"),
+    `a reviewer's name of white space or controls alone, with no agent, is nobody: the block says no actor was recorded (${decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).slice(0, 70)})`);
+  // Review pass 4, what no row held of the block's first line and of a whole's verdict. A status is cut at twenty
+  // code points and says so (the row above reads one that fits); a whole with no direction is worded as neither
+  // direction (the second phrase in place of the third printed a direction no judge gave).
+  const longStatus = lines({ status: "s".repeat(30) })[0];
+  const undirected = lines({ whole_id: W, whole_status: "pending", whole_verdict: "conflict_undirected", whole_by_pass: false }).at(-1);
+  assert(longStatus === `1. [${"s".repeat(20)}…] done or settled (the writer's word: implements)` && lines({ status: "s".repeat(20) })[0] === `1. [${"s".repeat(20)}] done or settled (the writer's word: implements)`
+      && undirected === `   WHOLE: this pair also holds a whole-thought proposal, pending (one is out of date, which not stated) — proposal ${W}`
+      && lines({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older", whole_by_pass: false }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, pending (the newer thought supersedes the older) — proposal ${W}`,
+    `a status past twenty code points is cut and marked, one of twenty is whole; a whole-thought proposal with no direction is worded as neither, and each direction as itself (${undirected?.slice(50, 110)})`);
+  // Review pass 4. A side's first words: cut at 100 code points, and marked as cut wherever text follows what is
+  // shown. The mark was set where the cleaned head passed 100 alone: a long thought that opens on padding printed as
+  // a whole short one does, and one whose first 200 characters are white space printed no line.
+  const begins = (over: Record<string, unknown>) => lines(over).find((l) => l.startsWith("      begins: ")) ?? "no line";
+  const PADDED = `Service${" ".repeat(60)}Owner${" ".repeat(60)}Status\n\n${" ".repeat(40)}exporter Dana open`;
+  const HUNDRED = "h".repeat(100);
+  assert(begins({ older_head: `${HUNDRED}tail`, older_head_more: false }) === `      begins: ${HUNDRED}…` && begins({ older_head: HUNDRED, older_head_more: false }) === `      begins: ${HUNDRED}`
+      && begins({ older_head: HUNDRED, older_head_more: true }) === `      begins: ${HUNDRED}…` && begins({ older_head: `${HUNDRED}tail`, older_head_more: true }) === `      begins: ${HUNDRED}…`
+      && [...PADDED].length === 198 && begins({ older_head: PADDED, older_head_more: true }) === "      begins: Service Owner Status exporter Dana open…"
+      && begins({ older_head: PADDED, older_head_more: false }) === "      begins: Service Owner Status exporter Dana open"
+      // White space alone: with text beyond it the line says so and shows nothing; with none there is no line.
+      && begins({ older_head: " \n\t ", older_head_more: true }) === "      begins: …" && lines({ older_head: " \n\t ", older_head_more: false }).length === lines({}).length - 1
+      // Each side by its own word: the newer side's mark is the newer column's.
+      && lines({ newer_head_more: true }).filter((l) => l.startsWith("      begins: ")).map((l) => l.endsWith("…")).join() === "false,true"
+      && lines({ older_head_more: true }).filter((l) => l.startsWith("      begins: ")).map((l) => l.endsWith("…")).join() === "true,false",
+    `a side's first words are cut at 100 code points and marked wherever text follows what is shown: a head past 100, a head the thought goes on beyond, a padded head that cleans short, white space alone; a whole short head is not marked, and each side reads its own column (${begins({ older_head: PADDED, older_head_more: true })})`);
   // Untrusted text stays on its own line behind its label: a reason, a head, a note and a quote that each hold a line
   // break and an `ID:` line start none, and the block has as many lines as a plain decided part's.
   const forged = partBlock(normalisePart(row({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", reason: `a reason\nID: ${W}`, review_note: `a note\n   ID: ${W}`, older_head: `a head\nID: ${W}`, statement: `a statement\nID: ${W}`, statement_before: `lead\nID: ${W} ` })), 1, { day }).split("\n");

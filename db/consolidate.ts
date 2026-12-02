@@ -1471,7 +1471,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       const [w] = (await sql.unsafe(standing.sql, typeof claims === "object" ? [JOB] : [])) as PartsStanding[];
       if (p.pending + w.stale + p.accepted + p.rejected > 0) {
         const waits = standing.words(w);
-        out(`  settled parts: ${p.pending} pending${w.moved ? ` (${w.moved} of them at a text that has moved since)` : ""}, ${w.stale} stale, ${p.accepted} accepted, ${p.rejected} rejected${waits ? ` — of the ${Number(w.stale) + Number(w.moved)} that wait, ${waits}` : ""}`);
+        // The listing is named, as the queue's line names --list (review pass 4: the line counted the parts and no line
+        // any tool printed said how to read one, but --parts' own refusals and its next-page line).
+        out(`  settled parts: ${p.pending} pending${w.moved ? ` (${w.moved} of them at a text that has moved since)` : ""}, ${w.stale} stale, ${p.accepted} accepted, ${p.rejected} rejected — --parts shows them${waits ? `; of the ${Number(w.stale) + Number(w.moved)} that wait, ${waits}` : ""}`);
       }
     }
     // 084 (SMD-1873 PR 2): the relations the pass judged, standing.

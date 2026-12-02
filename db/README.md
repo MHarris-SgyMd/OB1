@@ -3369,7 +3369,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
-| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants: with this group alone a reject is made and an accept is refused on `thoughts`. The server's role reads the table in three places: the validity read takes a part's lineage row by its part (154), preflight's `lineage` row counts the parts that wait and looks for one with no lineage row, and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2); the first two say so where the role may not, and the third then counts none. The surfaces that list and decide parts come later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
+| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants: with this group alone a reject is made and an accept is refused on `thoughts`. The server's role reads the table in three places: the validity read takes a part's lineage row by its part (154), preflight's `lineage` row counts the parts that wait and looks for one with no lineage row, and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2); the first two say so where the role may not, and the third then counts none. Migration 159 lists them (`consolidate.ts --parts`); the surface that decides one comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
 | | `board_findings_posted` (087) | `SELECT` — `brain_info`'s `Findings` row reads what became of the findings board-sync posted to the board (SMD-2682); without it that row says the table is not readable by this role, and nothing else changes. A role granted before SMD-2682 needs `--grant` again |
 | | `forget_thought(uuid, jsonb, boolean)` (144) | `EXECUTE` — `forget_thought`, which runs as its owner since 144 (SMD-1723) and is not PUBLIC's: the one privilege forgetting needs, the stores it reaches staying the owner's. Without it the forget tool alone fails, naming the function, and preflight's `forget definer` row says so. 144 carries a grant 139's function held to the wrapper; a role granted before 144 needs `--grant` again |
 | | `ob1_forget_leftovers()` (144) | `EXECUTE` — preflight's `forgotten` row, which reads every store `forget_thought` reaches as the function's owner; without it the row says it could not verify |
@@ -5735,8 +5735,11 @@ of a part that is not the pass.
   - **Each row** is the part as its row holds it (the holder, both quotes, the
     word and its group, the reason, the pass, the decision and who made it,
     with the registry's kind now beside the kind recorded then) and both
-    thoughts as they are now: id, capture time, first 200 characters, whether
-    the text has moved since the part was judged, its trust (`ingested` for
+    thoughts as they are now: id, capture time, first 200 characters and
+    whether the text goes on beyond them (`_head_more`; review pass 4: a
+    reader told that from what was left of the head once cleaned, so a
+    long thought that opens on padding printed as a whole short one),
+    whether the text has moved since the part was judged, its trust (`ingested` for
     outside text, which a listing marks before it prints the text) and the
     thought that supersedes it now: its newest successor by capture time,
     which every read of a thought names (068). The proposals' listing names
@@ -5758,7 +5761,9 @@ of a part that is not the pass.
     `context` characters either side of their first place in it (120 by
     default, 500 at most), and `_more_before` and `_more_after` say whether
     the text goes on beyond each; all are `NULL` otherwise. A statement the
-    text says twice is shown at its first place.
+    text says twice is shown at the first place the database reads as whole
+    words, and at its first place where it reads none so
+    (`ob1_part_quote_place`, below).
   - **The whole-thought proposal on the same pair,** if one stands: its id,
     status, verdict and the thought an accept made stand; `whole_by_pass`,
     whether its rejection is the pass's own settle (067), which no reviewer
@@ -5785,8 +5790,9 @@ of a part that is not the pass.
   Multilingual Plane are letters or digits to the database alone (the
   vowel signs and points of Thai, Devanagari, Hebrew and Arabic; circled
   letters) and 316 to the pass alone (superscript digits, fractions,
-  circled digits). So a part's reader asks this function only of a text
-  that has moved (`ob1_part_quote_place`, below).
+  circled digits). So a part's reader takes this function's word for
+  whether a text holds a quote only of a text that has moved; of one that
+  has not it asks where the quote stands (`ob1_part_quote_place`, below).
   - **An end the pass took in is not asked.** A row stores the run the pass
     took from the text (`ownWords`). That run can begin or end on a mark the
     pass takes in with no test of what stands beside it: an emphasis mark
@@ -5817,9 +5823,15 @@ of a part that is not the pass.
   one that stops at one, "the count is 5" beside a circled letter. It was
   the third seam between the two rules in three passes, so they are no
   longer asked to agree where the pass has answered. Where an unmoved
-  text holds the characters more than once and the database reads none of
-  the places as whole words, the first is shown, which need not be the
-  one the pass read: the row keeps the words, not where they stood.
+  text holds the characters more than once, the place shown need not be
+  the one the pass read: the row keeps the words, not where they stood,
+  and the database's classes choose among the places. A first place the
+  pass took is passed over for a later one where a circled letter or a
+  vowel sign stands before it, and where the database reads none of the
+  places as whole words the first is shown (review pass 4: this named the
+  second case alone, and the sentences above said the helper is asked
+  only of a text that has moved). A row that recorded where its run stood
+  would end it (SMD-4529).
 - **`settled_parts_listing_idx`** on `(status, judged_at, id)`: the listing's
   selection and its order, so a page of the pending queue does not read the
   decided rows. That holds under a plan made for the call's own arguments.
@@ -5865,9 +5877,18 @@ of a part that is not the pass.
     decide-mode run that has its newer thought in hand for another reason
     settles it then (review pass 3: this said no run takes it up). An
     accept is still refused. A part's `WAITS` line says why it waits. What the pass
-    does with a waiting part is said once a listing, under the headline, and
-    promises no run: the pass takes up the parts it sees waiting (review
-    pass 2: every waiting part carried the sentence, which promised a run).
+    does with a waiting part is said once a listing, under the headline. It
+    promises no part a run: a run takes a waiting part up where it can, and
+    `--status` says how many that is as things stand and what each of the
+    others waits for, a vector, a rebuild or a retry of a failed claim
+    (review pass 2: every waiting part carried the sentence, which promised
+    a run; review pass 4: it said a run judges or removes a part once the
+    pass sees it waiting, which is so of none of those three kinds).
+  - **The status lines name it.** `consolidate.ts --status`, and each run's
+    closing summary, end their count of the parts with "`--parts` shows
+    them", as the queue's line names `--list`; `db/rebuild.ts --status`
+    names it where a part waits (review pass 4: no line any tool printed
+    said how to read a part, but the listing's own).
   - **`WHOLE`, of a proposal the pass settled,** says that, and the settle's
     own note is printed under it, which says why (review pass 3: the line
     sent its reader to `--list` for the note, and `--list` reads no
