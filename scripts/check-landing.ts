@@ -8,9 +8,10 @@
  * path built for one), so a pull request is the only landing there is.
  *
  * The rule, CONTRIBUTING.md's "Changelog & versioning": every PR that touches
- * db/migrations/, server-portable/, rest-client/, mcp-server/, dashboard/, plugins/, evals/ or jev/ ships a changes/smd-NNNN.md
- * fragment — added, or extended when a ticket lands in slices (SMD-1806 did),
- * or a slice's own changes/smd-NNNN-<piece>.md (SMD-4630);
+ * db/migrations/, server-portable/, rest-client/, mcp-server/, dashboard/,
+ * plugins/, evals/ or jev/ ships a changes/smd-NNNN.md fragment — added, or
+ * extended when a ticket lands in slices (SMD-1806 did), or a slice's own
+ * changes/smd-NNNN-<piece>.md (SMD-4630);
  * a deleted one is not shipped. The one exception is a release cut (SMD-1860):
  * it adds the migration that writes the version and deletes the fragments it
  * numbered, and records itself in releases.json — the manifest written beside a
@@ -42,7 +43,7 @@ export type Change = [status: string, path: string];
 export const FRAGMENT_DIRS = ["db/migrations/", "server-portable/", "rest-client/", "mcp-server/", "dashboard/", "plugins/", "evals/", "jev/"];
 /** Inside those directories, what asks no fragment: a test file in the tree's spelling (`test-x.ts`, `x.test.ts`) or a Markdown file. */
 export const FRAGMENT_EXEMPT = /(?:^|\/)(?:test-[^/]+|[^/]+\.test)\.(?:ts|mjs|js|py|sh)$|\.md$/i;
-/** A fragment, as changes/README.md names one, a piece's `smd-NNNN-<piece>.md` among them (SMD-4630) — a numbered `changes/NNN-slug.md` is the release step's, and ships with no PR. */
+/** A fragment, as changes/README.md names one, a piece's `smd-NNNN-<piece>.md` included (SMD-4630) — a numbered `changes/NNN-slug.md` is the release step's, and ships with no PR. */
 export const FRAGMENT_FILE = new RegExp(`^changes/${FRAGMENT_NAME}$`);
 
 /**
@@ -50,7 +51,8 @@ export const FRAGMENT_FILE = new RegExp(`^changes/${FRAGMENT_NAME}$`);
  * touches none of the fragment directories beyond tests and docs (any status:
  * a deleted migration is a change too), or when it touches one and carries a
  * fragment added or modified. Otherwise the files that asked, so the refusal
- * names them.
+ * names them, with what a fragment's name must be and any record the landing
+ * added under a name that is no fragment's (SMD-4630).
  */
 export function landingProblem(changes: readonly Change[]): string | null {
   const asking = changes.filter(([, f]) => FRAGMENT_DIRS.some((d) => f.startsWith(d)) && !FRAGMENT_EXEMPT.test(f)).map(([, f]) => f);

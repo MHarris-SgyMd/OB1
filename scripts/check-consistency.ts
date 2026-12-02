@@ -139,8 +139,8 @@
  *      reads a released ticket from that title) and no numbered heading of its
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
- *      fragmentProblems, which the release step runs too; the file's name and
- *      line cap are check 15's
+ *      fragmentProblems, which the release step runs too; the file's name,
+ *      title and line cap are check 15's
  *  17. CHANGELOG.md follows Keep a Changelog 1.1.0 (Unreleased first, versions
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
@@ -4103,8 +4103,8 @@ const NOT_FRAGMENT_NAMES = [
   "old-smd-9-pr-2.md", "x\nsmd-9.md", "smd-9-pr-2.md.orig",
 ];
 /**
- * The order fragments come back in, which a cut numbers one merge's in (SMD-4630): [label, names handed over out of
- * order, the order they must come back in]. Here because CI runs this file.
+ * The order fragments come back in, and are numbered in when they landed in one merge (SMD-4630): [label, names handed
+ * over out of order, the order they must come back in]. Here because CI runs this file.
  */
 const FRAGMENT_ORDER_PROBES: [string, string[], string][] = [
   ["by ticket number, not by the name's letters", ["smd-10.md", "smd-9.md", "smd-100-pr-1.md"], "smd-9.md,smd-10.md,smd-100-pr-1.md"],
@@ -4368,12 +4368,13 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nPass 2's mutants are at `fbedb39c:changes/smd-1-pr-2.md`; `changes/smd-NNNN-<piece>.md` is a piece's pattern.\n", "a piece's fragment path pinned to a commit, and its pattern written with letters (SMD-4630)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nNames that are no fragment's: `changes/smd-1301-1302.md`, `changes/smd-9-pr-02.md`, `changes/smd-9-.md`, `changes/smd-09.md`.\n", "names FRAGMENT does not take, quoted as paths (SMD-4630)"],
   ]) if (fragmentProblems(probe, name).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe, name).join("; ")} (its own non-probe)`);
-
-  // A path to a fragment after a long run that only opens as one is still found, and in time that grows with the run's length.
+  // A path to a fragment after a long run that only opens as one is still found, and in time that grows with the
+  // run's length, not its square.
   const longRun = `---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\n${"changes/smd-" + "9".repeat(200_000)} and changes/smd-2-pr-3.md\n`;
   const began = performance.now();
   if (!fragmentProblems(longRun).some((p) => p.includes("changes/smd-2-pr-3.md"))) fail(SELF, "check 16 no longer finds a path to a fragment after 200,000 digits that only open as one (its own probe)");
   if (performance.now() - began > 2_000) fail(SELF, `check 16 took ${Math.round(performance.now() - began)} ms to read past 200,000 digits that only open as a fragment's path: the path rule repeats within a repeat (its own probe)`);
+
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
   for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
 }

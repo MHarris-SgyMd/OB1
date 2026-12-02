@@ -15,8 +15,8 @@ in one of two states:
   release, turning the fragment into `NNN-<slug>.md` in merge order. So a merge of
   `main` while a PR is in review renumbers nothing, and two PRs never collide on a
   number. One pull request of a ticket that lands as several may name its own,
-  `smd-NNNN-<piece>.md`
-  ([below](#a-ticket-that-lands-as-several-pull-requests)). A fragment needs no edit to the index: it lists numbered files
+  `smd-NNNN-<piece>.md` ([below](#a-ticket-that-lands-as-several-pull-requests)).
+  A fragment needs no edit to the index: it lists numbered files
   alone and says, in one fixed sentence, that the `smd-*.md` files here are
   what has landed since the last release — so two PRs that each add a fragment
   never conflict on it. The index is the release step's to move (SMD-2084).
@@ -88,7 +88,7 @@ like any other:
   request;
 - a changelog line that says what that pull request ships;
 - its own title, which no other record has. The index shows the part before
-  the dash, so that part tells the records apart;
+  the title's dash, so that part tells the records apart;
 - an opening line that names the piece ("PR 3c-2 of SMD-2435."), which the
   numbered file's name will not;
 - the 150-line cap to itself;
@@ -104,10 +104,10 @@ line up to date.
 **A pull request whose section does not fit ships a fragment of its own.** It
 leaves the ticket's merged text as it is, the title and the changelog line
 too. It does not join lists into paragraphs, drop review rows or reword the
-earlier cuts to get under the cap: a list stays a list, and the cap counts
-lines so that a record stays a size a reader can hold. It cites an earlier cut
-as "PR 3c-1's record"; another ticket's record cites it as "SMD-2435's record
-of PR 3c-1".
+earlier sections to get under the cap: a list stays a list, and the cap counts
+lines so that a record stays a size a reader can hold. It cites an earlier
+pull request's record as "PR 3c-1's record"; another ticket's record cites it
+as "SMD-2435's record of PR 3c-1".
 
 **A merged fragment is not renamed or split.** Its place in the order is the
 merge that brought its name, so a file renamed or split out later is numbered

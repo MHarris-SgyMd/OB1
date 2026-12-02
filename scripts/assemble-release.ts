@@ -157,8 +157,8 @@ export function frozenShasForRange(lo: number, hi: number, readMig: (n: number) 
  * not when its author committed it on a branch; a fragment created in a merge
  * shows no diff without --first-parent, a renamed one is an R without
  * --no-renames; the newest add is the one that counts (a name a cut deleted and
- * a later PR re-created has two). Ticket number breaks a tie, then a ticket's
- * own order: its `smd-NNNN.md` before its pieces (SMD-4630). A fragment git
+ * a later PR re-created has two). A tie goes by name (fragmentOrder): by ticket
+ * number, a ticket's `smd-NNNN.md` before its pieces (SMD-4630). A fragment git
  * does not track has no arrival and sorts last; the plan says so and --write
  * refuses it. Read
  * through changes-index's one reader, so a symlink or a pipe named like a fragment
@@ -180,7 +180,6 @@ function landedAt(name: string): number | null {
 function orderedFragments(fragments: FragmentChange[], arrival: (name: string) => number | null = landedAt) {
   const at = new Map(fragments.map((f) => [f.name, arrival(f.name)])); // one child process per fragment, not per comparison
   const key = (f: FragmentChange) => at.get(f.name) ?? Number.MAX_SAFE_INTEGER;
-  // Fragments that landed in one merge go by name, as fragmentOrder has it (SMD-4630).
   return [...fragments].sort((a, b) => (key(a) - key(b)) || fragmentOrder(a, b)).map((f) => ({ ...f, landed: at.get(f.name) }));
 }
 
@@ -220,9 +219,9 @@ function buildPlan() {
   // run would number it again. The signature is the TITLE: an existing file's
   // heading, number off, equal to a pending fragment's title — which survives a
   // typo fixed in the body afterwards, and which a legitimate second change for
-  // the same ticket (SMD-1805's steps) never shares. Check 15 refuses such a title on
-  // every pull request (SMD-4630), so one met here is a cut that stopped, or a
-  // released record's own fragment that a merge brought back.
+  // the same ticket (SMD-1805's steps) never shares. Check 15 refuses such a
+  // title on every pull request (SMD-4630), so one met here is a cut that
+  // stopped, or a released record's own fragment that a merge brought back.
   for (const f of fragments) {
     const planned = renderChangeFile(0, f.fork).title;
     for (const e of existing) {

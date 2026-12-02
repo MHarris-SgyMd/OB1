@@ -37,15 +37,14 @@ export const START = "<!-- changes-index:start — generated from changes/ by sc
 export const END = "<!-- changes-index:end -->";
 export const NUMBERED = /^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 /**
- * A release fragment's file name, unanchored: `smd-NNNN.md`, or `smd-NNNN-<piece>.md`
- * for one pull request of a ticket that lands as several (SMD-4630). A piece is
- * lower-case ASCII words joined by dashes, as a numbered file's slug is (`pr-3c-2`),
- * and opens with a letter: `smd-1301-1302.md`, a name for two tickets, is no fragment's.
- * No number in the name has a leading zero (`smd-09.md`, `smd-9-pr-02.md`), so a
- * number has one spelling and no two names differ by a zero alone.
- * Every reader of a fragment's name is built on this one pattern: the index, the
- * fragment check, the release step and the landing check. Its group is the
- * ticket's number.
+ * A release fragment's file name, unanchored: `smd-NNNN.md`, or
+ * `smd-NNNN-<piece>.md` for one pull request of a ticket that lands as several
+ * (SMD-4630). A piece is lower-case ASCII words joined by dashes (`pr-3c-2`), as
+ * a numbered file's slug is, and opens with a letter: `smd-1301-1302.md`, a name
+ * for two tickets, is no fragment's. No number in the name has a leading zero
+ * (`smd-09.md`, `smd-9-pr-02.md`), so a number has one spelling. Every reader of
+ * a fragment's name is built on this one pattern: the index, the fragment check,
+ * the release step and the landing check. Its group is the ticket's number.
  */
 export const FRAGMENT_NAME = String.raw`smd-([1-9]\d*)(?:-(?![a-z0-9-]*[a-z-]0\d)[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?\.md`;
 export const FRAGMENT = new RegExp(`^${FRAGMENT_NAME}$`);
@@ -163,8 +162,8 @@ export function classifyChanges(entries: ChangeEntry[]): ClassifiedChanges {
  * merge: by name without its `.md`, a run of digits read as its number. So by
  * ticket number, a ticket's `smd-NNNN.md` before its pieces (a name sorts before
  * a longer one it opens), `pr-2` before `pr-10`, `pr-3b-2` before `pr-3c-1`.
- * No two names tie: a number has one spelling (FRAGMENT_NAME).
- * The order is English's whatever the machine's locale.
+ * No two names tie: a number has one spelling (FRAGMENT_NAME). The order is
+ * English's whatever the machine's locale.
  */
 export function fragmentOrder(a: FragmentChange, b: FragmentChange): number {
   return a.name.slice(0, -3).localeCompare(b.name.slice(0, -3), "en", { numeric: true });
