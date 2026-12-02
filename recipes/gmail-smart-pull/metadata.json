@@ -6,11 +6,11 @@
     "name": "Alan Shurafa",
     "github": "alanshurafa"
   },
-  "version": "1.0.1",
+  "version": "1.1.0",
   "requires": {
     "open_brain": true,
     "services": ["Gmail API", "Anthropic API or OpenRouter API"],
-    "tools": ["Node.js 18+"]
+    "tools": ["Bun 1.4+, run from a checkout of the repository"]
   },
   "requires_skills": [],
   "tags": ["email", "gmail", "import", "atomization", "sensitivity", "entities", "relationship-tier"],
@@ -18,5 +18,5 @@
   "difficulty": "advanced",
   "estimated_time": "45 minutes",
   "created": "2026-04-21",
-  "updated": "2026-09-14"
+  "updated": "2026-12-01"
 }

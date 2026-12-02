@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Gmail smart pull — sensitivity routing + relationship tier + contact entities.
 //
 // Fetches emails from Gmail, cleans them, groups into threads, and emits a pack
@@ -7,8 +7,11 @@
 // enrichment → upsert).
 //
 // What makes this "smart":
-//   - Local sensitivity detection routes content to the right tier before
-//     anything leaves the machine (see detectSensitivity below).
+//   - Local sensitivity detection tags each pack record's tier by the brain's
+//     own patterns (lib/sensitivity.mjs, which imports db/sensitivity.ts: run
+//     under Bun, from a checkout). It tags; it does not gate: a long message
+//     goes to the atomizer's provider before its atoms are tagged (README,
+//     "Sensitivity routing").
 //   - Engagement filter: only ingest threads where the user has replied at
 //     least once. Override labels (STARRED, IMPORTANT) bypass the filter.
 //   - Relationship tier: tag each atom with contact / known / unknown as
@@ -24,9 +27,9 @@
 //   - No wiki synthesis in this script — run that separately after atoms land
 //
 // Usage:
-//   node pull-gmail.mjs --list-labels
-//   node pull-gmail.mjs --labels=STARRED --window=7d --limit=5 --dry-run
-//   node pull-gmail.mjs --labels=STARRED --window=7d --limit=5
+//   bun pull-gmail.mjs --list-labels
+//   bun pull-gmail.mjs --labels=STARRED --window=7d --limit=5 --dry-run
+//   bun pull-gmail.mjs --labels=STARRED --window=7d --limit=5
 //
 // Environment variables (see README):
 //   GMAIL_OAUTH_CLIENT_ID        Google OAuth 2.0 Desktop-app client id
@@ -344,7 +347,7 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`Usage: node pull-gmail.mjs [options]
+  console.log(`Usage: bun pull-gmail.mjs [options]
 
 Options:
   --window=<24h|7d|30d|90d|1y|all>  Time window (default: 24h)
