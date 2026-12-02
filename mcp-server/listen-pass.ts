@@ -16,7 +16,8 @@
 // An operator's order (decision 4, `end_listen_streams`) comes on the same answer: beside a pair's standing, the
 // latest order on its name, with its id and its age as its row was read. The pass ends the streams held under that
 // name that were opened before the order, whatever their digest, and remembers the order's id for the name, so
-// that each order is applied once however the clocks read: a stream opened again after it is never ended by it.
+// that each order is applied once however the clocks read: while its id is remembered, a stream opened again
+// after it is not ended by it at a later pass.
 // The order is placed in time by its age, counted back from when the request that brought it was sent: no later
 // than it was made, so no stream opened after it is ended, and one opened in the moment before it can be missed.
 // A caller answered `revoked` or `unknown` and ordered too has those streams ended as `revoked`, and what is left
@@ -25,7 +26,8 @@
 // What it says: one line as an outage begins and one as it ends, where a line at each pass would be one a
 // minute; one line while streams are held for callers no digest was given for, which it cannot ask of; one
 // for a pass that throws, which the timer writes; and, where an answer gives the standings and not the orders,
-// one line as that begins and one as it ends.
+// one line as that begins and one as it ends. Nothing is asked for the orders' sake with no stream held: the second
+// line is then written by the next pass that is given them, and counts from the first.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import type { ListenStreams } from "./listen-streams.ts";
 
@@ -52,8 +54,8 @@ const BYTES_A_REQUEST = 768 * 1024;
 
 /**
  * The most names whose last order applied is remembered, the names ordered longest ago forgotten first: four times
- * the server's own bound on streams, so every name that holds one is among them. A name forgotten has its order
- * read again, and is then ended by it only where a stream of its own reads as opened before the order.
+ * the server's own bound on streams. A name is forgotten once 1,024 others have had an order applied since its own.
+ * It then has its order read again, and is ended by it only where a stream of its own reads as opened before it.
  */
 export const LISTEN_ORDERS_REMEMBERED = 1024;
 
@@ -215,9 +217,10 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // so that the outage ends when the REST core answers and not whenever a stream is next held. Ended here
     // unsaid, its beginning was said again each time a stream came back; left unasked, it stood for a day with
     // the REST core well.
-    // So it is while the orders are unread, for the same reason: that ends when an answer gives them again.
+    // Orders unread are no such case: with no stream held and no outage open nothing is asked, as agreed, and the
+    // time of orders unread stands until an answer gives them to a pass with a stream held.
     const noCaller = callers.length === 0;
-    if (noCaller && unansweredSince === null && ordersUnreadSince === null) return nothing;
+    if (noCaller && unansweredSince === null) return nothing;
     const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);
     const toEnd: Pair[] = [];
     /** The orders this pass was given, one a name: where two requests gave a name each its own, the one made later. */
@@ -241,7 +244,10 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
         continue;
       }
       answered++;
-      if (!noCaller) for (const [i, standing] of standings.entries()) if (standing !== "stands") toEnd.push(asked[i]);
+      // The pair that names no caller: nothing is ended for it, by its standing or by an order on its name, which an
+      // operator can make; and its answer, asked for the outage's sake, is not read for the orders.
+      if (noCaller) continue;
+      for (const [i, standing] of standings.entries()) if (standing !== "stands") toEnd.push(asked[i]);
       const given = ordersOf(asked, body);
       if (given === null) continue;
       if ("unread" in given) {
@@ -250,8 +256,6 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
         continue;
       }
       ordersGiven++;
-      // The pair that names no caller has a name an operator can order: nothing is ended for it.
-      if (noCaller) continue;
       for (const [name, order] of given.orders) {
         const before = sentAt - order.ageS * 1000;
         const other = ordered.get(name);

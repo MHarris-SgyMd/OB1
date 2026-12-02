@@ -2415,8 +2415,9 @@ one line says so while any is held (`listen pass: N listen streams held for a
 caller …`). Each of these lines is a log record too, as the outage's own two
 are.
 
-An operator can order one caller's streams ended (SMD-4493): the lever short
-of restarting `mcp`, for streams whose clients are gone. It is the REST core's
+An operator can order one caller's streams ended (SMD-4493), on a server
+that holds streams, which none does yet: the lever short of restarting `mcp`,
+for streams whose clients are gone. It is the REST core's
 `end_listen_streams`, a tool and `POST /v1/listen-streams/orders`, for a key
 classified `operator` alone, with the caller's whole name as `listen` shows it
 on keyed `/health` (below) and a reason; `server-portable/README.md` has the
@@ -2444,18 +2445,21 @@ the steps that give sessions a key of the agent's kind).
 Each order is applied once. The server remembers the order it last applied to
 a name, and places an order in time by its age as the database read it,
 counted back from when the pass asked. That is no later than it was made, so a
-stream opened after an order is not ended by it; one opened in the moment
-before it, less than the pass's request took, can be missed, and the order is
-then spent. An order made before `mcp` last started ends nothing: every stream
+stream opened after an order is not ended by it, unless the machine's clock
+was set back between the two by more than the time between them. One opened
+in the moment before it, less than the pass's request took, can be missed,
+and the order is then spent: the next may be made once the 20 minutes have
+passed, and the restart is the other lever. An order made before `mcp` last
+started ends nothing: every stream
 that server holds was opened after it. A caller that no longer stands and is
 ordered too has the streams under its key ended as `revoked`, and any other
 under its name as `ordered`.
 
 An order reaches `mcp` only on a pass that is answered. While the REST core
 does not say which callers stand (above), no order is applied, and the lever
-is the restart again. Where it says that and does not give the orders, a
-revoked caller's streams are ended all the same, no order is applied, and the
-server writes one line as that begins:
+is the restart again. Where an answer says that and does not give the
+orders, a revoked caller's streams are ended all the same, no order is
+applied from that answer, and the server writes one line as that begins:
 
 ```
 listen pass: the REST core said which callers stand and not which an operator has ordered ended, in N of the pass's M requests (<cause>): an order ends no listen stream meanwhile, and is applied by the first pass that reads it
@@ -2472,10 +2476,18 @@ after an answer first gave none`. The cause is one of:
 
 Both lines are log records, as the pass's others are. No metric and no alert
 reads them, and keyed `/health` does not say them: an order that has ended
-nothing two minutes on is looked for in `mcp`'s log. While the orders are
-unread the server asks on once a minute with no stream held, of no caller, as
-it does in an outage, so that the second line is written when the orders are
-read again.
+nothing two minutes on is looked for in `mcp`'s log. The cause named is the
+first one met, and is not said again if it changes. With no stream held
+nothing is asked for the orders' sake, as it is in an outage: the second line
+is written by the next pass that asks of a caller and is given the orders,
+and its seconds count
+from the first line, not how long the orders could not be read.
+
+An order that was read and ended nothing writes nothing at all: no `ordered`
+end, and neither of the two lines. The name is taken as given, so a name
+mistyped, or one that holds no stream opened before the order, reads the same
+in the log as an order made a moment ago. `listen` on keyed `/health` has
+each name whole, to hold the order's against.
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
 up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured

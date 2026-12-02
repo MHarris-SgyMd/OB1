@@ -602,8 +602,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // listen streams ended (decision 4, migration 160): the name's latest order,
   // its `id`, when it was made (`at`) and how long ago that was as its row was
   // read (`ageSeconds`), both by the database's clock, so the asker need
-  // compare no clock of its own with it. The MCP server is to end that name's
-  // streams once for each id. The orders are read after the revocations and
+  // compare no clock of its own with it. The MCP server ends that name's
+  // streams once for each id, those opened before it. The orders are read after the revocations and
   // are never this answer's failure: where they cannot be read (a database
   // before 160, a role without the grant, a held table, a read past its
   // second) every pair is answered with its standing and no order, the answer
