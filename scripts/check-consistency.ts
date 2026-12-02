@@ -697,8 +697,9 @@
  *      flag; and that file still holds its spawn line (SMD-1317). A
  *      heuristic: a name held in a variable set elsewhere, or a command
  *      assembled from parts, passes. Each shape's probes pin it, its
- *      non-probes what it passes, and a long line of prefixes that the shell
- *      reader stays linear
+ *      non-probes what it passes, its file probes which files it reads and
+ *      as what, a two-line probe the line it reports, and a long line of
+ *      prefixes that the shell reader stays linear
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -1263,8 +1264,8 @@ function sharedDirs() {
 //     assignments and prefix commands (env, timeout, nohup, command, exec,
 //     xargs, time, sudo, nice, a keyword or a brace), their options, an
 //     option's argument and a duration. Shell is read by a tokenizer, a line
-//     and its segments at a time, so no input can make it backtrack; a heredoc's
-//     body is skipped.
+//     and its segments at a time, so no input can make it backtrack; a
+//     heredoc's body is skipped.
 // A call, an argv and a command string may span lines. It is a heuristic, not
 // a proof: a spawn of a name held in a variable set elsewhere, or of a command
 // assembled from parts, passes it. Only the home may match, and the home must
@@ -1298,8 +1299,9 @@ const SHELL_PREFIX = new Set(["env", "timeout", "nohup", "command", "exec", "xar
  * The 1-based lines of shell `code` that run `claude` with a flag: each line,
  * split at `;`, `&&`, `||`, `|`, `(`, `$(` and backticks, is read a word at a
  * time — assignments and prefix commands skipped, with their options, an
- * option's argument and a duration — until a word that names it, followed by
- * one that opens with `-`. Linear in the text. A heredoc's body is skipped.
+ * option's argument and a duration — and matches when the first word left
+ * names it and the next opens with `-`. Linear in the text. A heredoc's body
+ * is skipped.
  */
 function shellSpawnLines(code: string) {
   const found: number[] = [];
@@ -1414,7 +1416,8 @@ function claudeSpawnLines(text: string, lang: SpawnLang, shapes = CLAUDE_SPAWN_S
     if (scan) for (const line of scan(code)) lines.add(line);
     if (re) {
       for (const m of code.matchAll(re)) {
-        // The line the executable's name is on, not where a leading call or bracket began.
+        // The line the executable's name (or the variable's) is on, not where a
+        // leading call, bracket or brace began.
         const at = m.index + Math.max(0, m[0].search(/claude/i));
         lines.add(code.slice(0, at).split("\n").length);
       }

@@ -9,7 +9,7 @@
  * a dedicated entity-resolution pass.
  */
 
-/** A plausible bare address: one `@`, a dot after it, no space or bracket. */
+/** A plausible bare address: one `@`, a dot after it, no white space, < or >. */
 export const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
 
 /**

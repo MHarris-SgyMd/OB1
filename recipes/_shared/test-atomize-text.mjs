@@ -7,8 +7,8 @@
  * CLI is a Bun script written to a temporary directory and named by
  * CLAUDE_CLI_PATH, so a cell reads the argv, stdin and environment it got.
  * gmail-smart-pull's own call (atomizeEmail) is imported and held here too:
- * the email goes inside <INPUT>…</INPUT> with a literal </INPUT> escaped, and
- * a failed call's error carries no email or model text unless ATOMIZE_DEBUG=1.
+ * the email goes inside <INPUT>…</INPUT> with any closing tag in it escaped,
+ * and a failed call's error carries no email or model text unless ATOMIZE_DEBUG=1.
  *
  * Run: bun recipes/_shared/test-atomize-text.mjs
  */

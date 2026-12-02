@@ -258,7 +258,7 @@ Long emails often bundle several distinct ideas (decisions, questions, commitmen
 **One atomizer, shared.** The atomizer is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs), which [`recipes/atomizer`](../atomizer/) uses too; the Claude CLI spawn is [`claude-cli.mjs`](../_shared/claude-cli.mjs) beside it, and the From/To/Cc parsing is [`email-address.mjs`](../_shared/email-address.mjs). This recipe kept its own copies until SMD-4723, and they had drifted:
 - **The email is fenced.** It goes to the model between `<INPUT>` and `</INPUT>`, any closing tag in it escaped (`</INPUT>` in any case, or with white space inside), and the prompt says everything inside the fence is data. This recipe's copy sent it bare, after a one-line label.
 - **Errors carry no email text.** A failed call's error gives a provider's response body and the model's reply only as a length, unless `ATOMIZE_DEBUG=1`. The copy quoted both, cut at 160 characters by the caller.
-- **This recipe passes its own defaults**, `anthropic` and the models above; the shared module's are recipes/atomizer's. The OpenRouter model is now an id OpenRouter has: the copy sent `anthropic/claude-sonnet-4-6`, with a dash, so every OpenRouter call may have failed and fallen back to whole emails.
+- **This recipe passes its own defaults**, `anthropic` and the models above; the shared module's are `recipes/atomizer`'s. The OpenRouter model is now an id OpenRouter has: the copy sent `anthropic/claude-sonnet-4-6`, with a dash, so every OpenRouter call may have failed and fallen back to whole emails.
 
 **Failure handling.** If atomization fails for a specific message (timeout, non-JSON response, API error), the message falls back to a single whole-message record and the run continues. You never lose data to an atomizer hiccup.
 
@@ -294,7 +294,7 @@ After a successful run you should see:
 
 - **Content fingerprint dedup.** The pack's `fingerprint` field follows the convention documented in [recipes/content-fingerprint-dedup](../../recipes/content-fingerprint-dedup/). Your ingest pipeline should use this for idempotency.
 - **Optional: CRM person tiers.** If you run a `schemas/crm-person-tiers/` style schema, the contacts cache can be generated from it. This recipe does not depend on that schema being present — it's a performance enhancement, not a requirement.
-- **The shared modules.** [`recipes/_shared/`](../_shared/) holds the atomizer, the Claude CLI spawn and the address parser, so run the recipe from a checkout of this repository, as `lib/sensitivity.mjs` already requires. The spawn pipes multi-line prompts via stdin instead of the `-p` command-line flag (fixes silent truncation under a Windows shell) and runs the CLI without a shell. If you run a separate re-atomization batch job elsewhere, import the same module rather than copying it.
+- **The shared modules.** [`recipes/_shared/`](../_shared/) holds the atomizer, the Claude CLI spawn and the address parser, so run the recipe from a checkout of this repository, as `scripts/lib/sensitivity.mjs` already requires. The spawn pipes multi-line prompts via stdin instead of the `-p` command-line flag (fixes silent truncation under a Windows shell) and runs the CLI without a shell. If you run a separate re-atomization batch job elsewhere, import the shared modules rather than copying them.
 
 ## Troubleshooting
 

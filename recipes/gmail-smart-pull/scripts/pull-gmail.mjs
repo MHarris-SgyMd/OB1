@@ -1184,7 +1184,6 @@ async function main() {
 
   // Build pack records. Long emails (>= atomizeMinWords words) are split by
   // the LLM atomizer into multiple atomic thoughts; short emails remain as one.
-
   const packMemories = [];
   let atomizedCount = 0;
   let atomizeFailures = 0;
@@ -1220,7 +1219,8 @@ async function main() {
       // is logged whole so its hint survives; anything else is cut at 160
       // characters. The atomizer already gives a provider's response body and
       // the model's output only as a length unless ATOMIZE_DEBUG=1 (both may
-      // hold email text); the cut is the second guard.
+      // hold email text); the cut is the second guard. A CLI exit under
+      // ATOMIZE_DEBUG=1 is marked safeToLog too: its snippets were asked for.
       console.warn(`   [atomize] ${email.gmailId} failed, capturing whole-email: ${err.safeToLog ? err.message : err.message.slice(0, 160)}`);
       packMemories.push(buildAtomRecord(email, runId, recordCtx));
     }
@@ -1278,9 +1278,9 @@ async function main() {
   console.log(`\nNext step: feed ${packPath} into your Daemonic Brain import pipeline.`);
 }
 
-// Run only as the entry script: the atomizer's suite imports atomizeEmail.
-// Bun sets import.meta.main; elsewhere compare real paths, so a run through a
-// symbolic link still starts.
+// Run only as the entry script: recipes/_shared/test-atomize-text.mjs imports
+// atomizeEmail. Bun sets import.meta.main; elsewhere compare real paths, so a
+// run through a symbolic link still starts.
 if (import.meta.main ?? (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(__filename))) {
   main().catch((err) => {
     console.error("Fatal:", err.stack || err.message);

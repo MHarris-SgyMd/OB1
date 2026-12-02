@@ -1,7 +1,7 @@
 /**
  * atomize-text.mjs — Reusable LLM atomization for any text content, shared by
  * recipes/atomizer and recipes/gmail-smart-pull (SMD-4723). gmail-smart-pull
- * kept its own copy until then, and the copy had lost the <INPUT> wrapper and
+ * kept its own copy until then, and the copy lacked the <INPUT> wrapper and
  * the error redaction below.
  *
  * Splits a block of text into atomic single-topic thoughts using one of three
@@ -11,9 +11,10 @@
  * Provider selection — HTTP first, CLI only as fallback:
  *   - Default: 'openrouter' (pure HTTP, no tool access, works anywhere);
  *     gmail-smart-pull passes its own default, 'anthropic'
- *   - Inside Claude Code (CLAUDECODE set) with provider='claude-cli' → throw
+ *   - Inside Claude Code (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT or
+ *     CLAUDE_CODE_SESSION_ID set) with provider='claude-cli' → throw
  *     (nested-Claude detection / OAuth will fail; use HTTP instead)
- * Explicit opts.provider overrides detection.
+ * Explicit opts.provider overrides the default.
  *
  * Security note: the atomizer used to support a `codex` provider that shelled
  * out with `--dangerously-bypass-approvals-and-sandbox`. That path was
@@ -76,17 +77,18 @@ RULES:
 // ── Input hardening against prompt injection ─────────────────────────────────
 
 function wrapInput(text) {
-  // Escape any closing tag in user text so a malicious payload can't close our
-  // delimiter early: any case, and with white space inside it (`</INPUT >`,
-  // `</ input>`), which a model may read as the same tag. Rare in practice
-  // but cheap to defend.
+  // Escape any closing INPUT tag in user text so a malicious payload can't
+  // close our delimiter early: any case, and with white space inside it
+  // (`</INPUT >`, `</ input>`), which a model may read as the same tag. Rare
+  // in practice but cheap to defend.
   const safe = String(text).replace(/<\s*\/\s*INPUT\s*>/gi, "[INPUT_END_LITERAL]");
   return `<INPUT>\n${safe}\n</INPUT>`;
 }
 
 /**
- * A 2xx reply's JSON. Not res.json(): its parse error quotes the body, as
- * JSON.parse's does (see parseAtomsFromResponse).
+ * A 2xx reply's JSON; a reply that is not JSON throws with the body redacted.
+ * Not res.json(), and not JSON.parse's own message: both quote the body (see
+ * parseAtomsFromResponse).
  */
 async function replyJson(res, provider) {
   const body = await res.text();
@@ -101,7 +103,7 @@ async function replyJson(res, provider) {
 
 function redactSnippet(raw, maxLen = 120) {
   // Logs shouldn't carry the first 200 chars of raw model output or user
-  // content — the model often echoes input back. Default to length + fingerprint.
+  // content — the model often echoes input back. Default to the length alone.
   if (typeof raw !== "string") return `<non-string ${typeof raw}>`;
   const len = raw.length;
   if (process.env.ATOMIZE_DEBUG === "1") {
