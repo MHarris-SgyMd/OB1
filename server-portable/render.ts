@@ -522,7 +522,10 @@ export function proposalWriterLine(w: ProposalWriter): string {
   return w.captureOnly ? `${by} · a capture-only key's text` : by;
 }
 
-/** What supersedes a proposal side (SMD-2707): the first thought, by capture time. */
+/**
+ * What supersedes a side (SMD-2707): the thought its listing names, which is the first by capture time in the
+ * proposals' listing (094) and the newest in the parts' (068's rule; review pass 4: this said the first of both).
+ */
 export function supersededLine(id: string): string {
   return `superseded by ${id}`;
 }
@@ -597,6 +600,18 @@ export function partQuoteText(q: PartQuote): string {
 }
 
 /**
+ * A side's first words on one line: the head the listing gave, cleaned as every quoted thought text is and cut at 100
+ * code points, its own guillemets shown as single ones, and marked as cut wherever text follows what is shown: where
+ * the cut dropped some, and where the thought goes on beyond the head (`more`). Review pass 4: the mark was set where
+ * the cleaned head passed 100 alone, so a long thought that opens on padding or blank lines printed as a whole short
+ * one does, and one whose first 200 characters are white space had no line at all.
+ */
+export function headShown(head: string, more: boolean): string {
+  const t = oneLine(head), cut = cutByCodePoint(t, 100);
+  return `${ownMarks(cut)}${cut !== t || more ? "…" : ""}`;
+}
+
+/**
  * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
  * listing names the side in capitals, and adds what an accept of the third needs).
  */
@@ -609,11 +624,15 @@ export const partWaits = (p: SettledPart): boolean =>
 /**
  * What WAITS means, said once by a listing that shows a waiting part (the CLI's --parts and the tool's reply), under
  * its headline. Review pass 2 of PR 3a-2 measured the sentence under every waiting part at a fifth of a stale page's
- * text. It promises no run: the pass takes up the parts it sees waiting, which --status counts. A text a raw UPDATE
- * moved under the thought's stored key is one the listing sees, by hashing the text, and the pass does not
- * (movedPartsSql).
+ * text. It promises no part a run: it says what a run does with a part it takes up, and that the pass's --status
+ * says how many that is and what each of the others waits for (partsWaitWords: a vector, a rebuild, a retry of a
+ * failed claim). Review pass 4: it said a run judges or removes a part "once it sees the part waiting", and the
+ * pass sees and counts those three kinds and takes up none of them, so a part read WAITS under that sentence after
+ * every run, and the listing named no step that moves it. A text a raw UPDATE moved under the thought's stored key
+ * is one the listing sees, by hashing the text, and the pass does not (movedPartsSql): the sentence speaks of the
+ * parts the pass sees.
  */
-export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting (consolidate.ts --status counts the parts it sees, by what each waits for).";
+export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.";
 
 /**
  * A settled part as every listing prints it (SMD-4446 PR 3a), `indent` before each line and each date through `day`
@@ -626,8 +645,7 @@ export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of i
  * (SMD-2533's rule for the proposals' listing). An ingested side's notice goes before its text (SMD-1724), and a side
  * another thought supersedes says so under its id, the two as the proposals' listing prints them (review pass 1: the
  * block printed outside text with no notice, and a side a third thought had replaced with no sign). One definition
- * for db/consolidate.ts --parts and the list_settled_parts reply. (Review pass 3: this comment stood above partWaits,
- * which pass 2 had written in between, and documented nothing.)
+ * for db/consolidate.ts --parts and the list_settled_parts reply.
  */
 export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?: (d: string | null) => string } = {}): string {
   const indent = o.indent ?? "";
@@ -644,7 +662,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   const side = (label: "older" | "newer"): string[] => {
     const s = p[label], other = label === "older" ? "newer" : "older";
     const holds = holder === label;
-    const head = ownMarks(snipText(s.head, 100));
+    const head = headShown(s.head, s.headMore);
     const notice = ingestedNotice({ trust: s.trust });
     const first = `${indent}   ${label} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
     const quote = `${holds ? "holds the statement" : "shows it"}: ${partQuoteText(holds ? p.statement : p.shownBy)}`;
@@ -688,12 +706,12 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // Review pass 2: with those three named as the exceptions it still promised a run for a part the pass does not
     // see at all, one whose text a raw UPDATE moved under the thought's stored key (the listing hashes the text; the
     // pass reads the stored key first: movedPartsSql). The line names no exception and promises no run now: it says
-    // why the part waits, and a listing says once what the pass does with such a part (PARTS_WAIT_KEY). And an
-    // accept can be forced after a text moved, which the row does not record: the line said every such accept was
-    // of the earlier text.
+    // why the part waits, and a listing says once what the pass does with such a part (PARTS_WAIT_KEY).
     ...(partWaits(p)
       ? [`${indent}   WAITS: ${p.status === "stale" ? `a rebuild marked this part stale${moved ? ", a text having moved since it was judged" : ""}` : "a text has moved since this part was judged"}`]
       : []),
+    // An accept can be forced after a text moved, which the row does not record (review pass 2: the line said every
+    // such accept was of the earlier text).
     ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read`] : []),
     ...(w ? [`${indent}   WHOLE: this pair also holds a whole-thought proposal, ${wholeSays} — proposal ${w.id}`] : []),
     ...(settleNote ? [`${indent}      the settle's note: ${settleNote}`] : []),
@@ -2565,9 +2583,13 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
   const agent = r ? ("agentRecorded" in r ? r.agentRecorded : id !== null) : false;
-  if (!r || (!r.name && !agent)) return decision ? "not recorded — no actor named the decision" : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
+  // The name as it is printed. One that is white space or controls alone names nobody (SMD-4446 PR 3d-1, review pass
+  // 3: the raw name was tested, so such a row with no agent read "an agent with no name", where the GUI's settled
+  // parts page, which cleans the name first since its second review, says no actor was recorded).
+  const said = r?.name ? snipText(r.name, 80) : "";
+  if (!r || (!said && !agent)) return decision ? "not recorded — no actor named the decision" : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
-  const name = r.name ? `${snipText(r.name, 80)}${caller !== undefined && r.name.trim() === caller.trim() ? " (your key)" : ""}` : null;
+  const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded (${decision ? "the key did not resolve in the registry" : "run with no key — the CLI's or a worker's — or a key that did not resolve"})` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
 

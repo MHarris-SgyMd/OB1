@@ -481,7 +481,9 @@ async function rebuildWith(sql: SQL, o: { INPUT: string | undefined; STATUS: boo
         const standing = partsStanding("any");
         const [w] = (await sql.unsafe(standing.sql)) as PartsStanding[];
         const waits = standing.words(w);
-        out(`  parts:       ${w.stale} stale (a text moved under the settled part), ${w.moved} pending at a text that has moved since, which no rebuild has seen${waits ? ` — ${waits}` : ""}`);
+        // Where any waits, the listing that shows them is named, as the proposals' line names --list stale (SMD-4446
+        // PR 3a-1, review pass 4).
+        out(`  parts:       ${w.stale} stale (a text moved under the settled part), ${w.moved} pending at a text that has moved since, which no rebuild has seen${waits ? ` — ${waits} (bun db/consolidate.ts --parts stale shows the stale ones, --parts the pending)` : ""}`);
       }
       const pools = (await sql`SELECT work_type AS w, count(*)::int AS n FROM thought_work_claims WHERE status = 'pending' GROUP BY 1 ORDER BY 1`) as { w: string; n: number }[];
       // The named subject pool, read for the drainer: a role that cannot read ob1_config is told so on a subject

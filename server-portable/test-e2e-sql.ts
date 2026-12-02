@@ -1180,7 +1180,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   assert(movedLines.some((l) => /^ {3}newer \[[^\]]+\] \(edited since judged\) shows it: no longer in its text: «the count is 52 now»$/.test(l)) && movedLines.some((l) => /^ {3}newer \[[^\]]+\] \(edited since judged\) shows it: in its text: parts newer: «the exporter shipped on Thursday»; the count was corrected$/.test(l))
       // Each waiting part's short line, and what WAITS means once for the page (review pass 2: the sentence stood under each).
       && movedLines.filter((l) => l === "   WAITS: a text has moved since this part was judged").length === 2
-      && moved.text.split("A part marked WAITS is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting").length === 2
+      && moved.text.split("A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees").length === 2
       && movedLines.filter((l) => l === `   WHOLE: this pair also holds a whole-thought proposal, pending (the newer thought supersedes the older) — proposal ${whole}`).length === 2
       // (Review pass 3: these reads went into parts[1] and parts[0] unguarded, and a value of another shape threw.)
       && moved.sc?.parts?.[1]?.newer?.edited === true && moved.sc?.parts?.[1]?.newer?.quoteInText === false && moved.sc?.parts?.[0]?.newer?.quoteInText === true && moved.sc?.parts?.[1]?.older?.edited === false
