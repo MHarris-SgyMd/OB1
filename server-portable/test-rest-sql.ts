@@ -21,7 +21,7 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
+import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
@@ -414,10 +414,13 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     const m2 = await mcp("list_settled_parts", { status: "all", limit: 1, after: cur });
     const out2 = rendered((v) => say.renderSettledParts(ok(v as never)), r2.body);
     const first = (p1.body.parts as { statement: { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean }; older: { head: string; trust: string | null; supersededBy: string | null }; whole: unknown }[] | undefined)?.[0];
-    const proposalsCur = String((await rest("GET", "/v1/proposals?status=all&limit=1")).body.cursor);
+    // The proposals' own cursor, and that it is one (review pass 4: read through String(), a page with nothing to
+    // follow sent the text "null", which is refused in the same words, and the row passed with no cursor sent).
+    const proposalsPage = (await rest("GET", "/v1/proposals?status=all&limit=1")).body.cursor;
+    const proposalsCur = String(proposalsPage);
     const badR = await rest("GET", `/v1/settled-parts?after=${encodeURIComponent(proposalsCur)}`);
     const badM = await mcp("list_settled_parts", { after: proposalsCur });
-    assert(p1.status === 200 && typeof p1.body.cursor === "string" && p1.body.remaining === 1 && r2.status === 200 && r2.body.cursor === null && out2.content[0].text === m2.text && same(out2.structuredContent, m2.sc)
+    guarded(assert)(() => p1.status === 200 && typeof p1.body.cursor === "string" && typeof proposalsPage === "string" && proposalsPage !== cur && p1.body.remaining === 1 && r2.status === 200 && r2.body.cursor === null && out2.content[0].text === m2.text && same(out2.structuredContent, m2.sc)
         && first?.statement.text === "the first thought through REST" && first.statement.inText === true && first.statement.before === "alpha: " && first.statement.after === "" && first.older.head === "alpha: the first thought through REST"
         // Review pass 1: whether the text goes on beyond each context, and what the listing says of a side, as data.
         && first.statement.moreBefore === false && first.statement.moreAfter === false && first.older.supersededBy === null && (first.whole as { status?: unknown; byPass?: unknown } | null)?.status === "pending" && (first.whole as { byPass?: unknown }).byPass === false

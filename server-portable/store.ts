@@ -747,9 +747,12 @@ export type CaptureResult = {
 
 /**
  * A proposal's statuses (029's CHECK; `stale` since 063) and its verdicts, one list each. The row's type below, the
- * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there) and the checks a reply
- * makes of a value (render.ts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in four
- * places, and a status added to one would have printed in a reply's text and come out null in its value).
+ * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there), the words the CLI's
+ * --list takes (db/consolidate.ts) and the checks the settled parts' reply makes of a whole-thought proposal's status
+ * and verdict (render.ts's safeParts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in
+ * four places, and a status added to one would have printed in a reply's text and come out null in its value).
+ * The proposals' own listing gives a row's status and verdict in its value as they come, as it did before this
+ * list was one (review pass 4: this said every reply's checks are made from these).
  */
 export const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
 export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
