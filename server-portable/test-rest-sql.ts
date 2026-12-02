@@ -4127,7 +4127,10 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.rest.every((r) => days(on(r, STALE)?.unreviewed) === 75 && (on(r, STALE)?.unreviewed as { findingId?: string }).findingId === found.id && days(on(r, MIRROR)?.unreviewed) === "none"
         && days(r?.priority?.find((p) => p.self)?.unreviewed) === 70),
       `every read's REST answer marks the stale ticket stated 75 days ago (the newer statement's, not the 90), with its finding; board-sync's ticket not, a pending disagreement on it no mark; the note's own 70 (${marked.rest.map((r) => `${days(on(r, STALE)?.unreviewed)}/${days(on(r, MIRROR)?.unreviewed)}/${days(r?.priority?.find((p) => p.self)?.unreviewed)}`).join(" ")})`);
-    assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
+    // The mirrored ticket's own segment, to its semicolon or its line's end. The pattern ran on past the line (SMD-4446
+    // PR 3c-1, the second merge of main): on the search page it reached the next result's Priority line, and whether
+    // that one says "unreviewed" before a semicolon follows which thought ranks second among the equal matches.
+    assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
         && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed; and 1 more] `))
