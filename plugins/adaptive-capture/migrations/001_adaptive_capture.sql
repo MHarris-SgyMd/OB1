@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS classification_outcomes (
   -- The text classified, kept only until the outcome is completed: then it is the thought's, or was declined.
   text            text,
   -- The key that classified it, by name and by its agent id (null when the registry gave none): the only key that
-  -- completes it. The id too, so a key minted later under a retired name takes over none of its open outcomes.
+  -- completes it. The ids are compared when both are known, so a key minted later under a retired name takes over none
+  -- of its open outcomes, and a registry away at either call strands none.
   classified_by   text        NOT NULL,
   classified_agent text,
   -- What the text is, as the caller declared it (capture_thought's trust), for the capture; null for none.

@@ -5026,6 +5026,19 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   assert(firstDone.status === 409 && firstDone.body.code === "OUTCOME_TAKEN" && secondDone.status === 200 && secondDone.body.already === false && rowOver.thought_id === secondDone.body.thought_id && rowOver.user_accepted === true,
     `the first completion, finishing while the one that took the outcome over still runs, completes nothing (OUTCOME_TAKEN): its claim's token is no longer the outcome's, so the second completes it (${firstDone.status} ${JSON.stringify(firstDone.body).slice(0, 120)}; ${secondDone.status} ${JSON.stringify(secondDone.body).slice(0, 120)})`);
 
+  // ── …and one whose taker recorded the same thought is answered the outcome's, not OUTCOME_TAKEN ──
+  classifying = said({ type: "journal", title: "Same thought", confidence: 10 });
+  const same = await ac("classify", { text: "two completions that capture one thought" });
+  chatDelayMs = 1500;
+  const slowSame = ac("complete", { outcome_id: same.body.outcome_id, accepted: true });
+  await Bun.sleep(400);
+  chatDelayMs = 0;
+  await sql`UPDATE plugin_adaptive_capture.classification_outcomes SET claimed_at = now() - ${AC.LEASE_S + 5}::int * interval '1 second' WHERE id = ${same.body.outcome_id}::uuid`;
+  const fastSame = await ac("complete", { outcome_id: same.body.outcome_id, accepted: true });
+  const slowSameDone = await slowSame;
+  assert(fastSame.status === 200 && fastSame.body.already === false && slowSameDone.status === 200 && slowSameDone.body.already === true && slowSameDone.body.thought_id === fastSame.body.thought_id,
+    `a completion that loses the lease to one recording the very thought it captured (the core folds one text) is answered the outcome, already, not OUTCOME_TAKEN — a client told so would delete the recorded thought (${fastSame.status} ${JSON.stringify(fastSame.body).slice(0, 120)}; ${slowSameDone.status} ${JSON.stringify(slowSameDone.body).slice(0, 160)})`);
+
   // ── A capture the core refuses gives the outcome back ──
   classifying = said({ type: "reference", title: "Refused", confidence: 10 });
   const refusedOne = await ac("classify", { text: "a capture the core refuses this once" });
@@ -5053,7 +5066,7 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   // ── Each type's threshold and outcomes, every key's counted ──
   const ths = await ac("thresholds", {}, { as: KEYS.reader });
   const rows = ((ths.body.types ?? []) as Body[]).map((t) => [t.item_type, t.threshold, t.sample_count, t.classified, t.accepted, t.declined, t.open].join(":"));
-  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.75:2:2:1:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
+  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.73:3:3:2:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
     `thresholds, for a read key: each type in order, a type with no completion at 0.75 and no samples, its outcomes counted (${rows.join(" ")})`);
   assert(AC.defang("<Capture>") === "<_capture>" && AC.TYPES.length === 8 && AC.wellFormed("a\uD800b\uDC00c😀") === "a�b�c😀",
     "the plugin's own helpers, as exported: a lone surrogate either way round is U+FFFD, a pair is kept");

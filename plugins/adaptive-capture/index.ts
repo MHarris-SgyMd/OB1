@@ -186,7 +186,7 @@ export default definePlugin({
         };
         const read = () => ctx.db.tx((sql) => sql<OutcomeRow>`
           SELECT id, item_type, title, tags, project, due_date::text AS due_date, confidence, text, capture_key, user_accepted, user_correction, thought_id, completed_at
-            FROM classification_outcomes WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND classified_agent IS NOT DISTINCT FROM ${ctx.caller.agentId ?? null}::text`);
+            FROM classification_outcomes WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND (classified_agent IS NULL OR ${ctx.caller.agentId ?? null}::text IS NULL OR classified_agent = ${ctx.caller.agentId ?? null}::text)`);
         const answered = async (o: OutcomeRow) => ok({
           outcome_id, accepted: o.user_accepted === true, correction: (o.user_correction as CaptureType | null) ?? null,
           thought_id: o.thought_id, threshold: await readThreshold(o.item_type), already: true,
@@ -195,7 +195,7 @@ export default definePlugin({
         // this claim, so a give-back or the completion touches only the claim this call holds.
         const [o] = await ctx.db.tx((sql) => sql<OutcomeRow & { claim_token: string }>`
           UPDATE classification_outcomes SET claimed_at = now(), claim_token = gen_random_uuid()
-           WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND classified_agent IS NOT DISTINCT FROM ${ctx.caller.agentId ?? null}::text
+           WHERE id = ${outcome_id} AND classified_by = ${ctx.caller.name} AND (classified_agent IS NULL OR ${ctx.caller.agentId ?? null}::text IS NULL OR classified_agent = ${ctx.caller.agentId ?? null}::text)
              AND completed_at IS NULL AND (claimed_at IS NULL OR claimed_at < now() - ${LEASE_S}::int * interval '1 second')
           RETURNING id, item_type, title, tags, project, due_date::text AS due_date, confidence, text, capture_key, trust, user_accepted, user_correction, thought_id, completed_at, claim_token::text AS claim_token`);
         if (!o) {
@@ -243,9 +243,11 @@ export default definePlugin({
         });
         if (done === null) {
           // The lease ran out under this call, and another completion took the outcome. A thought this call captured is
-          // said, not hidden: the outcome is the other's.
-          if (thoughtId !== null) return refuse(409, "OUTCOME_TAKEN", { outcome_id, thought_id: thoughtId, message: `the capture outlasted the ${LEASE_S} s lease and another completion took the outcome; the thought captured here is thought_id` });
+          // said, not hidden: the outcome is the other's, unless it records that very thought.
           const [now] = await read();
+          // The other completion captured the same thought (the core folds one text): this call's verdict is that one's.
+          if (thoughtId !== null && now?.completed_at !== null && now?.thought_id === thoughtId) return answered(now);
+          if (thoughtId !== null) return refuse(409, "OUTCOME_TAKEN", { outcome_id, thought_id: thoughtId, message: `the capture outlasted the ${LEASE_S} s lease and another completion took the outcome; the thought captured here is thought_id` });
           if (now?.completed_at !== null && now !== undefined) return answered(now);
           return refuse(409, "OUTCOME_BUSY", { outcome_id, message: "another completion of this outcome is running; ask again once it has answered" });
         }
