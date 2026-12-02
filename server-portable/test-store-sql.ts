@@ -2245,6 +2245,96 @@ console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, m
   await store.releaseClaim({ id: shortId, token: String(short.token), reason: "done", actor });
 }
 
+console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration 159): reviewList calls 159's read by name, the rise age left to the database when the call gives none and 0 passed as 0; a claim stamped waiting ranked before one read from its week's lease, which carries no wait and never rises; one of unknown state unranked; one in work counted; the call's weights read and a bad one raised as 122 raises it; a brain before 159 and a role without the claims each a fault that says which");
+{
+  const { SQL } = await import("bun");
+  const { reviewListHint } = await import("./render.ts");
+  const actor = { name: "smd-4596-list", via: "test" } as never;
+  const MINE = ["SMD-9351", "SMD-9352", "SMD-9353", "SMD-9354"];
+  const before = await store.reviewList({ limit: 100 });
+  const stampedC = await store.claimWork({ issue: "SMD-9351", piece: "PR 3", leaseSeconds: 604800, actor });
+  const leaseC = await store.claimWork({ issue: "SMD-9352", leaseSeconds: 604800, actor });
+  const unknownC = await store.claimWork({ issue: "SMD-9353", actor });
+  const workC = await store.claimWork({ issue: "SMD-9354", actor });
+  const note = 'the word to merge: "ready"';
+  await store.setClaimWaiting({ id: String(stampedC.claim?.id), state: "maintainer", token: String(stampedC.token), note, actor });
+  await store.setClaimWaiting({ id: String(workC.claim?.id), state: "work", token: String(workC.token), actor });
+  type L = Awaited<ReturnType<typeof store.reviewList>>;
+  const mine = (l: L) => l.items.filter((i) => MINE.includes(i.issue));
+  const said = (l: L) => mine(l).map((i) => `${i.rank === null ? "-" : "#"}${i.issue}:${i.waiting.source}${i.risen ? "^" : ""}`).join(" ");
+  // A throw read as an answer named for it.
+  const tried = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f(); } catch (e) { return `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 160)}`; } };
+  try {
+    const l = await store.reviewList({ limit: 100 });
+    const [s, le, u] = [mine(l).find((i) => i.issue === "SMD-9351"), mine(l).find((i) => i.issue === "SMD-9352"), mine(l).find((i) => i.issue === "SMD-9353")];
+    assert(said(l) === "#SMD-9351:stamp #SMD-9352:lease -SMD-9353:unknown" && l.ranked === before.ranked + 2 && l.unknown === before.unknown + 1 && l.total === before.total + 3
+        && l.leftOut.inWork === before.leftOut.inWork + 1 && l.leftOut.parked === before.leftOut.parked && (s?.rank ?? 0) < (le?.rank ?? 0) && l.riseHours === 24,
+      `the store lists the claim stamped waiting before the one read from its week's lease, the one of unknown state unranked after them, and counts the one in work; no rise age given, the database's 24 hours stand (${said(l)}; ranked +${l.ranked - before.ranked}, unknown +${l.unknown - before.unknown}, in work +${l.leftOut.inWork - before.leftOut.inWork}; ${l.riseHours})`);
+    assert(s?.id === stampedC.claim?.id && s?.piece === "PR 3" && s?.holder === "smd-4596-list" && s?.waiting.note === note && s?.waiting.state === "maintainer" && typeof s?.waitedSeconds === "number" && s.waitedSeconds >= 0 && s.waitedSeconds < 600
+        && s.level === 2 && s.levelTerm.term === "unknown" && s.effective === 2 && s.gates === null && s.behind === null && s.queued === 0 && s.size === null && /^\d{4}-\d\d-\d\dT/.test(s.claimedAt) && Date.parse(s.expiresAt) > Date.parse(s.claimedAt),
+      `a row is read into the contract's names: the claim, its state with the note as data, its wait in seconds, its ticket's level and the term that gave it (${JSON.stringify(s).slice(0, 220)})`);
+    assert(le?.waiting.source === "lease" && le.waiting.since === null && le.waitedSeconds === null && le.risen === false && u?.rank === null && u.waiting.state === null && u.waitedSeconds === null,
+      `the claim read from its lease is never a stamp: it carries no wait and is not risen; the one of unknown state has no rank (${JSON.stringify([le?.waiting.source, le?.waitedSeconds, le?.risen, u?.rank])})`);
+    // The rise age: 0 reaches the database as 0 and rises the stamped row alone; a clock a day on rises it under the default.
+    const zero = await store.reviewList({ limit: 100, riseHours: 0 }), later = await store.reviewList({ limit: 100, now: new Date(Date.now() + 25 * 3_600_000).toISOString() });
+    const far = await store.reviewList({ limit: 100, riseHours: 8760, now: new Date(Date.now() + 25 * 3_600_000).toISOString() });
+    assert(said(zero) === "#SMD-9351:stamp^ #SMD-9352:lease -SMD-9353:unknown" && zero.riseHours === 0 && /^#SMD-9351:stamp\^ #SMD-9352:lease/.test(said(later)) && later.riseHours === 24
+        && /^#SMD-9351:stamp #SMD-9352:lease/.test(said(far)) && far.riseHours === 8760,
+      `a rise age of 0 rises the stamped row and never the lease-read one; under the default a clock 25 hours on rises it, and a rise age of a year does not (0: ${said(zero)}; +25 h: ${said(later)}; a year: ${said(far)})`);
+    // The limit, applied after the order: the counts are the whole list's.
+    const one = await store.reviewList({ limit: 1 });
+    assert(one.items.length === 1 && one.total === l.total && one.ranked === l.ranked && one.items[0].id === l.items[0].id, `a limit of 1 shows the first row of the same order, the counts unchanged (${one.items.length} of ${one.total})`);
+    // The weights: read as the agenda's, and 122's raise passed on for the core to answer.
+    const weighed = await store.reviewList({ limit: 100, weights: { unknown: 4 } });
+    const badWeight = await tried(() => store.reviewList({ limit: 100, weights: { nope: 1 } as never }));
+    assert(mine(weighed).every((i) => i.level === 4 && i.levelTerm.value === 4) && typeof badWeight === "string" && /^threw: 22023 not a weight: nope/.test(badWeight),
+      `the call's weights reach 122: unknown at 4 counts each unheld ticket 4, and a name that is no weight is raised 22023 in its words (${mine(weighed).map((i) => i.level).join(",")}; ${String(badWeight).slice(0, 50)})`);
+
+    const admin = new SQL({ url: URL_, max: 1 });
+    try {
+      // A brain before 159: the function is not there. A fault, 42883, and the hint names the migration.
+      await admin`ALTER FUNCTION review_list(int, numeric, jsonb, timestamptz) RENAME TO review_list_away`;
+      let gone: L | string;
+      try { gone = await tried(() => store.reviewList({ limit: 20 })); }
+      finally { await admin`ALTER FUNCTION review_list_away(int, numeric, jsonb, timestamptz) RENAME TO review_list`; }
+      assert(typeof gone === "string" && /^threw: 42883 /.test(gone) && reviewListHint(gone) === " — migration 159 (db/migrations/159_review_list.sql) is not applied" && (await store.reviewList({ limit: 1 })).total === l.total,
+        `on a brain before 159 the read is a fault, 42883, which the hint answers with the migration; put back, it reads again (${String(gone).slice(0, 90)})`);
+
+      // The server's groups with the claims group: the list answers. Without SELECT on work_claim_waits, then on work_claims: a fault naming the table and the fix.
+      const { grantStatements } = await import("../db/config.mjs");
+      await admin.unsafe(`DROP ROLE IF EXISTS smd4596_list_role`);
+      await admin.unsafe(`CREATE ROLE smd4596_list_role LOGIN PASSWORD 'lister'`);
+      await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_list_role`);
+      for (const st of grantStatements("smd4596_list_role", { groups: ["capture", "server", "claims", "priority"] })) await admin.unsafe(st);
+      const { SqlStore } = await import("./store-sql.ts");
+      const role = new SqlStore(URL_!.replace(/\/\/[^@]*@/, "//smd4596_list_role:lister@"), { max: 1 });
+      try {
+        const granted = await tried(() => role.reviewList({ limit: 100 }));
+        await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4596_list_role`);
+        const noWaits = await tried(() => role.reviewList({ limit: 100 }));
+        await admin.unsafe(`REVOKE ALL ON work_claims FROM smd4596_list_role`);
+        const noClaims = await tried(() => role.reviewList({ limit: 100 }));
+        assert(typeof granted !== "string" && said(granted) === said(l) && granted.total === l.total,
+          `a role holding the capture, server, claims and priority groups reads the list as the owner does (${typeof granted === "string" ? granted : said(granted)})`);
+        assert(noWaits === "threw: 42501 review_list reads work_claim_waits, which this role may not: it needs the claims group (migrate.ts --grant gives it)"
+            && noClaims === "threw: 42501 review_list reads work_claims and work_claim_waits, which this role may not: it needs the claims group (migrate.ts --grant gives it)",
+          `a role that may not read the claims is a fault, 42501, naming each table and the fix, never an empty list (${String(noWaits).slice(0, 80)} | ${String(noClaims).slice(0, 80)})`);
+      } finally {
+        await role.close();
+        await admin.unsafe(`DROP OWNED BY smd4596_list_role`);
+        await admin.unsafe(`DROP ROLE smd4596_list_role`);
+      }
+    } finally {
+      await admin.close();
+    }
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    // Released after, so no later section meets them.
+    for (const c of [stampedC, leaseC, unknownC, workC]) await store.releaseClaim({ id: String(c.claim?.id), token: String(c.token), reason: "done", actor }).catch(() => {});
+  }
+}
+
 console.log("\n[21] claimLease reads the lease a renewal starts from by its token, and renew_claim's form by the claim's id too: another claim's id with the token is no lease (SMD-3654)");
 {
   const actor = { name: "smd-3654-store", via: "test" } as never;
