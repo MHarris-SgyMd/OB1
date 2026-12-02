@@ -196,6 +196,8 @@ async function linkThought(ctx: Pick<PluginContext, "db">, l: { contact_id: stri
 
 /** The relationships the brain's model may name a person by: recipes/schema-aware-routing's list, kept as a contact's tag. */
 export const RELATIONSHIPS = ["family", "friend", "colleague", "student", "manager", "professional_contact", "contractor", "service_provider", "other"] as const;
+/** The relationships as the SQL reads them, a JSON array. */
+const RELATIONSHIPS_JSON = JSON.stringify(RELATIONSHIPS);
 /** The part of life a routed note is about, kept on its thought as metadata.crm_domain. */
 export const DOMAINS = ["work", "family", "personal", "health", "finance", "home"] as const;
 /** route_capture's bounds: the text, and how many people one note routes. */
@@ -219,6 +221,9 @@ const wellFormed = (s: string) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|
 export type Mention = { name: string; relationship_type: (typeof RELATIONSHIPS)[number] | null; role: string | null };
 export type Routing = { people: Mention[]; domain: (typeof DOMAINS)[number] };
 
+/** A name as names are compared: lower-case, its white space collapsed and trimmed. */
+const squash = (name: string) => name.toLowerCase().replace(/\s+/g, " ").trim();
+
 /** The model's object read into a routing: anything out of shape is dropped, never trusted. A name named twice is one person. */
 export function readRouting(json: Record<string, unknown>): Routing {
   // A value holding a NUL is none: Postgres stores no NUL in text, and the contact's insert would fail after the capture.
@@ -230,17 +235,14 @@ export function readRouting(json: Record<string, unknown>): Routing {
     if (!p || typeof p !== "object") continue;
     const o = p as Record<string, unknown>;
     const name = str(o.name, 200);
-    if (!name || seen.has(name.toLowerCase())) continue;
-    seen.add(name.toLowerCase());
+    if (!name || seen.has(squash(name))) continue;
+    seen.add(squash(name));
     const rel = typeof o.relationship_type === "string" && (RELATIONSHIPS as readonly string[]).includes(o.relationship_type) ? (o.relationship_type as Mention["relationship_type"]) : null;
     people.push({ name, relationship_type: rel, role: str(o.role, 200) });
   }
   const domain = typeof json.domain === "string" && (DOMAINS as readonly string[]).includes(json.domain) ? (json.domain as Routing["domain"]) : "personal";
   return { people, domain };
 }
-
-/** A name as names are compared: lower-case, its white space collapsed and trimmed. */
-const squash = (name: string) => name.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
  * recipes/schema-aware-routing's near-match rule: the same name, the same first name of three letters or more, or one
@@ -262,7 +264,7 @@ const Routed = z.object({
   linked: z.boolean().describe("The thought is linked to the contact"),
   already_linked: z.boolean(),
   refused: z.string().nullable().describe("Why the thought was not linked: NOTES_FULL, the contact's notes at their limit; NO_SUCH_CONTACT, the contact deleted meanwhile"),
-  relationship_type: z.string().nullable().describe("The relationship the model read, one of the nine, for add_contact's tags when a pending person is added"),
+  relationship_type: z.enum(RELATIONSHIPS).nullable().describe("The relationship the model read, one of the nine, for add_contact's tags when a pending person is added"),
   role: z.string().nullable().describe("The role the model read, for add_contact's title when a pending person is added"),
 });
 
@@ -745,7 +747,8 @@ export default definePlugin({
         // answers on.
         if (captured.value.existed !== true) await ctx.call("update_thought", { id: thoughtId, metadata_patch: { crm_domain: routing.domain } });
         // Marked as link_thought marks a thought: by the trust it is stamped with. A fresh capture's is the declaration capped at
-        // the key's kind; a re-capture's is the first capture's, read back.
+        // the key's kind; a re-capture's is the thought's stamp as it stands, read back.
+        const zone = zoneOf(time_zone);
         let ingested = (await ctx.caller.trust(trust ?? null)) === "ingested";
         if (captured.value.existed === true) {
           const stamped = await ctx.call("fetch", { id: thoughtId });
@@ -763,13 +766,12 @@ export default definePlugin({
               const tag = m.relationship_type;
               // A relationship tag only on a contact that has none yet (as the recipe filled relationship_type only when
               // empty), and within the 30 tags add_contact and update_contact allow.
-              const rels = JSON.stringify(RELATIONSHIPS);
               await sql`
                 UPDATE professional_contacts SET
                   title = coalesce(title, ${m.role}::text),
-                  tags = CASE WHEN (${tag}::text IS NOT NULL AND NOT (tags && ARRAY(SELECT jsonb_array_elements_text(${rels}::text::jsonb))) AND cardinality(tags) < 30) THEN array_append(tags, ${tag}::text) ELSE tags END,
+                  tags = CASE WHEN (${tag}::text IS NOT NULL AND NOT (tags && ARRAY(SELECT jsonb_array_elements_text(${RELATIONSHIPS_JSON}::text::jsonb))) AND cardinality(tags) < 30) THEN array_append(tags, ${tag}::text) ELSE tags END,
                   updated_at = now()
-                 WHERE id = ${exact.id} AND ((title IS NULL AND ${m.role}::text IS NOT NULL) OR (${tag}::text IS NOT NULL AND NOT (tags && ARRAY(SELECT jsonb_array_elements_text(${rels}::text::jsonb))) AND cardinality(tags) < 30))`;
+                 WHERE id = ${exact.id} AND ((title IS NULL AND ${m.role}::text IS NOT NULL) OR (${tag}::text IS NOT NULL AND NOT (tags && ARRAY(SELECT jsonb_array_elements_text(${RELATIONSHIPS_JSON}::text::jsonb))) AND cardinality(tags) < 30))`;
               out.push({ m, action: "found", contact: { id: exact.id, name: exact.name }, similar: null });
               continue;
             }
@@ -793,7 +795,7 @@ export default definePlugin({
             people.push({ ...base, linked: false, already_linked: false, refused: null });
             continue;
           }
-          const l = await linkThought(ctx, { contact_id: r.contact.id, thought_id: thoughtId, text: note, ingested, zone: zoneOf(time_zone) });
+          const l = await linkThought(ctx, { contact_id: r.contact.id, thought_id: thoughtId, text: note, ingested, zone });
           if ("full" in l) people.push({ ...base, linked: false, already_linked: false, refused: "NOTES_FULL" });
           else if ("missing" in l) people.push({ ...base, linked: false, already_linked: false, refused: "NO_SUCH_CONTACT" });
           else people.push({ ...base, linked: true, already_linked: l.already_linked, refused: null });
