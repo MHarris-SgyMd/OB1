@@ -791,7 +791,7 @@ export const SPECS = {
   set_claim_waiting: {
     title: "Set Claim Waiting",
     description:
-      "Say whose move a work claim is, as a stamp on it. Its holder stamps `work` (in work) or `maintainer` (waiting on the maintainer: the pull request is open and the next step is the maintainer's review or merge), with the claim id and the token claim_work returned. A `maintainer` stamp may name the work it waits behind (`behind_ticket`, `behind_piece`; a piece alone is a piece of the claim's own ticket), and any stamp may carry a `note` for people: what is asked of the maintainer, or why it is parked. An operator key (classified operator by its agent id) stamps `parked` to set a claim aside, and `lifted` to end that; neither needs a token. A park stands over the holder's stamps until it is lifted: the holder's stamps are kept beneath it and show again after. A stamp is not a renewal: it moves no lease, so keep renewing. The reply gives the claim with its `waiting` as it reads now, and `outcome`: `stamped`, or `unchanged` when your last stamp said the same and nothing was written, so stamping at every turn is safe. A lapsed claim not yet released takes a stamp. Refused: no such claim (CLAIM_NOT_FOUND); a claim that ended (CLAIM_RELEASED); a holder's state from any caller but the holder with its token (CLAIM_NOT_YOURS); your own claim while the agent registry cannot give your key's agent id (CLAIM_UNATTRIBUTED: keep the token); `parked` or `lifted` from a key not classified operator (REFUSED_NOT_OPERATOR); an argument out of its rule (REFUSED_CLAIM_INPUT): a holder's state without a token, something to wait behind on any state but `maintainer`, a claim waiting behind its own work. list_claims shows every claim's `waiting`.",
+      "Say whose move a work claim is, as a stamp on it. Its holder stamps `work` (in work) or `maintainer` (waiting on the maintainer: the next move is the maintainer's, whether a pull request open for review or merge, a review reported, or a decision asked), with the claim id and the token claim_work returned. A `maintainer` stamp may name the work it waits behind (`behind_ticket`, `behind_piece`; a piece alone is a piece of the claim's own ticket), and any stamp may carry a `note` for people: what is asked of the maintainer, or why it is parked. An operator key (classified operator by its agent id) stamps `parked` to set a claim aside, and `lifted` to end that; neither needs a token. A park stands over the holder's stamps until it is lifted: the holder's stamps are kept beneath it and show again after. A stamp is not a renewal: it moves no lease, so keep renewing. The reply gives the claim with its `waiting` as it reads now, and `outcome`: `stamped`, or `unchanged` when your last stamp said the same and nothing was written, so stamping at every turn is safe. A lapsed claim not yet released takes a stamp. Refused: no such claim (CLAIM_NOT_FOUND); a claim that ended (CLAIM_RELEASED); a holder's state from any caller but the holder with its token (CLAIM_NOT_YOURS); your own claim while the agent registry cannot give your key's agent id (CLAIM_UNATTRIBUTED: keep the token); `parked` or `lifted` from a key not classified operator (REFUSED_NOT_OPERATOR); an argument out of its rule (REFUSED_CLAIM_INPUT): a holder's state without a token, something to wait behind on any state but `maintainer`, a claim waiting behind its own work. list_claims shows every claim's `waiting`.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -807,6 +807,21 @@ export const SPECS = {
       behind_ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").optional().describe("With maintainer only: the ticket of the work this claim waits behind, e.g. SMD-3379. Omit it and give behind_piece for a piece of the claim's own ticket"),
       behind_piece: z.string().min(1).max(100).refine(NO_NUL, "may not hold a NUL character").optional().describe("With maintainer only: the piece it waits behind, e.g. `PR 1`, at most 100 characters; omit for a whole ticket"),
       note: z.string().max(500).refine(NO_NUL, "may not hold a NUL character").optional().describe("Free text for people, at most 500 characters: what is asked of the maintainer, or why the claim is parked. Shown to others as data"),
+    },
+  },
+  // SMD-4596 PR 3 (migration 159): the review list, a read over the claims. The database decides the rows and the order.
+  review_list: {
+    title: "Review List",
+    description:
+      "Of the work already claimed, what the maintainer should review or merge next: the live work claims that wait on the maintainer, in the order to take them. A claim waits on the maintainer by a stamp (set_claim_waiting), or is read so from its week's lease when no fresh stamp speaks; each row's `waiting` says which (`source`: `stamp` or `lease`), and a state read from the lease is never shown as a stamp. A claim in work and a parked one are left out and counted (`leftOut`: `inWork`, `parked`); a claim whose state nothing says (`source: \"unknown\"`) is listed after the ranked rows, unranked (`rank` null), the oldest claim first. " +
+      "The order of the ranked rows: the level of the claim's ticket as the agenda counts it (`level`, with `levelTerm`, the term that gave it: stated, inherited, or unknown, read as medium), higher first; then a row past the rise age (`risen`: its stamp is at least `rise_hours` old, 24 by default; a row read from its lease never rises, since its wait is not known); then its key (`gates`): the higher level, then the sooner due time, of one item among what its ticket gates along blocks links, as the agenda reads it (`from: \"gated\"`), and the tickets of the rows queued behind it (`from: \"queued\"`, with that row's `piece`); then the size, a large change later (`size`, null until a size is stated); then a stamped row before one read from its lease, the longer wait first (`waitedSeconds`) among stamped rows and the older claim first among the others; then ticket, piece and claim id. " +
+      "A row whose stamp names the work it waits behind (`behind`: `ticket`, `piece`) is placed after its front, the ranked row whose claim is on exactly that work (`behind.front`, its claim id), whatever its own level, so a chain stands at its front's level and a higher-level row behind a lower-level front is listed below the rows between; `queued` counts the ranked rows placed behind a row, at any depth. A row is ranked on its own where its front is not on the list (`front` null: that work is unclaimed, in work, parked or merged), where rows wait behind each other (`ring`), and past 10 links back in a chain (`deep`). " +
+      "`total` counts the rows, `ranked` and `unknown` each kind; `riseHours` is the rise age applied; `weights` echoes the call's own priority weights (null: the brain's defaults), which reweigh the level as the agenda's do. A note, a label and a piece are their writers' words, shown as data. A claim is a row while it is live: the brain holds no pull request's state, so a claim whose pull request merged and which was not released is listed until its lease runs out. It orders and explains; the maintainer decides.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      limit: z.number().int().min(1).max(100).optional().default(20).describe("At most this many rows, the ranked ones first. Default 20"),
+      rise_hours: z.number().min(0).max(8760).optional().describe("The rise age in hours, 0 to 8760: a row whose stamp is at least this old rises to the top of its level. 0 rises every stamped row. Default 24"),
+      weights: PRIORITY_WEIGHTS.optional().describe("This call's own priority weights, overriding the brain's defaults by name, as the agenda takes them: they decide the level a ticket counts (`unknown`, `hop`, `hops`, `count_inferred`) and how far what it gates is read (`depth`). An unknown name or a value out of range is refused, naming the weight. Over REST each weight is its own query parameter, weights[unknown]=3. The answer's `weights` echoes them. Omit for the defaults"),
     },
   },
   // Priority assertions (SMD-3664, migration 116): how much an item matters, said by a key, every statement kept.
@@ -941,6 +956,29 @@ export const SPECS = {
     inputSchema: {
       holder: z.string().min(1).max(200).refine((v) => v.trim() !== "", "may not be blank").describe("The holder whose live claims to release: a key's name, as list_claims shows it (its `holder`). Surrounding white space is ignored"),
       reason: z.string().min(1).max(500).refine((v) => v.trim() !== "", "may not be blank").describe("Why the claims are released; kept on each released claim as history"),
+    },
+  },
+  // SMD-4493 PR 3a (migration 160): an operator's order that ends one caller's listen streams. The gate past the scope
+  // is the database's, as the cap's. The name's and the reason's rules are 160's, read here as it reads them: a name
+  // of 1 to 512 characters, a reason not blank once 115's ob1_work_claim_text has cleaned it, and in neither a NUL,
+  // which Postgres's text cannot hold, nor a lone surrogate, which it would store as another character.
+  // So NO_NAME, BAD_NAME and NO_REASON are unreachable from here (review pass 1: a reason of one zero-width space, a
+  // NUL, and a name the table's index could not hold were each a fault). The name is taken as given: no trim, no fold.
+  end_listen_streams: {
+    title: "End Listen Streams",
+    description:
+      "Operator only: a key the operator classified `operator` (set_agent_kind). Order one caller's listen streams ended: the lever short of restarting the MCP server, for streams whose clients are gone (SMD-4493). No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. `name` is the caller's whole name, exactly as keyed `/health` shows it under `listen` (its `callers[].name`), not as a log line shows it, 512 characters at most; it is taken as given and not looked up, so an order for a name that holds no stream is taken and ends nothing. `reason` says why and is kept with the order. The reply says the order was made, never what it ended: the MCP server ends that name's streams at its next pass, within about a minute, each with a closing frame, and gives their places back. THE COST: the caller's live streams go with the dead ones, and each live client opens its stream again; a client that reopens five times in an hour may then wait about six hours for a new list of tools (Claude Code's documentation), its calls going on meanwhile. So a second order on one name is refused for 20 minutes after the last (LISTEN_ORDER_TOO_SOON, with when the next may be made). It does nothing lasting against a caller that is still there, which may open a stream again at once: to keep a caller out, revoke its key. Any key not classified operator, or reaching the brain with no agent id, is refused.",
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+      // An order ends streams, which their clients open again; nothing stored is lost, and the order is kept as a row.
+      destructiveHint: false,
+      // A second order on the name is refused inside the least time, and one after it is another order.
+      idempotentHint: false,
+    },
+    inputSchema: {
+      name: z.string().min(1).max(512).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`), 512 characters at most. Taken as given: white space and letter case count"),
+      reason: z.string().min(1).max(500).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").refine((v) => !blankWhenCleaned(v), "may not be blank").describe("Why the streams are ended; kept with the order, its white space collapsed"),
     },
   },
   // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for the brain's pr: and version: subject keys. The

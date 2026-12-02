@@ -68,6 +68,8 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   SUBJECT_REPO_TOO_MANY_KEYS: 409,
   REFUSED_SUBJECT_REPO_INPUT: 400,
   RELEASE_HOLDER_UNATTRIBUTED: 503,
+  LISTEN_ORDER_UNATTRIBUTED: 503,
+  LISTEN_ORDER_TOO_SOON: 409,
   ITEM_NOT_FOUND: 404,
   ITEM_NOT_YOURS: 403,
   REFUSED_PRIORITY_INPUT: 400,
@@ -168,6 +170,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   release_claim: { method: "POST", path: "/v1/claims/{id}/release", ok: 200, call: CALLS.release_claim },
   // Whose move a claim is (SMD-4596, migration 158): a stamp, the holder's token in the body as a renewal's is.
   set_claim_waiting: { method: "POST", path: "/v1/claims/{id}/waiting", ok: 200, call: CALLS.set_claim_waiting },
+  // The review list (SMD-4596 PR 3, migration 159): the limit, the rise age and the weights in the query string, as the agenda takes its own.
+  review_list: { method: "GET", path: "/v1/review-list", ok: 200, call: CALLS.review_list },
   // Priority assertions (SMD-3664, migration 116): an item by its kind and key in the path; a reason rides the body.
   set_priority: { method: "POST", path: "/v1/priorities/{kind}/{key}", ok: 200, call: CALLS.set_priority },
   clear_priority: { method: "DELETE", path: "/v1/priorities/{kind}/{key}", ok: 200, call: CALLS.clear_priority },
@@ -177,6 +181,9 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // The operator's repository for the brain's pr: and version: subject keys (SMD-3887 PR 3b-2, migrations 153 and 155).
   set_subject_repo: { method: "POST", path: "/v1/subject-repo", ok: 200, call: CALLS.set_subject_repo },
   release_holder_claims: { method: "POST", path: "/v1/claims/release-holder", ok: 200, call: CALLS.release_holder_claims },
+  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 160): the order is a row,
+  // which the MCP server is to read on its pass (its next change: nothing does yet).
+  end_listen_streams: { method: "POST", path: "/v1/listen-streams/orders", ok: 200, call: CALLS.end_listen_streams },
   priority_history: { method: "GET", path: "/v1/priorities/{kind}/{key}", ok: 200, call: CALLS.priority_history },
   // The priority review's findings (SMD-3671 PR 2, migration 142): the list's filters in the query, a decision in the body.
   list_priority_findings: { method: "GET", path: "/v1/priority-findings", ok: 200, call: CALLS.list_priority_findings },
