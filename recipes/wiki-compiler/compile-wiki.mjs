@@ -90,9 +90,13 @@ function parseArgs(argv) {
     else if (current === "--entity-batch-min-linked") args.entityBatchMinLinked = Number(next()) || args.entityBatchMinLinked;
     else if (current === "--entity-output-mode") args.entityOutputMode = next();
     else if (current === "--gmail-limit") args.gmailLimit = Number(next()) || 0;
-    else if (["--skip-extraction", "--require-extraction", "--extract-limit"].includes(current)) {
-      // The entity-extraction phase triggered the vendored worker, retired with SMD-3319: the brain's own extract
-      // pass (db/extract-entities.ts, run by sleep) writes the core's entities.
+    // The entity-extraction phase triggered the vendored worker, retired with SMD-3319: the brain's own extract pass
+    // (db/extract-entities.ts, run by sleep) writes the core's entities. A schedule that skipped the phase, or bounded
+    // it, asks for what now always happens, so it runs on with a warning; one that required it cannot be served.
+    else if (current === "--skip-extraction" || current === "--extract-limit") {
+      if (current === "--extract-limit") next();
+      console.warn(`[wiki-compiler] ${current} ignored: the entity-extraction phase is gone — its worker retired (SMD-3319); the brain's own extract pass writes entities`);
+    } else if (current === "--require-extraction") {
       throw new Error(`${current}: the entity-extraction phase is gone — its worker retired (SMD-3319); the brain's own extract pass writes entities`);
     } else throw new Error(`Unknown flag: ${current}`);
   }
@@ -187,7 +191,7 @@ function spawnNode(scriptPath, scriptArgs, envOverrides = {}) {
 function startManifest(args) {
   return {
     recipe: "wiki-compiler",
-    version: "1.0.0",
+    version: "1.1.0",
     started_at: new Date().toISOString(),
     repo_root: REPO_ROOT,
     out_dir: args.outDir,

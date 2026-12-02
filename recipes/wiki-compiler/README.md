@@ -24,7 +24,7 @@ That gives you the Karpathy-style "readable compiled understanding" layer withou
 3. Generates **topic wiki pages** from the core `thoughts` table.
 4. Optionally backfills **Gmail thread wiki pages**.
 
-Its first phase used to trigger the vendored entity-extraction worker. That worker retired (SMD-3319), and the phase with it: the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities` and migration 016's `thought_entities`, keyed to them. The typed-edge phase samples pairs from `thought_entities` alone (016's, on a stack brain); the entity pages join the community `entities` and `edges`, which nothing that runs on a stack brain fills now (entity-wiki's move to the REST core is SMD-2143). The old `--skip-extraction`, `--require-extraction` and `--extract-limit` flags now stop the wrapper with that reason.
+Its first phase used to trigger the vendored entity-extraction worker. That worker retired (SMD-3319), and the phase with it: the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities` and migration 016's `thought_entities`, keyed to them. The typed-edge phase samples pairs from `thought_entities` alone (016's, on a stack brain); the entity pages join the community `entities` and `edges`, which nothing that runs on a stack brain fills now (entity-wiki's move to the REST core is SMD-2143). Of its old flags, `--require-extraction` now stops the wrapper with that reason, since nothing can be extracted; `--skip-extraction` and `--extract-limit` (with its value) are ignored with a warning, so a schedule that used them runs on.
 
 The result is a compiled wiki directory plus a manifest of what ran.
 
