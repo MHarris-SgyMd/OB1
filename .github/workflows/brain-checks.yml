@@ -340,6 +340,14 @@ jobs:
       # left owed. No key, no network.
       - name: The agent runner's reads before a publish
         run: bun scripts/agent-runner/precheck-check.ts --self-check
+      # SMD-4087 cut 3b-3a: step 0's reconcile of the runner's open runs
+      # (reconcile.ts) — a run that died handed back (its leftover session
+      # ended, its clone deleted, its claim released), and owed releases, moves,
+      # relabels and comments retried, each Linear write guarded by the ticket as
+      # it is now — over real records and token files in a temp state directory,
+      # with a stubbed fetch, Linear client and process table. No key, no network.
+      - name: The agent runner's reconcile
+        run: bun scripts/agent-runner/reconcile-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
