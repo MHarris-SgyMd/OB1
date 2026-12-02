@@ -178,8 +178,8 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // `\s{2}` read a blank line as the gap, and a bare key on its own line before one went out); a non-breaking or
   // other Unicode space is a gap still, as db/sensitivity.ts reads it after its fold (review pass 3).
   // SMD-4767: the rule looks for a hex digit where it stands before it reads back. Bun's JIT skips to the next place a
-  // match can start, but not once the rule has read some texts with hex in them (a run of 16 hex digits, two short git
-  // shas), and then only in text of their width, one-byte or two-byte: from then on each place in a run of white space
+  // match can start, but not when the rule's first text of a width (one-byte or two-byte) is one of some texts with hex
+  // in them (a run of 16 hex digits, a short git sha): then, in text of that width, each place in a run of white space
   // ran the lookbehinds, each reading back over the run, and 400 KB took over 90 s. The lookahead keeps every match:
   // each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
   // A work claim's token (migration 115, SMD-3598): `wc_` and 64 lowercase hex digits, which proves a claim to any
@@ -199,6 +199,7 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
   // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
   // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // It looks for a hex digit before it reads back, as the 64-hex rule does (SMD-4767, above).
   // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
   // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
   // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
