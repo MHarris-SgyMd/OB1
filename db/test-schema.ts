@@ -25749,6 +25749,16 @@ console.log("\n[144] Migration 159: the settled parts' listing — list_settled_
     const statusCheck = (await one<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'settled_parts_status_check'`))?.d ?? "";
     assert([...statusCheck.matchAll(/'([a-z]+)'::text/g)].map((m) => m[1]).join() === PART_STATUSES.join() && PART_STATUSES.length === 4,
       `151's CHECK on a part's status names the reader's four, in its order (${statusCheck})`);
+    // PR 3a-2, review pass 4. A whole-thought proposal's statuses and verdicts are the store's two lists, from which
+    // the settled parts' value, the proposals' selection and each tool's input are made: the table's own CHECKs name
+    // the same words, read here as 151's is above. (The lists were compared with words typed in a test, and the
+    // status CHECK read by a pattern that a fifth word also matches: a status added by a later file passed.)
+    const { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } = await import("../server-portable/store.ts");
+    const wholeChecks = (await q<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND contype = 'c'`)).map((r) => r.d);
+    const wordsOf = (column: string) => [...(wholeChecks.find((d) => new RegExp(`^CHECK \\(\\(${column} = ANY \\(`).test(d)) ?? "").matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]);
+    assert([...wordsOf("status")].sort().join() === [...PROPOSAL_STATUS_WORDS].sort().join() && wordsOf("status").length === 4
+        && [...wordsOf("verdict")].sort().join() === [...PROPOSAL_VERDICT_WORDS].sort().join() && wordsOf("verdict").length === 3,
+      `the proposals' CHECKs on a status and on a verdict name the store's two lists of them, no word more and none fewer (${wordsOf("status").join()}; ${wordsOf("verdict").join()})`);
 
     // The listing asks that rule of each text as it stands. A context that reaches its text's edge exactly is not
     // cut; a statement the text says first inside a longer word is shown at its first place as whole words.

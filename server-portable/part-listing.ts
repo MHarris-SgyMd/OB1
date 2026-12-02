@@ -86,6 +86,17 @@ export type PartPage = { parts: SettledPart[]; next: PartPosition | null; remain
 
 const text = (v: unknown): string | null => (v == null ? null : String(v));
 
+/**
+ * The thought that holds a part's statement, as every reader takes it: `newer`, or else `older`. 151's CHECK admits
+ * the two words alone; a value off the wire can carry another, and it is read as the older thought's. One rule for
+ * the listing's row, the block and the reply's value (SMD-4446 PR 3a-2, review pass 4: each had typed it, and the
+ * two in render.ts had each read the raw word once in an earlier pass).
+ */
+export const holderOf = (p: { holder?: unknown }): "older" | "newer" => (p.holder === "newer" ? "newer" : "older");
+/** The quote a part takes from one side: the statement from its holder, the words that show it from the other thought. */
+export const sideQuote = (p: { holder?: unknown; statement: PartQuote; shownBy: PartQuote }, side: "older" | "newer"): PartQuote =>
+  holderOf(p) === side ? p.statement : p.shownBy;
+
 /** list_settled_parts's row → SettledPart. */
 export function normalisePart(r: Record<string, unknown>): SettledPart {
   const quote = (name: "statement" | "shown_by"): PartQuote =>
@@ -99,7 +110,7 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
   return {
     id: String(r.id),
     status: String(r.status) as PartStatus,
-    holder: r.holder === "newer" ? "newer" : "older",
+    holder: holderOf(r),
     word: String(r.word),
     group: String(r.word_group) as PartGroup,
     reason: String(r.reason),
