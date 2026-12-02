@@ -209,7 +209,7 @@ const PROBE_REACH = "host.docker.internal:11434", BRAIN_PORT = "8012";
  * probe; anything else that is not 0 is a first check that was not made,
  * bun's own exit 1 for a script it could not run among them.
  */
-export const afterUpSays = (code: number): "forwards" | "forwards nothing" | "not made" => (code === 0 ? "forwards" : code === 3 ? "forwards nothing" : "not made");
+export const afterUpSays = (code: number): "passed" | "failed" | "not made" => (code === 0 ? "passed" : code === 3 ? "failed" : "not made");
 
 /**
  * scripts/podman-forwarding.ts around this candidate's `up` (SMD-2929,

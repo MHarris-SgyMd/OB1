@@ -44,12 +44,11 @@
 # that check could not be made); or its check passed and a probe failed (a
 # container did not reach REACH, or PORT sent nothing back). It returns 0
 # otherwise: a probe that could not be made is said and is no stop. A first
-# check that
-# was not made is said and is no stop, since the launcher's own wait for its
-# stack is still to come: a machine that could not be read, a machine that
-# holds no network of PROJECT (the engine is podman's and not that
-# machine's), or a bun that could not run the script (bun's own failures
-# exit 1).
+# check that was not made is said and is no stop, since the launcher's own
+# wait for its stack is still to come: a machine that could not be read, a
+# machine that holds no network of PROJECT (the engine is podman's and not
+# that machine's), or a bun that could not run the script (bun's own
+# failures exit 1).
 #
 # It needs bun on PATH, and runs the script beside this directory.
 

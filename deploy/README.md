@@ -1875,10 +1875,13 @@ bun scripts/podman-forwarding.ts probe --project open-brain \
   stack's own server image, which has `bun`), opens one connection to
   HOST:PORT. A connection that opens and one the host refuses both say the
   network reaches the host, so a provider that is down fails no probe; five
-  seconds with no answer, or no route, says it does not. With `--port N`,
-  this host asks `127.0.0.1:N` for a byte: a port that takes the connection
-  and sends nothing back is what a published port gives where its network
-  forwards nothing. Exit 1 where a network does not reach or the port is
+  seconds with no answer, or no route in the container to that address,
+  says it does not. A name the container could not look up says nothing of
+  the network: that probe was not made. With `--port N`, this host asks
+  `127.0.0.1:N` for a byte, three times at most: a port that takes the
+  connection and sends nothing back in seven seconds is what a published
+  port gives where its network forwards nothing. Each of the two is made
+  whatever became of the other. Exit 1 where a network does not reach or the port is
   silent; exit 2 where a probe could not be made and none failed (the image
   is not there, a name did not resolve, nothing listens on the port yet).
   It writes nothing: each container is removed as it ends. `after-up` takes
@@ -1894,10 +1897,12 @@ bun scripts/podman-forwarding.ts probe --project open-brain \
   the machine at the check after the clean also stops a canary whose network
   was mended, and the lines above the stop say which it was. A first check
   that was not made is said, and that wait is what holds. Both hand
-  `after-up` a probe: the stack's server image, the host as its REST core
-  dials it (the provider's own port where the provider is on the host, a
-  port nothing listens on where it is elsewhere, since a provider out on
-  the internet is no measure of the network), and its published port. A
+  `after-up` a probe: the stack's server image, the host, and the stack's
+  published port. `canary.sh` reaches for the host as its REST core dials
+  it: the provider's own port where the provider is on the host, a port
+  nothing listens on where it is elsewhere, since a provider out on the
+  internet is no measure of the network. The eval kit reaches for
+  `host.docker.internal:11434`, as its own env file is first written. A
   probe that fails stops the run as the check does. Neither launcher can
   name a machine: where podman's default one is stopped and another runs, each
   run says so and makes no check. A stack brought up by hand, stable's

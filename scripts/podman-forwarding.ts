@@ -47,9 +47,10 @@
  *         network of project NAME, a throwaway container from IMAGE opens one connection to HOST:PORT. IMAGE is
  *         one the machine holds already and that holds bun: the stack's own server image. A connection that
  *         opens, and one the host refuses, both say the network reaches it; five seconds with no answer, or no
- *         route, says it does not. With --port N: this host asks 127.0.0.1:N for a byte, and a port that takes
- *         the connection and sends nothing back is what a published port gives where its network forwards
- *         nothing. Exit 1 where a network does not reach or the port is silent; 2 where a probe could not be
+ *         route in the container to the address, says it does not. With --port N: this host asks 127.0.0.1:N
+ *         for a byte, three times at most, and a port that takes the connection and sends nothing back in
+ *         seven seconds is what a published port gives where its network forwards nothing. Each of the two is
+ *         made whatever became of the other. Exit 1 where a network does not reach or the port is silent; 2 where a probe could not be
  *         made and none failed (the image not there, a name that did not resolve, nothing listening on the port
  *         yet); 0 otherwise. Nothing is written: each container is removed as it ends. after-up takes the same
  *         options and probes once a check has passed: a probe that fails is its exit 3 too, and one that could
@@ -77,7 +78,7 @@
  * rootful Linux hosts), but this reads a machine and nothing else. Exit 2 is a usage error, or podman or the
  * machine failing, at any point of a run, either write's own call included: never a pass (after-up, once its
  * first check has failed, answers such a failure with its 3). A call is given two minutes and then killed, which
- * is such a failure whatever status it leaves. A fault of this script's own is exit 2 too, said in a line.
+ * is such a failure whatever status it leaves; the probe's own call is given less, by its networks. A fault of this script's own is exit 2 too, said in a line.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -129,11 +130,15 @@ function parseArgs(argv: string[]): Opts {
   if (out.verb === "after-up" && !out["--project"]) return { error: "after-up needs --project NAME: it judges the stack just brought up" };
   if (out.verb === "probe" && !out["--project"]) return { error: "probe needs --project NAME: it runs a container on each outward network of one stack" };
   for (const name of ["--image", "--reach", "--port"]) if (out[name] && !probes) return { error: `${name} goes with after-up and probe` };
-  if ((out["--image"] === undefined) !== (out["--reach"] === undefined)) return { error: "--image and --reach go together: the image a container is run from on each network, and what it is to reach" };
   if (out.verb === "probe" && !out["--image"] && !out["--port"]) return { error: "probe needs something to probe: --image IMAGE --reach HOST:PORT, --port N, or both" };
-  if (typeof out["--image"] === "string" && !IS_IMAGE.test(out["--image"])) return { error: `--image takes an image's name as a command line takes it plainly (${quoted(out["--image"])})` };
-  if (typeof out["--reach"] === "string" && !reachOf(out["--reach"])) return { error: `--reach takes HOST:PORT, a host's name or an IPv4 address and a port (${quoted(out["--reach"])})` };
-  if (typeof out["--port"] === "string" && !isPort(out["--port"])) return { error: `--port takes a port number, 1 to 65535 (${quoted(out["--port"])})` };
+  const unprobed = (out["--image"] === undefined) !== (out["--reach"] === undefined) ? "--image and --reach go together: the image a container is run from on each network, and what it is to reach"
+    : typeof out["--image"] === "string" && !IS_IMAGE.test(out["--image"]) ? `--image takes an image's name as a command line takes it plainly (${quoted(out["--image"])})`
+    : typeof out["--reach"] === "string" && !reachOf(out["--reach"]) ? `--reach takes HOST:PORT, a host's name or an IPv4 address and a port (${quoted(out["--reach"])})`
+    : typeof out["--port"] === "string" && !isPort(out["--port"]) ? `--port takes a port number, 1 to 65535 (${quoted(out["--port"])})` : "";
+  // probe refuses such a word. after-up keeps it for later: its check is made all the same, and the probe is
+  // then said not to have been, where a refusal here would cost a launcher the check as well.
+  if (unprobed && out.verb !== "after-up") return { error: unprobed };
+  if (unprobed) out.unprobed = unprobed;
   return out;
 }
 
@@ -465,34 +470,44 @@ function main(opts: Opts, say: (line: string) => void): number {
   }
 }
 
+/** The mark on the container's one word: no other line of its run, the engine's own among them, is taken for it. */
+const MARK = "ob1-probe:";
 /**
- * What the probe's container runs: one TCP connection to HOST PORT, and one word for how it went. A connection
- * that opens and one that is refused are both the host's answer; five seconds with none is not. It holds no quote
+ * What the probe's container runs: it looks HOST up, opens one TCP connection to it at PORT, and prints one word
+ * for how that went. `connected` and `refused` are the host's answer; `timeout` is five seconds with none. bun
+ * gives every connection that fails at once the code of a refusal, one with no route among them (measured in a
+ * container with no network), so a refusal is `refused` only where the container's own route table has a route
+ * to the address, and `noroute` where it has none. A name that could not be looked up, or took five seconds, is
+ * `lookup:CODE`: no word on the network, and kept apart from the connection's own five seconds. It holds no quote
  * of the single kind and no dollar sign: it travels as one single-quoted word of the script the machine runs.
  */
 const REACH_JS = [
-  'const net = require("node:net"); const [host, port] = process.argv.slice(1);',
-  'const s = net.connect({ host, port: Number(port) }); s.setTimeout(5000);',
-  'const end = (w) => { console.log(w); s.destroy(); process.exit(0); };',
-  's.on("connect", () => end("connected")); s.on("timeout", () => end("timeout")); s.on("error", (e) => end("error:" + e.code));',
+  'const net = require("node:net"), dns = require("node:dns"), fs = require("node:fs"); const [host, port] = process.argv.slice(1); let s = null;',
+  `const end = (w) => { console.log("${MARK}" + w); if (s) s.destroy(); process.exit(0); };`,
+  'const le = (h) => { const v = parseInt(h, 16); return (v & 255) * 16777216 + ((v >>> 8) & 255) * 65536 + ((v >>> 16) & 255) * 256 + (v >>> 24); };',
+  'const routed = (ip) => { try { const n = ip.split(".").reduce((a, b) => a * 256 + Number(b), 0); if (n >>> 24 === 127) return true; return fs.readFileSync("/proc/net/route", "utf8").split("\\n").slice(1).some((l) => { const f = l.split("\\t"); return f.length > 7 && ((n & le(f[7])) >>> 0) === le(f[1]); }); } catch (e) { return null; } };',
+  'const slow = setTimeout(() => end("lookup:timeout"), 5000);',
+  'dns.lookup(host, { family: 4 }, (e, ip) => { clearTimeout(slow); if (e) return end("lookup:" + e.code); s = net.connect({ host: ip, port: Number(port) }); s.setTimeout(5000);',
+  's.on("connect", () => end("connected")); s.on("timeout", () => end("timeout")); s.on("error", (x) => end(x.code === "ECONNREFUSED" ? (routed(ip) === false ? "noroute" : "refused") : "error:" + x.code)); });',
 ].join(" ");
+/** The engine ends a probe's container that has not ended by itself in this many seconds, and removes it. */
+const RUN_LIMIT_S = 20;
 /**
  * The probe as an engine's host runs it: for each network a throwaway container on that network alone, from an
  * image already there (never pulled, and with no healthcheck of the image's own, which would outlive the few
- * seconds it runs), which opens the one connection. The engine ends a container that has not ended by itself in
- * RUN_LIMIT_S seconds and removes it: one that hung would otherwise stay on the stack's network, which then could
- * not be removed. `cli` is the engine's own program where the
- * script runs: `podman`, inside its machine. A line per network: its name, the run's status, the last line it
- * printed. Every word that goes in unquoted has been held to its form.
+ * seconds it runs), which opens the one connection. One that hung would otherwise stay on the stack's network,
+ * which then could not be removed: so the engine's limit. `cli` is the engine's own program where the script runs:
+ * `podman`, inside its machine. A line per network: its name, the run's status, the marked word where the run
+ * printed one, and the last line it printed, which is the engine's reason where it did not run. Every word that
+ * goes in unquoted has been held to its form.
  */
-const RUN_LIMIT_S = 20;
 function probeScript(cli: string, nets: string[], image: string, host: string, port: string): string {
   return `${[
     "i=0",
     `for net in ${nets.join(" ")}; do`,
     "  i=$((i + 1))",
     `  out="$(${cli} run --rm --pull=never --no-healthcheck --timeout=${RUN_LIMIT_S} --name "ob1-forwarding-probe-$$-$i" --network "$net" --entrypoint bun ${image} -e '${REACH_JS}' ${host} ${port} 2>&1 </dev/null)"; rc=$?`,
-    `  printf 'probe\\t%s\\t%s\\t%s\\n' "$net" "$rc" "$(printf '%s\\n' "$out" | tail -n 1)"`,
+    `  printf 'probe\\t%s\\t%s\\t%s\\t%s\\n' "$net" "$rc" "$(printf '%s\\n' "$out" | grep '^${MARK}' | tail -n 1)" "$(printf '%s\\n' "$out" | tail -n 1)"`,
     "done",
     "echo probe-whole",
     "exit 0",
@@ -502,24 +517,31 @@ function probeScript(cli: string, nets: string[], image: string, host: string, p
  * What the port's probe runs, on this host: a connection to 127.0.0.1 PORT, a request line, and the first byte
  * back. `answers` for any byte; `silent` for a connection taken and nothing sent back in WAIT ms, which is what a
  * published port gives where its network forwards nothing back; `refused` or `closed` where nothing listens yet.
- * Three tries: the first that answers ends it, and otherwise the last try's word stands.
+ * Three tries, GAP ms apart: the first that answers ends it, and otherwise the last try's word stands.
  */
 const PORT_JS = [
-  'const net = require("node:net"); const [port, wait] = process.argv.slice(1).map(Number);',
+  'const net = require("node:net"); const [port, wait, gap] = process.argv.slice(1).map(Number);',
   'const once = () => new Promise((done) => { const s = net.connect({ host: "127.0.0.1", port }); s.setTimeout(wait); let got = false;',
   'const end = (w) => { s.destroy(); done(w); };',
   's.on("connect", () => s.write("GET / HTTP/1.0\\r\\n\\r\\n")); s.on("data", () => { got = true; end("answers"); });',
   's.on("timeout", () => end("silent")); s.on("error", (e) => end(e.code === "ECONNREFUSED" ? "refused" : e.code === "ECONNRESET" || e.code === "EPIPE" ? "closed" : "error:" + e.code)); s.on("close", () => { if (!got) end("closed"); }); });',
-  'let w = ""; for (let i = 0; i < 3; i++) { w = await once(); if (w === "answers") break; if (i < 2) await new Promise((r) => setTimeout(r, wait / 5)); }',
+  'let w = ""; for (let i = 0; i < 3; i++) { w = await once(); if (w === "answers") break; if (i < 2) await new Promise((r) => setTimeout(r, gap)); }',
   "console.log(w);",
 ].join(" ");
-/** How long the port's probe waits for a byte, each try. The self-check shortens it for the rows that wait it out. */
-let portWaitMs = 5000;
+/**
+ * How long the port's probe waits for a byte, each try: longer than the five seconds deploy/forwarder.ts holds a
+ * connection it cannot hand to its proxy before closing it, so that such a port reads as closed and not as
+ * silent. The self-check shortens it for the rows that wait it out.
+ */
+let portWaitMs = 7000;
+/** The pause between two tries of the port. The self-check shortens it: no row turns on it. */
+let portGapMs = 1000;
 /**
  * probe: beside the read of each bridge's forwarding, what the stack itself would see. With --image and --reach, a
  * container on each outward network of the project opens a connection to HOST:PORT; with --port, this host asks
- * the published port for a byte. Exit 1 where a network does not reach or the port is silent, 2 where a probe
- * could not be made and none failed, 0 otherwise.
+ * the published port for a byte. Each is made whatever became of the other: the port needs no machine. Exit 1
+ * where a network does not reach or the port is silent, 2 where a probe could not be made and none failed, 0
+ * otherwise.
  */
 function probe(opts: Opts, say: (line: string) => void): number {
   const explicit = typeof opts["--podman"] === "string";
@@ -528,42 +550,46 @@ function probe(opts: Opts, say: (line: string) => void): number {
   const project = opts["--project"] as string, image = opts["--image"], reach = typeof opts["--reach"] === "string" ? reachOf(opts["--reach"]) : null, port = opts["--port"];
   let fails = 0, unmade = 0;
   const not = (why: string) => { unmade++; say(`the probe could not be made: ${why}`); };
-  try {
-    if (typeof image === "string" && reach) {
-      const to = `${reach.host}:${reach.port}`;
-      const { nets, projects } = read(podman, explicit, name);
-      const outward = nets.filter((n) => !n.internal && n.project === project);
-      const odd = outward.filter((n) => !IS_NETWORK.test(n.name));
-      if (!projects.includes(project)) not(`no network on the machine carries compose project ${shown(project)}`);
-      else if (!outward.length) say(`no outward network of project ${shown(project)} to probe`);
-      else if (odd.length) not(`a network's name is not one a command line takes plainly (${odd.map((n) => quoted(n.name)).join(", ")})`);
-      else {
-        const r = run(podman, ["machine", "ssh", ...(name ? [name] : []), "--", "sh", "-s"], probeScript("podman", outward.map((n) => n.name), image, reach.host, reach.port), (outward.length * (RUN_LIMIT_S + 10) + 15) * 1000);
-        const lines = r.out.replace(/\r/g, "").split("\n").filter(Boolean);
-        const rows = new Map(lines.filter((l) => l.startsWith("probe\t")).map((l) => { const [, net, rc, last = ""] = l.split("\t"); return [net, { rc, last }] as const; }));
-        if (r.code !== 0 || lines.at(-1) !== "probe-whole") not(`${podman} machine ssh ${r.code === 0 ? "gave what is no whole answer" : why(r)}`);
-        else for (const n of outward) {
-          const row = rows.get(n.name), word = row?.rc === "0" ? row.last : "";
-          if (word === "connected" || word === "error:ECONNREFUSED") say(`${shown(n.name)}: a container on it reaches ${to} (${word === "connected" ? "connected" : "refused, which is the host's own answer"})`);
-          else if (word === "timeout" || /^error:(ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|ENETDOWN)$/.test(word)) { fails++; say(`${shown(n.name)}: a container on it does not reach ${to} (${word === "timeout" ? "no answer in 5 s" : word.slice(6)})`); }
-          else not(`${shown(n.name)}: ${!row ? "the machine gave no line for it" : row.rc === "0" ? `the container said ${quoted(row.last)}` : /^12[5-7]$/.test(row.rc) ? `the container did not run (exit ${row.rc}: ${plain(row.last)})` : `the container ended without its word (exit ${plain(row.rc)}${row.last ? `: ${plain(row.last)}` : ""}), ended by the engine if it ran ${RUN_LIMIT_S} s`}`);
-        }
-      }
+  /** One half of the probe. Where there is nothing to read that is said and is no failure; anything else that stops it is a half not made. */
+  const half = (make: () => void) => {
+    try { make(); } catch (e) {
+      if (e instanceof Stop) { say(e.message); if (e.code !== 0) unmade++; return; }
+      unmade++;
+      say(`this script failed where it should not (${plain(String((e as Error)?.message ?? e))})`);
     }
-    if (typeof port === "string") {
-      const p = Bun.spawnSync([process.execPath, "--no-env-file", "-e", PORT_JS, port, String(portWaitMs)], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: {}, timeout: portWaitMs * 8 + 5000, killSignal: "SIGKILL" });
-      const word = p.stdout.toString().trim();
-      if (word === "answers") say(`port ${port} on this host answers`);
-      else if (word === "silent") { fails++; say(`port ${port} on this host takes a connection and sends nothing back: what a published port gives where its network forwards nothing`); }
-      else if (word === "refused" || word === "closed") not(`port ${port} on this host ${word === "refused" ? "refuses a connection" : "closes a connection unanswered"}: nothing behind it listens yet`);
-      else not(`port ${port} on this host could not be asked (${plain(word || p.stderr.toString().trim().split("\n").at(-1) || `exit ${p.exitCode}`)})`);
+  };
+  if (typeof image === "string" && reach) half(() => {
+    const to = `${reach.host}:${reach.port}`;
+    const { nets, projects } = read(podman, explicit, name);
+    const outward = nets.filter((n) => !n.internal && n.project === project);
+    const odd = outward.filter((n) => !IS_NETWORK.test(n.name));
+    if (!projects.includes(project)) return not(`no network on the machine carries compose project ${shown(project)}`);
+    if (!outward.length) return say(`no outward network of project ${shown(project)} to probe`);
+    if (odd.length) return not(`a network's name is not one a command line takes plainly (${odd.map((n) => quoted(n.name)).join(", ")})`);
+    const r = run(podman, ["machine", "ssh", ...(name ? [name] : []), "--", "sh", "-s"], probeScript("podman", outward.map((n) => n.name), image, reach.host, reach.port), (outward.length * (RUN_LIMIT_S + 10) + 15) * 1000);
+    const lines = r.out.replace(/\r/g, "").split("\n").filter(Boolean);
+    const rows = new Map(lines.filter((l) => l.startsWith("probe\t")).map((l) => { const [, net = "", rc = "", marked = "", last = ""] = l.split("\t"); return [net, { rc, word: marked.startsWith(MARK) ? marked.slice(MARK.length) : "", last }] as const; }));
+    if (r.code !== 0 || lines.at(-1) !== "probe-whole") return not(`${podman} machine ssh ${r.code === 0 ? "gave what is no whole answer" : why(r)}`);
+    for (const n of outward) {
+      const row = rows.get(n.name), word = row?.rc === "0" ? row.word : "", on = shown(n.name);
+      if (word === "connected" || word === "refused") say(`${on}: a container on it reaches ${to} (${word === "connected" ? "connected" : "refused, which is the host's own answer"})`);
+      else if (word === "timeout" || word === "noroute" || /^error:(ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|ENETDOWN)$/.test(word)) { fails++; say(`${on}: a container on it does not reach ${to} (${word === "timeout" ? "no answer in 5 s" : word === "noroute" ? "it has no route there" : word.slice(6)})`); }
+      else if (word.startsWith("lookup:")) not(`${on}: the container could not look ${reach.host} up (${plain(word.slice(7))})`);
+      else if (!row) not(`${on}: the machine gave no line for it`);
+      else if (row.rc === "0") not(`${on}: the container said ${quoted(word || row.last)}`);
+      else if (/^12[5-7]$/.test(row.rc)) not(`${on}: the container did not run (exit ${row.rc}: ${plain(row.last)})`);
+      else not(`${on}: the container ended without its word (exit ${plain(row.rc)}${row.last ? `: ${plain(row.last)}` : ""}), ended by the engine if it ran ${RUN_LIMIT_S} s`);
     }
-  } catch (e) {
-    if (!(e instanceof Stop)) { say(`this script failed where it should not (${plain(String((e as Error)?.message ?? e))})`); return 2; }
-    say(e.message);
-    if (e.code === 0) return fails ? 1 : 0;
-    unmade++;
-  }
+  });
+  if (typeof port === "string") half(() => {
+    // From the root directory, where no project's bunfig.toml is: a line a preload printed would stand before its word.
+    const p = Bun.spawnSync([process.execPath, "--no-env-file", "-e", PORT_JS, port, String(portWaitMs), String(portGapMs)], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: "pipe", env: {}, timeout: portWaitMs * 4 + 10_000, killSignal: "SIGKILL" });
+    const word = p.stdout.toString().trim();
+    if (word === "answers") say(`port ${port} on this host answers`);
+    else if (word === "silent") { fails++; say(`port ${port} on this host takes a connection and sends nothing back: what a published port gives where its network forwards nothing`); }
+    else if (word === "refused" || word === "closed") not(`port ${port} on this host ${word === "refused" ? "refuses a connection" : "closes a connection unanswered"}: nothing behind it listens yet`);
+    else not(`port ${port} on this host could not be asked (${plain(word || p.stderr.toString().trim().split("\n").at(-1) || `exit ${p.exitCode}`)})`);
+  });
   return fails ? 1 : unmade ? 2 : 0;
 }
 
@@ -593,7 +619,8 @@ function around(opts: Opts, say: (line: string) => void): number {
   // too, and a probe that could not be made is said and is none, the check having passed.
   const probed = (): number => {
     if (opts["--image"] === undefined && opts["--port"] === undefined) return 0;
-    const code = probe(opts, say);
+    if (typeof opts.unprobed === "string") say(`the probe could not be made: ${opts.unprobed}`);
+    const code = typeof opts.unprobed === "string" ? 2 : probe(opts, say);
     if (code === 2) say("the forwarding check passed, and the probe beside it was not made");
     return code === 1 ? STILL : 0;
   };
@@ -622,8 +649,9 @@ const act = (opts: Opts, say: (line: string) => void) => (opts.verb === "before-
  * has run: what the machine does to a value just set. reads-left holds how many reads pass before the rest fail as
  * ssh-fails does. after-read-1 is run once, when a read has been made: what happens to the machine after a check.
  * A script that runs a container is the probe's: each run is logged as `probe-run NET IMAGE HOST PORT` and answers
- * `connected`, or what the file reach-NET holds; reach-fails-NET has the run itself fail with that file's words,
- * and reach-ended-NET has it end with no word, as a container the engine ended at its limit does.
+ * the marked word `connected`, or the lines the file reach-NET holds; reach-fails-NET has the run itself fail with
+ * that file's words, and reach-ended-NET has it end with no word and podman's status for a container the engine
+ * ended at its limit.
  * probe-fails fails the probe's call as ssh-fails does, probe-cut ends it after one line, and probe-then-255
  * has it fail once its whole answer is out.
  */
@@ -679,8 +707,8 @@ stub_run() {
   [ "$1 $2 $3 $4 $5 $6 $8 \${10} \${11} \${13}" = "run --rm --pull=never --no-healthcheck --timeout=20 --name --network --entrypoint bun -e" ] && [ $# -eq 16 ] || { echo "stub: unexpected podman $* inside the machine" >&2; return 97; }
   echo "probe-run $9 \${12} \${15} \${16}" >> "$STUB_DIR/calls"
   [ ! -e "$STUB_DIR/reach-fails-$9" ] || { cat "$STUB_DIR/reach-fails-$9" >&2; return 125; }
-  [ ! -e "$STUB_DIR/reach-ended-$9" ] || return 137
-  if [ -e "$STUB_DIR/reach-$9" ]; then cat "$STUB_DIR/reach-$9"; else echo connected; fi
+  [ ! -e "$STUB_DIR/reach-ended-$9" ] || return 255
+  if [ -e "$STUB_DIR/reach-$9" ]; then cat "$STUB_DIR/reach-$9"; else echo ob1-probe:connected; fi
 }
 INNER
       printf 'podman() { if [ "$1" = run ]; then stub_run "$@"; return $?; fi; [ "$*" = "network ls --format json" ] || { echo "stub: unexpected podman $* inside the machine" >&2; return 97; }; [ ! -e "%s/networks-fail" ] || { echo "Error: cannot open the network store" >&2; return 125; }; cat "%s/networks.json"; }\\n' "$S" "$S"
@@ -1250,25 +1278,38 @@ function selfCheck(): number {
     const UP_P = { podman3: "1", podman5: "1", podman4: "0", podman6: "0", podman9: "1" };
     const HOST = "host.containers.internal", TO = `${HOST}:11434`;
     const runs = () => r.calls.filter((c) => c.startsWith("probe-run ")).sort().join("|");
-    const reach = (n: string, word: string) => writeFileSync(join(dir, `reach-${n}`), `${word}\n`);
+    /** What the container on network `n` prints: its marked word, with any lines before and after it. */
+    const reach = (n: string, word: string, before = "", after = "") => writeFileSync(join(dir, `reach-${n}`), `${before}${MARK}${word}\n${after}`);
     const probing = ["probe", "--project", "p", "--image", "localhost/p-server:latest", "--reach", TO];
     machine(P, {}, UP_P);
     r = go(...probing);
     ok(r.code === 0 && runs() === `probe-run p_edge localhost/p-server:latest ${HOST} 11434|probe-run p_egress localhost/p-server:latest ${HOST} 11434` && r.calls.filter((c) => c === READ).length === 2 && !r.calls.includes(WRITE), "probe runs a container on each outward network of the project, from the image named, to reach what was named: no internal network, no other stack's, and nothing written");
     ok(r.out.includes(`p_egress: a container on it reaches ${TO} (connected)`) && r.out.includes(`p_edge: a container on it reaches ${TO} (connected)`), "…and says for each that it reaches");
-    reach("p_edge", "error:ECONNREFUSED");
+    reach("p_edge", "refused");
     r = go(...probing);
     ok(r.code === 0 && r.out.includes(`p_edge: a container on it reaches ${TO} (refused, which is the host's own answer)`), "a connection the host refuses is its answer too: the network reaches it");
-    for (const [word, says] of [["timeout", "no answer in 5 s"], ["error:ENETUNREACH", "ENETUNREACH"], ["error:EHOSTUNREACH", "EHOSTUNREACH"], ["error:ETIMEDOUT", "ETIMEDOUT"]]) {
+    for (const [word, says] of [["timeout", "no answer in 5 s"], ["noroute", "it has no route there"], ["error:ENETUNREACH", "ENETUNREACH"], ["error:EHOSTUNREACH", "EHOSTUNREACH"], ["error:ETIMEDOUT", "ETIMEDOUT"], ["error:ENETDOWN", "ENETDOWN"]]) {
       machine(P, {}, UP_P);
       reach("p_edge", word);
       r = go(...probing);
       ok(r.code === 1 && r.out.includes(`p_edge: a container on it does not reach ${TO} (${says})`) && r.out.includes(`p_egress: a container on it reaches ${TO}`), `a container that gets ${word} does not reach: exit 1, naming the network, the other still said to reach`);
     }
     machine(P, {}, UP_P);
-    reach("p_edge", "error:ENOTFOUND");
+    for (const code of ["ENOTFOUND", "timeout"]) {
+      reach("p_edge", `lookup:${code}`);
+      r = go(...probing);
+      ok(r.code === 2 && r.out.includes(`the probe could not be made: p_edge: the container could not look ${HOST} up (${code})`) && !r.out.includes("does not reach"), `a name the container could not look up (${code}) is no word on the network: the probe was not made, exit 2`);
+    }
+    reach("p_edge", "error:EACCES");
     r = go(...probing);
-    ok(r.code === 2 && r.out.includes('the probe could not be made: p_edge: the container said "error:ENOTFOUND"') && !r.out.includes("does not reach"), "a name that did not resolve is no word on the network: the probe was not made, exit 2");
+    ok(r.code === 2 && r.out.includes('the probe could not be made: p_edge: the container said "error:EACCES"'), "…and so is a word this does not know, shown as the container said it");
+    writeFileSync(join(dir, "reach-p_edge"), "timeout\n");
+    r = go(...probing);
+    ok(r.code === 2 && r.out.includes('the probe could not be made: p_edge: the container said "timeout"') && !r.out.includes("does not reach"), "a line without the mark is not the container's word, whatever it says");
+    machine(P, {}, UP_P);
+    reach("p_edge", "timeout", "WARNING: something the engine said first\n", `time=later level=warning msg="${MARK}connected is a word the engine quoted"\n`);
+    r = go(...probing);
+    ok(r.code === 1 && r.out.includes(`p_edge: a container on it does not reach ${TO} (no answer in 5 s)`), "the word is the marked line, with a line of the engine's before it and one after: a failure is not lost to them");
     machine(P, {}, UP_P);
     writeFileSync(join(dir, "reach-fails-p_edge"), "Error: localhost/p-server:latest: image not known\n");
     r = go(...probing);
@@ -1289,13 +1330,13 @@ function selfCheck(): number {
     r = go(...probing);
     ok(r.code === 2 && runs().split("|").length === 2 && r.out.includes("machine ssh exit 255") && !r.out.includes("reaches"), "…and one whose call fails with its answer whole: a call that failed is no answer, whatever it printed");
     machine(P, {}, UP_P);
-    writeFileSync(join(dir, "reach-fails-p_edge"), "connected\n");
+    writeFileSync(join(dir, "reach-fails-p_edge"), `${MARK}connected\n`);
     r = go(...probing);
-    ok(r.code === 2 && r.out.includes("the probe could not be made: p_edge: the container did not run (exit 125: connected)") && !r.out.includes("p_edge: a container on it reaches"), "a container that did not run reaches nothing, whatever its last line says");
+    ok(r.code === 2 && r.out.includes(`the probe could not be made: p_edge: the container did not run (exit 125: ${MARK}connected)`) && !r.out.includes("p_edge: a container on it reaches"), "a container that did not run reaches nothing, whatever its last line says");
     machine(P, {}, UP_P);
     writeFileSync(join(dir, "reach-ended-p_edge"), "");
     r = go(...probing);
-    ok(r.code === 2 && r.out.includes("the probe could not be made: p_edge: the container ended without its word (exit 137), ended by the engine if it ran 20 s") && r.out.includes("p_egress: a container on it reaches"), "a container that ended with no word says nothing of the network: not made, exit 2, with what the engine does to one that hangs");
+    ok(r.code === 2 && r.out.includes("the probe could not be made: p_edge: the container ended without its word (exit 255), ended by the engine if it ran 20 s") && r.out.includes("p_egress: a container on it reaches"), "a container that ended with no word says nothing of the network: not made, exit 2, with what the engine does to one that hangs");
     machine(P, {}, UP_P);
     r = go("probe", "--project", "open-brian", "--image", "i", "--reach", TO);
     ok(r.code === 2 && runs() === "" && r.calls.join("|") === `${LIST}|${READ}` && r.out.includes("no network on the machine carries compose project open-brian"), "a project no network carries has nothing to probe: said, exit 2, no container run");
@@ -1319,25 +1360,31 @@ function selfCheck(): number {
     ok(r.code === 0 && r.calls.filter((c) => c === "machine ssh other -- sh -s").length === 2 && runs().split("|").length === 2, "the machine named is the one read and the one the containers are run in");
     ok(!REACH_JS.includes("'") && !REACH_JS.includes("$") && !REACH_JS.includes("\n") && probeScript("podman", ["a_b", "c.d"], "i", "h", "1").includes(`for net in a_b c.d; do`) && probeScript("podman", ["a"], "img:2", "h.x", "80").includes(` --entrypoint bun img:2 -e '${REACH_JS}' h.x 80 2>&1`), "what the container runs is one single-quoted word of the script, with no quote or dollar of its own");
 
-    // The port, asked for real: servers of this run's own on 127.0.0.1, each a process, which this waits for.
-    const SERVER_JS = 'const net = require("node:net"); const [mode, ready] = process.argv.slice(1); let seen = 0; const s = net.createServer((c) => { c.on("error", () => {}); if (mode === "closes" || (mode === "late" && ++seen < 3)) c.destroy(); else if (mode !== "silent") c.on("data", () => c.end("HTTP/1.0 404 Not Found\\r\\n\\r\\n")); }); s.listen(0, "127.0.0.1", () => require("node:fs").writeFileSync(ready, String(s.address().port) + "\\n"));';
+    // The port, asked for real: servers of this run's own on 127.0.0.1, each a process, which this waits for. Each
+    // ends when this run is gone, however it went, and in three minutes at most.
+    const SERVER_JS = 'const net = require("node:net"); const [mode, ready, parent] = process.argv.slice(1); let seen = 0; setTimeout(() => process.exit(0), 180000); setInterval(() => { try { process.kill(Number(parent), 0); } catch (e) { process.exit(0); } }, 500); const s = net.createServer((c) => { c.on("error", () => {}); if (mode === "closes" || (mode === "late" && ++seen < 3) || (mode === "later" && ++seen < 4)) c.destroy(); else if (mode === "ends") c.on("data", () => c.end()); else if (mode !== "silent") c.on("data", () => c.end("HTTP/1.0 404 Not Found\\r\\n\\r\\n")); }); s.listen(0, "127.0.0.1", () => require("node:fs").writeFileSync(ready, String(s.address().port) + "\\n"));';
     const servers: { kill(): void }[] = [];
     const serve = (mode: string) => {
       const ready = join(dir, `port-${mode}`);
       rmSync(ready, { force: true });
-      servers.push(Bun.spawn([process.execPath, "--no-env-file", "-e", SERVER_JS, mode, ready], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: {} }));
+      servers.push(Bun.spawn([process.execPath, "--no-env-file", "-e", SERVER_JS, mode, ready, String(process.pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: {} }));
       for (let i = 0; i < 1000 && !(existsSync(ready) && readFileSync(ready, "utf8").endsWith("\n")); i++) Bun.sleepSync(10);
       return readFileSync(ready, "utf8").trim();
     };
     const wasWait = portWaitMs;
+    // A port that must stay silent is waited out three times: there the wait is short. Everywhere else it is the
+    // program's own, which a port that answers, closes or refuses never uses up: a child that starts slowly on a
+    // loaded or cold machine is then no silence.
+    const quiet = <T>(row: () => T): T => { portWaitMs = 300; try { return row(); } finally { portWaitMs = wasWait; } };
+    const wasGap = portGapMs;
     try {
-      portWaitMs = 300;
-      const answers = serve("answers"), silent = serve("silent"), closes = serve("closes"), late = serve("late");
+      portGapMs = 20;
+      const answers = serve("answers"), silent = serve("silent"), closes = serve("closes"), late = serve("late"), later = serve("later"), ends = serve("ends");
       const free = Bun.spawnSync([process.execPath, "--no-env-file", "-e", 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });'], { env: {} }).stdout.toString().trim();
       machine(P, {}, UP_P);
       r = go("probe", "--project", "p", "--port", answers);
       ok(r.code === 0 && r.calls.length === 0 && r.out === `port ${answers} on this host answers`, `with --port alone the published port is asked from this host, and podman nothing: a port that sends a byte back answers (${JSON.stringify(r)})`);
-      r = go("probe", "--project", "p", "--port", silent);
+      r = quiet(() => go("probe", "--project", "p", "--port", silent));
       ok(r.code === 1 && r.out.includes(`port ${silent} on this host takes a connection and sends nothing back`), `a port that takes a connection and sends nothing back is the fault's own mark: exit 1 (${JSON.stringify(r)})`);
       r = go("probe", "--project", "p", "--port", free);
       ok(r.code === 2 && r.out.includes(`the probe could not be made: port ${free} on this host refuses a connection: nothing behind it listens yet`), `a port that refuses is one nothing listens on yet: not made, exit 2 (${JSON.stringify(r)})`);
@@ -1345,10 +1392,31 @@ function selfCheck(): number {
       ok(r.code === 2 && r.out.includes(`the probe could not be made: port ${closes} on this host closes a connection unanswered`), `…and so is one that closes unanswered (${JSON.stringify(r)})`);
       r = go("probe", "--project", "p", "--port", late);
       ok(r.code === 0 && r.out === `port ${late} on this host answers`, `a port that closes two connections and answers the third answers: it is asked three times before it is given up (${JSON.stringify(r)})`);
-      r = go(...probing, "--port", silent);
+      r = go("probe", "--project", "p", "--port", later);
+      ok(r.code === 2 && r.out.includes(`port ${later} on this host closes a connection unanswered`), `…and three times at most: one that would answer the fourth is not asked again (${JSON.stringify(r)})`);
+      // From a directory whose bunfig.toml has every bun that starts there print a line first.
+      const noisy = join(dir, "noisy");
+      mkdirSync(noisy, { recursive: true });
+      writeFileSync(join(noisy, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
+      writeFileSync(join(noisy, "pre.ts"), 'console.log("PRELOADED");\n');
+      const stood = process.cwd();
+      try { process.chdir(noisy); r = go("probe", "--project", "p", "--port", answers); } finally { process.chdir(stood); }
+      ok(r.code === 0 && r.out === `port ${answers} on this host answers`, `the port is asked from the root directory: a bunfig.toml where the launcher stands puts no line before its word (${JSON.stringify(r)})`);
+      r = go("probe", "--project", "p", "--port", ends);
+      ok(r.code === 2 && r.out.includes(`port ${ends} on this host closes a connection unanswered`), `a port that takes the request and ends with no byte is closed unanswered too, at once (${JSON.stringify(r)})`);
+      // Each half is made whatever became of the other: the port needs no machine.
+      writeFileSync(join(dir, "ssh-fails"), "");
+      r = quiet(() => go(...probing, "--port", silent));
+      ok(r.code === 1 && runs() === "" && r.out.includes("the machine could not be read (") && r.out.includes("sends nothing back"), "where the machine cannot be read the port is asked all the same, and a port that is silent is exit 1: a failure is not lost to what could not be made");
+      machine(P, {}, UP_P);
+      writeFileSync(join(dir, "machine"), "podman-machine-default\tfalse\tfalse\n");
+      r = go(...probing, "--port", answers);
+      ok(r.code === 0 && r.out.includes("nothing to read") && r.out.includes(`port ${answers} on this host answers`), "…and where there is no machine to read");
+      machine(P, {}, UP_P);
+      r = quiet(() => go(...probing, "--port", silent));
       ok(r.code === 1 && runs().split("|").length === 2 && r.out.includes("p_edge: a container on it reaches") && r.out.includes("sends nothing back"), "with both asked for both are made, and one that fails is exit 1");
       const js = (...argv: string[]) => Bun.spawnSync([process.execPath, "--no-env-file", "-e", REACH_JS, ...argv], { env: {} }).stdout.toString().trim();
-      ok(js("127.0.0.1", answers) === "connected" && js("127.0.0.1", free) === "error:ECONNREFUSED", "what the container runs, run here: a port that listens is `connected`, one that does not is refused");
+      ok(js("127.0.0.1", answers) === `${MARK}connected` && js("127.0.0.1", free) === `${MARK}refused` && js("localhost", answers) === `${MARK}connected` && js("no-such-host.invalid", "80") === `${MARK}lookup:ENOTFOUND`, "what the container runs, run here: one marked word, `connected` for a port that listens, by address or by name, `refused` for one that does not, and a name that is no host's not looked up");
 
       // after-up, with a probe asked for.
       const after = ["after-up", "--project", "p", "--image", "localhost/p-server:latest", "--reach", TO];
@@ -1359,8 +1427,14 @@ function selfCheck(): number {
       r = go(...after);
       ok(r.code === 3 && !r.calls.includes(WRITE) && r.out.includes("p_edge: bridge podman5, forwards") && r.out.includes(`p_edge: a container on it does not reach ${TO}`), "a network that reads as forwarding and fails its probe is the stop too: exit 3, with no clean, which mends no such network");
       machine(P, {}, UP_P);
-      r = go("after-up", "--project", "p", "--port", silent);
+      r = quiet(() => go("after-up", "--project", "p", "--port", silent));
       ok(r.code === 3 && runs() === "" && r.out.includes("sends nothing back"), "…and so is a published port that sends nothing back");
+      // A word of the probe's that the script would refuse costs after-up its probe, never its check.
+      for (const [bad, says] of [[["--image", "-x", "--reach", TO], "--image takes an image's name"], [["--image", "i", "--reach", "[::1]:80"], "--reach takes HOST:PORT"], [["--image", "i"], "--image and --reach go together"], [["--port", "08011"], "--port takes a port number"]] as const) {
+        machine(P, {}, UP_P);
+        r = go("after-up", "--project", "p", ...bad);
+        ok(r.code === 0 && r.calls.join("|") === `${LIST}|${READ}` && r.out.includes("p_edge: bridge podman5, forwards") && r.out.includes(`the probe could not be made: ${says}`) && r.out.includes("the forwarding check passed, and the probe beside it was not made"), `after-up ${bad.join(" ")}: the check is made, and the probe is said not to have been (${says})`);
+      }
       machine(P, {}, UP_P);
       writeFileSync(join(dir, "reach-fails-p_egress"), "Error: localhost/p-server:latest: image not known\n");
       r = go(...after);
@@ -1382,11 +1456,12 @@ function selfCheck(): number {
       ok(allAnswer && self("probe", "--project", "p", "--image", "i", "--reach", TO, "--podman", podman).exitCode === 1 && self("after-up", "--project", "p", "--image", "i", "--reach", TO, "--port", answers, "--podman", podman).exitCode === 3, "run as a program: probe is exit 0 where all answer and 1 where a network does not reach, and after-up 3");
     } finally {
       portWaitMs = wasWait;
+      portGapMs = wasGap;
       for (const child of servers) child.kill();
     }
 
     console.log("[arguments]");
-    for (const [argv, says] of [[["purge"], "unknown verb purge"], [["check", "clean"], "one verb"], [["check", "--dry-run"], "--dry-run goes with clean"], [["clean", "--project", "a"], "--project goes with check"], [["check", "--project"], "--project needs a value"], [["check", "--project", "--dry-run"], "--project needs a value"], [["check", "--all"], "unknown option --all"], [["clean", "--dry-run=yes"], "--dry-run takes no value"], [["check", "--project", "a", "--project", "b"], "--project is given twice"], [["check", "--machine="], "--machine needs a value"], [["clean", "--self-check"], "--self-check goes alone"], [["after-up"], "after-up needs --project NAME"], [["before-up", "--project", "a"], "--project goes with check, after-up and probe"], [["probe"], "probe needs --project NAME"], [["probe", "--project", "a"], "probe needs something to probe"], [["check", "--port", "80"], "--port goes with after-up and probe"], [["clean", "--image", "i", "--reach", "h:1"], "--image goes with after-up and probe"], [["probe", "--project", "a", "--image", "i"], "--image and --reach go together"], [["after-up", "--project", "a", "--reach", "h:1"], "--image and --reach go together"], [["probe", "--project", "a", "--image", "i;x", "--reach", "h:1"], "--image takes an image's name"], [["probe", "--project", "a", "--image", "i", "--reach", "h"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "h x:1"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "[::1]:80"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "h:0"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--port", "65536"], "--port takes a port number"], [["probe", "--project", "a", "--port", "8o"], "--port takes a port number"], [["before-up", "--dry-run"], "--dry-run goes with clean"], [["after-up", "--project", "a", "--dry-run"], "--dry-run goes with clean"], [["--self-check", "--podman", "x"], "--self-check goes alone"]] as const)
+    for (const [argv, says] of [[["purge"], "unknown verb purge"], [["check", "clean"], "one verb"], [["check", "--dry-run"], "--dry-run goes with clean"], [["clean", "--project", "a"], "--project goes with check"], [["check", "--project"], "--project needs a value"], [["check", "--project", "--dry-run"], "--project needs a value"], [["check", "--all"], "unknown option --all"], [["clean", "--dry-run=yes"], "--dry-run takes no value"], [["check", "--project", "a", "--project", "b"], "--project is given twice"], [["check", "--machine="], "--machine needs a value"], [["clean", "--self-check"], "--self-check goes alone"], [["after-up"], "after-up needs --project NAME"], [["before-up", "--project", "a"], "--project goes with check, after-up and probe"], [["probe"], "probe needs --project NAME"], [["probe", "--project", "a"], "probe needs something to probe"], [["check", "--port", "80"], "--port goes with after-up and probe"], [["clean", "--image", "i", "--reach", "h:1"], "--image goes with after-up and probe"], [["probe", "--project", "a", "--image", "i"], "--image and --reach go together"], [["probe", "--project", "a", "--image", "i;x", "--reach", "h:1"], "--image takes an image's name"], [["probe", "--project", "a", "--image", "-i", "--reach", "h:1"], "--image takes an image's name"], [["probe", "--project", "a", "--image", "i", "--reach", "-h:1"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "h-:1"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", ".h:1"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "h"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "h x:1"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "[::1]:80"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--image", "i", "--reach", "h:0"], "--reach takes HOST:PORT"], [["probe", "--project", "a", "--port", "65536"], "--port takes a port number"], [["probe", "--project", "a", "--port", "8o"], "--port takes a port number"], [["before-up", "--dry-run"], "--dry-run goes with clean"], [["after-up", "--project", "a", "--dry-run"], "--dry-run goes with clean"], [["--self-check", "--podman", "x"], "--self-check goes alone"]] as const)
       ok(parseArgs([...argv]).error?.includes(says) === true, `${argv.join(" ")}: refused (${says})`);
     ok(parseArgs(["--project=a", "check"]).verb === "check" && parseArgs(["--project=a", "check"])["--project"] === "a" && parseArgs(["clean", "--dry-run"])["--dry-run"] === true && parseArgs([]).verb === undefined, "an option may come before the verb; no verb is none");
     let prog = self("purge");
