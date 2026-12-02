@@ -314,7 +314,9 @@ than by editing a hand-numbered FORK.md section:
   the tickets and migrations it touches, a one-to-three-line changelog entry, and
   the record itself in the shape `changes/README.md` gives — at most 150 lines,
   citing tickets, migrations and existing change numbers, never a number of its
-  own, which the release step assigns. A fragment needs no edit to the index in
+  own, which the release step assigns. One pull request of a ticket that lands
+  as several may ship a fragment of its own, `changes/smd-NNNN-<piece>.md`, and
+  does when the ticket's record has no room left (SMD-4630). A fragment needs no edit to the index in
   `changes/README.md`, which lists numbered changes alone (SMD-2084). CI holds
   this: the `Repo consistency` job's landing check (`scripts/check-landing.ts`) refuses a
   PR whose change in those directories, test files (`test-*.ts`, `*.test.ts`)
