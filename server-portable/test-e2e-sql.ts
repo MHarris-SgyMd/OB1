@@ -2859,11 +2859,14 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
     const asServer = new SQL({ url: URL_.replace(/\/\/[^@]*@/, "//e2e_server_only:server@"), max: 1 });
     try {
       const f = await (await import("./brain-info.ts")).readDatabaseFacts(asServer);
+      const [wantParts] = (await sql`SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'stale')::int AS stale FROM settled_parts`) as { pending: number; stale: number }[];
       assert(f.proposals?.pending === want.pending && f.proposals?.boardPairs === want.board && !("proposals" in f.unread) && f.relations?.related === wantRel.related && !("relations" in f.unread)
           && f.findings?.accepted === 1 && !("findings" in f.unread)
           // SMD-4446 PR 3a-3, review pass 3: and the settled parts' queue, the server group's SELECT on settled_parts
           // (151). The fact was read as the owner alone, and refused only under a role granted by hand.
-          && f.settledParts !== null && Number.isInteger(f.settledParts.pending) && Number.isInteger(f.settledParts.stale) && !("settledParts" in f.unread),
+          // Review pass 4: to the owner's own counts, as the proposals beside it are (it was held to "a queue was
+          // read" by three clauses that cannot fail once one was).
+          && f.settledParts?.pending === wantParts.pending && f.settledParts.stale === wantParts.stale,
         `a role granted capture and server alone reads the queue, the relations, what became of the findings posted and the settled parts' queue (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.settledParts)}, ${JSON.stringify(f.unread)})`);
     } finally {
       await asServer.close();
