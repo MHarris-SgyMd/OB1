@@ -261,7 +261,7 @@ export class SqlStore implements ThoughtStore {
    * answer pays nothing more. "Unreadable" is never remembered: there the catalog is asked at each read (review pass 1).
    */
   private waitingReadableAt = 0;
-  /** The same for migration 160's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
+  /** The same for migration 162's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
   private settledReadableAt = 0;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
@@ -1823,16 +1823,16 @@ export class SqlStore implements ThoughtStore {
   }
 
   async listSettledParts(opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage> {
-    // Migration 159, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
+    // Migration 161, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
     // columns by name, and a cursor whose time Postgres cannot read refused as the caller's.
     return listParts(this.sql, opts);
   }
 
   /**
-   * Null when migration 160's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
+   * Null when migration 162's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
    * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the read cannot be
    * made, one small catalog read at each label, never a statement sent to fail and its ERROR line in the Postgres
-   * log (review pass 4: fetch sent one at every call, on a brain before 160 and for a role without the table).
+   * log (review pass 4: fetch sent one at every call, on a brain before 162 and for a role without the table).
    */
   private async settledUnreadNow(): Promise<PartsUnread | null> {
     if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
@@ -1842,7 +1842,7 @@ export class SqlStore implements ThoughtStore {
   }
 
   async settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>> {
-    // Migration 160, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
+    // Migration 162, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
     // The catalog is asked first (settledUnreadNow), and a read it rules out is refused as SettledUnread with no
     // statement sent. A statement that fails all the same, "readable" remembered from before a migration was undone

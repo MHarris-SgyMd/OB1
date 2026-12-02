@@ -2627,10 +2627,10 @@ export const ROLE_GRANTS = Object.freeze({
     // 151's SECURITY INVOKER review_settled_part, which updates the row as
     // the caller. The server reads the table for these, listed and not counted
     // (the count fell out of step with the list twice): list_settled_parts,
-    // through 159's listing, which runs as the caller and reads thoughts and the
+    // through 161's listing, which runs as the caller and reads thoughts and the
     // proposals too (SMD-4446 PR 3a-2); the brain's record, which counts the
     // queue for brain_info, keyed /health and preflight's settled parts row
-    // (PR 3a-3); fetch, through 160's read of the accepted parts standing on a
+    // (PR 3a-3); fetch, through 162's read of the accepted parts standing on a
     // thought, which runs as the caller and reads thoughts too (PR 3c-1);
     // preflight's lineage census and its proposals row; and
     // thought_validity (154). The decision arrives with the

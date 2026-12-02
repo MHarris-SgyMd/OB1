@@ -1041,7 +1041,7 @@ export function pairHoldsPartSql(proposal: string): string {
  * pass 1: it set such a part stale at each pass's start, under the supersession advisory lock, and three findings
  * were seams of that one write): it reads the fact where it needs it. Columns: `id`, `older_id`, `newer_id`,
  * `status`, `vectorless` (a side of the pair has no vector) and `held` (partHeldSql). `pending`: movedPartsSql's.
- * Every part's row is read to find the stale ones, whatever `pending` is (SMD-4560). Migration 159's listing index
+ * Every part's row is read to find the stale ones, whatever `pending` is (SMD-4560). Migration 161's listing index
  * leads with the status, and this read still does not go through it: its WHERE is an OR of the stale status and a
  * sub-select of the moved parts, and a sub-select under OR is no index condition. Measured on PostgreSQL 16 (review
  * pass 3 of PR 3a-1): 30,000 parts read and 29,950 removed by the filter for the 50 kept, with sequential scans on
