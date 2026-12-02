@@ -5,9 +5,9 @@
  * settles what it can:
  *
  *   - a run that died (a crash, a sleep, a reboot) still holds its claim: its session's leftover processes are ended,
- *     its clone deleted, and it is handed back, as a work failure once its worker had started, else as an environment
- *     failure. A run settled before its hand-back began (its token kept, no release owed) is handed back the same way,
- *     as its outcome says;
+ *     its clone deleted, and it is handed back, as a pass if it stopped after passing its gate, a work failure once its
+ *     worker had started, else as an environment failure. A run settled before its hand-back began (its token kept, no
+ *     release owed) is handed back the same way, as its outcome says;
  *   - a run that stopped during its publish is left for the published-run reconcile (cut 3b-3b): its branch or PR may
  *     be on GitHub;
  *   - a run whose record never named its claim is settled with nothing to hand back (its claim's token is then an
@@ -112,8 +112,8 @@ const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * `--settings` with a path in a run's record directory under the runner's `runs/`, as every session's does), and every
  * process descended from one, its tool commands among them (Claude Code runs each in a process group of its own).
  * Under the lock no run is live, so any such process is a leftover. A process leading its own group is ended with its
- * group; any other alone. The runner itself, pid 0 and 1 are never targets. A process the agent detached past `setsid`
- * and whose parent has exited (reparented to launchd) isn't found here.
+ * group; any other outside those groups alone. The runner itself, its own group, pid 0 and 1 are never targets. A
+ * process the agent detached past `setsid` and whose parent has exited (reparented to launchd) isn't found here.
  */
 export function strayProcesses(procs: Proc[], runs: string | string[], claude: string | string[], self: { pid: number; pgid: number }): { groups: number[]; pids: number[] } {
   const any = (xs: string | string[]): string => `(?:${[...new Set([xs].flat())].map(literal).join("|")})`;
@@ -328,7 +328,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   const unreadable = [...listed.unreadable];
   const named = new Set<string>();
   // The brain is asked once, and only when a release is due.
-  let base: { ok: true; base: string } | { ok: false; detail: string } | null = null;
+  let base: Awaited<ReturnType<Brain>> | null = null;
   const brain: Brain = async () => (base ??= await brainReady(d.fetch, d.cfg, d.brainKey));
   const tokens = claimsDir(d.runnerDir);
 
@@ -348,12 +348,13 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
     try {
       kind = classify(r, r.claimId === null ? "none" : tokenState(tokens, r.claimId));
       if (kind === "finished") continue;
-      if ((kind === "died" || kind === "unclaimed" || kind === "released") && !clear) {
+      const unsettled = kind === "died" || kind === "unclaimed" || kind === "released";
+      if (unsettled && !clear) {
         did.push("left for the next tick: its leftover processes couldn't be ended");
       } else if (kind === "publishing") {
         did.push("it stopped during its publish, so its branch or PR may be on GitHub: left for the published-run reconcile");
       } else {
-        if (kind === "died" || kind === "unclaimed" || kind === "released") {
+        if (unsettled) {
           const left = (d.removeWorkTrees ?? removeWorkTrees)(dir);
           if (left !== null) did.push(left);
         }
@@ -379,11 +380,11 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
 }
 
 /**
- * Write ahead what a run's kind settles it to, before any of its hand-back is tried: a dead run's outcome (a work failure
- * once its worker had started, else an environment failure), its end time and the step it reached (`died`), and its
- * hand-back owed; a stranded run's hand-back, by its outcome; a run that stopped before its claim, settled `no-op`; a
- * record whose claim was released, settled with its guarded Linear write owed and no comment (one may have been sent).
- * An owed or published run is already settled.
+ * Write ahead what a run's kind settles it to, before any of its hand-back is tried: a dead run's outcome (a pass if it
+ * stopped after passing its gate, a work failure once its worker had started, else an environment failure), its end
+ * time and the step it reached (`died`), and its hand-back owed; a stranded run's hand-back, by its outcome; a run that
+ * stopped before its claim, settled `no-op`; a record whose claim was released, settled with nothing owed, so nothing is
+ * written to Linear. An owed or published run is already settled.
  */
 function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: string[]): void {
   if (kind === "died") {
@@ -424,7 +425,8 @@ function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: str
 }
 
 /**
- * Release a claim with its token file, the token deleted once the release lands or the claim had already ended.
+ * Release a claim with its token file, the token deleted once the release lands or the claim had already ended (kept,
+ * with `keepToken`, for the caller to delete).
  * `released`: it landed now, or had before (its token gone); `ended`: the brain had ended it already (taken over after
  * it lapsed, or released because its ticket closed), so the work may be someone else's now; `owed`: not now.
  */
@@ -468,7 +470,7 @@ async function release(d: ReconcileDeps, claimId: string, reason: string, brain:
  * person moved or relabelled since is left as they left it; one Linear has no more (deleted, or moved to another team)
  * drops both. Returns what it came to (null while it is still owed), and a note for a write it dropped.
  */
-async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, label: boolean, did: string[]): Promise<{ came: Relabelled | null; note: string | null }> {
+async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, label: boolean, did: string[]): Promise<{ came: Relabelled | null; note: string | null; already?: true }> {
   const t = await ticketNow(d.gql, ticket);
   if (!t.ok) {
     if (t.gone) {
@@ -480,18 +482,20 @@ async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, la
   }
   // Already where the hand-back puts it (in Backlog; labelled for a person, `agent-ready` off): the runner's own write
   // landed just before a stop, its record not yet told. Done, not a person's act.
+  const agentReady = t.labelIds.includes(d.readyLabelId);
   const inBacklog = t.state.name === BACKLOG.name && t.state.type === BACKLOG.type;
-  const relabelled = t.labelIds.includes(d.handedBackLabelId) && !t.labelIds.includes(d.readyLabelId);
+  const relabelled = t.labelIds.includes(d.handedBackLabelId) && !agentReady;
   if ((move || label) && (!move || inBacklog) && (!label || relabelled)) {
     did.push(`${ticket} is already handed back`);
-    return { came: true, note: null };
+    return { came: true, note: null, already: true };
   }
   const moveDue = move && t.state.name === IN_PROGRESS.name && t.state.type === IN_PROGRESS.type;
-  const labelDue = label && t.labelIds.includes(d.readyLabelId);
+  const labelDue = label && agentReady;
   const write = moveDue && labelDue ? "work" : moveDue ? "env" : labelDue ? "label" : null;
   if (write === null) {
-    did.push(`left ${ticket} as it is (${t.state.name}, ${t.labelIds.includes(d.readyLabelId) ? "labelled" : "not labelled"} agent-ready): not where a hand-back would move it from`);
-    return { came: "left", note: `step 0: the owed hand-back of ${ticket} was dropped: it is ${t.state.name}, ${t.labelIds.includes(d.readyLabelId) ? "labelled" : "not labelled"} agent-ready` };
+    const where = `${t.state.name}, ${agentReady ? "labelled" : "not labelled"} agent-ready`;
+    did.push(`left ${ticket} as it is (${where}): not where a hand-back would move it from`);
+    return { came: "left", note: `step 0: the owed hand-back of ${ticket} was dropped: it is ${where}` };
   }
   const back = await handBack(d.gql, d.cfg, { identifier: ticket, kind: write, readyLabelId: d.readyLabelId, handedBackLabelId: d.handedBackLabelId });
   if (!back.ok) {
@@ -575,9 +579,10 @@ async function retryOwed(d: ReconcileDeps, dir: string, r: RunRecord, brain: Bra
 
 /**
  * The claim tokens no run record names: a runner that stopped between its claim and its record, or after a claim on a
- * closed ticket whose release didn't land. Each ticket, moved to In Progress at the claim and never worked, goes back
- * to Backlog if it is still In Progress, its label kept, with a comment only if that move lands; then the claim is
- * released. A release that fails keeps the token, so the next tick tries again, and finds the move already made.
+ * closed ticket whose release didn't land. Each claim is released first; only once the release is the runner's own does
+ * its ticket, moved to In Progress at the claim and never worked, go back to Backlog if it is still In Progress, its
+ * label kept, with a comment only if that move lands. The token is kept until that move is settled, so a release or a
+ * move that fails is tried again next tick.
  */
 async function orphans(d: ReconcileDeps, dir: string, named: Set<string>, brain: Brain): Promise<RunReport[]> {
   const reports: RunReport[] = [];
@@ -585,10 +590,8 @@ async function orphans(d: ReconcileDeps, dir: string, named: Set<string>, brain:
     if (named.has(t.id)) continue;
     const did: string[] = [];
     try {
-      // Released first: its ticket is touched only once the claim was the runner's to release, never one the brain
-      // had already ended (taken over, or its ticket closed).
-      // The token is kept until the ticket's move is settled, so a Linear outage after the release is tried again next
-      // tick (its release then answers as the runner's own, by its reason).
+      // A claim the brain had already ended (taken over, or its ticket closed) never has its ticket touched. One whose
+      // move a Linear outage left owed is released again next tick, and answers as the runner's own, by its reason.
       const got = await release(d, t.id, cut(`agent-runner: a claim on ${t.ticket} that no run record names (the runner stopped before its run began); released by a later tick`), brain, did, true);
       if (got === "ended") deleteToken(dir, t.id);
       if (got === "released") {
@@ -598,7 +601,7 @@ async function orphans(d: ReconcileDeps, dir: string, named: Set<string>, brain:
           continue;
         }
         deleteToken(dir, t.id);
-        if (w.came === true && !did.some((x) => x.endsWith("is already handed back"))) {
+        if (w.came === true && !w.already) {
           const cm = await comment(d.gql, t.ticket, `**Agent runner — a claim without a run.**\n\nThe runner claimed ${t.ticket} and stopped before its run began (a crash, a sleep or a reboot). A later tick released the claim and moved the ticket back to Backlog, its label kept so a later run can take it.`);
           did.push(cm.ok ? "commented" : `comment not sent: ${cm.detail}`);
         }

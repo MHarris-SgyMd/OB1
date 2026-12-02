@@ -6,16 +6,17 @@
  *
  * A run asked to publish (cut 3b-2b, `LivePublish`) that passes the gate publishes it (publish.ts, steps 8-9): the
  * reads before a publish, the confirming renewal, the push of the gated commit and the draft PR. A published run keeps
- * its claim, at a week's lease, and its ticket In Progress, for step 0's reconcile (cut 3b-3). A ticket closed before
+ * its claim, at a week's lease, and its ticket In Progress, for step 0's reconcile (cut 3b-3b). A ticket closed before
  * its publish has its claim released and is left as the person left it. A final stop at the check or the renewal that
  * is someone's act (the ticket moved, assigned, blocked, relabelled or edited; another claim, branch or PR on its work;
  * the claim ended) is handed over: the claim released with a comment, the ticket relabelled for a person, its state
- * left as it is. Any other publish short of a PR, owed or final, is handed back as a work failure until cut 3b-3
+ * left as it is. Any other publish short of a PR, owed or final, is handed back as a work failure until cut 3b-3c
  * retries an owed one. Each says what stopped it in the runner's own words (the publish's own reason can carry other
  * people's text, so it goes to the run's record alone).
  *
  * Every run not published, closed or handed over — a pass not asked to publish included — ends with the claim
- * released and the ticket back in Backlog, so nothing is left held; a run that kept the worker's bundle has its branch
+ * released and the ticket back in Backlog, so nothing is left held (each hand-back written ahead into the run's record,
+ * so a stop partway, or a record that can't be written, leaves the rest to step 0's reconcile); a run that kept the worker's bundle has its branch
  * in the runner's bare repository, and the hand-back comment names it only then (SMD-4516). A pass or a work failure
  * relabels the ticket for a person; only an environment failure keeps the `agent-ready` label, so a later tick can
  * retry.
@@ -132,8 +133,8 @@ export const bundleKept = (result: Pick<RunResult, "dir">): boolean => existsSyn
 /**
  * A clean, value-safe hand-back comment from the run's own computed fields — never the sessions' model text, and never
  * a publish's own reason, which can carry other people's text (docs, "What the runner publishes", 3b-2b). `unpublished`
- * is a run asked to publish whose publish stopped short of a PR, said in the runner's words; `relabelled`, whether the
- * hand-back's Linear write landed, so the comment says the ticket is labelled for a person only when it is.
+ * is a run asked to publish whose publish stopped short of a PR, said in the runner's words; `relabelled`, what the
+ * hand-back's Linear write came to (Relabelled), so the comment says the ticket is labelled for a person only when it is.
  */
 export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "dir">, unpublished: Unpublished | null = null, relabelled: Relabelled = true): string {
   const r = result.record;
@@ -197,7 +198,7 @@ export function labelSentence(r: Relabelled): string {
   return "Someone moved or relabelled the ticket since, so the runner left it as it is.";
 }
 
-/** Settle the release: a released claim's token is deleted; anything else keeps the token and is recorded owed for step 0. */
+/** Settle the release: a released claim's token is deleted; anything else keeps the token and is said owed in the live result. */
 function settleRelease(reply: ClaimReply, runnerDir: string, claimId: string, owed: string[]): "released" | "owed" {
   if (reply.kind === "released") {
     deleteToken(claimsDir(runnerDir), claimId);
@@ -263,7 +264,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     const dir = recordOfClaim(input.runInput.state, claimId);
     const ahead = handBackAhead(claimId, ident, "work", reason);
     if (dir !== null && settle(dir, (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.owed.push(...ahead); r.notes.push(`the run errored: ${why}`); })) {
-      const done = await doHandBack(d, ready.base, input.cfg, dir, claimId, token, ident, "work", ahead, (relabelled) => body(relabelled), owed);
+      const done = await doHandBack(d, ready.base, input.cfg, dir, claimId, token, ident, "work", ahead, body, owed);
       return { stage: "ran", claimId, outcome: "work-failure", ran: true, handedBack: done.handedBack, commented: done.commented, released: done.released, owed, notes, prUrl: null, detail: `run errored: ${why}` };
     }
     const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason });
@@ -319,7 +320,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       const done = await doHandBack(d, ready.base, input.cfg, result.dir, claimId, token, ident, null, ahead, null, owed);
       return { stage: "ran", claimId, outcome: "no-op", ran: true, handedBack: false, commented: false, released: done.released, owed, notes, prUrl: null, detail: "not published: the ticket was closed before publishing" };
     }
-    // Until the runner retries an owed publish (cut 3b-3), an owed one is handed back as a work failure too, never an
+    // Until the runner retries an owed publish (cut 3b-3c), an owed one is handed back as a work failure too, never an
     // environment failure: with the label kept, a lasting outage would rerun the ticket at every tick (docs, 3b-2b). A
     // push that landed, or one that may have (it threw, or failed in a way a retry could mend, once the push had run), is
     // said so: its branch blocks the ticket's next run until a person deletes it (a PR from it publishes the work, and
@@ -473,7 +474,7 @@ function note(dir: string, text: string): void {
   }
 }
 
-/** Set the run's record to how the publish settled it; a record that can't be written is left for step 0's reconcile. */
+/** Change the run's record, true once it is written; a record that can't be written is left for step 0's reconcile. */
 function settle(dir: string, f: Parameters<typeof updateRecord>[1]): boolean {
   try {
     updateRecord(dir, f);

@@ -75,9 +75,10 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const l = listRuns(join(fixture, "no-state-here")); return l.runs.length === 0 && !l.exists; }, "no runs directory: none, and said so");
       if (process.getuid?.() !== 0) {
         startRecord(state, { run: "R5-locked", ticket: "SMD-9", base: "b", branch: "agent/smd-9-z" });
-        chmodSync(join(state, "runs", "R5-locked"), 0o000);
+        const lockedDir = join(state, "runs", "R5-locked");
+        chmodSync(lockedDir, 0o000);
         const locked = listRuns(state);
-        chmodSync(join(state, "runs", "R5-locked"), 0o700);
+        chmodSync(lockedDir, 0o700);
         await ok(() => locked.unreadable.includes("R5-locked") && !locked.runs.includes("R5-locked"), "a run directory that can't be read is unreadable, never taken for absent (its claim would read as an orphan's)");
       }
       writeFileSync(join(state, "runs", "R1", `record.json.${process.pid}.tmp`), "stale");
