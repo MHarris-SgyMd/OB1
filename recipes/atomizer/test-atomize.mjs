@@ -22,7 +22,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { atomizeText } from "./lib/atomize-text.mjs";
+import { atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/entity-resolver.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

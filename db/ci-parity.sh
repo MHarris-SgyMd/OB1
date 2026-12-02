@@ -470,6 +470,7 @@ free_rows() {
   nodb db                 claim-report.ts --self-check
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
+  nodb .                 recipes/_shared/test-atomize-text.mjs
   at_row ''
   printf '%s %s\n' "$WALKED" "$RAN" > "$NOW_FILE.rows"
   return "$FAILED"

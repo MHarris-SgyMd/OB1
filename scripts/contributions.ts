@@ -21,8 +21,9 @@ export const CATEGORIES = [
 
 /**
  * The directory names under a category that are not contributions: _template
- * is the category's placeholder, _shared the modules the category's servers
- * import (copies of server-portable/auth.ts), node_modules integrations/' install
+ * is the category's placeholder, _shared the modules the category's
+ * contributions import (copies of server-portable/auth.ts; under recipes/, the
+ * atomizer two recipes share, SMD-4723), node_modules integrations/' install
  * (gitignored) and, under recipes/, the committed link to it (SMD-1991).
  */
 export const NOT_CONTRIBUTIONS = ["_template", "_shared", "node_modules"];

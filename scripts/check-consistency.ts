@@ -19,7 +19,8 @@
  *      or skip-permissions flag, alias or mode; no allow rule granting all of
  *      Bash or a prefix of a network client or interpreter; no spawn through a
  *      shell in any spelling — in every non-binary file under the contribution
- *      directories, with counted per-(file, hazard) exceptions
+ *      directories and each category's _shared/, with counted per-(file,
+ *      hazard) exceptions
  *   7. vendored SQL never redefines, drops or re-comments a function the core
  *      migrations own, nor re-comments a thoughts column whose comment a
  *      migration writes — in every non-binary file under the seven category
@@ -688,6 +689,16 @@
  *      alone. Its probes: the file with the core's first rule dropped, a
  *      tagger that reads everything standard, and one that adds an email
  *      where none is, each fail
+ *  59. the recipes spawn the Claude CLI in one place: no JavaScript,
+ *      TypeScript, Python or shell file under recipes/ but
+ *      recipes/_shared/claude-cli.mjs reads CLAUDE_CLI_PATH, calls a spawn
+ *      with `claude` first, opens an argv with it, hands an exec a command
+ *      string that runs it, or (in shell, read by a tokenizer) runs it with a
+ *      flag; and that file still holds its spawn line (SMD-1317). A
+ *      heuristic: a name held in a variable set elsewhere, or a command
+ *      assembled from parts, passes. Each shape's probes pin it, its
+ *      non-probes what it passes, and a long line of prefixes that the shell
+ *      reader stays linear
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -1133,7 +1144,7 @@ const SHELL_HAZARD_EXCEPTIONS = new Map<string, Record<string, CountedException>
   // Prose that names the deleted flag in order to say it was deleted: exactly
   // this many lines, for exactly this hazard.
   ["recipes/atomizer/README.md", { "codex-bypass": { why: "the warning that documents the codex provider's removal", lines: 1 } }],
-  ["recipes/atomizer/lib/atomize-text.mjs", { "codex-bypass": { why: "the header note that documents the same removal", lines: 1 } }],
+  ["recipes/_shared/atomize-text.mjs", { "codex-bypass": { why: "the header note that documents the same removal", lines: 1 } }],
 ]);
 // Text is scanned by construction (checks 6 and 7): only known binary shapes
 // and lockfiles are skipped, so an extensionless Dockerfile, Procfile or CNAME
@@ -1184,10 +1195,13 @@ function checkShellHazards(dirs: ContribDir[]) {
     const [name] = hazardsIn(text);
     if (name) fail(SELF, `shell-hazard pattern '${name}' catches ordinary text it must not: ${text}`);
   }
-  // Only the contribution directories — not their `_template` placeholders,
-  // which contributionDirs() already skips — so this never depends on the
-  // display filter below to hide a placeholder's hits.
-  const counts = scanLines(textFilesUnder(dirs), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
+  // The contribution directories, and each category's _shared/, the code they
+  // import (contributionDirs() skips both _shared and the _template
+  // placeholders): the recipes' one Claude CLI spawn lives in
+  // recipes/_shared/ (SMD-1317), and a spawn there is shipped as much as one
+  // in a recipe. Never the placeholders, so this never depends on the display
+  // filter below to hide a placeholder's hits.
+  const counts = scanLines(textFilesUnder([...dirs, ...sharedDirs()]), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
     name,
     re,
     fileRe,
@@ -1218,6 +1232,231 @@ function textFilesUnder(dirs: { dir: string; rel: string }[]) {
   ignoredFiles ??= gitIgnoredFiles(SCANNED_ROOTS);
   return dirs.flatMap((d) => walk(d.dir, [], /./))
     .filter((f) => !BINARY_FILES.test(f) && !ignoredFiles!.has(relOf(f))); // assigned by the ??= above; the closure does not see that narrowing
+}
+
+/** Each category's _shared/ directory that exists: the code its contributions import, which contributionDirs() skips. */
+function sharedDirs() {
+  return CATEGORIES.map((c) => ({ dir: join(ROOT, c, "_shared"), rel: `${c}/_shared` })).filter((d) => existsSync(d.dir));
+}
+
+// ── 59: the recipes spawn the Claude CLI in one place, recipes/_shared/claude-cli.mjs (SMD-1317) ──
+//
+// atomizer and gmail-smart-pull each carried a Claude CLI spawn, and SMD-1251's
+// fixes to it (no shell, the synchronous throw, the Windows hints, the
+// redaction) were each made twice; one copy also stripped a session variable
+// the other did not. The spawn now lives once, and this keeps a second from
+// growing back. It reads the code files under recipes/: JavaScript and
+// TypeScript in each extension, Python, shell, and an extensionless script by
+// its #! line (dotfiles, PowerShell, .cmd and package.json scripts are not
+// read). Comments are blanked: a whole-line one, and a trailing one after white
+// space that holds no quote, so a `#` or `//` inside a string keeps the code
+// after it. It looks for what a copy of the spawn carries:
+//   - a read of CLAUDE_CLI_PATH (`env.X`, `env["X"]`, a destructure from env,
+//     Python's environ and getenv, shell's `$X`); a string that only names it,
+//     a hint or an `export X=` that configures the shared spawn, passes;
+//   - a spawn call (Node's, Bun's, Deno's, execa's, Python's exec and asyncio
+//     forms) with `claude` first;
+//   - an argv that opens with `claude` and a flag, a spread or a concatenation;
+//   - a command string handed to an exec or a shell template that runs
+//     `claude` with a flag, first or after `&&`, `||`, `;` or a pipe;
+//   - in a shell file, a command that runs `claude` with a flag, after any
+//     assignments and prefix commands (env, timeout, nohup, command, exec,
+//     xargs, time, sudo, nice, a keyword or a brace), their options, an
+//     option's argument and a duration. Shell is read by a tokenizer, a line
+//     and its segments at a time, so no input can make it backtrack; a heredoc's
+//     body is skipped.
+// A call, an argv and a command string may span lines. It is a heuristic, not
+// a proof: a spawn of a name held in a variable set elsewhere, or of a command
+// assembled from parts, passes it. Only the home may match, and the home must
+// still hold its spawn line, so the rule cannot pass because the spawn moved or
+// was renamed out from under it.
+const CLAUDE_SPAWN_HOME = "recipes/_shared/claude-cli.mjs";
+/** The home's spawn: the line that must stay there. */
+const CLAUDE_SPAWN_HOME_LINE = /\bspawn\(\s*process\.env\.CLAUDE_CLI_PATH\s*\|\|\s*["']claude["']/;
+type SpawnLang = "js" | "py" | "sh";
+/** The language check 59 reads a file as, by its extension or an extensionless file's #! line; null for a file it does not read. */
+function spawnLang(rel: string, text: string): SpawnLang | null {
+  if (/\.[mc]?[jt]sx?$/.test(rel)) return "js";
+  if (/\.py$/.test(rel)) return "py";
+  if (/\.(?:sh|bash|zsh)$/.test(rel)) return "sh";
+  if (/(?:^|\/)[^/.]+$/.test(rel)) {
+    const bang = /^#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(\S+)/.exec(text)?.[1] ?? "";
+    if (/^(?:ba|z|da)?sh$/.test(bang)) return "sh";
+    if (/^python\d?(?:\.\d+)?$/.test(bang)) return "py";
+    if (/^(?:node|bun|deno|tsx|ts-node)$/.test(bang)) return "js";
+  }
+  return null;
+}
+/** `claude`, or a path ending in it, as an executable name. */
+const CLAUDE_EXE = String.raw`(?:[^"'\`\s]*[/\\])?claude(?:\.exe|\.cmd)?`;
+/** One shell word that names the executable. */
+const CLAUDE_WORD = /^(?:\S*[/\\])?claude(?:\.exe|\.cmd)?$/;
+const Q = String.raw`["'\`]`;
+/** The commands a shell line may put before the one it runs. */
+const SHELL_PREFIX = new Set(["env", "timeout", "nohup", "command", "exec", "xargs", "time", "sudo", "nice", "if", "then", "do", "else", "elif", "while", "until", "!", "{"]);
+/**
+ * The 1-based lines of shell `code` that run `claude` with a flag: each line,
+ * split at `;`, `&&`, `||`, `|`, `(`, `$(` and backticks, is read a word at a
+ * time — assignments and prefix commands skipped, with their options, an
+ * option's argument and a duration — until a word that names it, followed by
+ * one that opens with `-`. Linear in the text. A heredoc's body is skipped.
+ */
+function shellSpawnLines(code: string) {
+  const found: number[] = [];
+  let heredoc: string | null = null;
+  code.split("\n").forEach((line, i) => {
+    if (heredoc !== null) {
+      if (line.replace(/^\t+/, "") === heredoc) heredoc = null;
+      return;
+    }
+    for (const segment of line.split(/;|&&|\|\||\||\$\(|\(|`/)) {
+      const words = segment.trim().split(/[ \t]+/).filter(Boolean);
+      let j = 0;
+      let prefixed = false;
+      while (j < words.length) {
+        const w = words[j];
+        if (/^[A-Za-z_]\w*=/.test(w)) { j++; continue; }
+        if (SHELL_PREFIX.has(w)) { prefixed = true; j++; continue; }
+        if (prefixed && /^-[A-Za-z]$/.test(w)) { j++; if (j < words.length && !CLAUDE_WORD.test(words[j])) j++; continue; }
+        if (prefixed && (/^-/.test(w) || /^\d/.test(w) || w === "{}")) { j++; continue; }
+        break;
+      }
+      if (j + 1 < words.length && CLAUDE_WORD.test(words[j]) && /^-{1,2}\w/.test(words[j + 1])) found.push(i + 1);
+    }
+    const open = /(?<!<)<<(?!<)-?[ \t]*(["']?)(\w+)\1/.exec(line);
+    if (open) heredoc = open[2];
+  });
+  return found;
+}
+/** A shape: a pattern over the comment-blanked text, or a scanner of it, for the languages it reads (all when unset). */
+type SpawnShape = { name: string; langs?: SpawnLang[]; re?: RegExp; scan?: (code: string) => number[] };
+const CLAUDE_SPAWN_SHAPES: SpawnShape[] = [
+  { name: "variable", langs: ["js"], re: /\benv\s*(?:\.\s*|\[\s*["'`])CLAUDE_CLI_PATH\b|\{[^{}]*\bCLAUDE_CLI_PATH\b[^{}]*\}\s*=\s*(?:process\.)?env\b/g },
+  { name: "variable", langs: ["py"], re: /\b(?:environ\s*(?:\.\s*get\s*\(|\[)|getenv\s*\()\s*["']CLAUDE_CLI_PATH["']/g },
+  { name: "variable", langs: ["sh"], re: /\$\{?CLAUDE_CLI_PATH\b/g },
+  { name: "spawn call", langs: ["js", "py"], re: new RegExp(String.raw`(?:\b(?:spawn|spawnSync|execFile\w*|execa|execaSync|create_subprocess_exec|execvp|execlp|execv|execl)\(|\bDeno\.Command\(|\bBun\.spawn(?:Sync)?\(\s*(?:\{\s*cmd\s*:\s*)?\[)\s*${Q}${CLAUDE_EXE}${Q}`, "g") },
+  { name: "argv", langs: ["js", "py"], re: new RegExp(String.raw`\[\s*${Q}${CLAUDE_EXE}${Q}\s*(?:,\s*(?:${Q}-|\*|\.\.\.)|\]\s*\+)`, "g") },
+  { name: "command string", langs: ["js", "py"], re: new RegExp(String.raw`(?:\$|\b(?:exec\w*|system|popen|Popen|run|call|check_call|check_output|getoutput|getstatusoutput|create_subprocess_shell)\(\s*)${Q}\s*(?:[^"'\`\n]*?(?:&&|\|\||[;|])\s*)?${CLAUDE_EXE}[ \t]+-{1,2}\w`, "g") },
+  { name: "shell command", langs: ["sh"], scan: shellSpawnLines },
+];
+/** A whole-line comment, by language: prose may name the variable. A Python docstring is not blanked. A JS line opening with a closed block comment and code after it is read. */
+const COMMENT_LINE: Record<SpawnLang, RegExp> = { js: /^\s*(?:\/\/|\*|\/\*(?!.*\*\/\s*\S))/, py: /^\s*#/, sh: /^\s*#/ };
+/** A trailing comment, after white space and holding no quote, by language; blanking it keeps the line. */
+const TRAILING_COMMENT: Record<SpawnLang, RegExp> = { js: /\s\/\/[^"'`]*$/, py: /\s#[^"'`]*$/, sh: /\s#[^"'`]*$/ };
+/** Each shape's probes, as [shape, language, text]: deleting a shape fails its own. */
+const CLAUDE_SPAWN_PROBES: [string, SpawnLang, string][] = [
+  ["variable", "js", 'child = spawn(process.env.CLAUDE_CLI_PATH || "claude", args, {'],
+  ["variable", "js", "const { CLAUDE_CLI_PATH } = process.env;"],
+  ["variable", "js", '  #bin = process.env["CLAUDE_CLI_PATH"] || "claude";'],
+  ["variable", "py", 'cli = os.environ.get("CLAUDE_CLI_PATH", "claude")'],
+  ["variable", "py", "cli = os.getenv('CLAUDE_CLI_PATH') or 'claude'"],
+  ["variable", "sh", '"${CLAUDE_CLI_PATH:-claude}" < "$f"'],
+  ["spawn call", "js", 'const child = spawn(\n  "claude",\n  args,\n  { stdio: "pipe" },\n);'],
+  ["spawn call", "js", "execFile('/usr/local/bin/claude', args, done)"],
+  ["spawn call", "js", 'await execFileAsync("claude", ["-p"])'],
+  ["spawn call", "js", 'await execa("claude", args)'],
+  ["spawn call", "js", "Bun.spawn(['claude', prompt])"],
+  ["spawn call", "js", 'new Deno.Command("claude.cmd", { args: ["-p"] })'],
+  ["spawn call", "js", 'const sep = " // "; spawn("claude", args)'],
+  ["spawn call", "js", '/* eslint-disable */ spawn("claude", args)'],
+  ["spawn call", "py", 'proc = await asyncio.create_subprocess_exec("claude", "-p")'],
+  ["spawn call", "py", 'os.execvp("claude", ["claude", "-p"])'],
+  ["argv", "js", 'Bun.spawn({ cmd: ["claude", "-p"] })'],
+  ["argv", "js", 'const argv = ["claude", ...flags];'],
+  ["argv", "py", 'subprocess.run(["claude", "-p"], input=prompt, text=True)'],
+  ["argv", "py", 'subprocess.run(["claude"] + args)'],
+  ["argv", "py", 'x = "a #b"; subprocess.run(["claude", *flags])'],
+  ["argv", "js", 'const argv = [\n  "C:\\\\Tools\\\\claude.exe",\n  "--print",\n];'],
+  ["command string", "js", "const out = await Bun.$`claude -p < ${file}`.text();"],
+  ["command string", "js", 'execSync(\n  "claude -p",\n  { input, env, timeout },\n)'],
+  ["command string", "js", "execSync(`\n  claude --print < ${file}\n`)"],
+  ["command string", "js", 'await execAsync("cd /tmp && claude -p x")'],
+  ["command string", "py", 'subprocess.run(\n    "claude --print",\n    shell=True,\n)'],
+  ["shell command", "sh", 'claude -p "$PROMPT" > out.json'],
+  ["shell command", "sh", 'out=$(claude --print < "$f")'],
+  ["shell command", "sh", "out=`claude -p < \"$f\"`"],
+  ["shell command", "sh", 'CLAUDECODE= CLAUDE_CODE_ENTRYPOINT= claude -p "$1" < "$2"'],
+  ["shell command", "sh", 'env -u CLAUDECODE claude --print < "$2"'],
+  ["shell command", "sh", 'timeout -k 5 60 claude --print < "$f"'],
+  ["shell command", "sh", 'if claude -p "$x" > /dev/null; then'],
+  ["shell command", "sh", "find . -name '*.txt' | xargs -I {} claude -p {}"],
+  ["shell command", "sh", 'sudo -u bob nice claude --print < "$f"'],
+  ["shell command", "sh", '{ time claude -p "$x"; } 2> t.log'],
+  ["shell command", "sh", 'echo "step #1"; claude -p "$x"'],
+];
+/** Text check 59 must pass, as [language, text]. */
+const CLAUDE_SPAWN_NON_PROBES: [SpawnLang, string][] = [
+  ["js", "// CLAUDE_CLI_PATH must be a bare executable path"],
+  ["js", " * spawned with CLAUDE_CLI_PATH, or `claude` on PATH"],
+  ["js", "const x = 1; // the CLI is found from CLAUDE_CLI_PATH"],
+  ["js", 'throw new Error("set CLAUDE_CLI_PATH to the native claude.exe");'],
+  ["js", "const env = { ...process.env, CLAUDE_CLI_PATH: fake };"],
+  ["py", "# set CLAUDE_CLI_PATH to the native claude.exe"],
+  ["sh", "  # CLAUDE_CLI_PATH=/opt/claude claude -p runs it"],
+  ["sh", "export CLAUDE_CLI_PATH=/opt/claude/bin/claude"],
+  ["sh", 'cat <<EOF\nUsage:\n  claude -p "prompt"\nEOF\necho done'],
+  ["sh", 'echo "claude -p is not installed"'],
+  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], buildCleanEnv(), timeoutMs, fullPrompt);'],
+  ["js", 'const SOURCES = ["claude", "chatgpt", "perplexity"];'],
+  ["js", 'const vendor = opts.vendor || "claude";'],
+  ["js", 'anthropicModel = "claude-sonnet-4-5",'],
+  ["js", 'if (provider === "claude-cli") {'],
+  ["js", 'console.log("install the claude CLI first");'],
+  ["js", 'console.error("if this fails, run `claude --version` in a terminal");'],
+  ["js", "const USAGE = `Usage:\n  claude --print < prompt.txt\n`;"],
+];
+/** The 1-based lines of `text`, read as `lang`, that check 59's shapes (all, or those given) match, comments blanked. */
+function claudeSpawnLines(text: string, lang: SpawnLang, shapes = CLAUDE_SPAWN_SHAPES) {
+  const code = text.split("\n").map((line) => (COMMENT_LINE[lang].test(line) ? "" : line.replace(TRAILING_COMMENT[lang], ""))).join("\n");
+  const lines = new Set<number>();
+  for (const { re, scan, langs } of shapes) {
+    if (langs && !langs.includes(lang)) continue;
+    if (scan) for (const line of scan(code)) lines.add(line);
+    if (re) {
+      for (const m of code.matchAll(re)) {
+        // The line the executable's name is on, not where a leading call or bracket began.
+        const at = m.index + Math.max(0, m[0].search(/claude/i));
+        lines.add(code.slice(0, at).split("\n").length);
+      }
+    }
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+function checkOneClaudeSpawn() {
+  for (const [name, lang, probe] of CLAUDE_SPAWN_PROBES) {
+    const shape = CLAUDE_SPAWN_SHAPES.filter((s) => s.name === name);
+    if (shape.length === 0 || claudeSpawnLines(probe, lang, shape).length === 0) fail(SELF, `check 59's shape '${name}' no longer catches its probe: ${probe}`);
+  }
+  for (const [lang, text] of CLAUDE_SPAWN_NON_PROBES) {
+    if (claudeSpawnLines(text, lang).length > 0) fail(SELF, `check 59 catches ordinary text it must not: ${text}`);
+  }
+  // Which files it reads, and as what: each extension, and an extensionless script by its #! line.
+  const LANG_PROBES: [string, string, SpawnLang | null][] = [
+    ["r/a.mts", "", "js"], ["r/a.cjs", "", "js"], ["r/a.jsx", "", "js"], ["r/a.py", "", "py"], ["r/a.zsh", "", "sh"],
+    ["r/run", "#!/usr/bin/env bash\n", "sh"], ["r/run", "#! /bin/sh\n", "sh"], ["r/run", "#!/usr/bin/env -S python3\n", "py"],
+    ["r/run", "#!/usr/bin/env bun\n", "js"], ["r/run", "#!/usr/bin/env tsx\n", "js"], ["r/README", "Read me.\n", null], ["r/a.md", "", null],
+  ];
+  for (const [rel, text, want] of LANG_PROBES) {
+    if (spawnLang(rel, text) !== want) fail(SELF, `check 59 reads ${rel}${text ? ` (${text.trim()})` : ""} as ${spawnLang(rel, text)}, not ${want}`);
+  }
+  // A command is read within its line, and the line reported is the command's.
+  const at = claudeSpawnLines('echo "x"\nclaude -p foo', "sh");
+  if (JSON.stringify(at) !== "[2]") fail(SELF, `check 59 reports a shell command after a quoted line at lines ${JSON.stringify(at)}, not [2]`);
+  // No line can make the shell reader backtrack: a long run of prefix words still lets it find the next line's spawn, at once.
+  const long = `${"timeout -k nohup ".repeat(5000)}zz\nenv -i if -i ${"env -i if -i ".repeat(5000)}\nclaude -p x\n`;
+  const started = performance.now();
+  const after = claudeSpawnLines(long, "sh");
+  if (JSON.stringify(after) !== "[3]" || performance.now() - started > 1000) fail(SELF, `check 59's shell reader took ${Math.round(performance.now() - started)} ms over a long line of prefixes and found ${JSON.stringify(after)}, not [3]`);
+  let home = false;
+  for (const file of textFilesUnder([{ dir: join(ROOT, "recipes"), rel: "recipes" }])) {
+    const rel = relOf(file);
+    const text = readFileSync(file, "utf8");
+    if (rel === CLAUDE_SPAWN_HOME) { home = CLAUDE_SPAWN_HOME_LINE.test(text); continue; }
+    const lang = spawnLang(rel, text);
+    if (!lang) continue;
+    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, `spawns the Claude CLI, or reads the path it is spawned from — the recipes' one spawn is ${CLAUDE_SPAWN_HOME}: import spawnClaudeCli from it (check 59, SMD-1317)`);
+  }
+  if (!home) fail(CLAUDE_SPAWN_HOME, "no longer holds the recipes' Claude CLI spawn (`spawn(process.env.CLAUDE_CLI_PATH || \"claude\", …)`) — it moved or was renamed; point CLAUDE_SPAWN_HOME and CLAUDE_SPAWN_HOME_LINE at its new home (check 59, SMD-1317)");
 }
 
 // ── 7: vendored SQL never redefines or drops a function a migration owns ─────
@@ -2943,6 +3182,7 @@ for (const d of dirs) {
 checkSqlGuards();
 await checkMigrationNumbers();
 checkShellHazards(dirs);
+checkOneClaudeSpawn();
 checkCoreFunctions();
 checkCredentialCompares();
 checkThoughtWritesAround();

@@ -41,7 +41,7 @@
 //   ANTHROPIC_API_KEY            (optional) for --atomize-provider=anthropic
 //   GMAIL_ATOMIZE_PROVIDER       (optional) default for --atomize-provider
 //   CLAUDE_CLI_PATH              (optional) bare path to the claude executable, for --atomize-provider=claude-cli
-//   ATOMIZE_DEBUG                (optional) 1 to include CLI stdout/stderr snippets in atomization errors
+//   ATOMIZE_DEBUG                (optional) 1 to include model output, provider error bodies and CLI stdout/stderr snippets in atomization errors
 //   GMAIL_STATE_DIR              (optional) where run state lives (default: ../data/gmail-state)
 //   GMAIL_OUTPUT_DIR             (optional) where packs are written (default: ../data/local-export/gmail)
 //   CONTACTS_CACHE_PATH          (optional) JSON file mapping emails → contact names
@@ -51,15 +51,51 @@
 // Everything is injected through env vars or CLI flags.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, chmodSync, renameSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, chmodSync, renameSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 
-import { atomizeText, assertProviderReady, DEFAULT_ATOMIZE_PROMPT, KNOWN_PROVIDERS } from "./lib/atomize-text.mjs";
-import { parseRfc2822Address, normalizeEmail } from "./lib/entity-resolver.mjs";
+// The atomizer and the address parsers are shared with recipes/atomizer
+// (SMD-4723): this recipe kept its own copies until then.
+import { atomizeText, assertProviderReady, DEFAULT_ATOMIZE_PROMPT, KNOWN_PROVIDERS } from "../../_shared/atomize-text.mjs";
+import { parseRfc2822Address, normalizeEmail } from "../../_shared/email-address.mjs";
 import { detectSensitivity } from "./lib/sensitivity.mjs";
+
+// ─── Atomizer defaults ───────────────────────────────────────────────────────
+//
+// This recipe's own, passed at each call: the shared atomizer defaults to
+// openrouter and older models, recipes/atomizer's choices. OpenRouter names
+// its models with a dot (anthropic/claude-sonnet-4.6); the dashed id this
+// recipe's own copy sent is not one of its models.
+const ATOMIZE_DEFAULT_PROVIDER = "anthropic";
+const ATOMIZE_MODELS = { anthropicModel: "claude-sonnet-4-6", openrouterModel: "anthropic/claude-sonnet-4.6" };
+
+const EMAIL_ATOM_PROMPT = `${DEFAULT_ATOMIZE_PROMPT}
+
+EMAIL-SPECIFIC GUIDANCE:
+- Each atom should capture one distinct idea, decision, commitment, or question
+- Preserve quoted replies only if they convey a new idea in this message
+- Do NOT atomize pleasantries, greetings, or signatures as their own thoughts
+- Small emails that are already one thought should return a one-element array`;
+
+/**
+ * Split one email body into atoms: the run's one atomizer call, exported so
+ * recipes/_shared/test-atomize-text.mjs can hold what it sends (SMD-4723).
+ * The keys are read from the environment here, as the startup check reads
+ * them.
+ */
+export function atomizeEmail(body, provider = ATOMIZE_DEFAULT_PROVIDER) {
+  return atomizeText(body, {
+    prompt: EMAIL_ATOM_PROMPT,
+    provider,
+    timeoutMs: 45_000,
+    anthropicApiKey: process.env.ANTHROPIC_API_KEY,
+    openrouterApiKey: process.env.OPENROUTER_API_KEY,
+    ...ATOMIZE_MODELS,
+  });
+}
 
 // ─── Paths (all local to this recipe folder unless overridden) ──────────────
 
@@ -310,7 +346,7 @@ function parseArgs(argv) {
     listLabels: false,
     atomize: true,
     atomizeMinWords: 150,
-    atomizeProvider: process.env.GMAIL_ATOMIZE_PROVIDER || "anthropic",
+    atomizeProvider: process.env.GMAIL_ATOMIZE_PROVIDER || ATOMIZE_DEFAULT_PROVIDER,
     loginHint: process.env.GMAIL_LOGIN_HINT || "",
     includeUnengaged: false,
     refreshEngagement: false,
@@ -368,7 +404,7 @@ Engagement filter:
 Atomization:
   --no-atomize                      Skip LLM atomization entirely
   --atomize-min-words=N             Only atomize messages >= N words (default: 150)
-  --atomize-provider=PROVIDER       ${[...KNOWN_PROVIDERS].map((p) => `'${p}'`).join(" | ")} (default: anthropic, or GMAIL_ATOMIZE_PROVIDER)
+  --atomize-provider=PROVIDER       ${[...KNOWN_PROVIDERS].map((p) => `'${p}'`).join(" | ")} (default: ${ATOMIZE_DEFAULT_PROVIDER}, or GMAIL_ATOMIZE_PROVIDER)
 
 Relationship tier (metadata only — does not gate):
   --skip-contacts-refresh           Don't warn about missing/stale contacts cache
@@ -969,7 +1005,11 @@ async function main() {
   // is the documented first step, so it is not gated on the atomizer.
   if (args.atomize && !args.listLabels) {
     try {
-      assertProviderReady({ provider: args.atomizeProvider });
+      assertProviderReady({
+        provider: args.atomizeProvider,
+        anthropicApiKey: process.env.ANTHROPIC_API_KEY,
+        openrouterApiKey: process.env.OPENROUTER_API_KEY,
+      });
     } catch (err) {
       console.error(`${err.message}\n  (--atomize-provider / GMAIL_ATOMIZE_PROVIDER is '${args.atomizeProvider}'; pass --no-atomize to skip atomization)`);
       process.exit(1);
@@ -1144,13 +1184,6 @@ async function main() {
 
   // Build pack records. Long emails (>= atomizeMinWords words) are split by
   // the LLM atomizer into multiple atomic thoughts; short emails remain as one.
-  const EMAIL_ATOM_PROMPT = `${DEFAULT_ATOMIZE_PROMPT}
-
-EMAIL-SPECIFIC GUIDANCE:
-- Each atom should capture one distinct idea, decision, commitment, or question
-- Preserve quoted replies only if they convey a new idea in this message
-- Do NOT atomize pleasantries, greetings, or signatures as their own thoughts
-- Small emails that are already one thought should return a one-element array`;
 
   const packMemories = [];
   let atomizedCount = 0;
@@ -1162,13 +1195,7 @@ EMAIL-SPECIFIC GUIDANCE:
       continue;
     }
     try {
-      const atoms = await atomizeText(email.body, {
-        prompt: EMAIL_ATOM_PROMPT,
-        provider: args.atomizeProvider,
-        timeoutMs: 45_000,
-        anthropicApiKey: process.env.ANTHROPIC_API_KEY,
-        openrouterApiKey: process.env.OPENROUTER_API_KEY,
-      });
+      const atoms = await atomizeEmail(email.body, args.atomizeProvider);
       if (atoms.length === 1) {
         // LLM judged the email already-atomic. Use the curated text so we
         // don't silently drop the LLM's work (it may still have trimmed
@@ -1191,9 +1218,9 @@ EMAIL-SPECIFIC GUIDANCE:
       atomizeFailures++;
       // A spawn failure (paths and errno text, marked safeToLog by the atomizer)
       // is logged whole so its hint survives; anything else is cut at 160
-      // characters, since an HTTP provider's error can echo the response body
-      // and a parse failure quotes the model's output — both may hold email
-      // text.
+      // characters. The atomizer already gives a provider's response body and
+      // the model's output only as a length unless ATOMIZE_DEBUG=1 (both may
+      // hold email text); the cut is the second guard.
       console.warn(`   [atomize] ${email.gmailId} failed, capturing whole-email: ${err.safeToLog ? err.message : err.message.slice(0, 160)}`);
       packMemories.push(buildAtomRecord(email, runId, recordCtx));
     }
@@ -1251,7 +1278,12 @@ EMAIL-SPECIFIC GUIDANCE:
   console.log(`\nNext step: feed ${packPath} into your Daemonic Brain import pipeline.`);
 }
 
-main().catch((err) => {
-  console.error("Fatal:", err.stack || err.message);
-  process.exit(1);
-});
+// Run only as the entry script: the atomizer's suite imports atomizeEmail.
+// Bun sets import.meta.main; elsewhere compare real paths, so a run through a
+// symbolic link still starts.
+if (import.meta.main ?? (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(__filename))) {
+  main().catch((err) => {
+    console.error("Fatal:", err.stack || err.message);
+    process.exit(1);
+  });
+}

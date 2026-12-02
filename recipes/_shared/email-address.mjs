@@ -1,26 +1,26 @@
 /**
- * entity-resolver.mjs — RFC 2822 address parsing for email correspondents.
- *
- * Scope for this recipe: parsing only. Promoting correspondents to a Supabase
- * entities table is handled by downstream import pipelines (see README §
- * "Email correspondents as first-class entities" and the accompanying
- * migration at ../supabase/migrations/).
+ * email-address.mjs — RFC 2822 address parsing for email correspondents,
+ * shared by recipes/gmail-smart-pull (its pull-time correspondents) and
+ * recipes/atomizer (lib/entity-resolver.mjs, which promotes them to entities).
+ * Both recipes kept a copy until SMD-4723. Parsing only: no I/O.
  *
  * One email address = one canonical_email. Multi-address identity resolution
  * (alice@personal vs alice@work) is intentionally out of scope — leave that to
  * a dedicated entity-resolution pass.
  */
 
-const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
+/** A plausible bare address: one `@`, a dot after it, no space or bracket. */
+export const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
 
 /**
  * Split a header value on commas, respecting quoted strings and <> brackets.
- * Handles the common forms:
+ * Handles the forms seen in real Gmail headers:
  *   "Alice Example" <alice@example.com>
  *   Alice Example <alice@example.com>
  *   alice@example.com
  *   Alice <alice@example.com>, Bob <bob@example.com>   (comma list)
  *   "Doe, Alice" <alice@example.com>                   (quoted comma)
+ *   undisclosed-recipients:;                           (group syntax — ignored)
  */
 function splitAddressList(raw) {
   if (!raw || typeof raw !== "string") return [];

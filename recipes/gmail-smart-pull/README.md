@@ -250,10 +250,15 @@ Writing the upsert job itself is out of scope for this recipe — the shape of a
 
 Long emails often bundle several distinct ideas (decisions, questions, commitments, context). Storing the whole message as one embedding-addressable thought hurts retrieval. The recipe's atomizer runs an LLM over any message >= `--atomize-min-words` (default 150) and splits it into a JSON array of atomic thoughts. Each atom becomes its own pack record with `memoryId = gmail:<id>#atom:<index>`. Short emails skip atomization and remain one record.
 
-**Provider selection.** The default is `anthropic` (direct Messages API). OpenRouter works as a drop-in alternative. The `claude-cli` provider is for a machine that already has the Claude CLI signed in and no API key to spare — opt-in, standalone terminal only. It pipes the prompt via **stdin** rather than the `-p` argument, so the email body never touches a command line, and it spawns the CLI as an argv array with **no shell**. `CLAUDE_CLI_PATH`, when set, must be a bare executable path — no `~`, no `$VAR`, no flags, since nothing expands them now. On Windows it must name the `claude.exe` that Anthropic's native installer provides (the npm install ships only a `.cmd` shim, which cannot be found or run without a shell) — see Troubleshooting.
+**Provider selection.** The default is `anthropic` (direct Messages API, `claude-sonnet-4-6`). OpenRouter works as a drop-in alternative (`anthropic/claude-sonnet-4.6`). The `claude-cli` provider is for a machine that already has the Claude CLI signed in and no API key to spare — opt-in, standalone terminal only. It pipes the prompt via **stdin** rather than the `-p` argument, so the email body never touches a command line, and it spawns the CLI as an argv array with **no shell**. `CLAUDE_CLI_PATH`, when set, must be a bare executable path — no `~`, no `$VAR`, no flags, since nothing expands them now. On Windows it must name the `claude.exe` that Anthropic's native installer provides (the npm install ships only a `.cmd` shim, which cannot be found or run without a shell) — see Troubleshooting.
 
 > [!WARNING]
 > This recipe used to ship a fourth provider, `codex`, that ran `codex exec` over the email body, and one environment variable turned that run into a sandbox-bypass one. Email bodies are attacker-supplied text; an agent with tools, fed untrusted input, with its sandbox off, is a prompt-injection → local-code-execution primitive. Upstream deleted the identical branch from [`recipes/atomizer`](../atomizer/) for that reason and missed this copy; it is deleted here too (SMD-1251). The three providers above only generate text.
+
+**One atomizer, shared.** The atomizer is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs), which [`recipes/atomizer`](../atomizer/) uses too; the Claude CLI spawn is [`claude-cli.mjs`](../_shared/claude-cli.mjs) beside it, and the From/To/Cc parsing is [`email-address.mjs`](../_shared/email-address.mjs). This recipe kept its own copies until SMD-4723, and they had drifted:
+- **The email is fenced.** It goes to the model between `<INPUT>` and `</INPUT>`, any closing tag in it escaped (`</INPUT>` in any case, or with white space inside), and the prompt says everything inside the fence is data. This recipe's copy sent it bare, after a one-line label.
+- **Errors carry no email text.** A failed call's error gives a provider's response body and the model's reply only as a length, unless `ATOMIZE_DEBUG=1`. The copy quoted both, cut at 160 characters by the caller.
+- **This recipe passes its own defaults**, `anthropic` and the models above; the shared module's are recipes/atomizer's. The OpenRouter model is now an id OpenRouter has: the copy sent `anthropic/claude-sonnet-4-6`, with a dash, so every OpenRouter call may have failed and fallen back to whole emails.
 
 **Failure handling.** If atomization fails for a specific message (timeout, non-JSON response, API error), the message falls back to a single whole-message record and the run continues. You never lose data to an atomizer hiccup.
 
@@ -289,7 +294,7 @@ After a successful run you should see:
 
 - **Content fingerprint dedup.** The pack's `fingerprint` field follows the convention documented in [recipes/content-fingerprint-dedup](../../recipes/content-fingerprint-dedup/). Your ingest pipeline should use this for idempotency.
 - **Optional: CRM person tiers.** If you run a `schemas/crm-person-tiers/` style schema, the contacts cache can be generated from it. This recipe does not depend on that schema being present — it's a performance enhancement, not a requirement.
-- **Optional: atomization fixes for the wider import pipeline.** The atomizer in `scripts/lib/atomize-text.mjs` pipes multi-line prompts via stdin instead of the `-p` command-line flag (fixes silent truncation under a Windows shell) and spawns the CLI without a shell. If you run a separate re-atomization batch job elsewhere, adopt the same pattern — see [`scripts/lib/atomize-text.mjs`](./scripts/lib/atomize-text.mjs) for the reference implementation.
+- **The shared modules.** [`recipes/_shared/`](../_shared/) holds the atomizer, the Claude CLI spawn and the address parser, so run the recipe from a checkout of this repository, as `lib/sensitivity.mjs` already requires. The spawn pipes multi-line prompts via stdin instead of the `-p` command-line flag (fixes silent truncation under a Windows shell) and runs the CLI without a shell. If you run a separate re-atomization batch job elsewhere, import the same module rather than copying it.
 
 ## Troubleshooting
 
@@ -308,11 +313,11 @@ Expected. The engagement filter, auto-generated noise filter, and 10-word minimu
 **Atomization always fails with `no JSON array found`**
 Usually an LLM budget issue or prompt-mangling. With `--atomize-provider=anthropic`, check `ANTHROPIC_API_KEY` is set and has credit. With `--atomize-provider=claude-cli`, make sure you're running from a standalone terminal, not nested inside a Claude Code session. Set `--no-atomize` to confirm the rest of the pipeline works without the LLM hop.
 
-**`claude-cli spawn error: … ENOENT` (or `… EINVAL` on Windows)**
+**`Claude CLI spawn error: … ENOENT` (or `… EINVAL` on Windows)**
 The CLI is spawned without a shell. `CLAUDE_CLI_PATH` must be a bare executable path — `~`, `$VAR` and trailing flags are not expanded — that exists and is executable (`EACCES` means a directory or a file without the exec bit). On Windows, `claude` in your terminal is usually the npm install's `.cmd` shim, which this spawn cannot find (`ENOENT`) or run (`EINVAL`); the npm install provides no `.exe`. Install Claude Code with Anthropic's native Windows installer (`irm https://claude.ai/install.ps1 | iex`), which provides `claude.exe`, and set `CLAUDE_CLI_PATH` to it — or use `--atomize-provider=anthropic`. The error message carries the same hint; when `CLAUDE_CLI_PATH` is not set at all it says instead that `claude` was not found on PATH.
 
-**`claude-cli exited with code N` with no detail**
-The CLI's stdout and stderr are withheld from the log by default because the CLI often echoes its prompt, which here is email text. Set `ATOMIZE_DEBUG=1` (the same switch [`recipes/atomizer`](../atomizer/) uses) to include the first few hundred characters of each while debugging — a `Not logged in` failure shows up there.
+**`Claude CLI exited with code N` with no detail**
+The CLI's stdout and stderr are withheld from the log by default because the CLI often echoes its prompt, which here is email text. Set `ATOMIZE_DEBUG=1` to include the first few hundred characters of each while debugging — a `Not logged in` failure shows up there. The same switch shows an HTTP provider's error body and the model's unparsable reply, which are otherwise given only as a length (`<N chars, set ATOMIZE_DEBUG=1 to see>`).
 
 **`Cache stale but --skip-contacts-refresh — using old cache`**
 The contacts cache file is older than 7 days. Regenerate it from whatever source you used in [Relationship tier](#relationship-tier), or accept the stale cache for this run.
