@@ -107,16 +107,16 @@ export function headOf(s: string, n: number): string {
 const shortTitle = (t: string): { title: string; cut: boolean } =>
   t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
 /**
- * A kept part with its statement held to HIT_STATEMENT characters. A longer one is read as its line reads it, by the
- * line's own two steps (oneLine, then a cut by code point, as render.ts's snipText), and only then cut: its cut shows
- * as the ellipsis after HIT_STATEMENT characters. Review pass 2 folded before it cut, where the cut was of the raw
- * characters and a statement wrapped over indented lines lost words its line had room for. Review pass 3: that fold
- * was `\s+` and the cut in UTF-16 units, so it held for spaces alone. A statement wrapped by a next-line mark or a
- * control, which a line reads as a space, was still cut where the line shows it whole, and one of 45 emoji, under
- * the bound in characters, was cut to 39.
+ * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own two steps
+ * (oneLine, then a cut by code point, as render.ts's snipText), the cut shown by the ellipsis after HIT_STATEMENT
+ * characters. Review pass 2 folded before it cut, where the cut was of the raw characters and a statement wrapped
+ * over indented lines lost words its line had room for. Review pass 3: that fold was `\s+` and the cut in UTF-16
+ * units, so it held for spaces alone. A statement wrapped by a next-line mark or a control, which a line reads as a
+ * space, was still cut where the line shows it whole, and one of 45 emoji, under the bound in characters, was cut
+ * to 39. Review pass 4: one of HIT_STATEMENT characters or fewer was given as stored, line breaks and all, so REST's
+ * value had three forms and said which of none. Every kept statement is one line now, cut or whole.
  */
 const shortStatement = <P extends { statement: string }>(part: P): P => {
-  if ([...part.statement].length <= HIT_STATEMENT) return part;
   const said = oneLine(part.statement), cut = cutByCodePoint(said, HIT_STATEMENT);
   return { ...part, statement: cut === said ? said : `${cut}…` };
 };
@@ -130,7 +130,9 @@ function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | nul
 /**
  * The reply held to its budget (SMD-4191): each hit's text cut to its share of HIT_TEXT_BUDGET, each hit's labels to
  * HIT_LABELS, the board's open tickets to BOARD_SHOWN and every title to BOARD_TITLE, the settled ones past
- * OTHERS_TITLED by key and status alone; what was cut said in one `trimmed` gap. Nothing else changes.
+ * OTHERS_TITLED by key and status alone; what was left out said in one `trimmed` gap. A metadata item or a settled
+ * statement cut short ends in an ellipsis and is counted in no gap, and a kept statement is read as one line (the
+ * header above; review pass 4: this still said every cut is in the gap and nothing else changes). Nothing else does.
  */
 export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge: Omit<PlanContextResult["knowledge"], "hits"> & { hits: SearchHit[] } }): PlanContextResult {
   const trimmed: PlanTrimmed = { gap: "trimmed", hitText: 0, labels: 0, boardLabels: 0, tickets: 0, titles: 0, unlisted: 0 };

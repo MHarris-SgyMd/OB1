@@ -1484,7 +1484,7 @@ try {
   // faults here is the row's failure, not the suite's end, and the file is applied again whatever happened (review
   // pass 1: a faulted reply threw out of the row, with no tally and the read left dropped, as [9c]'s did).
   await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
-  const NOTE = "Settled parts could not be read: a result without a `⚠ Settled in part` line may still hold a statement a later record settled.";
+  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`;
   let unreadSays = false, unreadFault = "", unreadNot: string[] = [];
   try {
     const unread = [await result("search_thoughts", ASK), await result("search_thoughts_keyword", { query: "zq7" }), await result("list_thoughts", { limit: 50 }),

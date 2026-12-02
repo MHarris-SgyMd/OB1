@@ -1071,15 +1071,8 @@ export function ticketList(tickets: string[]): string[] {
   return [...new Set(tickets.filter((t) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(t)))];
 }
 
-/**
- * ticket_status_inputs's rows → TicketStatusInputs. A history row's elements are the ticket's statuses
- * in the log's order, kept in it; `at` is ms since the epoch. Never throws:
- * a kind it does not know is skipped, and a head or a history it cannot read
- * leaves that ticket out (no label for it) — so a server older than its
- * brain's function, an ordinary state through an upgrade, loses labels and
- * never a search (SMD-2540 PR 2a's third review pass; the label is an
- * enhancement, as supersededAmong's).
- */
+/** The stated-status label's name where the said-once rule keeps its reasons (labelUnreadOnce): one, for the failure and for the read that succeeds (SMD-4446 PR 3c-2's review pass 4: each call typed it). */
+const STATED_STATUS_LABEL = "stated-status";
 /**
  * The stated-status label's read failed (SMD-2540): said once per reason
  * until a read succeeds, so a lock or a timeout under load is one line, not
@@ -1089,20 +1082,20 @@ export function ticketList(tickets: string[]): string[] {
  * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
  */
 export function labelReadFailed(code: string, cause: string): void {
-  if (code === "42883" || !labelUnreadOnce("stated-status", code)) return;
+  if (code === "42883" || !labelUnreadOnce(STATED_STATUS_LABEL, code)) return;
   console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
 }
-export const labelReadOk = (): void => labelReadAgain("stated-status");
+export const labelReadOk = (): void => labelReadAgain(STATED_STATUS_LABEL);
+/** How many reasons a label keeps: a read whose message differs at every call writes that many lines and no more until one succeeds. */
+export const LABEL_REASONS = 20;
+const labelsUnread = new Map<string, Set<string>>();
 /**
  * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
  * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
  * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
  * another way). What a reason is, is the label's: a code, or a code and the head of a message. A label holds at most
- * LABEL_REASONS of them, so a read whose message differs at every call writes that many lines and no more until one
- * succeeds.
+ * LABEL_REASONS of them.
  */
-export const LABEL_REASONS = 20;
-const labelsUnread = new Map<string, Set<string>>();
 export function labelUnreadOnce(label: string, reason: string): boolean {
   const said = labelsUnread.get(label) ?? new Set<string>();
   labelsUnread.set(label, said);
@@ -1112,6 +1105,15 @@ export function labelUnreadOnce(label: string, reason: string): boolean {
 }
 export const labelReadAgain = (label: string): void => { labelsUnread.get(label)?.clear(); };
 
+/**
+ * ticket_status_inputs's rows → TicketStatusInputs. A history row's elements are the ticket's statuses
+ * in the log's order, kept in it; `at` is ms since the epoch. Never throws:
+ * a kind it does not know is skipped, and a head or a history it cannot read
+ * leaves that ticket out (no label for it) — so a server older than its
+ * brain's function, an ordinary state through an upgrade, loses labels and
+ * never a search (SMD-2540 PR 2a's third review pass; the label is an
+ * enhancement, as supersededAmong's).
+ */
 export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   const out: TicketStatusInputs = { lifecycle: new Set(), heads: new Map(), history: new Map() };
   const text = (v: unknown) => (typeof v === "string" ? v : null);

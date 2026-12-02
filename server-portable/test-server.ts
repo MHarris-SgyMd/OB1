@@ -10271,23 +10271,28 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const wrapped = `we bill${" ".repeat(90)}monthly, in arrears`, longLine = `${"word ".repeat(30)}end`;
     const foldedHits = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], settled: [{ ...partOn(0), statement: wrapped }], settledMore: 0 },
       { ...hits[1], settled: [{ ...partOn(1), statement: longLine.replace(/ /g, "  ") }], settledMore: 0 }] } } as never).knowledge.hits as unknown as { settled: { statement: string }[] }[];
-    assert(wrapped.length > HIT_STATEMENT && foldedHits[0].settled[0].statement === "we bill monthly, in arrears"
+    // Review pass 4: these rows read into a hit's parts, and a budget that gave none ended the suite at a TypeError
+    // with no tally and [38] unrun. They go through the suites' guarded form, and their messages read with care.
+    const readsHit = guarded(assert);
+    readsHit(() => wrapped.length > HIT_STATEMENT && foldedHits[0].settled[0].statement === "we bill monthly, in arrears"
         && foldedHits[1].settled[0].statement === `${longLine.slice(0, HIT_STATEMENT)}…`,
-      `a kept part's statement is folded before it is cut: one whose line fits is whole, and a longer one is cut at ${HIT_STATEMENT} characters of its line (${JSON.stringify(foldedHits[0].settled[0].statement)}, ${foldedHits[1].settled[0].statement.length})`);
+      `a kept part's statement is folded before it is cut: one whose line fits is whole, and a longer one is cut at ${HIT_STATEMENT} characters of its line (${JSON.stringify(foldedHits[0]?.settled?.[0]?.statement)}, ${foldedHits[1]?.settled?.[0]?.statement?.length})`);
     // Review pass 3: "as its line reads it" is the line's own two steps, not `\s+` and UTF-16 units. A statement
     // wrapped by next-line marks, which a line reads as spaces and `\s` does not match, is whole where its line has
     // room for it (the cut left «we bill …» of it); one of 44 emoji over a line break, 89 units and 45 characters,
-    // well under the bound, is kept as it is, its break with it (it was cut to 39 and an ellipsis); and a long one
-    // keeps HIT_STATEMENT characters before its ellipsis, as a line's quote does.
+    // well under the bound, is kept whole (it was cut to 39 and an ellipsis); and a long one keeps HIT_STATEMENT
+    // characters before its ellipsis, as a line's quote does. Review pass 4: the short one is one line as well, its
+    // break a space, as every kept statement is (it came as stored, a third form of REST's value).
     const NEL = String.fromCharCode(0x85);
     const nelWrapped = `we bill${NEL.repeat(90)}monthly, in arrears`, emoji45 = `${"😀".repeat(22)}\n${"😀".repeat(22)}`;
     const lineRead = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], settled: [{ ...partOn(0), statement: nelWrapped }], settledMore: 0 },
       { ...hits[1], settled: [{ ...partOn(1), statement: emoji45 }], settledMore: 0 }, { ...hits[2], settled: [{ ...partOn(2), statement: "😀".repeat(100) }], settledMore: 0 }] } } as never).knowledge.hits as unknown as { settled: { statement: string }[] }[];
-    assert(nelWrapped.length > HIT_STATEMENT && lineRead[0].settled[0].statement === "we bill monthly, in arrears" && emoji45.length > HIT_STATEMENT && lineRead[1].settled[0].statement === emoji45
+    readsHit(() => nelWrapped.length > HIT_STATEMENT && lineRead[0].settled[0].statement === "we bill monthly, in arrears" && emoji45.length > HIT_STATEMENT
+        && lineRead[1].settled[0].statement === `${"😀".repeat(22)} ${"😀".repeat(22)}`
         && [...foldedHits[1].settled[0].statement].length === HIT_STATEMENT + 1
         // …by characters, not units: of a hundred emoji, eighty and the ellipsis, none of them halved.
         && lineRead[2].settled[0].statement === `${"😀".repeat(HIT_STATEMENT)}…`,
-      `a kept part's statement is read as its line reads it: one wrapped by next-line marks is whole, one of 45 characters, 44 emoji over a line break, is kept as it is, and a long one keeps ${HIT_STATEMENT} characters before its ellipsis (${JSON.stringify(lineRead[0].settled[0].statement)}, ${[...lineRead[1].settled[0].statement].length}, ${[...foldedHits[1].settled[0].statement].length})`);
+      `a kept part's statement is read as its line reads it: one wrapped by next-line marks is whole, one of 45 characters, 44 emoji over a line break, is whole and one line, and a long one keeps ${HIT_STATEMENT} characters before its ellipsis (${JSON.stringify(lineRead[0]?.settled?.[0]?.statement)}, ${[...(lineRead[1]?.settled?.[0]?.statement ?? "")].length}, ${[...(foldedHits[1]?.settled?.[0]?.statement ?? "")].length})`);
     // Under the caps nothing is cut and no trimmed gap is said.
     const small = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], content: "short", claimed: [], relations: [], priority: [] }] }, board: { ...raw.board, tickets: [{ ...ticket(0), title: "SMD-3000 — short" }], others: [] } } as never);
     assert(!small.gaps.some((x) => x.gap === "trimmed") && small.knowledge.hits[0].content === "short" && small.knowledge.hits[0].contentChars === 5,
@@ -11163,6 +11168,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && goneText.split(EDITED_KEY).length === 2 && [keyworded([gone, gone]), listed([gone])].every((r) => r.content[0].text.split(EDITED_KEY).length === 2) && [st, kw, ls].every((r) => !r.content[0].text.includes(EDITED_KEY))
       && supersededOnPage === `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by Result 2 (that thought superseded by Result 2) ${TAIL}`,
     `a part says on its line that its thought was edited since it was judged, that the thought that shows it is superseded, by this result, by another named by its place, or by its id, and that the words that showed it have left that thought; an edited part is keyed once a reply on each page, and no reply without one says the key; with none more, no count (${supersededOnPage.slice(0, 80)})`);
+  // Review pass 4: the thought that shows a part and the thought superseding it as two results of the page. The row
+  // above gives both roles to one thought, a state update_thought refuses, so a line that looked up the wrong one of
+  // the two ids passed every row. Here the part is shown by the second result, which the third supersedes, on each
+  // page by that page's places.
+  const hitW = { ...hitN, id: W, settled: [], settledMore: 0 };
+  const twoRoles = { ...hitO, settled: [hitO.settled![0]], settledMore: 0 };
+  const rolesLine = (r: { content: { text: string }[] }) => (linesOf(r).find((l) => l.includes("Settled in part")) ?? "").trim();
+  const ROLES = (by: string, superseder: string) => `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by ${by} (that thought superseded by ${superseder}) ${TAIL}`;
+  reads(() => hitO.settled![0].by.id === N && hitO.settled![0].by.supersededBy === W && rolesLine(searched([twoRoles, hitN, hitW])) === ROLES("Result 2", "Result 3")
+      && rolesLine(keyworded([twoRoles, hitN, hitW], 10)) === ROLES("Result 12", "Result 13") && rolesLine(listed([twoRoles, hitN, hitW])) === ROLES("item 2", "item 3"),
+    `a part shown by one result and that thought superseded by another names each by its own place, on each page (${rolesLine(searched([twoRoles, hitN, hitW])).slice(52, 130)})`);
   // The line's place (review pass 1: in search_thoughts' and plan_context's blocks it stood above who wrote the text
   // and above the ingested notice, though it quotes the result's own text): after both on every page.
   const outsideHolder = { ...gone, metadata: { type: "note", trust: "ingested", actor_kind: "ingested", actor_name: "importer" } };
@@ -11202,7 +11218,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     `a statement that holds a line break, an ID: line and a result's header starts no line of the reply; a long one is cut at 160 characters with an ellipsis and one of 160 is whole; and a statement's own guillemets are shown as single ones, so only a part's quote stands between the marks (${forgedLine.length} characters)`);
   // Not read: the page says so once, and prints no line.
   const unreadHit = { ...hitO, settled: null, settledMore: 0 };
-  const NOTE = "Settled parts could not be read: a result without a `⚠ Settled in part` line may still hold a statement a later record settled.";
+  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`;
   assert([searched([unreadHit, hitN]), keyworded([unreadHit, hitN]), listed([unreadHit, hitN])].every((r) => r.content[0].text.split(NOTE).length === 2 && !r.content[0].text.includes("⚠ Settled in part:")),
     "where a result's parts were not read, each page says so once and prints no line for it");
   // The value: ids, group, word and flags of each part, and the thought that shows it by id; no statement.
@@ -11242,15 +11258,29 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // value, and the page still answers with its other results.
   const pagesOf = (hit: Record<string, unknown>) => [searched([hit, hitN]), keyworded([hit, hitN]), listed([hit, hitN])];
   const firstOf = (r: { structuredContent?: unknown }) => { const v = r.structuredContent as { hits?: Record<string, any>[]; thoughts?: Record<string, any>[] }; return (v.hits ?? v.thoughts ?? [])[0]; };
-  const offShapes: [string, unknown][] = [["a null among the parts", [null]], ["a word among them", ["x"]], ["a part with no thought that shows it", [{ ...hitO.settled![0], by: undefined }]],
-    ["a part whose statement is no text", [{ ...hitO.settled![0], statement: 7 }]], ["a count", 2], ["an object", {}]];
-  const offSaid = offShapes.map(([name, settled]) => {
+  // Review pass 4: a part was taken on its statement and its `by` alone, and the count as it came. Everything the
+  // line reads is asked now: both flags, the showing thought's id and its superseder, each part of a list and not
+  // the first alone, and the count of the rest. A part that lacks a flag printed a mark it does not have, one whose
+  // thought has no id "shown by ID undefined" with no note, and an id or a count that cannot be made text threw.
+  const part0 = hitO.settled![0], unprintable = { toString: 1 };
+  const offShapes: [string, unknown, unknown][] = [["a null among the parts", [null], 0], ["a word among them", ["x"], 0], ["a part with no thought that shows it", [{ ...part0, by: undefined }], 0],
+    ["a part whose statement is no text", [{ ...part0, statement: 7 }], 0], ["a count", 2, 0], ["an object", {}, 0],
+    ["a part whose thought is null", [{ ...part0, by: null }], 0], ["a part, then a null", [part0, null], 0], ["a part with neither flag", [{ ...part0, editedSince: undefined, shownByInText: undefined }], 0],
+    ["a flag that is a number", [{ ...part0, editedSince: 1 }], 0], ["a flag that is a word", [{ ...part0, shownByInText: "yes" }], 0], ["a thought that shows it with no id", [{ ...part0, by: {} }], 0],
+    ["an id that cannot be made text", [{ ...part0, by: { ...part0.by, id: unprintable } }], 0], ["a superseder that is a number", [{ ...part0, by: { ...part0.by, supersededBy: 5 } }], 0],
+    ["a count that is text", [part0], "2"], ["a count that cannot be made text", [part0], unprintable], ["a count below none", [part0], -1], ["a count of two and a half", [part0], 2.5]];
+  const offSaid = offShapes.map(([name, settled, settledMore]) => {
     try {
-      return pagesOf({ ...hitO, settled, settledMore: 0 }).every((r) => r.content[0].text.split(NOTE).length === 2 && !r.content[0].text.includes("⚠ Settled in part:") && r.content[0].text.includes("Plan for the exporter.")
+      return pagesOf({ ...hitO, settled, settledMore }).every((r) => r.content[0].text.split(NOTE).length === 2 && !r.content[0].text.includes("⚠ Settled in part:") && r.content[0].text.includes("Plan for the exporter.")
         && firstOf(r).settled === null && firstOf(r).settledMore === 0) ? "" : name;
     } catch (e) { return `${name} threw: ${(e as Error).message.slice(0, 60)}`; }
   }).filter(Boolean);
-  assert(offSaid.length === 0, `a \`settled\` that is no list of parts is not read, on each of the three pages: no line, the note once, null in the value, and the page answers (${offSaid.join("; ") || "six shapes, each said not read"})`);
+  // …and what a part may lack and still be one: a superseder that is not given reads as none (the row above), and a
+  // count that is not given as none more.
+  const { settledMore: _countless, ...noCount } = { ...hitO, settled: [part0] };
+  const countless = linesOf(searched([noCount])).find((l) => l.includes("Settled in part")) ?? "";
+  assert(offSaid.length === 0 && offShapes.length === 18 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),
+    `a \`settled\` that is no list of parts, or whose count is no count, is not read, on each of the three pages: no line, the note once, null in the value, and the page answers; a part with no count given reads as none more (${offSaid.join("; ") || `${offShapes.length} shapes, each said not read`})`);
   // Review pass 3, what no row held of the pages' value and of two pages' lines (six mutants passed every suite). The
   // value's `otherIs` and `shownByInText` were each read at one value. A result whose core sends no `settled` at all,
   // an older one, has null there, a count of none more, and neither a line nor the note.
@@ -11272,7 +11302,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // the code alone, a second cause under one SQLSTATE and every failure with no code after the first were never said
   // while no read succeeded. The rule is the store's (labelUnreadOnce), kept by label, where this label had a copy of
   // its own: another label's reasons are its own, and a label holds LABEL_REASONS of them at most.
-  const { labelUnreadOnce, labelReadAgain, LABEL_REASONS } = await import("./store.ts");
+  const { labelUnreadOnce, labelReadAgain, labelReadFailed, labelReadOk, LABEL_REASONS } = await import("./store.ts");
   const reasons: string[] = [];
   console.error = (l: unknown) => { reasons.push(String(l)); };
   const failing = (message: string, errno?: string) => settledOnPage(partsStore(Object.assign(new Error(message), errno ? { errno } : {})), [{ id: O }]);
@@ -11300,6 +11330,53 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(LABEL_REASONS === 20 && reasonCounts === `8/true/false/true/${LABEL_REASONS}/${LABEL_REASONS + 1}`,
     `a failed read is said once a reason, the code and the head of the message: eight of ten failures are said, a second cause under one code, a second with no code and one message under two codes among them; another label's same reason is its own; thirty causes that each differ are said to the label's bound of ${LABEL_REASONS}; and after a read that succeeds a reason is said again (${reasonCounts})`);
+  // Review pass 4: each half of what a reason is, which no row held. Two failures under one code whose messages are
+  // alike in their first 80 characters are one reason, and unlike within them two. The line's own message is cut at
+  // 200 characters. And a rejection that is no object, undefined or null, is not read and said: the read of its code
+  // threw inside the catch, and the label rejected where it answers null.
+  const keyed: string[] = [];
+  console.error = (l: unknown) => { keyed.push(String(l)); };
+  const rejecting = (with_: unknown) => settledOnPage({ settledPartsAmong: () => Promise.reject(with_), supersededAmong: async () => ({}) } as never, [{ id: O }]).then((r) => String(r), (e) => `rejected: ${String(e).slice(0, 40)}`);
+  let keyCounts = "threw";
+  try {
+    await settledOnPage(partsStore({}), [{ id: O }]);
+    const HEAD = "h".repeat(80);
+    await failing(`${HEAD} then one tail`, "57014"); await failing(`${HEAD} then another`, "57014");
+    const alike = keyed.length;
+    await failing(`${"h".repeat(79)}x and a tail`, "57014");
+    const unlike = keyed.length;
+    await failing("m".repeat(300), "08006");
+    const cut = keyed[keyed.length - 1] ?? "";
+    const bare = [await rejecting(undefined), await rejecting(null)];
+    keyCounts = `${alike}/${unlike}/${cut === `settled: the settled parts read failed (08006): ${"m".repeat(200)}; results carry settled: null`}/${bare.join()}/${keyed.slice(-2).map((l) => l.replace("settled: the settled parts read failed ", "").replace("; results carry settled: null", "")).join("|")}`;
+    await settledOnPage(partsStore({}), [{ id: O }]);
+  } catch (e) { keyCounts = `threw: ${String(e).slice(0, 80)}`; } finally { console.error = realError; }
+  assert(keyCounts === "1/2/true/null,null/(no code): undefined|(no code): null",
+    `a reason is the code and the first 80 characters of the message, each half of it; the line's message is cut at 200 characters; and a rejection that is no object is not read and said (${keyCounts})`);
+  // Review pass 4: the stated-status label's own said-once, which review pass 3 rebuilt on the store's rule with no
+  // row that reads it. Said once a code until its own read succeeds; a brain before 095 (42883) never; and another
+  // label's read that succeeds leaves it as it was, as its own reads leave the others'.
+  const warned: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (l: unknown) => { warned.push(String(l)); };
+  let statedCounts = "threw";
+  try {
+    labelReadOk();
+    labelReadFailed("55P03", "canceling statement due to lock timeout"); labelReadFailed("55P03", "canceling statement due to lock timeout");
+    labelReadFailed("42883", "function ticket_status_inputs(uuid[], text[]) does not exist");
+    const once = warned.length;
+    await settledOnPage(partsStore({}), [{ id: O }]);
+    labelReadFailed("55P03", "canceling statement due to lock timeout");
+    const afterAnothers = warned.length;
+    labelReadFailed("42501", "permission denied for table ob1_config");
+    const secondCode = warned.length;
+    labelReadOk();
+    labelReadFailed("55P03", "canceling statement due to lock timeout");
+    statedCounts = `${once}/${afterAnothers}/${secondCode}/${warned.length}/${warned[0] === "stated-status label not read (55P03): searches answer without it until a read succeeds — canceling statement due to lock timeout"}`;
+    labelReadOk();
+  } catch (e) { statedCounts = `threw: ${String(e).slice(0, 80)}`; } finally { console.warn = realWarn; }
+  assert(statedCounts === "1/1/2/3/true",
+    `the stated-status label says a failed read once a code until its own read succeeds, never for a brain before 095, and is left as it was by another label's read (${statedCounts})`);
   } catch (e) {
     assert(false, `[38]'s rows for the pages ran to their end (they threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
   }

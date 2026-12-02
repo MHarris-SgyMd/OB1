@@ -1210,9 +1210,14 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
   - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on. The log
     says why once a reason, until a read succeeds: every page read asks, so a line a read would be a line a search
     (review pass 2). A reason is the error's code and the head of its message, so a second cause under one code
-    is said too (review pass 3).
+    is said too (review pass 3). The page's note says the log has the cause, in the words fetch's note says it.
+  - **A part of another core's shape is not read either.** Over MCP a result's parts are taken whole or not at all:
+    each part's statement, both flags, the showing thought's id and its superseder, and the count of the rest. One
+    that does not fit is said not read, with no line, and the page answers (review pass 4: a part was taken on two
+    fields, and one of another shape printed a mark it does not have or failed the page).
 - **`plan_context`'s knowledge hits** are `search_thoughts`' hits: they print the same line, held to the reply's
-  budget (one part a hit, its statement to 80 characters, the rest counted), and its lean value counts the parts on
+  budget (one part a hit, its statement as one line of at most 80 characters, the rest counted), and its lean value
+  counts the parts on
   each (`settled`, null when not read).
 - **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
