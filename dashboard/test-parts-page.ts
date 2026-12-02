@@ -23,6 +23,7 @@
  *   bun test-parts-page.ts
  */
 
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
@@ -30,6 +31,7 @@ import { normalisePart } from '../server-portable/part-listing.ts';
 import { judgeKeyText } from '../server-portable/pass-key.ts';
 import { partListingRow as row, PART_ROW_IDS } from '../server-portable/test-support.ts';
 import { PART_STATUSES, PART_WAITS_KEY, PARTS_INTRO, partsPage, readParts } from './src/lib/parts.ts';
+import { restartOf } from './src/lib/restart.ts';
 
 // The page as the server renders it, and its server load. `$lib` is written as the library's own path in what the
 // plugin loads: the page's compiled code and the load's source. `$app/paths` is stood in for, and so is the reader
@@ -37,9 +39,15 @@ import { PART_STATUSES, PART_WAITS_KEY, PARTS_INTRO, partsPage, readParts } from
 const LIB = join(import.meta.dir, 'src/lib');
 const CORE = 'gui-test:the-core';
 const core: { asked: { op: string; input: unknown }[]; answer: unknown } = { asked: [], answer: null };
-/** SvelteKit's `$lib` in a module's imports, as the library's own path; the core's reader, as this suite's stand-in. */
+/**
+ * SvelteKit's `$lib` in a module's imports, as the library's own path; the core's reader, as this suite's stand-in.
+ * Review pass 4: the path is written as a string literal of its own (it was pasted between the source's quotes, so a
+ * checkout under a path with an apostrophe made an unterminated string and the suite ended before its first row),
+ * and `.ts` is added only to an import that names no extension (a `.svelte` or `.ts` import became `.svelte.ts`).
+ */
 const inLib = (code: string): string =>
-	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, q: string, rest: string) => `${lead}${q}${rest === 'server/rest' ? CORE : `${join(LIB, rest)}.ts`}${q}`);
+	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, _q: string, rest: string) =>
+		`${lead}${JSON.stringify(rest === 'server/rest' ? CORE : join(LIB, /\.[a-z]+$/.test(rest) ? rest : `${rest}.ts`))}`);
 /** What the plugin gave Bun for each file it loaded, by the file's path under the dashboard. */
 const loaded: Record<string, string> = {};
 const keep = (path: string, code: string): string => (loaded[path.slice(import.meta.dir.length + 1)] = code);
@@ -105,10 +113,16 @@ console.log('▸ the suite itself');
 {
 	// Review pass 3: the page and its load reach Bun with no `$lib` in them, so nothing here is resolved through a
 	// tsconfig that `svelte-kit sync` generates.
+	// Review pass 4: and no module of the library imports through `$lib` itself. The row read the two files the plugin
+	// loads and said the suite needs no generated file: one such import in a module the page reaches is resolved
+	// through that file, or not at all. And the rewrite, on what it must not break.
 	const files = Object.keys(loaded).sort();
+	const aliased = readdirSync(LIB).filter((f) => f.endsWith('.ts') && /['"]\$lib\//.test(readFileSync(join(LIB, f), 'utf8')));
 	assert(files.join() === 'src/routes/parts/+page.server.ts,src/routes/parts/+page.svelte' && Object.values(loaded).every((code) => !/['"]\$lib\//.test(code))
-			&& files.every((f) => loaded[f].includes(join(LIB, 'parts.ts'))) && loaded['src/routes/parts/+page.server.ts'].includes(`'${CORE}'`),
-		`the page and its server load are loaded with \`$lib\` written as the library's own path and the core's reader as this suite's stand-in, so the suite needs no generated file (${files.length} files loaded)`);
+			&& files.every((f) => loaded[f].includes(join(LIB, 'parts.ts'))) && loaded['src/routes/parts/+page.server.ts'].includes(JSON.stringify(CORE)) && aliased.length === 0
+			&& inLib("import a from '$lib/parts';") === `import a from ${JSON.stringify(join(LIB, 'parts.ts'))};` && inLib('import N from "$lib/Note.svelte";') === `import N from ${JSON.stringify(join(LIB, 'Note.svelte'))};`
+			&& inLib("await import('$lib/format.ts')") === `await import(${JSON.stringify(join(LIB, 'format.ts'))})` && inLib("import { read } from '$lib/server/rest';") === `import { read } from ${JSON.stringify(CORE)};`,
+		`the page and its server load are loaded with \`$lib\` written as the library's own path, a string literal of its own, and the core's reader as this suite's stand-in; no module of the library imports through \`$lib\`; so the suite needs no generated file (${files.length} files loaded, ${aliased.length} of the library's through the alias)`);
 }
 
 console.log('▸ a part, each side under its own label');
@@ -189,6 +203,66 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 		`what the pass does with a part that waits is said once, above the list, on a page that shows one, wherever in the list it stands, and each such part says why it waits and no more; a page with none says neither (${count(two, 'data-testid="waits-key"')} key, ${count(two, 'data-testid="waits"')} waiting)`);
 }
 
+console.log('▸ a page of several parts');
+{
+	// Review pass 4. Each part's own lines on a page of more than one. The suite rendered several parts only to count
+	// lines that wait, and the smoke's two planted parts share a pair, a group and a whole: a page that printed the
+	// first part's content under every part passed everything (fifteen such changes of the markup, by the review's
+	// count). Three parts that differ in every line a part prints: the page's list is each part's own page, in order.
+	const A = {};
+	const B = { id: W, ...DECIDED, holder: 'newer', word: 'reverses', word_group: 'no_longer_holds', reason: 'another reason', judge_key: 'manual:other', judged_at: '2026-11-26T05:00:00.000Z', review_note: 'a note of its own',
+		reviewed_by: 'op-key', reviewed_by_agent: true, reviewed_by_kind: 'operator', older_edited: true, older_created_at: '2026-11-01T01:00:00.000Z', newer_created_at: null, statement: 'Another statement', shown_by: 'other words',
+		statement_before: 'A ', statement_after: ' B', shown_by_before: 'C ', shown_by_after: ' D', older_head: 'Another older head', newer_head: 'Another newer head', newer_trust: 'ingested',
+		whole_id: O, whole_status: 'rejected', whole_verdict: 'older_supersedes_newer', whole_by_pass: true, whole_note: 'settled by the pass: a cause of its own' };
+	const C = { id: N, status: 'stale', reason: 'a third reason', word: 'updates', newer_edited: true, older_superseded_by: W, statement_before: null, statement_after: null };
+	const each = [A, B, C].map((r) => listed(page([r])));
+	const together = page([A, B, C]);
+	const anchors = [...together.matchAll(/<li [^>]*id="part-([0-9a-f-]+)"/g)].map((m) => m[1]);
+	assert(same(listed(together), each.flat()) && new Set(each.map((e) => e.join('\n'))).size === 3 && each.every((e) => e.length >= 9) && anchors.join() === [P, W, N].join()
+			&& hrefs(together, 'whole-link').join() === `/dashboard/proposals?status=rejected&limit=200#proposal-${O}` && count(together, 'data-testid="moved"') === 1 && count(together, 'data-testid="decided-by"') === 1,
+		`a page of three parts that differ in every line prints each part's own lines under its own anchor, in the list's order: the page's list is the three parts' own pages, one after another (${diff(listed(together), each.flat())})`);
+	// What the pass does with a part that waits, where the page's only waiting part is pending at a moved text: the one
+	// kind the default list, pending, can hold. Every page the suite rendered with a waiting part held a stale one, at
+	// every status, so the key's condition could be narrowed to stale parts.
+	const pendingMoved = page([{}, { id: W, older_edited: true }], 'status=pending&limit=5');
+	assert(count(pendingMoved, 'data-testid="waits-key"') === 1 && count(pendingMoved, 'data-testid="waits"') === 1 && listed(pendingMoved).includes('Waits: a text has moved since this part was judged.')
+			&& count(page([{}, { id: W }], 'status=pending&limit=5'), 'data-testid="waits-key"') === 0,
+		'on the pending list a part whose text has moved waits, and the page says once what the pass does with one; a pending list with none says neither');
+	// A part the newer thought holds, whose older text, the one that shows it, has moved: it waits, or has moved, as
+	// one the older holds does. No part the suites showed had the newer thought holding at a moved text.
+	const newerHolds = (over: Record<string, unknown>) => listed(page([{ holder: 'newer', older_edited: true, ...over }]));
+	assert(newerHolds({}).includes('Waits: a text has moved since this part was judged.') && newerHolds({ status: 'stale' }).includes('Waits: a rebuild marked this part stale, a text having moved since it was judged.')
+			&& newerHolds(DECIDED).some((l) => l.startsWith('Moved: a text has moved since this part was judged')) && newerHolds({}).includes('older · 2026-11-20 10:00 UTC · edited since judged · shows it'),
+		'a part the newer thought holds, whose older text has moved, waits, is stale at a moved text, or has moved since its accept, and the older side says it was edited');
+}
+
+console.log('▸ the way back from a refusal');
+{
+	// Review pass 4: the error page's links, by value. They were chosen in that page's script, which no offline suite
+	// renders, and the smoke holds one address of the four and the presence of two more: with an entry dropped, two
+	// labels exchanged, or a way back offered on a fault, every read passed. Each view's words and address; the settled
+	// parts' keeps the list's status and size, and no cursor.
+	const at = (view: string, status: number, query = '') => restartOf('/dashboard', `/dashboard${view}`, status, new URLSearchParams(query));
+	const said = (r: { href: string; label: string } | null) => (r ? `${r.label} → ${r.href}` : 'none');
+	// The older views' queries carry a status and a size too, which the settled parts' way back would keep: theirs is
+	// the bare path whatever the query says.
+	assert(said(at('/thoughts', 400, 'after=x&kind=task&status=all&limit=50')) === 'Browse from the first page → /dashboard/thoughts'
+			&& said(at('/changes', 400, 'since=x&limit=10&status=rejected')) === 'The newest changes → /dashboard/changes'
+			&& said(at('/query-log', 400, 'before=x&status=accepted&limit=5')) === 'The most recent searches → /dashboard/query-log'
+			&& said(at('/parts', 400, `status=rejected&limit=50&after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts?status=rejected&limit=50'
+			&& said(at('/parts', 400, `after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts',
+		`a refused place in a view is walked back by that view from its start, in its own words: browse, the change feed and the query log at their bare path, the settled parts at the list's status and size with no cursor (${said(at('/parts', 400, 'status=rejected&limit=50'))})`);
+	// …and for which refusals. A 403 is the core's refusal of the key's scope: the three older views offer their start
+	// for it, as they did; the settled parts do not, since the same list from its first page answers the same 403. A
+	// fault offers none, nor does a page that is no such view, nor a path outside the GUI's base.
+	const VIEWS = ['/thoughts', '/changes', '/query-log', '/parts'];
+	assert(VIEWS.slice(0, 3).every((v) => said(at(v, 403)) === said(at(v, 400))) && at('/parts', 403) === null
+			&& VIEWS.every((v) => [401, 404, 500, 502, 504].every((status) => at(v, status) === null))
+			&& ['/proposals', '/search', '/parts/x', '/thoughts/x', ''].every((v) => at(v, 400) === null) && restartOf('/dashboard', '/parts', 400, new URLSearchParams()) === null
+			&& said(restartOf('', '/parts', 400, new URLSearchParams('limit=5'))) === 'The settled parts from their first page → /parts?limit=5',
+		'a way back is offered for a refusal the view can answer from its start: a 400 at each of the four, a 403 at the three older ones and not at the settled parts; none for a fault, for another page, or outside the GUI\'s path');
+}
+
 console.log('▸ a whole-thought proposal on the pair');
 {
 	const whole = (over: Record<string, unknown>) => page([{ whole_id: W, whole_status: 'pending', whole_verdict: 'newer_supersedes_older', ...over }]);
@@ -221,11 +295,42 @@ console.log('▸ what a row may lack, and what a text may hold');
 	// after a quote, a quote that is not in place, the name of who decided and the judge's key were held by nothing.
 	const KEY = 'manual:<em>key</em>';
 	const sharp = page([{ ...DECIDED, statement: 'a <b>bold</b> claim & more', statement_before: '<script>alert(1)</script> ', statement_after: ' "quoted" <i>after</i>', reason: 'because <img src=x onerror=1>', review_note: '</li><li>', older_head: '<a href="//x">x</a>',
-		shown_by: 'gone <u>words</u>', shown_by_before: null, shown_by_after: null, shown_by_in_text: false, reviewed_by: '<s>op</s>', reviewed_by_agent: true, reviewed_by_kind: 'operator', judge_key: KEY }]);
+		shown_by: 'gone <u>words</u>', shown_by_before: null, shown_by_after: null, shown_by_in_text: false, reviewed_by: '<s>op</s>', reviewed_by_agent: true, reviewed_by_kind: 'operator', judge_key: KEY,
+		// Review pass 4: the writer's word and the pass's settle note, the two places of the eleven with no markup planted.
+		word: '<b>w</b>', whole_id: W, whole_status: 'rejected', whole_verdict: 'newer_supersedes_older', whole_by_pass: true, whole_note: 'settled by the pass: <img src=y onerror=2>' }]);
 	assert(!/<script|<img|<b>|<i>|<u>|<s>|<em>|<\/li><li>|<a href="\/\/x"/.test(sharp) && listed(sharp).includes('In its text: <script>alert(1)</script> «a <b>bold</b> claim & more» "quoted" <i>after</i>') && listed(sharp).includes('Reason: because <img src=x onerror=1>')
 			&& listed(sharp).includes('The thought begins: <a href="//x">x</a>') && listed(sharp).some((l) => l.endsWith('· accepted 2026-11-28 09:00 UTC: </li><li>'))
-			&& listed(sharp).includes('No longer in its text: «gone <u>words</u>»') && listed(sharp).includes('Decided by <s>op</s> (operator)') && judgeKeyText(KEY).includes('<em>') && listed(sharp).some((l) => l.includes(`judged by ${judgeKeyText(KEY)} `)),
-		'markup in a quote in place or not, the text either side of it, a reason, a note, a thought\'s first words, the name of who decided or the judge\'s key is printed as text and is no markup of the page');
+			&& listed(sharp).includes('No longer in its text: «gone <u>words</u>»') && listed(sharp).includes('Decided by <s>op</s> (operator)') && judgeKeyText(KEY).includes('<em>') && listed(sharp).some((l) => l.includes(`judged by ${judgeKeyText(KEY)} `))
+			&& listed(sharp).includes('done or settled — the writer’s word: <b>w</b>') && listed(sharp).includes('The settle’s note: settled by the pass: <img src=y onerror=2>'),
+		'markup in a quote in place or not, the text either side of it, a reason, a note, a thought\'s first words, the name of who decided, the judge\'s key, the writer\'s word or the pass\'s settle note is printed as text and is no markup of the page');
+	// Review pass 4. A reason at the length the pass's writer keeps one to is printed whole: it was cut at 300, and no
+	// page had the rest. Words nobody can see are none: a thought that opens on zero-width characters is named by its
+	// id, and a decider's name of them is nobody. And what the wire may hold that the listing's own readers mend: a
+	// holder that is neither word is the older thought's, and a superseder that is not given prints no line.
+	const REASON = `${'because '.repeat(49)}settled.`;
+	const ZW = String.fromCodePoint(0x200b), WJ = String.fromCodePoint(0x2060);
+	const unseen = listed(page([{ ...DECIDED, reason: REASON, older_head: `${ZW}${'\n'.repeat(250)}`, older_head_more: true, newer_head: `${WJ}${ZW}`.repeat(60), reviewed_by: ZW, reviewed_by_agent: false }]));
+	const whole0 = normalisePart(row({}));
+	const offWire = page([], 'status=all&limit=5', { parts: [{ ...whole0, holder: 'both', older: { ...whole0.older, supersededBy: '' }, newer: { ...whole0.newer, supersededBy: undefined } }] });
+	assert([...REASON].length === 400 && unseen.includes(`Reason: ${REASON}`) && unseen.includes(`The thought begins: ${O}`) && unseen.includes(`The thought begins: ${N}`)
+			&& unseen.includes('Decided by not recorded: no actor named the decision')
+			&& same(listed(offWire), listed(page([{}]))) && count(offWire, 'data-testid="superseded-by"') === 0,
+		`a reason of 400 characters is printed whole; first words and a name nobody can see are none, the thought named by its id; and a holder that is neither word, with superseders not given, prints as the fixture's own part does (${unseen.find((l) => l.startsWith('Decided by'))})`);
+}
+
+console.log('▸ a thought that goes on beyond its first words');
+{
+	// Review pass 4: the listing says whether a thought's text goes on beyond the head it gives (PR 3a-1's fourth
+	// pass), and the page marks it, as the listing's reply does. A head the page cuts was marked, and no other: a
+	// long thought whose head cleans short read as a whole short one. Each side by its own flag; a whole short
+	// thought has no mark; and a head of white space alone names the thought by its id, marked or not.
+	const PADDED = `Plan${' '.repeat(120)}for the exporter.`;
+	const begun = (over: Record<string, unknown>) => listed(page([over])).filter((l) => l.startsWith('The thought begins: '));
+	const goesOn = begun({ older_head_more: true }), padded = begun({ older_head: PADDED, older_head_more: true, newer_head_more: true });
+	const long = begun({ older_head: 'x'.repeat(150), older_head_more: true }), blank = begun({ older_head: ' \n\t ', older_head_more: true });
+	assert(goesOn.join('|') === `${OLDER_BEGINS}…|${NEWER_BEGINS}` && padded.join('|') === `The thought begins: Plan for the exporter.…|${NEWER_BEGINS}…`
+			&& long[0] === `The thought begins: ${'x'.repeat(99)}…` && blank[0] === `The thought begins: ${O}` && begun({}).join('|') === `${OLDER_BEGINS}|${NEWER_BEGINS}`,
+		`a thought that goes on beyond its first words is marked, each side by its own flag: a head the thought goes on beyond, a padded one that cleans short, and one the page cuts; a whole short thought is not marked, and a head of white space alone is named by its id (${goesOn[0]?.slice(-24)} | ${padded[0]} | ${blank[0]?.slice(0, 40)})`);
 }
 
 console.log('▸ the page around the list');

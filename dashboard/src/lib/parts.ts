@@ -17,7 +17,7 @@ import { cursorShaped, TRUST_WORDS } from './browse';
 import { addressOf, wholeIn, wordIn, wordOf } from './params';
 import type { PartsResult } from './types';
 import { INGESTED_NOTICE } from '../../../server-portable/core/filter.ts';
-import { oneLine } from '../../../server-portable/one-line.ts';
+import { oneLine, visibleIn } from '../../../server-portable/one-line.ts';
 import { judgeKeyText } from '../../../server-portable/pass-key.ts';
 
 type Part = PartsResult['parts'][number];
@@ -30,8 +30,14 @@ export const PARTS_DEFAULTS = { status: 'pending', limit: 25 } as const;
 export const PARTS_FORM_DEFAULTS = { status: PARTS_DEFAULTS.status, limit: String(PARTS_DEFAULTS.limit) };
 /** The most parts a page asks for: the core's own bound. */
 export const PARTS_LIMIT_MAX = 200;
-/** How much of a reason or a note the page shows on its one line, as the proposals page shows a reason. */
-export const PART_TEXT_MAX = 300;
+/**
+ * How much of a reason or a note the page shows: all of a part's reason, which the store keeps to 1,000 characters
+ * (migration 151; test-server [40] holds this to that bound, and to no less than the listing's own cut, the 400 the
+ * pass's writer keeps a reason to). Review pass 4: it was the proposals page's 300, under that 400, so a reason of
+ * one long sentence lost up to a quarter of itself, the closing words of why the statement is settled, and no page
+ * had the rest. The second pass mended the same loss for the quote.
+ */
+export const PART_TEXT_MAX = 1000;
 /**
  * How much of a part's quote the page shows: all of it, as the listing prints one (render.ts's PART_QUOTE_MAX; the
  * store keeps a quote to 2,000 characters, migration 151). Review pass 2: a quote was cut at PART_TEXT_MAX, a reason's
@@ -119,6 +125,24 @@ export function shownLine(text: string | null | undefined, max: number): string 
 const ownMarks = (s: string): string => s.replace(/«/g, '‹').replace(/»/g, '›');
 
 /**
+ * A thought's first words as the page says where it begins: the head the listing gave, on one line and cut as
+ * shownLine cuts, its own guillemets single, and marked with an ellipsis wherever text follows what is shown: where
+ * the cut dropped some, and where the thought goes on beyond the head (`more`, the listing's `headMore`). Empty where
+ * the head cleans to nothing a reader can see (one-line.ts's visibleIn; review pass 4: a head of zero-width
+ * characters alone printed as a link of nothing): the page then names the thought by its id, and a link of an
+ * ellipsis alone names nothing. PR 3a-1's review pass 4 gave the listing the fact and its reply the mark (render.ts's headShown, which
+ * test-server [40] holds this to); the page marked its own cut alone, so a long thought whose head cleans short, one
+ * that opens on padding or blank lines, read as a whole short one (review pass 4).
+ */
+export function beginsShown(head: string | null | undefined, more: boolean): string {
+	const line = oneLine(head ?? '');
+	const points = [...line];
+	if (!visibleIn(line)) return '';
+	const cut = points.length > 100;
+	return ownMarks(`${cut ? points.slice(0, 99).join('') : line}${cut || more ? '…' : ''}`);
+}
+
+/**
  * One of a part's two quotes as the page shows it: the quote's own words, the text before and after it in its thought
  * as the thought stands, each on one line, and where it was found. `in`: the text holds the row's characters, and
  * `lead` and `trail` are its context, an ellipsis where the listing says the text goes on beyond it.
@@ -152,7 +176,9 @@ export function quoteShown(q: Part['statement']): QuoteShown {
  * with no name").
  */
 function decidedBy(r: Part['reviewer']): string {
-	const name = r?.name ? ownMarks(shownLine(r.name, 80)) : '';
+	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line.
+	const cleaned = shownLine(r?.name, 80);
+	const name = visibleIn(cleaned) ? ownMarks(cleaned) : '';
 	if (!r || (!name && !r.agentRecorded)) return 'not recorded: no actor named the decision';
 	const UNKNOWN = 'a kind this page does not know';
 	const then = wordOf(TRUST_WORDS, r.kind);
@@ -178,7 +204,10 @@ export function partRow(p: Part) {
 	const side = (label: 'older' | 'newer') => {
 		const s = p[label];
 		const other = label === 'older' ? 'newer' : 'older';
-		const holds = p.holder === label;
+		// The holder as the listing's own readers take it (part-listing.ts's holderOf): `newer`, else the older. Review
+		// pass 4: read raw, a holder that is neither word, from a core ahead of this page, made both thoughts "show it",
+		// the showing words twice and the statement nowhere.
+		const holds = (p.holder === 'newer' ? 'newer' : 'older') === label;
 		return {
 			label,
 			id: s.id,
@@ -188,11 +217,11 @@ export function partRow(p: Part) {
 			// Outside text is said before it is shown, as every listing says it (SMD-1724).
 			ingested: s.trust === 'ingested',
 			quote: quoteShown(holds ? p.statement : p.shownBy),
-			begins: ownMarks(shownLine(s.head, 100)),
+			begins: beginsShown(s.head, s.headMore === true),
 			// The thought that supersedes this one now, if one does (its newest successor, as the listing gives it and every
 			// read of a thought names one), and whether it is the pair's other thought.
-			supersededBy: s.supersededBy,
-			supersededByOther: s.supersededBy !== null && s.supersededBy === p[other].id ? other : null,
+			supersededBy: s.supersededBy || null,
+			supersededByOther: s.supersededBy && s.supersededBy === p[other].id ? other : null,
 		};
 	};
 	const w = p.whole;
@@ -243,7 +272,10 @@ export type PartsQuery = { status: (typeof PART_STATUSES)[number]; limit: number
  * cursor of the right shape that is none of this listing's, or was made under other filters, is the core's to refuse.
  */
 export function readParts(params: URLSearchParams): PartsQuery {
-	const after = params.get('after') ?? '';
+	// Trimmed, as the core's reader trims a cursor (list-cursor.ts). Review pass 4: white space at a cursor's edge, as a
+	// link pasted through a dialog or a template carries it, made the cursor "of another shape" here, and the page
+	// answered the first page with the damaged address in the bar, where the core reads the same text to its page.
+	const after = (params.get('after') ?? '').trim();
 	return {
 		status: wordIn(params, 'status', PART_STATUSES, PARTS_DEFAULTS.status),
 		limit: wholeIn(params, 'limit', 1, PARTS_LIMIT_MAX, PARTS_DEFAULTS.limit),

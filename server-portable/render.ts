@@ -20,6 +20,7 @@
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, UNSHOWN } from "./consolidate.ts";
+import { visibleIn } from "./one-line.ts";
 import { PART_WORDS } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
@@ -637,7 +638,7 @@ const inGuillemets = (text: string, max: number): string => `«${ownMarks(snipTe
  * that bound a typed quote, and a statement across a link lost its last words, which no other line of the block
  * shows).
  */
-const PART_QUOTE_MAX = 2000;
+export const PART_QUOTE_MAX = 2000;
 
 /**
  * One of a settled part's two quotes in its thought's text, on one line (SMD-4446 PR 3a): the text either side as the
@@ -761,7 +762,10 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     `${indent}   part ${p.id} — judged by ${judgeKeyText(p.judgeKey)} on ${day(p.judgedAt)}`,
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
-    ...(decided ? [`${indent}   decided by: ${p.reviewer ? ownMarks(reviewerText(p.reviewer)) : "not recorded — no actor named the decision"}`] : []),
+    // A part's decision that names nobody says so in the parts' own words, whether the row has no reviewer or one whose
+    // name cleans to nothing: the proposals' sentence adds "or it was made before migration 114", which no part can be
+    // (PR 3d-1's review pass 4: since the name is cleaned before it is tested, a blank name took that sentence).
+    ...(decided ? [`${indent}   decided by: ${p.reviewer ? ownMarks(reviewerText(p.reviewer, undefined, true)) : NO_ACTOR}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
     // takes one up while it waits for a vector, for a rebuild or behind a failed claim, which this row does not read.
@@ -2711,6 +2715,8 @@ export function renderAppendThoughtEvidence(o: Outcome<EvidenceAppended, Evidenc
 
 // ── review_supersession_proposal (SMD-3338) ──────────────────────────────────
 
+/** What a decided row that names nobody says, in every listing and reply. The proposals' listing adds a second cause to it. */
+const NO_ACTOR = "not recorded — no actor named the decision";
 /** The listing's word for a brain short of 114: its decided rows record no reviewer (SMD-2608). */
 export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain is short of migration 114 (cd db && bun migrate.ts --url <url>).";
 
@@ -2720,7 +2726,7 @@ export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain i
  * a decision with no agent id said so, none recorded said so. The name
  * through the replies' cleaner, on one line; yours said so.
  */
-export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: string): string {
+export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: string, since114 = false): string {
   // Two readers (PR 2 review pass 2): the decision's reply, which passes its caller — a decision through this server,
   // always under a key's name — and the listing, which reaches rows the CLI and the workers decided and rows from
   // before 114, and passes none. Each says what can be true of its own rows.
@@ -2731,8 +2737,12 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // The name as it is printed. One that is white space or controls alone names nobody (SMD-4446 PR 3d-1, review pass
   // 3: the raw name was tested, so such a row with no agent read "an agent with no name", where the GUI's settled
   // parts page, which cleans the name first since its second review, says no actor was recorded).
-  const said = r?.name ? snipText(r.name, 80) : "";
-  if (!r || (!said && !agent)) return decision ? "not recorded — no actor named the decision" : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
+  // A name nobody can see is none too (PR 3d-1's review pass 4: a zero-width space or a soft hyphen alone was a name of
+  // nothing here, once the page said nobody of it). The rule is one-line.ts's, which the page reads.
+  const cleaned = r?.name ? snipText(r.name, 80) : "";
+  const said = visibleIn(cleaned) ? cleaned : "";
+  // `since114`: a listing whose every row is from after 114, the settled parts', where the second cause cannot hold.
+  if (!r || (!said && !agent)) return decision || since114 ? NO_ACTOR : `${NO_ACTOR} (a raw call), or it was made before migration 114 and wrote no pointer`;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded (${decision ? "the key did not resolve in the registry" : "run with no key — the CLI's or a worker's — or a key that did not resolve"})` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;

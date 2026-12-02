@@ -52,6 +52,15 @@ export function oneLine(text: string): string {
 }
 
 /**
+ * Whether a cleaned line has a character a reader can see: one that is neither a separator nor of the control and
+ * format classes (a zero-width space, a word joiner, a soft hyphen, a tag character). oneLine keeps those, so a line
+ * of them alone is not empty, and it shows nothing. SMD-4446 PR 3d-1's review pass 4: a thought that opens on one
+ * printed as a link of nothing on the settled parts page, and a decider's name made of them as a name of nothing,
+ * there and in the listing's own line. Both read this.
+ */
+export const visibleIn = (line: string): boolean => /[^\p{C}\p{Z}]/u.test(line);
+
+/**
  * The first `max` code points of `t`, so an emoji or other astral character
  * at the bound is kept or dropped whole, never left as half a surrogate pair.
  * No more UTF-16 units than the bound is no more code points; past it, the

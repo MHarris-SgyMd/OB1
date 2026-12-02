@@ -68,7 +68,7 @@
 								</div>
 								<!-- The thought itself, by its first words (the listing's "begins"): its page has its whole text and its trust. -->
 								<div class="text-xs text-text-muted">The thought begins: <a class="hover:text-primary-light underline" href="{base}/thoughts/{s.id}"><bdi>{s.begins || s.id}</bdi></a></div>
-								{#if s.supersededBy !== null}
+								{#if s.supersededBy}
 									<div class="text-xs text-text-muted" data-testid="superseded-by">Superseded by <a class="hover:text-primary-light underline font-mono" href="{base}/thoughts/{s.supersededBy}">{s.supersededBy}</a>{s.supersededByOther ? `, the ${s.supersededByOther} thought of this pair` : ''}</div>
 								{/if}
 							</div>

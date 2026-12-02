@@ -17,9 +17,13 @@
 }
 
 /* A focused link scrolls clear of the sticky header, which wraps to two or
-   three lines on a phone (review pass 6: links hid behind it). */
+   three lines on a phone (review pass 6: links hid behind it). 12rem since
+   the settled parts' entry (SMD-4446 PR 3d-1, review pass 4): with it the
+   header measured 149 to 173px at 375 and 768px in headless Chromium, the
+   fourth code review's own figures, over the 8rem (128px) this was, and that
+   page's link to a proposal's row is the GUI's first to a row inside a page. */
 html {
-	scroll-padding-top: 8rem;
+	scroll-padding-top: 12rem;
 	/* Native controls drawn dark: a <select>'s menu was light grey with near-white text in WebKit (review pass 1). */
 	color-scheme: dark;
 }
