@@ -57,7 +57,8 @@ async function connect(b: Broker, key: string): Promise<Client> {
       return find(op, id)!;
     },
     seen: (op, id) => !!find(op, id),
-    close: () => new Promise<void>((r) => { ws.onclose = () => r(); ws.close(); }),
+    // A socket the broker already ended is closed: its close() would wait forever for a close event it has had.
+    close: () => ws.readyState === WebSocket.CLOSED ? Promise.resolve() : new Promise<void>((r) => { ws.onclose = () => r(); ws.close(); }),
   };
 }
 
@@ -73,7 +74,7 @@ async function until(cond: () => boolean, ms = 2000): Promise<boolean> {
 
 /** The broker's liveness clock in the rows that wait on it, not the registry's 8 s at least: a silent socket is passed
  *  over at half of IDLE_MS and ended at it, and a probed one ended at PROBE (SMD-4715). */
-const IDLE_MS = 3000, PROBE = 500;
+const IDLE_MS = 4000, PROBE = 500;
 
 async function withBroker(reg: Registry, fn: (b: Broker, lines: string[]) => Promise<void>, keepMs = 0, twinLapseMs?: number, clocks: { idleMs?: number; probeMs?: number } = {}): Promise<void> {
   const lines: string[] = [];
@@ -788,7 +789,10 @@ await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   await sleep(heard + IDLE_MS / 2 + 50 - performance.now());
   done(c, "c0");
   ok(!!(await c.next("go", "c1", 1000)) && !raw.closed(), "the slot freed goes past the silent socket's older ask to the brain that answers, the silent one still open", raw.closed());
-  ok(await until(() => raw.closed(), IDLE_MS) && !pool(b).waiting.third, "and the silent socket is ended at idle_s, its ask withdrawn", pool(b));
+  // Not before idle_s: heard 0.8 of it ago, the socket is still open (the end can come no sooner, so this costs no slack).
+  await sleep(heard + IDLE_MS * 0.8 - performance.now());
+  ok(!raw.closed(), "a silent socket is not ended before its idle_s", Math.round(performance.now() - heard));
+  ok(await until(() => raw.closed(), 2 * IDLE_MS) && !pool(b).waiting.third, "and is ended at idle_s, its ask withdrawn", pool(b));
   raw.destroy();
   await c.close();
 }, 0, undefined, { idleMs: IDLE_MS });
@@ -834,7 +838,8 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
   await until(() => old.saw("go"), 2000);
   const t0 = performance.now();
   const s = await connect(b, KEYS.third);
-  ok(await until(() => old.closed(), 5000) && performance.now() - t0 < 4000, `the brain's older socket, unanswering, is ended at its new one's open (${Math.round(performance.now() - t0)} ms)`, performance.now() - t0);
+  // Within PROBE of the open, not sooner (the ping is sent at the open, after t0) and well before idle_s.
+  ok(await until(() => old.closed(), 5000) && performance.now() - t0 >= PROBE && performance.now() - t0 < 4000, `the brain's older socket, unanswering, is ended at its new one's open, once the probe's time is out (${Math.round(performance.now() - t0)} ms)`, performance.now() - t0);
   const c = await connect(b, KEYS.canary);
   ask(c, "c1", "background");
   ok(!!(await c.next("go", "c1", 3000)), "its grant given back for another brain");
@@ -915,7 +920,7 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
   const t1 = performance.now();
   const opened: Client[] = [];
   while (!dead.closed() && performance.now() - t1 < 3000) { opened.push(await connect(b, KEYS.third)); await sleep(300); }
-  ok(dead.closed() && performance.now() - t1 < 2000, `a pending probe is not reset by later opens: the dead socket ended within ~PROBE of the first (${Math.round(performance.now() - t1)} ms)`, performance.now() - t1);
+  ok(dead.closed() && performance.now() - t1 < 2000, `a pending probe is not reset by later opens: the dead socket ended within 2 s of the first, its probe PROBE (${Math.round(performance.now() - t1)} ms)`, performance.now() - t1);
   for (const o of opened) await o.close();
   old.destroy(); dead.destroy(); await s.close(); await c.close();
 }, 5000, undefined, { probeMs: PROBE });
@@ -1250,6 +1255,8 @@ await withResidency([], async ({ b, ps, lines, res }) => {
   ok(lines.filter((l) => /could not be read/.test(l)).length === 2, "but said again while it lasts, each OFF_SAY_S (300 ms here): a line said once a week ago is no word on today", lines);
   askM(c, "a", SMALL, "background"); askM(c, "k", BIG, "background");
   ok(!!(await c.next("go", "a")) && !!(await c.next("go", "k")), "and every model's asks go by the room alone, as before 3c-1");
+  // Given up at psTimeoutMs (300 ms here), and said: the read's 300 ms puts it at least offSayMs past the last line, so a
+  // shorter timeout would have its line throttled.
   ps.status = 200; ps.delay = 3000;
   const t0 = performance.now();
   await b.refresh();
