@@ -136,7 +136,9 @@ append-only; add a new file).
 hand at PR time, so every merge of `main` while a PR was in review renumbered a
 section and its cross-references. A PR ships a fragment, `changes/smd-NNNN.md`
 (front matter — `type`, `bump`, `tickets`, `migrations` — and a `## Changelog`
-and a `## Record` body, `## FORK` before SMD-3765), with no change number; the
+and a `## Record` body, `## FORK` before SMD-3765), with no change number; one
+pull request of a ticket that lands as several may ship its own,
+`changes/smd-NNNN-<piece>.md` (SMD-4630); the
 release step assigns the numbers once, at assembly, writing each fragment as the next
 `changes/NNN-<slug>.md` in merge order and regenerating the index in
 [`changes/README.md`](changes/README.md) (SMD-1804, SMD-1917). A fragment needs no
