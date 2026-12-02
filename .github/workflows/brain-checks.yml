@@ -340,6 +340,14 @@ jobs:
       # left owed. No key, no network.
       - name: The agent runner's reads before a publish
         run: bun scripts/agent-runner/precheck-check.ts --self-check
+      # SMD-4087 cut 3b-3a: step 0's reconcile of the runner's open runs
+      # (reconcile.ts) — a run that died handed back (its leftover session
+      # ended, its clone deleted, its claim released), and owed releases, moves,
+      # relabels and comments retried, each Linear write guarded by the ticket as
+      # it is now — over real records and token files in a temp state directory,
+      # with a stubbed fetch, Linear client and process table. No key, no network.
+      - name: The agent runner's reconcile
+        run: bun scripts/agent-runner/reconcile-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -363,6 +371,18 @@ jobs:
       # tree's, so a flag canary.sh drops fails here.
       - name: canary-upgrade.sh against a stub runtime, a stub git and git
         run: bun deploy/test-canary-upgrade.ts
+      # SMD-2929: deploy/forwarding.sh, which a launcher sources to run
+      # scripts/podman-forwarding.ts around its `up`, against a stub docker,
+      # a stub podman and a stub script: the script is run where the engine
+      # is podman's and not where it is another's, and each function's
+      # return for each of the script's statuses. Two rows run the real
+      # script against a podman with no machine. The rest are of canary.sh:
+      # where its `up` makes the two calls, read as whole lines; the block
+      # after the second, run with stubs for what it calls; and canary.sh
+      # itself, run without forwarding.sh beside it and beside one that
+      # does not parse.
+      - name: forwarding.sh against stub runtimes and a stub script
+        run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone
       # are code=false, and anything else (a path off the list, another event,
       # an empty change, a name holding a newline) is code=true.

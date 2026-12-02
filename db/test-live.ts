@@ -26845,6 +26845,23 @@ if (want("29")) {
       const A = await tagged("[29] A, the text the tags were made from");
       await move(A, "[29] A, the text moved under its tags");
       const [{ r: rebuilt }] = (await sql`SELECT rebuild_derived(${A}::uuid, 'live: raw move') AS r`) as { r: { ok: boolean; unqueued: number } }[];
+      // Preflight's lineage row counts A's marked row now, and none once a run has re-tagged it (the Verify's last
+      // clause, SMD-2298 PR 5): server-portable/preflight.ts against this database, under [29]'s base settings. Its
+      // provider probe reaches the stub, so the stub's record of calls is put back as it was: the worker's are counted.
+      // The count, or what preflight said instead — the clause around it, or the end of its output (review pass 1).
+      const lineageMarked = async (): Promise<string> => {
+        const penv: Record<string, string | undefined> = { ...base, OB1_STORE: "sql", MCP_ACCESS_KEY: "x".repeat(64) };
+        for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
+        const dir = join(HERE, "..", "server-portable");
+        const calls = bodies.length;
+        const { out } = await runScript(["bun", join(dir, "preflight.ts")], { env: penv as Record<string, string>, cwd: dir });
+        bodies.length = calls;
+        const row = out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l));
+        if (row === undefined) return `no lineage row: ${out.trim().slice(-300)}`;
+        const at = row.indexOf("marked for a re-run");
+        return /(\d+) marked for a re-run by rebuild_derived/.exec(row)?.[1] ?? (at >= 0 ? row.slice(Math.max(0, at - 120), at + 120) : row.trim().slice(0, 300));
+      };
+      const markedBefore = await lineageMarked();
       const M = await tagged("[29] M, marked at its own text");
       await sql`UPDATE derivations SET stale_since = now(), stale_reason = 'live: marked by hand' WHERE artifact_kind = 'metadata' AND artifact_id = ${M}::uuid`;
       const S = await tagged("[29] S, the tags' text");
@@ -26899,6 +26916,9 @@ if (want("29")) {
         `under OB1_EGRESS_DENY=marker:secret-29 the run re-tags the rest and fails R naming the term, nothing of it sent, exit 1 (${gatedRun.code}: ${line(gatedRun.out, "re-tagged (")}; R ${byId.get(R)?.status}: ${byId.get(R)?.last_error?.slice(0, 90)})`);
       assert(JSON.stringify(aMeta.topics) === '["ledger"]' && aMeta.type === "task" && JSON.stringify(aMeta.people) === '["Ada"]' && settled(await tagsRow(A)) && settled(await tagsRow(M)) && settled(await tagsRow(S)),
         `A's tags rewritten from its moved text, and A's, M's and S's rows re-recorded at the text under the extractor's recipe, stale_since NULL (${JSON.stringify(await tagsRow(A))})`);
+      const markedAfter = await lineageMarked();
+      assert(markedBefore === "1" && markedAfter === "0",
+        `preflight's lineage row counts A's row marked by rebuild_derived, 1, and none once the run re-tagged it, 0 (SMD-2298's Verify; ${markedBefore} → ${markedAfter})`);
       assert(settled(await tagsRow(B)) && canon(bMeta) === canon(ANSWER) && bAfter.events === bBefore.events && bAfter.updated_at.getTime() === bBefore.updated_at.getTime(),
         `B, tagged before 061 with the stub's own answer, gets its row (148), its tags, updated_at and audit events as they were (${bBefore.events} → ${bAfter.events} event(s))`);
       assert(eMeta.metadata_extraction_failed === null && JSON.stringify(eMeta.topics) === '["ledger"]' && settled(await tagsRow(E)),
@@ -39475,6 +39495,15 @@ if (want("51")) {
       const pass5Misread = pass5.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       assert(shapeOf(SECRET_SHAPES) === shapeOf(SECRET_PATTERNS) && SECRET_SHAPES.length === Object.keys(shapeSamples).length && unsampled.length === 0 && pass5Misread.length === 0,
         `the copied table is the hook's, rule for rule (${SECRET_SHAPES.length} rules), each restricting its own sample (${unsampled.join("; ") || "all do"}); review pass 5's near-misses standard, a hex id in a URL or base64 payload blanked as the hook blanks it and nothing else, the Arabic letter mark and a tag character dropped (${pass5Misread.join("; ") || "none misread"})`);
+      // SMD-4663: 384,000 characters of words joined by `.` or `_`, upper-cased, then a secret. The URL rule took
+      // several seconds here, and the assignment rule's read went past JSC's backtracking limit: a prefixed name's key
+      // (`MY_API_KEY=`), which the brain's own `api_key` pattern does not read, was standard.
+      const run4663 = (sep: string) => Array.from({ length: 80_000 }, (_, i) => ["alpha", "beta", "io", "x9", "README"][i % 5]).join(sep);
+      const long4663 = ([[".", " postgres://user:zqpw1234@db.example.test/x", "url with a password"], ["_", " MY_API_KEY=abcd1234efgh5678ijkl", "credential assignment"]] as const).map(([sep, tail, label]) => {
+        const text = run4663(sep).toUpperCase() + tail, t0 = performance.now(), got = sensitivityOf(text), ms = Math.round(performance.now() - t0);
+        return { sep, ms, ok: got.tier === "restricted" && got.labels.join() === label };
+      });
+      assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;

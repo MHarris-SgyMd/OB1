@@ -14,7 +14,7 @@
 // held, are `existed` (nothing written), and the six counts sum to the items
 // extracted.
 
-import { definePlugin, ok, operation, refuse, z, type PluginContext, type PluginOutcome, type PluginSql } from "../../server-portable/plugin-sdk.ts";
+import { definePlugin, ok, operation, refuse, restrictedIn, z, type PluginContext, type PluginOutcome, type PluginSql } from "../../server-portable/plugin-sdk.ts";
 
 // ── Bounds ──────────────────────────────────────────────────────────────────
 
@@ -221,27 +221,6 @@ export function thoughtsOf(answer: Record<string, unknown>): Extracted[] | null 
     .filter((t) => t.content.length > 0)
     .slice(0, LIMITS.thoughtsPerChunk);
 }
-
-// ── Restricted content ──────────────────────────────────────────────────────
-
-/**
- * The old server's restricted patterns: a text that holds one is refused
- * before any model sees it. The bank-account pair reads a number and its word
- * within 200 characters of each other (the old server's read the whole line,
- * which on a long one took most of a second, the REST core's event loop
- * held all the while).
- */
-const RESTRICTED: [RegExp, string][] = [
-  [/\b\d{3}-?\d{2}-?\d{4}\b/, "ssn_pattern"],
-  [/\b[A-Z]{1,2}\d{6,9}\b/, "passport_pattern"],
-  [/\b\d{8,17}\b.{0,200}\b(account|routing|iban)\b/i, "bank_account"],
-  [/\b(account|routing)\b.{0,200}\b\d{8,17}\b/i, "bank_account"],
-  [/\b(sk-|pk_live_|sk_live_|ghp_|gho_|AKIA)[A-Za-z0-9]{10,}/i, "api_key"],
-  [/\bpassword\s*[:=]\s*\S+/i, "password_value"],
-  [/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/, "credit_card"],
-];
-/** The first restricted pattern the text holds, or null. */
-export const restrictedIn = (s: string) => RESTRICTED.find(([re]) => re.test(s))?.[1] ?? null;
 
 /** A text's sha256, hex: the job's identity, as the old server's input_hash. */
 async function sha256(s: string): Promise<string> {
@@ -667,7 +646,7 @@ export default definePlugin({
   operations: {
     extract: operation({
       title: "Extract a document's thoughts",
-      description: `Extracts the durable thoughts in a text (at most ${LIMITS.text.toLocaleString("en")} characters) with the brain's classifier model, then decides for each one, by its cosine similarity to the brain's closest thought: skip it (too short or weak, said twice, or above ${SIMILARITY.skip}: a duplicate), add it (below ${SIMILARITY.match}: new), or add to the thought it matches — as evidence when that thought is as long, as a revision of it when the new one says more. With dry_run the decisions are stored and nothing is written (get_job shows them, execute_job carries them out); without, they are carried out at once. The same text, or the same source_metadata.import_key, answers its earlier job (existing) unless reprocess (import_key counts as text alone); a failed job answers no one, so the same call after a refusal runs again. RESTRICTED_CONTENT (422) refuses, before any model sees it, a text holding what looks like a national id, a card or account number, a key or a password (the old server's patterns, read loosely). Refused PROVIDER_UNAVAILABLE (503, retryable) while the model or the embedding provider does not answer, or the core says a write may land a moment later (a thought kept busy), and EXTRACTION_FAILED, EXTRACTION_REFUSED (the egress gate: under deny, OB1_EGRESS_ALLOW needs plugin:smart-ingest) or BUDGET_REACHED (${LIMITS.budgetMs / 1000} s of extraction) with the job marked failed. Each count says what was done: existed_count is an add whose text was already a thought, or evidence the thought already held, and the six counts sum to extracted_count. A job is its creator's: the same text from another key is that key's own job. A job whose captures' trust (the declared trust capped at the key's kind) is below a matched thought's appends evidence, marked so, rather than supersede it; the cut-offs are uncalibrated for the brain's model, so a dry run first shows each decision. The call does all its work before it answers, which for a long document can take minutes: send it as a dry run and then execute_job, or split it. A 503 while executing pauses the job, a dry run's again: this same call, or execute_job, carries out the rest. EMBEDDING_PROVIDER_REFUSED (422) is the brain's embedding provider refusing the call (its key, its model or its address, an operator's to mend): while deciding the job is marked failed, and the same call runs again once it is mended; while executing the job is paused as for a 503.`,
+      description: `Extracts the durable thoughts in a text (at most ${LIMITS.text.toLocaleString("en")} characters) with the brain's classifier model, then decides for each one, by its cosine similarity to the brain's closest thought: skip it (too short or weak, said twice, or above ${SIMILARITY.skip}: a duplicate), add it (below ${SIMILARITY.match}: new), or add to the thought it matches — as evidence when that thought is as long, as a revision of it when the new one says more. With dry_run the decisions are stored and nothing is written (get_job shows them, execute_job carries them out); without, they are carried out at once. The same text, or the same source_metadata.import_key, answers its earlier job (existing) unless reprocess (import_key counts as text alone); a failed job answers no one, so the same call after a refusal runs again. RESTRICTED_CONTENT (422) refuses, before any model sees it, a text holding what looks like a national id, a card or account number, a key, a token or a password (the brain's own sensitivity patterns, as its backfill tiers a thought; pattern names the first found). Refused PROVIDER_UNAVAILABLE (503, retryable) while the model or the embedding provider does not answer, or the core says a write may land a moment later (a thought kept busy), and EXTRACTION_FAILED, EXTRACTION_REFUSED (the egress gate: under deny, OB1_EGRESS_ALLOW needs plugin:smart-ingest) or BUDGET_REACHED (${LIMITS.budgetMs / 1000} s of extraction) with the job marked failed. Each count says what was done: existed_count is an add whose text was already a thought, or evidence the thought already held, and the six counts sum to extracted_count. A job is its creator's: the same text from another key is that key's own job. A job whose captures' trust (the declared trust capped at the key's kind) is below a matched thought's appends evidence, marked so, rather than supersede it; the cut-offs are uncalibrated for the brain's model, so a dry run first shows each decision. The call does all its work before it answers, which for a long document can take minutes: send it as a dry run and then execute_job, or split it. A 503 while executing pauses the job, a dry run's again: this same call, or execute_job, carries out the rest. EMBEDDING_PROVIDER_REFUSED (422) is the brain's embedding provider refusing the call (its key, its model or its address, an operator's to mend): while deciding the job is marked failed, and the same call runs again once it is mended; while executing the job is paused as for a 503.`,
       scope: "write",
       annotations: { destructiveHint: false, openWorldHint: true },
       method: "POST",

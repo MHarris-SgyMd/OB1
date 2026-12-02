@@ -900,6 +900,10 @@ services:
       OB1_METADATA_TEMPERATURE: ${OB1_METADATA_TEMPERATURE:-}
       OB1_METADATA_REASONING: ${OB1_METADATA_REASONING:-}
       OB1_SUBJECT_REASONING: ${OB1_SUBJECT_REASONING:-}
+      # Re-tag in the sleep scheduler's periods, `off` to keep it out (SMD-2298):
+      # the coordinator hands it to sleep, and preflight reads it here to say
+      # what a scheduler started under it does.
+      OB1_SLEEP_RETAG: ${OB1_SLEEP_RETAG:-}
       # The priority a capture's text states, asked of the metadata model and
       # stated inferred (SMD-3670): off unless deploy/.env says on.
       OB1_INFER_PRIORITY: ${OB1_INFER_PRIORITY:-}
@@ -1455,7 +1459,7 @@ services:
   # on a migration (exit 75) at once (SMD-3379 PR 1c-1).
   #
   # Code. The server image, which since SMD-3476 carries db/coordinator.ts
-  # and the passes' import graph (.dockerignore's allow-list, held by
+  # and the passes' import graph, beside the servers' (.dockerignore's allow-list, held by
   # db/test-coordinator.ts): one build with the servers, so the passes are the
   # release's own — pinned by the release overlay as the servers are — and a
   # stack needs no checkout to run them (SMD-2601). A changed db/ reaches them

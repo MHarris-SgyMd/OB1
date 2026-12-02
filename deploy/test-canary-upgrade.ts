@@ -1154,6 +1154,8 @@ if (git) {
   // The script and the real canary.sh in the clone's deploy/, as they sit in a checkout: the clone is the
   // repository the script reads, and the trees it makes hold the committed, recording canary.sh.
   cpSync(SCRIPT, join(clone, "deploy", "canary-upgrade.sh")); cpSync(CANARY_SH, join(clone, "deploy", "canary.sh"));
+  // What canary.sh sources from beside itself (SMD-2929), as a checkout holds it.
+  cpSync(join(HERE, "forwarding.sh"), join(clone, "deploy", "forwarding.sh"));
   chmodSync(join(clone, "deploy", "canary-upgrade.sh"), 0o755);
   const tops: Record<string, string> = { [c1]: "001_a.sql", [m2]: "002_b.sql", [m3]: "002_b.sql", "v1.1": "002_b.sql", [m4]: "003_b.sql", [m5]: "004_c.sql", main: "004_c.sql" };
   const short = (c: string) => c.slice(0, 9);
