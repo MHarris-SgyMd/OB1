@@ -21,7 +21,7 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
+import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
@@ -414,10 +414,13 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     const m2 = await mcp("list_settled_parts", { status: "all", limit: 1, after: cur });
     const out2 = rendered((v) => say.renderSettledParts(ok(v as never)), r2.body);
     const first = (p1.body.parts as { statement: { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean }; older: { head: string; trust: string | null; supersededBy: string | null }; whole: unknown }[] | undefined)?.[0];
-    const proposalsCur = String((await rest("GET", "/v1/proposals?status=all&limit=1")).body.cursor);
+    // The proposals' own cursor, and that it is one (review pass 4: read through String(), a page with nothing to
+    // follow sent the text "null", which is refused in the same words, and the row passed with no cursor sent).
+    const proposalsPage = (await rest("GET", "/v1/proposals?status=all&limit=1")).body.cursor;
+    const proposalsCur = String(proposalsPage);
     const badR = await rest("GET", `/v1/settled-parts?after=${encodeURIComponent(proposalsCur)}`);
     const badM = await mcp("list_settled_parts", { after: proposalsCur });
-    assert(p1.status === 200 && typeof p1.body.cursor === "string" && p1.body.remaining === 1 && r2.status === 200 && r2.body.cursor === null && out2.content[0].text === m2.text && same(out2.structuredContent, m2.sc)
+    guarded(assert)(() => p1.status === 200 && typeof p1.body.cursor === "string" && typeof proposalsPage === "string" && proposalsPage !== cur && p1.body.remaining === 1 && r2.status === 200 && r2.body.cursor === null && out2.content[0].text === m2.text && same(out2.structuredContent, m2.sc)
         && first?.statement.text === "the first thought through REST" && first.statement.inText === true && first.statement.before === "alpha: " && first.statement.after === "" && first.older.head === "alpha: the first thought through REST"
         // Review pass 1: whether the text goes on beyond each context, and what the listing says of a side, as data.
         && first.statement.moreBefore === false && first.statement.moreAfter === false && first.older.supersededBy === null && (first.whole as { status?: unknown; byPass?: unknown } | null)?.status === "pending" && (first.whole as { byPass?: unknown }).byPass === false
@@ -4219,17 +4222,19 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
     // thought. Both doors carry it beside the state, which stands, under the names the search and list pages give a
     // part; the other side of the pair carries an empty list, and an id that is no thought no validity at all. The
     // text marks the state, names the part and says once what the mark means.
-    const fp28 = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
     const before28 = ((await rest("GET", q, undefined, KEYS.reader)).body.thoughts ?? []) as M28[];
     const part28 = String(((await sql`SELECT record_settled_part(${older}::uuid, ${newer}::uuid, 'older', 'the deploy window is noon', 'the deploy window is nine', 'revises', 'made up for [28]',
-                                                                 'consolidate:rest28+writer@p4d6', ${await fp28(older)}, ${await fp28(newer)}, '{"deterministic": false}'::jsonb) AS r`)[0].r as { id: string }).id);
+                                                                 'consolidate:rest28+writer@p4d6', ${fp(older)}, ${fp(newer)}, '{"deterministic": false}'::jsonb) AS r`)[0].r as { id: string }).id);
     const pending28 = ((await rest("GET", q, undefined, KEYS.reader)).body.thoughts ?? []) as M28[];
     await sql`SELECT review_settled_part(${part28}::uuid, 'accept')`;
     const markRest = await rest("GET", q, undefined, KEYS.reader);
     const mr = (markRest.body.thoughts ?? []) as M28[];
     const markMcp = await mcp("validity", { ids: [older, newer, older, ghost] }, KEYS.reader);
     const [heldPart] = mr[0]?.validity?.settled ?? [];
-    assert(before28.every((t) => !t.found || (JSON.stringify(t.validity?.settled) === "[]" && t.validity?.settledMore === 0)) && JSON.stringify(pending28[0]?.validity?.settled) === "[]"
+    // Review pass 4: the first clause read a list that defaults to none, so a read that answered a fault or no thought
+    // passed it having read nothing. Three thoughts are asked for, two of them found.
+    assert(before28.length === 3 && before28.filter((t) => t.found).length === 2
+        && before28.every((t) => !t.found || (JSON.stringify(t.validity?.settled) === "[]" && t.validity?.settledMore === 0)) && pending28.length === 3 && JSON.stringify(pending28[0]?.validity?.settled) === "[]"
         && markRest.status === 200 && mr[0].validity?.state === "contested" && mr[0].validity.settled?.length === 1 && mr[0].validity.settledMore === 0
         && JSON.stringify({ ...heldPart, acceptedAt: null }) === JSON.stringify({ id: part28, group: "no_longer_holds", word: "revises", otherIs: "newer", by: { id: newer }, acceptedAt: null, editedSince: false, shownByInText: true })
         && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(String(heldPart?.acceptedAt))
@@ -4241,6 +4246,24 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
         && markMcp.text.split("Partly settled: a reviewer accepted that another thought settles a statement of this one").length === 2 && !markMcp.text.includes("partly settled not read")
         && !markMcp.text.includes("the deploy window is"),
       `the MCP door carries the same value, and its text marks the state, names the part, what it says of a statement and the thought that shows it, says once what the mark means, and quotes no statement (${markMcp.isError}; ${markMcp.text.split("\n").find((l) => l.includes("settled part")) ?? "no part line"})`);
+
+    // Review pass 4: why the mark was not read, through both doors. The brain's read of the parts away: REST's value
+    // names the cause, a list of words beside the thoughts, where the answer's shape alone told the causes apart and
+    // only the MCP reply decoded it; the MCP reply says that cause's note and no other's; and the read back, the
+    // value has no such key. A fault here is the row's failure, and the function is put back whatever happened.
+    await sql`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
+    let awayRest: { status: number; body: Record<string, any> } | null = null, awayMcp: { isError?: boolean; text: string; sc: Record<string, any> } | null = null, awayFault = "";
+    try { awayRest = await rest("GET", q, undefined, KEYS.reader); awayMcp = await mcp("validity", { ids: [older, newer, ghost] }, KEYS.reader); }
+    catch (e) { awayFault = (e as Error).message; }
+    finally { await sql`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`; }
+    const backRest = await rest("GET", q, undefined, KEYS.reader);
+    const awayThoughts = ((awayRest?.body.thoughts ?? []) as M28[]).filter((t) => t.found);
+    const missingNotes = (awayMcp?.text ?? "").split("\n").filter((l) => l.startsWith("Partly settled not read"));
+    assert(awayRest?.status === 200 && JSON.stringify(awayRest.body.settledUnread) === '["missing"]' && awayThoughts.length === 2 && awayThoughts.every((t) => t.validity?.settled === null && t.validity.settledMore === 0)
+        && awayThoughts[0].validity?.state === "contested" && awayMcp !== null && !awayMcp.isError && JSON.stringify(awayMcp.sc.settledUnread) === '["missing"]'
+        && missingNotes.length === 1 && missingNotes[0].includes("is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back.") && !missingNotes[0].includes("EXECUTE") && !missingNotes[0].includes("lock")
+        && backRest.status === 200 && !("settledUnread" in backRest.body) && ((backRest.body.thoughts ?? []) as M28[])[0]?.validity?.settled?.length === 1,
+      `with the brain's read of the parts away, both doors answer the thoughts with the mark not read and say why by its cause, the value as a word and the reply as that cause's note alone; the read back, the value names no cause and the mark is read (${awayRest?.status} ${JSON.stringify(awayRest?.body.settledUnread)} ${missingNotes.length} note(s)${awayFault ? `; faulted: ${awayFault.slice(0, 80)}` : ""})`);
 
     // A verification's record carries its time in the API's form ('…Z'), not jsonb's '+00:00' (review pass 2).
     const spec28 = await ins("[28] validity: the spec");

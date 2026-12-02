@@ -459,6 +459,14 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
      "consolidate's reviewProblem admits a decision beside --list or --stale, and --status or --dry-run alone");
   ok(reviewProblem({ accept: ID, status: true, dryRun: true })?.startsWith("--dry-run writes nothing, and --accept writes a decision") === true && reviewProblem({ reject: ID, list: "all", status: true })?.startsWith("--status writes nothing, and --reject") === true,
      "…refuses the pass's report beside a decision first — before a listing beside it");
+  // SMD-4446 PR 3a-2, review pass 4: --list takes each of a proposal's statuses, from the store's one list of them,
+  // and its own three; its refusal names every word it takes. (The words were typed in the flag's hint, its list and
+  // its refusal: a status added to the store's list was taken by the tool and refused here.)
+  const { PROPOSAL_STATUS_WORDS: A_PROPOSALS_STATUSES } = await import("../server-portable/store.ts");
+  const LIST_REFUSAL = reviewProblem({ list: "no such word" }) ?? "";
+  ok(A_PROPOSALS_STATUSES.length === 4 && [...A_PROPOSALS_STATUSES, "lineage", "all", "relations"].every((w) => reviewProblem({ list: w }) === null && new RegExp(`[ ,]${w}[ ,]`).test(LIST_REFUSAL))
+      && LIST_REFUSAL === "--list takes pending, accepted, rejected, stale, lineage, all or relations (or nothing, for pending).",
+     "consolidate's reviewProblem admits --list with each status of the store's one list and with lineage, all and relations, and its refusal names each of them");
   // SMD-4446 PR 3a: --parts is a listing of its own, with --key and a cursor of its own.
   const { partsCursor, PART_SELECTION_WORDS, proposalCursor: aProposalsCursor } = await import("../server-portable/core/list-cursor.ts");
   const PCUR = partsCursor({ list: "parts", status: "pending", judgeKey: null }, "2026-11-27 00:00:00.5+00", ID);

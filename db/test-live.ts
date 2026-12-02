@@ -21525,10 +21525,20 @@ if (want("16")) {
             const kinds = async () => ((await sql`SELECT value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`) as { value: string }[]).map((r) => (JSON.parse(r.value) as { refused?: string }).refused ?? "none");
             const beatsBefore = await beats();
             let refusedListing = -1, beatsAfterListing = "not read", refusedFollower = -1, beatsAfterFollower = "not read", kindsAfterFollower: string[] = [];
+            // Review pass 4. The rule is asked of every run that takes the pass's place, not of --parts alone: the
+            // proposals' listing, --stale and a decision beside `follow`, each refused the same way, leave the rows
+            // too. (Narrowed to --parts the rule passed every suite, and a refused --reject beside --follow ended a
+            // live follower's row again.)
+            const placeTakers: [string, { list?: string; stale?: number; reject?: string }][] = [["--list", { list: "pending" }], ["--stale", { stale: 14 }], ["a decision", { reject: besideWhole }]];
+            const refusedOthers: string[] = [];
             await sql.unsafe(`ALTER TABLE thought_entities RENAME TO thought_entities_away_16d`);
             try {
               refusedListing = await runConsolidate({ url: URL_!, env: denv, parts: "pending", follow: 15, writer: { out: () => {}, err: () => {} } });
               beatsAfterListing = await beats();
+              for (const [name, o] of placeTakers) {
+                const code = await runConsolidate({ url: URL_!, env: denv, ...o, follow: 15, writer: { out: () => {}, err: () => {} } });
+                refusedOthers.push(`${name}: exit ${code}, ${(await beats()) === beatsBefore ? "unchanged" : "changed"}`);
+              }
               refusedFollower = await runConsolidate({ url: URL_!, env: denv, follow: 15, writer: { out: () => {}, err: () => {} } });
               beatsAfterFollower = await beats();
               kindsAfterFollower = await kinds();
@@ -21537,8 +21547,9 @@ if (want("16")) {
               await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`;
               for (const r of beatRows) await sql`INSERT INTO ob1_config (key, value, updated_at) VALUES (${r.key}, ${r.value}, ${r.at}::timestamptz)`;
             }
-            assert(refusedListing === 2 && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore,
-              `a listing beside follow, refused for a missing table, leaves the followers' rows as they were (exit ${refusedListing}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), where a follower's own run refused the same way ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
+            assert(refusedListing === 2 && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore
+                && refusedOthers.join("; ") === "--list: exit 2, unchanged; --stale: exit 2, unchanged; a decision: exit 2, unchanged",
+              `a listing beside follow, refused for a missing table, leaves the followers' rows as they were (exit ${refusedListing}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), and so do the proposals' listing, --stale and a decision (${refusedOthers.join("; ")}), where a follower's own run refused the same way ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
             await sql`DELETE FROM thoughts WHERE id = ${pagedThird}::uuid`;
             await sql`DELETE FROM thoughts WHERE id IN (${pagedOld}::uuid, ${pagedNew}::uuid)`;
             await sql`DELETE FROM ob1_agents WHERE label = '[16d] parts reviewer'`;
@@ -21629,10 +21640,12 @@ if (want("16")) {
           const wouldLine = (out: string) => out.split("\n").find((l) => /^ {2}would: /.test(l))?.trim().slice(0, 150) ?? "no would line";
           const ticketsLine = (out: string) => out.split("\n").find((l) => /^ {2}tickets: /.test(l))?.trim().slice(0, 90) ?? "no tickets line";
           const pendingBefore = Object.values(await lifeParts()).flat().filter((r) => r.status !== "pending").map((r) => r.statement).join();
+          // Review pass 4: each status line names the listing that shows the parts it counts.
+          const REBUILD_LISTS = " (bun db/consolidate.ts --parts stale shows the stale ones, --parts the pending)";
           const WAIT_BEFORE = "a decide-mode run of the pass (bun db/consolidate.ts) takes up 10, the pair judged again or, where nothing will judge it again, the part removed; 2 wait for a vector; 2 wait for a rebuild, their pair holding a proposal at a moved text that none has set stale";
-          assert(new RegExp(`^settled parts: \\d+ pending \\(13 of them at a text that has moved since\\), 1 stale, \\d+ accepted, \\d+ rejected — of the 14 that wait, ${WAIT_BEFORE.replace(/[()]/g, "\\$&")}$`).test(partsLine(lifeStatus.out))
+          assert(new RegExp(`^settled parts: \\d+ pending \\(13 of them at a text that has moved since\\), 1 stale, \\d+ accepted, \\d+ rejected — --parts shows them; of the 14 that wait, ${WAIT_BEFORE.replace(/[()]/g, "\\$&")}$`).test(partsLine(lifeStatus.out))
               && partsLine(lifeDry.out) === partsLine(lifeStatus.out)
-              && rebuildBefore === `parts:       1 stale (a text moved under the settled part), 13 pending at a text that has moved since, which no rebuild has seen — ${WAIT_BEFORE}`,
+              && rebuildBefore === `parts:       1 stale (a text moved under the settled part), 13 pending at a text that has moved since, which no rebuild has seen — ${WAIT_BEFORE}${REBUILD_LISTS}`,
             `both --status commands count the parts that wait, the pending ones at a moved text by each text's own fingerprint where the stored one differs, and place them: those a run takes up, its pair judged again or the part removed where nothing will judge the pair, those that wait for a vector and those held for a rebuild (${partsLine(lifeStatus.out)}; rebuild: ${rebuildBefore})`);
           assert(/^would: add 0 thoughts to the pool and re-pool 9 for settled parts whose text has moved; judge 9 thought\(s\) /.test(wouldLine(lifeDry.out))
               && /^tickets: \d+ judge call\(s\) fewer over the 9 thought\(s\) still to judge/.test(ticketsLine(lifeDry.out))
@@ -21740,11 +21753,11 @@ if (want("16")) {
           const WAIT_AFTER_KEYLESS = `a decide-mode run of the pass (bun db/consolidate.ts) takes up none as things stand; ${WAIT_REST}; 3 wait behind a claim of their thought that failed in a pass under ${[OTHER_KEY, DKEY].sort().join(", ")} (bun db/consolidate.ts --retry-failed, in decide mode with that key's decider and writer: a judge-mode run returns no such claim)`;
           // With a judge-mode key's failed claim alone on its thought, the seventh part is a run's to every reader.
           const WAIT_JUDGE_KEY = `a decide-mode run of the pass (bun db/consolidate.ts) takes up 1, the pair judged again or, where nothing will judge it again, the part removed; ${WAIT_REST}; 2 wait behind a claim of their thought that failed in a pass under ${DKEY} (bun db/consolidate.ts --retry-failed, in decide mode with that key's decider and writer: a judge-mode run returns no such claim)`;
-          const statusSays = (words: string) => new RegExp(`^settled parts: \\d+ pending \\(7 of them at a text that has moved since\\), 0 stale, \\d+ accepted, \\d+ rejected — of the 7 that wait, ${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+          const statusSays = (words: string) => new RegExp(`^settled parts: \\d+ pending \\(7 of them at a text that has moved since\\), 0 stale, \\d+ accepted, \\d+ rejected — --parts shows them; of the 7 that wait, ${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
           const REBUILD_SEVEN = "parts:       0 stale (a text moved under the settled part), 7 pending at a text that has moved since, which no rebuild has seen — ";
-          assert(rebuildJudgeKey === `${REBUILD_SEVEN}${WAIT_JUDGE_KEY}` && statusSays(WAIT_JUDGE_KEY).test(judgeStatusJudgeKey) && statusSays(WAIT_AFTER).test(statusJudgeKey),
+          assert(rebuildJudgeKey === `${REBUILD_SEVEN}${WAIT_JUDGE_KEY}${REBUILD_LISTS}` && statusSays(WAIT_JUDGE_KEY).test(judgeStatusJudgeKey) && statusSays(WAIT_AFTER).test(statusJudgeKey),
             `a failed claim under a judge-mode key of the pass places no part, whoever reads: db/rebuild.ts and the pass's status in judge mode, each reading the pass's decide-mode keys, call the part a run's and name this pass's key for the two behind its failed claims; the pass's status in decide mode reads its own key (rebuild: ${rebuildJudgeKey}; the pass in judge mode: ${judgeStatusJudgeKey}; in decide mode: ${statusJudgeKey})`);
-          assert(rebuildAfter === `${REBUILD_SEVEN}${WAIT_AFTER_KEYLESS}` && statusSays(WAIT_AFTER_KEYLESS).test(judgeStatusAfter)
+          assert(rebuildAfter === `${REBUILD_SEVEN}${WAIT_AFTER_KEYLESS}${REBUILD_LISTS}` && statusSays(WAIT_AFTER_KEYLESS).test(judgeStatusAfter)
               && statusSays(WAIT_AFTER).test(statusAfter)
               && /^would: add 0 thoughts to the pool and re-pool 1 for settled parts whose text has moved; judge 1 thought\(s\) /.test(dryAfter),
             `after the run every status places the seven parts that wait, two waiting for a vector, two for a rebuild and two behind this pass's failed claims. The seventh, whose thought holds a failed claim under an extraction key, one under a judge-mode key and one under another decide-mode key, is a run's to the pass in decide mode, which reads its own key and whose dry run counts that thought to pool; to db/rebuild.ts and to the pass in judge mode, which know no key a decide run reads, it stands behind the other decide key's claim, named, where a third key's failed claim on a held part's thought places nothing and is not named (rebuild: ${rebuildAfter}; the pass in judge mode: ${judgeStatusAfter}; in decide mode: ${statusAfter}; ${dryAfter.slice(0, 110)})`);

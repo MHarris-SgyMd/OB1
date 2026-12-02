@@ -8385,6 +8385,50 @@ console.log("\n[20cw] Migration 160: onto a populated brain at the file before i
          && (seamAfter !== undefined) === (helper > 0) && (seamAfter === undefined || seamAfter.holder_edited === true),
     `a text the part was judged at is not judged again on this database (${ctype160}): an accepted part whose statement the pass took after a vowel sign stands on its unmoved thought, where the helper alone says ${helper}; once the text is edited the helper is asked, and the part ${seamAfter === undefined ? "is on no read" : "still stands"} (place ${seamOn?.place})`);
 
+  const partsAfterSeam = await parts();
+  // Review pass 4. A read goes to its holders by their keys, whatever the planner expects of the parts' table.
+  // Asked as IN (SELECT …), the one plan the function keeps was a hash semi-join over every thought of a brain this
+  // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
+  // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
+  // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
+  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  let planRead = "the seeded transaction did not run";
+  try {
+    await sql.begin(async (tx: SQL) => {
+      await tx.unsafe(`INSERT INTO thoughts (id, content, content_fingerprint)
+        SELECT t.id, t.c, content_fingerprint_of(t.c)
+          FROM (SELECT g, ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid AS id,
+                       rpad('upgrade 160, plan ' || g || ': ' || (SELECT string_agg('claim ' || g || '-' || j || ' stands for now. ', '' ORDER BY j) FROM generate_series(1, 20) j),
+                            1100, 'some filler words stand here and there ') AS c
+                  FROM generate_series(1, 600) g) t
+         ORDER BY md5(t.g::text)`);
+      await tx.unsafe(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+        SELECT o.id, w.id, 'older', 'claim ' || g || '-' || j || ' stands for now', 'claim ' || (g + 1) || '-1 stands for now', 'updates', 'made up for the plan',
+               o.content_fingerprint, w.content_fingerprint, '${KEY}', timestamptz '2026-10-01 00:00:00+00' + make_interval(secs => g * 100 + j), 'accepted', timestamptz '2026-10-02 00:00:00+00'
+          FROM generate_series(1, 599, 2) g
+          JOIN thoughts o ON o.id = ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid
+          JOIN thoughts w ON w.id = ('00000000-0000-4000-8000-' || lpad((g + 1)::text, 12, '0'))::uuid
+         CROSS JOIN generate_series(1, 5) j
+         ORDER BY md5(g::text || ':' || j::text)`);
+      await tx.unsafe(`ANALYZE thoughts`);
+      await tx.unsafe(`ANALYZE settled_parts`);
+      const scansSoFar = async () => Number(((await tx.unsafe(`SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'thoughts'`)) as { seq_scan: string | number }[])[0]?.seq_scan ?? -1);
+      const holderOf = (g: number) => `'00000000-0000-4000-8000-${String(g).padStart(12, "0")}'`;
+      const start = await scansSoFar();
+      const one = ((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY[${holderOf(3)}]::uuid[], 20)`)) as unknown[]).length;
+      const afterOne = await scansSoFar();
+      const page = ((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY[${[1, 3, 5, 7, 9, 11, 13, 15, 17, 19].map(holderOf).join(", ")}]::uuid[], 3)`)) as unknown[]).length;
+      const afterPage = await scansSoFar();
+      const heap = Number(((await tx.unsafe(`SELECT relpages FROM pg_class WHERE relname = 'thoughts'`)) as { relpages: number }[])[0].relpages);
+      planRead = `${one} rows and ${afterOne - start} scans for one holder; ${page} rows and ${afterPage - afterOne} scans for a page of ten; a heap of ${heap} pages`;
+      throw new Error("rolled back on purpose");
+    });
+  } catch (e) {
+    if ((e as Error).message !== "rolled back on purpose") planRead = `it threw: ${(e as Error).message.slice(0, 160)}`;
+  }
+  assert(/^5 rows and 0 scans for one holder; 30 rows and 0 scans for a page of ten; a heap of \d{2,} pages$/.test(planRead) && (await parts()) === partsAfterSeam,
+    `a read goes to its holders by their keys: on a brain of 600 thoughts with five accepted parts on every other one, the read starts no sequential scan of thoughts for one holder or for a page of ten, and the seeding is rolled back (${planRead})`);
+
   await sql.close();
 }
 
@@ -8498,6 +8542,63 @@ console.log("\n[20cx] Migration 161: onto a populated brain at the file before i
   }
   assert(countedSaid === `${READ} in 1 call(s); ${UNREAD} in 0`,
     `the mark's read is behind an IF of its own, on Postgres: a role that reads the parts makes one call of 160's read for three thoughts, and a role that may not makes none (${countedSaid})`);
+
+  // Review pass 4, on a real Postgres: the states the mark's handler answers, each made as a deployment meets it. No
+  // Postgres-backed suite called the read while 160's read or a helper was away or closed, so both arms of the
+  // handler were held on PGlite alone, which is PostgreSQL 17 and one session. And since PR 3c-1's fourth pass that
+  // read gives up on a lock after 200 ms, which the handler did not name: the whole call would have failed. Each
+  // time the call answers, the mark null with `part` read, and the envelope names the state.
+  type Envelope = { thoughts: T[]; settled_unread?: { state?: string; message?: string } };
+  const envelope = async (run: (q: string) => Promise<unknown>, ids: string[] = [O, SO, BARE]) => {
+    try {
+      const r = ((await run(`SELECT thought_validity(ARRAY[${ids.map((i) => `'${i}'`).join(", ")}]::uuid[]) AS r`)) as { r: Envelope }[])[0].r;
+      const marks = r.thoughts.map((t) => ("settled" in t.validity ? (t.validity.settled === null ? "null" : String(t.validity.settled!.total)) : "no key")).join();
+      return `${marks} [${r.thoughts.map((t) => t.unread.join("+")).join()}] ${r.settled_unread ? `${r.settled_unread.state}: ${r.settled_unread.message}` : "no key"}`;
+    } catch (e) { return `raised ${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
+  };
+  const own = (q: string) => sql.unsafe(q);
+  const readWhole = await envelope(own);
+  await sql`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
+  const readAway = await envelope(own);
+  await sql`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
+  await sql`ALTER FUNCTION ob1_part_quote_place(text, text, boolean) RENAME TO ob1_part_quote_place_away`;
+  const helperAway = await envelope(own);
+  await sql`ALTER FUNCTION ob1_part_quote_place_away(text, text, boolean) RENAME TO ob1_part_quote_place`;
+  const CLOSED = "ob1_upgrade_161_closed";
+  await sql.unsafe(`CREATE ROLE ${CLOSED} NOLOGIN; GRANT SELECT ON ${TABLES}, settled_parts TO ${CLOSED}; REVOKE EXECUTE ON FUNCTION settled_parts_on(uuid[], int) FROM PUBLIC`);
+  let readClosed = "threw";
+  try { readClosed = String(await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${CLOSED}`); return envelope((q) => tx.unsafe(q)); })); }
+  catch (e) { readClosed = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  finally { await sql.unsafe(`GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int) TO PUBLIC; DROP OWNED BY ${CLOSED}; DROP ROLE ${CLOSED}`); }
+  const NOT_RUN = "null,null,null [,,]";
+  assert(readWhole === "2,1,0 [,,] no key" && readAway === `${NOT_RUN} 42883: function settled_parts_on(uuid[], integer) does not exist`
+         && helperAway === `${NOT_RUN} 42883: function ob1_part_quote_place(text, text, boolean) does not exist` && readClosed === `${NOT_RUN} 42501: permission denied for function settled_parts_on`
+         && (await envelope(own)) === readWhole,
+    `on Postgres, where the read of the parts cannot be run, the call answers with the mark null and part read, and the envelope names the state and what Postgres said: the read away, the helper under it away, EXECUTE closed to the role that asks; a mark that is read has no such key, and put back it is read again (${readAway.slice(20, 70)} ; ${helperAway.slice(20, 76)} ; ${readClosed.slice(20, 80)})`);
+  // The lock, which one session cannot make: another session holds ACCESS EXCLUSIVE on the parts' table. A thought no
+  // part's lineage row names is answered within the read's bound, its mark not read for a lock: the mark's read is
+  // the call's first of that table, and the call's only one for such a thought. Raced with 3 s, so a call that waits
+  // out the hold fails this row and cannot hang the leg; the holder's own wait is capped. (A thought whose lineage
+  // holds a part's row still waits for the lock, at the stale parts' arm that reads the part's status, as it did
+  // before the mark: said in the message, and no part of what this row holds.)
+  const holderPool = new SQL({ url: URL_, max: 1 });
+  const held = await holderPool.reserve();
+  const otherSession = new SQL({ url: URL_, max: 1 });
+  let underLock = "the lock was not taken", lockedMs = 0, withLineage = "not asked";
+  try {
+    await held`BEGIN`;
+    await held`SET LOCAL lock_timeout = '15s'`;
+    await held`LOCK TABLE settled_parts IN ACCESS EXCLUSIVE MODE`;
+    const t0 = performance.now();
+    const bare = envelope(own, [BARE]), holding = envelope((q) => otherSession.unsafe(q), [O]);
+    underLock = await Promise.race([bare, Bun.sleep(3000).then(() => "still waiting after 3 s")]);
+    lockedMs = Math.round(performance.now() - t0);
+    withLineage = await Promise.race([holding, Bun.sleep(1500).then(() => "still waiting, as before the mark")]);
+    await held`ROLLBACK`;
+    await Promise.all([bare, holding]);
+  } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); await otherSession.close(); }
+  assert(underLock === "null [] 55P03: canceling statement due to lock timeout" && lockedMs < 3000 && (await envelope(own)) === readWhole,
+    `on Postgres, with ACCESS EXCLUSIVE held on the parts' table by another session, the validity call for a thought no part names answers within the read's bound, its mark not read and the envelope saying a lock's timeout; the lock gone, the mark is read (${underLock}; ${lockedMs} ms; a thought with a part's lineage row: ${withLineage.slice(0, 60)})`);
 
   // A re-apply is a no-op: the parts and every answer as they were.
   const again = await apply161();

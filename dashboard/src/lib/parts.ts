@@ -72,7 +72,7 @@ export const PART_WAITS = {
  * times on a full page of stale parts, as the listing's reply printed it until its own second review.
  */
 export const PART_WAITS_KEY =
-	'A part marked Waits is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again or, where nothing will judge the pair again, removes the part, once it sees the part waiting (consolidate.ts --status counts the parts it sees, by what each waits for).';
+	'A part marked Waits is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.';
 /** What an accepted part whose text has moved says, in the listing's words: what the row can know. */
 export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read';
 /**

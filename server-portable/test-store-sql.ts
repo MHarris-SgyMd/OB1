@@ -14,6 +14,7 @@
  */
 
 import { SqlStore } from "./store-sql.ts";
+import { SettledUnread } from "./parts-on.ts";
 import { createHash } from "node:crypto";
 import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
 import { HUNG_MARK, MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
@@ -1600,13 +1601,72 @@ try {
   assert(one[older.id]?.parts.length === 1 && one[older.id]?.parts[0].id === bill && one[older.id]?.total === 2 && Object.keys(one).length === 1
          && Object.keys(await read([], 5)).length === 0 && Object.keys(await read(["not-a-uuid"], 5)).length === 0,
     `one part of a thought when one is asked, the total still two; an id that is no uuid is passed over, and an empty list reads nothing (${one[older.id]?.parts.length} of ${one[older.id]?.total}; ${String((one.threw as { message?: string } | undefined)?.message ?? "no read threw").slice(0, 120)})`);
-  // A brain without the read: the store throws, naming it. The label's reader takes that as not read (core/settled.ts).
+  // A brain without the read. Review pass 4: the store asks the catalog before it reads, and remembers "readable" a
+  // minute. With the function gone, a store that read a moment ago sends the statement once more and gets Postgres's
+  // own refusal, which drops what it remembered. Every read after that, and another store's first, is ruled out
+  // from the catalog, with no statement sent to fail (fetch sent one at every call). The label's reader takes
+  // either as not read (core/settled.ts). The function back, each store reads at its next read.
+  const tried = async (s: SqlStore) => {
+    try { return `read ${(await s.settledPartsAmong([older.id], 5, false))[older.id]?.total ?? 0}`; }
+    catch (e) { return `${e instanceof SettledUnread ? `ruled out ${e.code}` : `failed ${String((e as { errno?: unknown }).errno ?? "no code")}`}: ${(e as Error).message}`; }
+  };
+  const late = new SqlStore(URL_, { max: 1 });
+  let gone: string[] = [], lateGone = "";
   await admin6`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
-  let missing = "";
-  try { await store.settledPartsAmong([older.id], 5, false); } catch (e) { missing = (e as Error).message; }
-  await admin6`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
-  assert(/settled_parts_on\(.*\) does not exist/.test(missing) && (await read([older.id], 5))[older.id]?.total === 2,
-    `on a brain without the read the store throws, naming the function, and reads again once it is back (${missing.slice(0, 80)})`);
+  try {
+    gone = [await tried(store), await tried(store), await tried(store)];
+    lateGone = await tried(late);
+  } finally { await admin6`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`; }
+  const backBoth = [await tried(store), await tried(late)];
+  assert(/^failed 42883: .*settled_parts_on\(.*\) does not exist/.test(gone[0] ?? "") && gone[1] === gone[2] && gone[1] === lateGone
+         && /^ruled out no_function: settled_parts_on\(uuid\[\], integer\) is not on this brain: /.test(lateGone) && backBoth.join() === "read 2,read 2",
+    `on a brain without the read, a store that had just read gets Postgres's refusal once, naming the function; after that, and for a store that asks first, the catalog rules the read out and no statement is sent; the function back, both read at their next read (${gone.map((g) => g.slice(0, 28)).join(" | ")} | ${lateGone.slice(0, 28)} | ${backBoth.join()})`);
+  // A role without the parts' table, as a server's role granted before the group held it: the same two steps.
+  const { grantStatements } = await import("../db/config.mjs");
+  await admin6.unsafe(`DROP ROLE IF EXISTS smd4446_no_parts`);
+  await admin6.unsafe(`CREATE ROLE smd4446_no_parts LOGIN PASSWORD 'none'`);
+  await admin6.unsafe(`GRANT USAGE ON SCHEMA public TO smd4446_no_parts`);
+  for (const st of grantStatements("smd4446_no_parts", { groups: ["capture", "server"] })) await admin6.unsafe(st);
+  const roleUrl = URL_.replace(/\/\/[^@]*@/, "//smd4446_no_parts:none@");
+  const granted = new SqlStore(roleUrl, { max: 1 }), grantedLate = new SqlStore(roleUrl, { max: 1 });
+  try {
+    const stood = await tried(granted);
+    await admin6.unsafe(`REVOKE ALL ON settled_parts FROM smd4446_no_parts`);
+    const revoked = [await tried(granted), await tried(granted)], lateRevoked = await tried(grantedLate);
+    await admin6.unsafe(`GRANT SELECT ON settled_parts TO smd4446_no_parts`);
+    const again = [await tried(granted), await tried(grantedLate)];
+    assert(stood === "read 2" && revoked[0] === "failed 42501: permission denied for table settled_parts" && revoked[1] === lateRevoked
+           && lateRevoked === "ruled out ungranted: this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant" && again.join() === "read 2,read 2",
+      `a role whose grant on the parts' table is gone gets Postgres's refusal once, from a store that had just read, and is ruled out from the catalog after that and at another store's first read; the grant given again, both read at their next read (${stood} | ${revoked.map((g) => g.slice(0, 30)).join(" | ")} | ${lateRevoked.slice(0, 30)} | ${again.join()})`);
+  } finally {
+    await granted.close(); await grantedLate.close();
+    await admin6.unsafe(`DROP OWNED BY smd4446_no_parts`);
+    await admin6.unsafe(`DROP ROLE smd4446_no_parts`);
+  }
+  // Review pass 4: the read waits 200 ms for a lock and no longer, the function's own setting (098's bound). With
+  // ACCESS EXCLUSIVE held on the parts' table by another session, a read is refused with 55P03 and does not wait out
+  // the hold; so is a store's first read, whose catalog questions do not wait on the lock. Each read is raced with
+  // 3 s, so a read with no bound fails this row and cannot hang the suite, and the holder's own wait is capped.
+  await late.close();
+  const holderPool = new SQL({ url: URL_, max: 1 });
+  const held = await holderPool.reserve();
+  const asksFirst = new SqlStore(URL_, { max: 1 });  // it has read nothing: its first read asks the catalog, under the lock
+  let locked: string[] = [], lockedMs = 0;
+  try {
+    await held`BEGIN`;
+    await held`SET LOCAL lock_timeout = '15s'`;
+    await held`LOCK TABLE settled_parts IN ACCESS EXCLUSIVE MODE`;
+    const t0 = performance.now();
+    const pending = [tried(store), tried(asksFirst)];
+    locked = await Promise.all(pending.map((p) => Promise.race([p, Bun.sleep(3000).then(() => "still waiting after 3 s")])));
+    lockedMs = Math.round(performance.now() - t0);
+    await held`ROLLBACK`;
+    await Promise.all(pending);
+  } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); }
+  const unlocked = [await tried(store), await tried(asksFirst)];
+  await asksFirst.close();
+  assert(locked.length === 2 && locked.every((l) => l === "failed 55P03: canceling statement due to lock timeout") && lockedMs < 3000 && unlocked.join() === "read 2,read 2",
+    `with ACCESS EXCLUSIVE held on the parts' table a read is refused at the function's lock bound and does not wait out the hold, from a store that had just read and from one whose catalog questions were asked under the lock; the lock gone, both read (${locked.map((l) => l.slice(0, 40)).join(" | ")}; ${lockedMs} ms; ${unlocked.join()})`);
   // Review pass 2: the other thought's first words are cut at the length the reads title a thought from, the store's
   // THREAD_HEAD_CHARS. The function's cut is its own literal, which nothing tied to the constant: this row holds the
   // two together, on a thought longer than the cut.

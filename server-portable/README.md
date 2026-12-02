@@ -898,12 +898,23 @@ An accepted part shows on its thought when it is fetched, and the search and lis
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
 where each is shown; `none pending` when there is none, `no table — migration
-151 is not applied` before 151, and `?` when its read did not answer. A pending
+151 is not applied` before 151, `no table, though the ledger is at migration …`
+where the table is gone from a brain at 151 or past it (it names preflight,
+whose row fails there), and `?` when its read did not answer. A pending
 part whose text has moved since it was judged counts as pending here:
 `consolidate.ts --status` and preflight's `lineage` row say which parts wait
 for the pass, and for what. Preflight's `settled parts` row says the queue in
-the same words. It never warns for a queue, only for a read that did not
-answer, and skips before 151.
+the same words. It never warns for a queue. It warns for a read that did not
+answer, with that read's own remedy: the server group's grant, or for a
+timeout the count (`consolidate.ts --status`) and the wait for a lock, a lock
+alone where Postgres names one. It skips before 151. And it **fails**, which
+stops a start, where `settled_parts` is missing from `public` though the
+ledger records 151: every read and write of a settled part faults there. Its
+remedy is the migrator's re-run, or, where the table still stands under
+another name, renaming it back: the re-run does not mend a rename (it makes
+a new, empty table without the old one's indexes). Where the role cannot
+read the ledger the same state is a warning that names both remedies
+(review passes 3 and 4).
 `Findings` is what became of the findings board-sync posted to the board
 (SMD-2681's `board_findings_posted`, SMD-2682), one per ticket pair and word
 this brain posted: accepted (its proposal accepted, or the board linking the
@@ -1176,8 +1187,9 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   is the thought's own. REST's title is unmarked: `settled` and `settledMore` say it there.
 - **`settled: null`** says the parts couldn't be read, and the fetch goes on. The log says why once a reason, until a
   read of the parts succeeds, a page's among them: the line may be an earlier read's, a search's hours before. Over
-  MCP the title then starts `[settled parts not read]` and a `settledNote` says so; REST's answer carries
-  `settled: null` alone.
+  MCP the title then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause;
+  REST's answer carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 160's own bound,
+  as 098's): past that it is not read.
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
   - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
     mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
@@ -1201,14 +1213,21 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on. The log
     says why once a reason, until a read succeeds: every page read asks, so a line a read would be a line a search
     (review pass 2). A reason is the error's code and the head of its message, so a second cause under one code
-    is said too (review pass 3).
+    is said too (review pass 3). The page's note says the log has the cause, in the words fetch's note says it.
+  - **A part of another core's shape is not read either.** Over MCP a result's parts are taken whole or not at all:
+    each part's statement, both flags, the showing thought's id and its superseder, and the count of the rest. One
+    that does not fit is said not read, with no line, and the page answers (review pass 4: a part was taken on two
+    fields, and one of another shape printed a mark it does not have or failed the page).
 - **`plan_context`'s knowledge hits** are `search_thoughts`' hits: they print the same line, held to the reply's
-  budget (one part a hit, its statement to 80 characters, the rest counted), and its lean value counts the parts on
+  budget (one part a hit, its statement as one line of at most 80 characters, the rest counted), and its lean value
+  counts the parts on
   each (`settled`, null when not read).
 - **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
-the first, or a brain before 160, gives `settled: null`.
+the first, or a brain before 160, gives `settled: null`. The store asks the catalog for both before it reads, and
+remembers for a minute that it could read, so neither sends a statement to fail at every fetch and every page read
+(PR 3c-1's review pass 4).
 
 ## Worker-queue write actions
 
@@ -1893,7 +1912,7 @@ REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`: each thought's three states with the records each was read from, the partly settled mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
+| `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
 
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
   (400). A list of 100 ids fits the 16 KB request line Bun allows; 1,000 would not.
@@ -1914,8 +1933,17 @@ REST and MCP alike:
     with a part reads superseded, an unchallenged one unchallenged.
   - **`settled: null`** says the read didn't read the parts. Either the server's role
     holds no SELECT on `settled_parts` (`unread` names `part`), or migration 160's read of
-    them couldn't be run (`part` read): the function, or the one under it, is away or
-    closed to the role.
+    them couldn't be run (`part` read): its function, or one under it, is away or closed
+    to the role, or it waited on a lock past the 200 ms it gives one. The rest of the
+    answer stands each time.
+  - **`settledUnread`**, beside `thoughts`, says why, each cause that holds: `role`,
+    `no_mark`, `missing`, `refused`, `lock`. It is absent where the mark was read. The
+    brain's read gives the state where it was tried and could not be made, and the core
+    says the failure once a reason in its log, as `fetch` and the pages say theirs.
+    (Review pass 4: the causes were the answer's shape to tell, an absent key against a
+    null one, which only MCP's text decoded; a function away and one closed answered
+    alike; and a lock's timeout, which 160's read raises since PR 3c-1's fourth pass,
+    would have failed the whole call.)
   - **No `settled` key, beside a `settledMore` of 0,** says the brain's read carries no
     mark: its `thought_validity` is from before 161. Where 161 isn't applied a plain
     `migrate.ts` run applies it. Where an earlier file's read was applied by hand over
@@ -1925,7 +1953,9 @@ REST and MCP alike:
   - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
     each of the first three parts with its marks in the pages' words, counts the rest,
     keys a part edited since it was judged once a reply, as the pages do, and says once
-    what the mark means. Parts that weren't read get a note for each cause that holds.
+    what the mark means. Parts that weren't read get a note for each cause that holds,
+    each with its own remedy: a re-run for a function that is away, a grant for one that
+    is closed, and for a lock that nothing is missing.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.
@@ -1933,7 +1963,8 @@ REST and MCP alike:
   its tables reads the axes resting on that table as `unknown`, naming it in `unread`.
   Preflight's `validity` row says which, and fails when the ledger records 149 but the
   function is missing. It warns where the read under the partly settled mark can't run:
-  160's function or a helper under it missing, or closed to the server's role.
+  160's function or a helper under it missing, or closed to the server's role. Where a
+  table is closed to the role as well, the row says both.
 
 ## Where a tool's logic lives (SMD-2283)
 
