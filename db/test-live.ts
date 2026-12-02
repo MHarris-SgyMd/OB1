@@ -39296,8 +39296,8 @@ if (want("51")) {
         return { sep, ms, ok: got.tier === "restricted" && got.labels.join() === label };
       });
       assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
-      // SMD-4767, as the hook's suite reads it: when a hex rule's first text of a width was one of some texts with hex in
-      // them, a run of white space of that width was quadratic (64 KB about 3 s). Since the first text decides, each
+      // SMD-4767, as the hook's suite reads it: when a hex rule's first text of a width held hex in certain shapes, a run
+      // of white space of that width was quadratic (64 KB about 3 s). Since the first text decides, each
       // width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
       // space and an em dash, which keeps sensitivityOf's NFKC-folded text two-byte): there, 64 KB of spaces, tabs or
       // mixed white space is read by each hex rule in under 50 ms, and by sensitivityOf, standard, in under 0.5 s. A copy

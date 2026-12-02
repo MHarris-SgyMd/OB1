@@ -1073,8 +1073,8 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     return { ms, ok: !r.includes("zq8pw") };
   });
   assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
-  // SMD-4767: when a hex rule's first text of a width (one-byte or two-byte) was one of some texts with hex in them (a
-  // run of 16 hex digits, a short git sha), Bun's JIT compiled it, for that width, without its skip to the places a
+  // SMD-4767: when a hex rule's first text of a width (one-byte or two-byte) held hex in certain shapes (a run of 16
+  // hex digits, a short git sha), Bun's JIT compiled it, for that width, without its skip to the places a
   // match can start, and at each place in a run of white space the rule's lookbehinds read back over the run: 64 KB took
   // about 3 s, 400 KB over 90 s. Each rule now looks for a hex digit before it reads back. Since the first text decides,
   // each width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
