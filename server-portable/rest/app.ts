@@ -47,6 +47,12 @@ export interface RestDeps {
    * SMD-4493); a throw is a registry that could not be read. Absent, the route that asks it answers that it cannot.
    */
   revoked?(keyHashes: readonly string[]): Promise<string[]>;
+  /**
+   * The latest order an operator made to end each of these names' listen streams, for the names that have one (the
+   * store's `latestListenOrders`, migration 160; SMD-4493 PR 3a); a throw is orders that could not be read. Absent,
+   * the route that asks it answers with no order.
+   */
+  orders?(names: readonly string[]): Promise<{ name: string; id: string; orderedAt: string; ageSeconds: number }[]>;
   /** Wraps a detached run (a job), so the stop waits for it. */
   track: CallOptions["track"];
   /** Where the one line per request goes (telemetry.ts's requestLine); telemetry.ts's request log unless a suite listens. */
@@ -71,6 +77,15 @@ export const STANDING_CALLERS_MAX = 256;
  * turn every question that names it into a refusal, which answers for no caller.
  */
 const STANDING_BODY_LIMIT = 1024 * 1024;
+/** A fault's first line for a log line, 200 characters at the most: of anything thrown, one whose words cannot be read among them. */
+function faultWords(err: unknown): string {
+  try {
+    return String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200);
+  } catch {
+    return "a fault whose words could not be read";
+  }
+}
+
 /** The question: each caller by its name and the digest `whoami` gave for it. */
 const STANDING_INPUT = z.object({
   callers: z.array(z.object({ name: z.string().min(1), digest: z.string().regex(/^[0-9a-f]{64}$/, "not 64 lower-case hex digits") }).strict()).max(STANDING_CALLERS_MAX),
@@ -254,6 +269,15 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const app = new Hono<RestEnv>();
   const write = (r: RequestRecord) => (deps.log ? deps.log(requestLine(r)) : logRequest(r));
   const faultLog = deps.faultLog ?? ((line: string) => console.error(line));
+  /** Whether the standing route's read of the orders last failed: its line is written as that begins and as it ends, not at every pass of every MCP server. */
+  let ordersUnread = false;
+  /**
+   * `ordersBegun` counts the reads of the orders begun; `ordersHeard` is the latest begun of those whose end set
+   * `ordersUnread`. Several MCP servers ask at once, and a read begun before another may end after it: such a straggler
+   * says nothing of now, and neither ends an outage that lasts nor begins one that is over (review pass 4).
+   */
+  let ordersBegun = 0;
+  let ordersHeard = 0;
 
   // The enabled plugins' operations (SMD-2310), read at the first request that
   // needs them — the environment is seeded by then — and the document with
@@ -574,6 +598,23 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // when the forwarder's answer is not cached (BUSY, `credential: "forwarder"`,
   // after its retries, some two seconds). A name is taken on the asker's word:
   // one that begins `oauth:` is answered as a token caller's.
+  //   Each pair also carries `order` where an operator has ordered that name's
+  // listen streams ended (decision 4, migration 160): the name's latest order,
+  // its `id`, when it was made (`at`) and how long ago that was as its row was
+  // read (`ageSeconds`), both by the database's clock, so the asker need
+  // compare no clock of its own with it. The MCP server is to end that name's
+  // streams once for each id. The orders are read after the revocations and
+  // are never this answer's failure: where they cannot be read (a database
+  // before 160, a role without the grant, a held table, a read past its
+  // second) every pair is answered with its standing and no order, the answer
+  // says so (`ordersRead: false`; true says every order on a name asked of is
+  // in the answer), and one line here says so as that begins and one as it
+  // ends, by the read begun last where several overlap. So an order made
+  // meanwhile waits for a pass that can read it, and a revocation is never
+  // failed by an order. It can wait on one: the read's statement is cut at a
+  // second and its lock wait sooner, and what is outside those (a connection
+  // from the pool, the transaction's own round trips) has no bound here but
+  // the asker's.
   app.post("/v1/callers/standing", async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;
@@ -616,8 +657,50 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
     }
     const listed = callerDigests(keys);
+    const orders = new Map<string, { id: string; at: string; ageSeconds: number }>();
+    // Whether every order on a name asked of is in this answer: true where the orders were read, and where no name
+    // asked of can have one, with nothing read (so true says nothing of whether the orders can be read); false where
+    // they could not be; absent where the REST core was given no read of them, or no caller was asked of.
+    let ordersRead: boolean | undefined;
+    if (deps.orders && callers.length > 0) {
+      // Each name once; and none that holds a NUL. Postgres's text cannot hold one, so no order is on such a name,
+      // whoever wrote it, and one sent to the read would fail it for every name beside it.
+      const names = [...new Set(callers.map((p) => p.name))].filter((name) => !name.includes(String.fromCharCode(0)));
+      // No name left to ask of: nothing is read and there is no order to give, which is an answer and not an outage.
+      // The line that says the orders are unread is neither begun nor ended by it (review pass 3).
+      if (names.length === 0) {
+        ordersRead = true;
+      } else {
+        const begun = ++ordersBegun;
+        try {
+          for (const o of await deps.orders(names)) {
+            // A row that is no order, from a store that is not the SQL store's, is a read that failed.
+            if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
+            orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });
+          }
+          ordersRead = true;
+          if (begun > ordersHeard) {
+            ordersHeard = begun;
+            if (ordersUnread) faultLog("callers/standing: an operator's orders to end listen streams are read again");
+            ordersUnread = false;
+          }
+        } catch (err) {
+          orders.clear();
+          ordersRead = false;
+          if (begun > ordersHeard) {
+            ordersHeard = begun;
+            if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${faultWords(err)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 160 applied? the server group's grant on listen_stream_orders held?)`);
+            ordersUnread = true;
+          }
+        }
+      }
+    }
     return c.json({
-      callers: callers.map(({ name, digest }) => ({ name, digest, standing: revoked.has(digest) ? "revoked" : name.startsWith("oauth:") || listed.has(digest) ? "stands" : "unknown" })),
+      ...(ordersRead === undefined ? {} : { ordersRead }),
+      callers: callers.map(({ name, digest }) => {
+        const order = orders.get(name);
+        return { name, digest, standing: revoked.has(digest) ? "revoked" : name.startsWith("oauth:") || listed.has(digest) ? "stands" : "unknown", ...(order ? { order } : {}) };
+      }),
     });
   });
 

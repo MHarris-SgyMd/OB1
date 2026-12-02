@@ -1010,6 +1010,32 @@ export function endListenStream(r: ListenEndRecord): void {
 }
 
 /**
+ * What a line of the MCP server's pass says (mcp-server/listen-pass.ts, SMD-4493), as fields: an outage as it
+ * begins, with its cause in the line's own words and how many of the pass's requests had no answer; a pass answered
+ * again, with the seconds since the pass that first was not; streams held for callers that cannot be asked of; and
+ * a pass that threw, by its error's name.
+ */
+export type ListenPassSaid =
+  | { state: "unanswered"; cause: string; requests: number; unanswered: number }
+  | { state: "answered"; after_s: number }
+  | { state: "unasked"; streams: number }
+  | { state: "failed"; error: string };
+
+/**
+ * A line of the pass as a log record, where log records are sent (SMD-4493, the maintainer's word of 2026-11-29):
+ * named `ob1.listen_pass`, at WARN, or at INFO for the line that says a pass was answered again; its body the line
+ * itself as `message` and what it says as fields; under no span. The line goes to the server's stderr all the same,
+ * which the entry writes: this adds the record and nothing else, and throws nothing. A line carries no caller's
+ * name and no digest, and neither does a record.
+ */
+export function sayListenPass(line: string, said: ListenPassSaid): void {
+  try {
+    if (!sdk) return;
+    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
+  } catch {}
+}
+
+/**
  * Ends every record still open as `cut`: the stop's, when it closes what is
  * still in flight at its bound, and again just before its flush on every
  * path, for a record the runtime no longer counts (a client gone while its

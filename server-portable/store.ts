@@ -1401,11 +1401,41 @@ export type WorkClaim = {
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
   state: "live" | "lapsed" | "released";
+  /**
+   * Whose move the claim is (migration 158, SMD-4596), on the reads that ask it: list_claims, the claimed label's read
+   * and set_claim_waiting's answer. Null there when it was not read: a brain before 158, or a server role without
+   * SELECT on work_claim_waits (the page's `waitingUnread` says which). Absent from every other answer (claim_work,
+   * renew_claim, release_claim, a refusal's claims), which do not read it.
+   */
+  waiting?: ClaimWaiting | null;
 };
+/** A holder's stamp as 158's reader gives it beneath a park or a lease reading: in work or waiting on the maintainer, since when, by which key, its note and the work it waits behind. */
+export type ClaimStamp = { state: "work" | "maintainer"; since: string | null; by: string | null; byKind: string | null; note: string | null; behind: ClaimBehind | null };
+/** The work a claim waits behind: a ticket, whole (`piece` null) or one piece of it. The holder's word; nothing checks that a claim on it exists. */
+export type ClaimBehind = { ticket: string; piece: string | null };
+/**
+ * A claim's state as migration 158's ob1_work_claim_waiting reads it (SMD-4596): `work` (in work), `maintainer`
+ * (waiting on the maintainer) or `parked`, and where that came from. `source` `stamp`: a stamp says it, `since` its
+ * time, `by` and `byKind` its key. `lease`: no fresh stamp speaks and the claim is live under a week's lease, read as
+ * `maintainer` with `since` null. `unknown`: neither, `state` null. `note` and `behind` are the stamper's words.
+ * `under` is the holder's newest stamp beneath a park, or the `work` stamp a lease reading is read over.
+ */
+export type ClaimWaiting = {
+  state: "work" | "maintainer" | "parked" | null;
+  source: "stamp" | "lease" | "unknown";
+  since: string | null;
+  by: string | null;
+  byKind: string | null;
+  note: string | null;
+  behind: ClaimBehind | null;
+  under: ClaimStamp | null;
+};
+/** Why a page's claims carry `waiting: null` (SMD-4596): the brain is before migration 158, or the server's role lacks SELECT on work_claim_waits. */
+export type WaitingUnread = "before_158" | "ungranted";
 /** A list_work_claims page's place on its order (SMD-3606 PR 2): a claim's issue, piece_key (folded, '' for a whole-ticket claim), claimed_at (Postgres's text) and id. The store's `after` and the page's `next`. */
 export type ClaimPosition = { issue: string; pieceKey: string; claimedAt: string; id: string };
 /** A page of work claims (SMD-3606 PR 2, migration 143's keyset cursor): the claims, the next page's position while more follow (else null) and how many follow this page. */
-export type ClaimPage = { claims: WorkClaim[]; next: ClaimPosition | null; remaining: number };
+export type ClaimPage = { claims: WorkClaim[]; next: ClaimPosition | null; remaining: number; waitingUnread: WaitingUnread | null };
 /** The refusal codes 115's writers answer with (SMD-3597). */
 export type ClaimRefusalCode = "WORK_CLAIMED" | "CLAIM_LIMIT" | "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELEASED";
 /** A claim's lease as a renewal starts from it (SMD-3654), and the work claim_work asks it about: store.claimLease. Its ticket as 115 keyed it, and the releaser's kind, read whether board-sync ended it (SMD-3600). `byAgentId` (claim_work's form): the claim was made under an agent id, so 115's holder test needs that id to read it as the caller's (SMD-3705). */
@@ -1439,7 +1469,7 @@ export class ClaimRefused extends Error {
     this.name = "ClaimRefused";
   }
 }
-export type ClaimProblem = "ticket" | "piece" | "label" | "reason" | "token" | "lease" | "key_name" | "ingested" | "other";
+export type ClaimProblem = "ticket" | "piece" | "label" | "reason" | "token" | "lease" | "key_name" | "ingested" | "note" | "behind" | "other";
 
 /** Which argument a 22023 from 115 names, by its message's opening words (115's own wording, one rule each). */
 export function claimProblemOf(message: string): ClaimProblem {
@@ -1450,6 +1480,9 @@ export function claimProblemOf(message: string): ClaimProblem {
   if (/^not a claim token|needs the claim's token/.test(message)) return "token";
   if (/^a lease is /.test(message)) return "lease";
   if (/a holder's key name is at most/.test(message)) return "key_name";
+  // 158's (set_work_claim_waiting): a note past its length, and the three rules of the work a claim waits behind.
+  if (/^a note is at most/.test(message)) return "note";
+  if (/^a piece to wait behind|^only a claim waiting on the maintainer waits behind|^a claim cannot wait behind its own work/.test(message)) return "behind";
   return "other";
 }
 
@@ -1476,7 +1509,57 @@ export function normaliseWorkClaim(r: unknown, what: string): WorkClaim {
     // 152's count: a whole number, or null where uncounted (a claim from before 152) or not read (a brain before it).
     renewals: typeof o.renewals === "number" && Number.isInteger(o.renewals) && o.renewals >= 0 ? o.renewals : null,
     state: o.state as WorkClaim["state"],
+    // 158's state, only where the read asked for it (a `waiting` column or key): null when it could not be read.
+    ...("waiting" in o ? { waiting: normaliseClaimWaiting(o.waiting) } : {}),
   };
+}
+
+const WAITING_STATES = new Set(["work", "maintainer", "parked"]);
+const WAITING_SOURCES = new Set(["stamp", "lease", "unknown"]);
+/**
+ * 158's ob1_work_claim_waiting jsonb as the contract's ClaimWaiting (snake to camel, `behind.issue` as `ticket`).
+ * Null for a value that is no such object: the read was not made, or answered a shape this server does not know,
+ * and a state is never guessed.
+ */
+export function normaliseClaimWaiting(r: unknown): ClaimWaiting | null {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  if (!o || !WAITING_SOURCES.has(o.source as string) || (o.state !== null && !WAITING_STATES.has(o.state as string))) return null;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const time = (v: unknown): string | null => (typeof v === "string" || v instanceof Date ? isoTimestamp(v) : null);
+  const behind = (v: unknown): ClaimBehind | null => {
+    const b = v !== null && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+    return b && typeof b.issue === "string" ? { ticket: b.issue, piece: text(b.piece) } : null;
+  };
+  const u = o.under !== null && typeof o.under === "object" ? (o.under as Record<string, unknown>) : undefined;
+  return {
+    state: o.state as ClaimWaiting["state"], source: o.source as ClaimWaiting["source"], since: time(o.since), by: text(o.by), byKind: text(o.by_kind),
+    note: text(o.note), behind: behind(o.behind),
+    under: u && (u.state === "work" || u.state === "maintainer")
+      ? { state: u.state, since: time(u.since), by: text(u.by), byKind: text(u.by_kind), note: text(u.note), behind: behind(u.behind) } : null,
+  };
+}
+
+/** The refusal codes 158's set_work_claim_waiting answers with (SMD-4596). */
+export type WaitingRefusalCode = "CLAIM_NOT_FOUND" | "CLAIM_RELEASED" | "CLAIM_NOT_YOURS" | "NOT_OPERATOR";
+/**
+ * set_work_claim_waiting's jsonb answer, read (158, SMD-4596): `stamped`, `unchanged` (nothing written), or `refused`
+ * with its code. The claim carries its `waiting`. `kind` on NOT_OPERATOR: what the registry classifies the key
+ * (null: unclassified, or named by its name alone). Never a token: the function answers none.
+ */
+export type WaitingAnswer = { outcome: "stamped" | "unchanged" | "refused"; code: WaitingRefusalCode | null; claim: WorkClaim | null; kind?: string | null };
+const WAITING_OUTCOMES = new Set(["stamped", "unchanged", "refused"]);
+const WAITING_CODES = new Set(["CLAIM_NOT_FOUND", "CLAIM_RELEASED", "CLAIM_NOT_YOURS", "NOT_OPERATOR"]);
+/** set_work_claim_waiting's jsonb as the store's WaitingAnswer. An outcome or code it does not name throws, the answer unprinted, as 115's. */
+export function normaliseWaitingAnswer(r: unknown, what: string): WaitingAnswer {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  if (!o || !WAITING_OUTCOMES.has(o.outcome as string) || (o.code !== null && o.code !== undefined && !WAITING_CODES.has(o.code as string))
+      || ((o.outcome === "refused") !== (typeof o.code === "string"))) {
+    throw new Error(`${what} answered no envelope this server reads`);
+  }
+  const claim = o.claim === null || o.claim === undefined ? null : normaliseWorkClaim({ ...(o.claim as object), waiting: o.waiting ?? null }, what);
+  // 158 words NOT_OPERATOR `…; <name> is <kind>`: the kind is its last word, read off 158's own closed list.
+  const kind = o.code === "NOT_OPERATOR" ? (/ is (agent|ingested)$/.exec(String(o.message ?? ""))?.[1] ?? null) : undefined;
+  return { outcome: o.outcome as WaitingAnswer["outcome"], code: (o.code ?? null) as WaitingRefusalCode | null, claim, ...(kind !== undefined ? { kind } : {}) };
 }
 
 /**
@@ -1721,6 +1804,52 @@ export function normaliseReleaseHolder(r: unknown): ReleaseHolderResult {
   if (o?.ok === false && o.error === "NOT_OPERATOR") return { ok: false, error: "NOT_OPERATOR", kind: word(o.kind), message: word(o.message) ?? "" };
   if (o?.ok === false && (o.error === "NO_HOLDER" || o.error === "NO_REASON") && typeof o.message === "string") return { ok: false, error: o.error, message: o.message };
   throw new Error(`release_holder_claims answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
+}
+
+/** An operator's order that ends one caller's listen streams, as migration 160's order_listen_streams_end made it: the caller's whole name as given, and when, by the database's clock. */
+export type ListenOrder = { id: string; name: string; reason: string; orderedBy: string; orderedAt: string };
+
+/**
+ * A name's latest order, as the store reads it for `POST /v1/callers/standing`, which gives it to the MCP server as a
+ * pair's `order`: its id, which the server is to apply once (SMD-4493's next change); when it was made; and how long
+ * ago that was as its row was read, by the database's clock alone, so the asker need compare no clock of its own with
+ * the database's.
+ */
+export type LatestListenOrder = { name: string; id: string; orderedAt: string; ageSeconds: number };
+
+/**
+ * order_listen_streams_end's answer (160, SMD-4493 PR 3a). Made: the order, the least time between two orders on one
+ * name, and when the next may be made. Refused: NOT_OPERATOR (not a key the registry classifies operator by its agent
+ * id; `kind` what it is), TOO_SOON (the name's latest order is younger than the least time: that order, and when the
+ * next may be), NO_NAME, BAD_NAME or NO_REASON (an argument the surface's schema already refuses, so from a client
+ * these are unreachable, a fault if they come).
+ */
+export type OrderListenEndResult =
+  | { ok: true; order: ListenOrder; leastSeconds: number; againAt: string }
+  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | { ok: false; error: "TOO_SOON"; name: string; leastSeconds: number; last: { id: string; orderedBy: string; orderedAt: string }; againAt: string; message: string }
+  | { ok: false; error: "NO_NAME" | "BAD_NAME" | "NO_REASON"; message: string };
+
+/** order_listen_streams_end's jsonb (160) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
+export function normaliseOrderListenEnd(r: unknown): OrderListenEndResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const part = (v: unknown): Record<string, unknown> => (v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {});
+  if (o?.ok === true && typeof o.least_seconds === "number" && typeof o.again_at === "string") {
+    const e = part(o.order);
+    if (typeof e.id === "string" && typeof e.name === "string" && typeof e.reason === "string" && typeof e.ordered_by === "string" && typeof e.ordered_at === "string") {
+      return { ok: true, order: { id: e.id, name: e.name, reason: e.reason, orderedBy: e.ordered_by, orderedAt: isoTimestamp(e.ordered_at) }, leastSeconds: o.least_seconds, againAt: isoTimestamp(o.again_at) };
+    }
+  }
+  if (o?.ok === false && o.error === "NOT_OPERATOR") return { ok: false, error: "NOT_OPERATOR", kind: word(o.kind), message: word(o.message) ?? "" };
+  if (o?.ok === false && o.error === "TOO_SOON" && typeof o.name === "string" && typeof o.least_seconds === "number" && typeof o.again_at === "string") {
+    const e = part(o.last);
+    if (typeof e.id === "string" && typeof e.ordered_by === "string" && typeof e.ordered_at === "string") {
+      return { ok: false, error: "TOO_SOON", name: o.name, leastSeconds: o.least_seconds, last: { id: e.id, orderedBy: e.ordered_by, orderedAt: isoTimestamp(e.ordered_at) }, againAt: isoTimestamp(o.again_at), message: word(o.message) ?? "" };
+    }
+  }
+  if (o?.ok === false && (o.error === "NO_NAME" || o.error === "BAD_NAME" || o.error === "NO_REASON") && typeof o.message === "string") return { ok: false, error: o.error, message: o.message };
+  throw new Error(`order_listen_streams_end answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
 }
 
 /**
@@ -2024,6 +2153,47 @@ export function normaliseEffectivePriority(r: unknown, what: string): EffectiveP
 
 /** A live or lapsed claim an agenda item names (115): the holder's key name, the piece, and when its lease ends or ended. */
 export type AgendaClaim = { holder: string; piece: string | null; label: string | null; at: string };
+/** The open item an agenda row gates (migration 156, SMD-4594): its key, its counted level (1 to 5), its due time and the links between them. */
+export type AgendaGate = { key: string; level: number; dueAt: string | null; hops: number };
+/** What moved an agenda row above a better score (migration 156). */
+export const AGENDA_MOVES = ["due", "gates"] as const;
+export type AgendaMove = (typeof AGENDA_MOVES)[number];
+/**
+ * A blocked item the agenda names (migration 157, SMD-4594): what it is, its score and level, its own `blockers`, and
+ * `startable`, the first of the agenda's rows at the end of its chains of blockers, each with its place and how many
+ * links back it is. `startableTotal` counts all such rows; `roots` every open blocker behind it that nothing blocks,
+ * a row or not (claimed, started, waiting, out of the scope, another system's, or a ticket the brain does not hold).
+ * `counted` is the level compared with the floor: `level` when it states one, else the level it inherits
+ * (`inheritedFrom`) or the unknown weight (review pass 1: such an item was named with no level to show for it).
+ */
+export type AgendaBlockedItem = {
+  kind: "ticket" | "item";
+  key: string;
+  source: string;
+  title: string;
+  project: string | null;
+  status: string | null;
+  statusType: string | null;
+  effective: number;
+  level: number | null;
+  inheritedFrom: (PriorityItem & { level: number; hops: number }) | null;
+  counted: number;
+  dueAt: string | null;
+  overdue: boolean;
+  claimed: AgendaClaim[];
+  blockers: string[];
+  startable: { key: string; rank: number; hops: number }[];
+  startableTotal: number;
+  roots: number;
+  /** Its own blockers that no order of work finishes, each on a blocks ring or behind one (review pass 2): starting a root does not free it. */
+  noWayOut: string[];
+};
+/**
+ * The blocked items at or above the first listed row's level (migration 157): `floor` is the level that row counted
+ * (null when no row is listed, and every blocked item counts), `total` how many there are, `items` the first of them,
+ * the higher level first.
+ */
+export type AgendaBlockedAbove = { floor: number | null; total: number; items: AgendaBlockedItem[] };
 /** The agenda's orders (migration 129, SMD-4192). */
 export const AGENDA_ORDERS = ["priority", "due"] as const;
 export type AgendaOrder = (typeof AGENDA_ORDERS)[number];
@@ -2055,6 +2225,21 @@ export type AgendaItem = {
   urgency: number;
   overdue: boolean;
   unblocks: number;
+  /**
+   * What it gates (migration 156, SMD-4594): the one open item behind it the order read, the highest counted level and
+   * then the soonest due time among them, and how many links on it is. Null for none, and from a brain before 156.
+   */
+  gates: AgendaGate | null;
+  /**
+   * The place its score alone gave it (137's order: effective, the sooner due time, the count). The list does not
+   * follow `effective` (docs/priority.md, D6), and `movedBy` says why a row stands above a better one. Null from a brain before 156.
+   */
+  scoreRank: number | null;
+  /**
+   * What put it above a row whose score's place is better, compared with every row below it in the whole list: `gates`,
+   * what it gates; `due`, its own due time, read before the unblocks step. Both, either or neither. Empty from a brain before 156.
+   */
+  movedBy: AgendaMove[];
   terms: PriorityTerm[];
   winner: PriorityAssertion | null;
   claimed: AgendaClaim[];
@@ -2074,6 +2259,12 @@ export type AgendaResult = {
   total: number;
   unknown: number;
   leftOut: { blocked: number; claimed: number; started: number; waiting: number };
+  /**
+   * The blocked items at or above the first listed row's level, each with the startable tickets behind it (157,
+   * SMD-4594): a blocks link takes an item off the list, so without this a blocked High is only one of
+   * `leftOut.blocked`. Null with include_blocked (they are rows then), and from a brain before 157.
+   */
+  blockedAbove: AgendaBlockedAbove | null;
   boardSync: { at: string; outcome: unknown } | null;
   /** False when the role may not read work_claims (the claims group is soft): no claim was filtered or named. */
   claimsRead: boolean;
@@ -2109,6 +2300,63 @@ const claimsOf = (v: unknown, what: string): AgendaClaim[] => {
   });
 };
 
+const placeOf = (n: number, what: string): number => {
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return n;
+};
+/** 156's `moved_by`: null or absent is none (a brain before 156); anything but a list of the known moves throws. */
+const movedOf = (v: unknown, what: string): AgendaMove[] => {
+  if (v === null || v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((m) => (AGENDA_MOVES as readonly unknown[]).includes(m))) throw new Error(`${what} answered an agenda item this server cannot read`);
+  return AGENDA_MOVES.filter((m) => v.includes(m));
+};
+/** 156's `gates`: null or absent is null (none, or a brain before 156); any other shape throws. */
+const gateOf = (v: unknown, what: string): AgendaGate | null => {
+  if (v === null || v === undefined) return null;
+  const o = typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  const due = o?.due_at ?? null;
+  if (!o || typeof o.key !== "string" || !Number.isInteger(o.level) || (o.level as number) < 1 || (o.level as number) > 5 || !Number.isInteger(o.hops) || (o.hops as number) < 1
+      || (due !== null && typeof due !== "string" && !(due instanceof Date))) {
+    throw new Error(`${what} answered what an agenda item gates in a shape this server cannot read`);
+  }
+  return { key: o.key, level: o.level as number, dueAt: due === null ? null : isoTimestamp(due as string | Date), hops: o.hops as number };
+};
+
+/** 157's `blocked_above`: null or absent is null (include_blocked, or a brain before 157); any other shape throws. */
+const blockedAboveOf = (v: unknown, what: string): AgendaBlockedAbove | null => {
+  if (v === null || v === undefined) return null;
+  const bad = () => new Error(`${what} answered the agenda's blocked items in a shape this server cannot read`);
+  const num = (x: unknown): number => (typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" ? Number(x) : NaN);
+  const count = (x: unknown, least = 0): number => { const n = num(x); if (!Number.isInteger(n) || n < least) throw bad(); return n; };
+  const o = typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  if (!o || !Array.isArray(o.items) || (o.floor !== null && !Number.isFinite(num(o.floor)))) throw bad();
+  const items = (o.items as unknown[]).map((it): AgendaBlockedItem => {
+    const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
+    const due = i?.due_at ?? null;
+    if (!i || (i.kind !== "ticket" && i.kind !== "item") || typeof i.key !== "string" || typeof i.source !== "string" || !Number.isFinite(num(i.effective))
+        || (i.level !== null && i.level !== undefined && !Number.isInteger(num(i.level))) || !Number.isFinite(num(i.counted)) || (due !== null && typeof due !== "string" && !(due instanceof Date))
+        || !Array.isArray(i.blockers) || !(i.blockers as unknown[]).every((b) => typeof b === "string") || !Array.isArray(i.startable)
+        || !Array.isArray(i.no_way_out) || !(i.no_way_out as unknown[]).every((b) => typeof b === "string")) throw bad();
+    const inh = i.inherited_from === null || i.inherited_from === undefined ? null : typeof i.inherited_from === "object" ? (i.inherited_from as Record<string, unknown>) : undefined;
+    if (inh === undefined || (inh && (typeof inh.kind !== "string" || typeof inh.key !== "string" || !Number.isFinite(num(inh.level)) || !Number.isInteger(num(inh.hops))))) throw bad();
+    const startable = (i.startable as unknown[]).map((st) => {
+      const r = st !== null && typeof st === "object" ? (st as Record<string, unknown>) : undefined;
+      if (!r || typeof r.key !== "string") throw bad();
+      return { key: r.key, rank: count(r.rank, 1), hops: count(r.hops, 1) };
+    });
+    return {
+      kind: i.kind, key: i.key, source: i.source, title: typeof i.title === "string" ? i.title : "", project: typeof i.project === "string" ? i.project : null,
+      status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
+      effective: num(i.effective), level: i.level === null || i.level === undefined ? null : num(i.level),
+      inheritedFrom: inh ? { kind: inh.kind as PriorityItem["kind"], key: inh.key as string, level: num(inh.level), hops: num(inh.hops) } : null, counted: num(i.counted),
+      dueAt: due === null ? null : isoTimestamp(due as string | Date),
+      overdue: i.overdue === true, claimed: claimsOf(i.claimed, what), blockers: i.blockers as string[],
+      startable, startableTotal: count(i.startable_total), roots: count(i.roots), noWayOut: i.no_way_out as string[],
+    };
+  });
+  return { floor: o.floor === null ? null : num(o.floor), total: count(o.total), items };
+};
+
 /** migration 124's agenda answer; anything else throws, naming the call and nothing of the answer. */
 export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
@@ -2139,7 +2387,10 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
       status: typeof i.status === "string" ? i.status : null, statusType: typeof i.status_type === "string" ? i.status_type : null,
       owner: typeof i.owner === "string" ? i.owner : null,
       effective: e.effective, level: e.level, inheritedFrom: e.inheritedFrom && { ...e.inheritedFrom, unreviewed: null }, fromItem: fromItemTerm(e.terms), dueAt: e.dueAt, dueFrom: e.dueFrom, urgency: e.urgency,
-      overdue: e.overdue, unblocks: e.unblocks, terms: e.terms, winner: e.winner,
+      overdue: e.overdue, unblocks: e.unblocks, gates: gateOf(i.gates, what),
+      scoreRank: i.score_rank === null || i.score_rank === undefined ? null : placeOf(num(i.score_rank), what),
+      movedBy: movedOf(i.moved_by, what),
+      terms: e.terms, winner: e.winner,
       claimed: claimsOf(i.claimed, what), lapsedClaim: claimsOf(i.lapsed_claim, what), blockers: i.blockers as string[],
       unreviewed: null,
     };
@@ -2147,6 +2398,7 @@ export function normaliseAgenda(r: unknown, what: string): AgendaResult {
   return {
     items, total: num(o.total), unknown: num(o.unknown),
     leftOut: { blocked: num(lo.blocked), claimed: num(lo.claimed), started: num(lo.started), waiting: num(lo.waiting) },
+    blockedAbove: blockedAboveOf(o.blocked_above, what),
     boardSync: bs && (typeof bs.at === "string" || bs.at instanceof Date) ? { at: isoTimestamp(bs.at as string | Date), outcome: bs.outcome ?? null } : null,
     claimsRead: o.claims_read as boolean,
     claimsLive: o.claims_live === null ? null : num(o.claims_live),
@@ -2178,6 +2430,108 @@ function keyedOf(v: unknown, what: string): AgendaResult["keyed"] {
              notBefore: typeof nb === "string" || nb instanceof Date ? isoTimestamp(nb as string | Date) : null };
   });
   return { others, waiting, missing: o.missing as string[] };
+}
+
+/**
+ * The item that gave a review-list row its key (migration 159, SMD-4596): `gated`, the open item the claim's ticket
+ * gates, as the agenda reads it; or `queued`, the ticket of a ranked row that waits behind this one, with that row's
+ * `piece`. Its level and due time are the ones compared.
+ */
+export type ReviewGate = { key: string; piece: string | null; level: number; dueAt: string | null; from: "gated" | "queued" };
+/**
+ * The work a review-list row waits behind, as its stamp names it, and where that put it: `front` is the claim id of
+ * the ranked row on exactly that work, null when no ranked row is (unclaimed, in work, parked, merged). The row is
+ * placed after its front unless `ring` (the rows wait behind each other) or `deep` (more than 10 links back) says it
+ * is ranked on its own.
+ */
+export type ReviewBehind = { ticket: string; piece: string | null; front: string | null; ring: boolean; deep: boolean };
+/**
+ * One row of the review list (migration 159): a live claim, its state as 158's reader gives it, and why it stands
+ * where it does. `rank` is null for a row of unknown state, which is listed after the ranked ones. `level` is the level
+ * of the claim's ticket as the agenda counts it and `levelTerm` the term that gave it (stated, inherited or unknown).
+ * `waitedSeconds` is a stamped row's wait; null for a row read from its lease, whose wait is not known, and which
+ * never rises. `size` is null until a size is stated (SMD-4600).
+ */
+export type ReviewItem = {
+  rank: number | null;
+  id: string;
+  issue: string;
+  piece: string | null;
+  holder: string;
+  holderKind: string | null;
+  label: string | null;
+  claimedAt: string;
+  expiresAt: string;
+  waiting: ClaimWaiting;
+  level: number;
+  levelTerm: PriorityTerm;
+  effective: number | null;
+  gates: ReviewGate | null;
+  waitedSeconds: number | null;
+  risen: boolean;
+  behind: ReviewBehind | null;
+  queued: number;
+  size: "small" | "large" | null;
+};
+/**
+ * The review list (migration 159): the first `limit` rows, the ranked ones in order and then those of unknown state;
+ * how many there are of each; the live claims left out, in work and parked; and the rise age applied, in hours (null:
+ * no row rises).
+ */
+export type ReviewListResult = {
+  items: ReviewItem[];
+  total: number;
+  ranked: number;
+  unknown: number;
+  leftOut: { inWork: number; parked: number };
+  riseHours: number | null;
+  now: string;
+};
+
+const LEVEL_TERMS = new Set(["level", "from_items", "inherited", "unknown"]);
+/** Migration 159's review_list answer; anything else throws, naming the call and nothing of the answer. */
+export function normaliseReviewList(r: unknown, what: string): ReviewListResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const lo = o?.left_out !== null && typeof o?.left_out === "object" ? (o.left_out as Record<string, unknown>) : undefined;
+  const num = (v: unknown): number => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  const count = (v: unknown): boolean => Number.isInteger(num(v)) && num(v) >= 0;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const isTime = (v: unknown): v is string | Date => typeof v === "string" || v instanceof Date;
+  if (!o || !Array.isArray(o.items) || !count(o.total) || !count(o.ranked) || !count(o.unknown) || !lo || !count(lo.in_work) || !count(lo.parked)
+      || (o.rise_hours !== null && !Number.isFinite(num(o.rise_hours))) || !isTime(o.now)) {
+    throw new Error(`${what} answered no review list this server reads`);
+  }
+  const bad = () => new Error(`${what} answered a review-list row this server cannot read`);
+  const items = (o.items as unknown[]).map((it): ReviewItem => {
+    const i = it !== null && typeof it === "object" ? (it as Record<string, unknown>) : undefined;
+    const waiting = normaliseClaimWaiting(i?.waiting);
+    const term = i?.level_term !== null && typeof i?.level_term === "object" ? (i.level_term as Record<string, unknown>) : undefined;
+    if (!i || typeof i.id !== "string" || typeof i.issue !== "string" || typeof i.holder !== "string" || !isTime(i.claimed_at) || !isTime(i.expires_at) || !waiting
+        || (i.rank !== null && (!Number.isInteger(num(i.rank)) || num(i.rank) < 1)) || !Number.isFinite(num(i.level)) || !term || !LEVEL_TERMS.has(term.term as string)
+        || !Number.isFinite(num(term.value)) || typeof i.risen !== "boolean" || !count(i.queued) || (i.waited_s !== null && !count(i.waited_s))
+        || (i.size !== null && i.size !== "small" && i.size !== "large")) throw bad();
+    // A row is ranked only as waiting on the maintainer; a state read from the lease carries no wait and never rises.
+    if ((i.rank !== null) !== (waiting.state === "maintainer") || (waiting.source !== "stamp" && (i.waited_s !== null || i.risen))) throw bad();
+    const g = i.gates === null || i.gates === undefined ? null : typeof i.gates === "object" ? (i.gates as Record<string, unknown>) : undefined;
+    if (g === undefined || (g && (typeof g.key !== "string" || !Number.isFinite(num(g.level)) || (g.from !== "gated" && g.from !== "queued") || (g.due !== null && g.due !== undefined && !isTime(g.due))))) throw bad();
+    const b = i.behind === null || i.behind === undefined ? null : typeof i.behind === "object" ? (i.behind as Record<string, unknown>) : undefined;
+    if (b === undefined || (b && (typeof b.issue !== "string" || typeof b.ring !== "boolean" || typeof b.deep !== "boolean" || (b.front !== null && typeof b.front !== "string")))) throw bad();
+    const { term: termName, value: termValue, ...detail } = term;
+    return {
+      rank: i.rank === null ? null : num(i.rank), id: i.id, issue: i.issue, piece: text(i.piece), holder: i.holder, holderKind: text(i.holder_kind), label: text(i.label),
+      claimedAt: isoTimestamp(i.claimed_at), expiresAt: isoTimestamp(i.expires_at), waiting,
+      level: num(i.level), levelTerm: { term: termName as PriorityTerm["term"], value: num(termValue), detail },
+      effective: i.effective === null || i.effective === undefined ? null : num(i.effective),
+      gates: g ? { key: g.key as string, piece: text(g.piece), level: num(g.level), dueAt: isTime(g.due) ? isoTimestamp(g.due) : null, from: g.from as ReviewGate["from"] } : null,
+      waitedSeconds: i.waited_s === null ? null : num(i.waited_s), risen: i.risen,
+      behind: b ? { ticket: b.issue as string, piece: text(b.piece), front: text(b.front), ring: b.ring as boolean, deep: b.deep as boolean } : null,
+      queued: num(i.queued), size: (i.size ?? null) as ReviewItem["size"],
+    };
+  });
+  return {
+    items, total: num(o.total), ranked: num(o.ranked), unknown: num(o.unknown), leftOut: { inWork: num(lo.in_work), parked: num(lo.parked) },
+    riseHours: o.rise_hours === null ? null : num(o.rise_hours), now: isoTimestamp(o.now),
+  };
 }
 
 /**
@@ -2932,9 +3286,17 @@ export interface ThoughtStore {
    */
   listClaims(opts: { issue?: string; holder?: string; includeEnded?: boolean; limit?: number; after?: ClaimPosition }): Promise<ClaimPage>;
   /**
+   * Stamps whose move a claim is (migration 158's set_work_claim_waiting, SMD-4596): `work` and `maintainer` are the
+   * holder's, by its key and the claim's token; `parked` and `lifted` an operator key's, by its agent id, with no
+   * token. One statement in its own transaction, every value a bind parameter. A malformed argument throws
+   * ClaimRefused; any other raise is the store's fault. A database before 158 throws.
+   */
+  setClaimWaiting(opts: { id: string; state: "work" | "maintainer" | "parked" | "lifted"; token?: string; behindIssue?: string; behindPiece?: string; note?: string; actor?: Actor }): Promise<WaitingAnswer>;
+  /**
    * The unreleased claims — live, and lapsed but never released — on the tickets `issues` names, keyed as 115 keys
    * them (SMD-3599: a read's whole page at once, so a result says who holds a ticket it names, or held it and may
-   * have paused). By ticket, piece and claim time; at most `limit`. Never a token or its hash.
+   * have paused). By ticket, piece and claim time; at most `limit`. Never a token or its hash. Each carries its
+   * `waiting` (158), read in the same statement; null where the brain is before 158 or the role lacks the grant.
    */
   unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
@@ -3027,6 +3389,13 @@ export interface ThoughtStore {
    */
   releaseHolderClaims(opts: { holder: string; reason: string; actor?: Actor }): Promise<ReleaseHolderResult>;
   /**
+   * An operator orders one caller's listen streams ended (migration 160's order_listen_streams_end, SMD-4493 PR 3a):
+   * the caller's whole name, taken as given, and a reason; the order is a row, kept. The function decides who may — a
+   * key the registry classifies operator, by its agent id — and refuses a second order on a name inside its least
+   * time. A database before 160 throws.
+   */
+  orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult>;
+  /**
    * The priority review's findings (migration 142, SMD-3671): those of one status (null: every one) and kind (null:
    * every kind), the pending oldest found first, then the rest most recently decided or mooted first, ties by id; `total`
    * counts every one matching and `before` those ahead of the page, which is `limit` of them past `after` (FindingPosition),
@@ -3072,6 +3441,14 @@ export interface ThoughtStore {
     /** A ceiling on the call's statement, in ms (plan_context's deadline, SMD-2684); a stricter role or database setting is kept. Past it the call throws 57014. */
     timeoutMs?: number;
   }): Promise<AgendaResult>;
+  /**
+   * The review list (migration 159, SMD-4596): the live claims that wait on the maintainer, ranked, then those of
+   * unknown state; the ones in work and parked counted. `riseHours` absent is the database's default, 24. One
+   * statement. A database before 159 throws (42883), and so does any raise of 159's: 22023 for a weight 122
+   * refuses, which the core answers REFUSED_WEIGHTS, and 42501 for a role that may not read the claims (naming the
+   * table and the claims group) or what the score reads (naming the priority and items groups).
+   */
+  reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult>;
   /** One agenda row in query_log (migration 123): the scope and the items returned, in order. */
   logAgenda(row: QueryAgendaLog): Promise<void>;
   /** One plan_context row in query_log (migration 126, SMD-2684): the request, the knowledge hits and the board's tickets, in order. */
@@ -3152,6 +3529,14 @@ export interface ThoughtStore {
    * and a failure throws: it is no answer.
    */
   revokedKeys(keyHashes: readonly string[]): Promise<string[]>;
+
+  /**
+   * The latest order on each of these names that has one (migration 160's listen_stream_orders, SMD-4493 PR 3a): a
+   * read, by name exactly, and nothing written. A name with no order is not among the rows. Its lock wait is capped
+   * as revokedKeys' is and the statement itself at a second, since the route that asks it answers for revocations
+   * too; a failure throws, a database before 160 among them, and the caller decides what that means.
+   */
+  latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]>;
 
   /**
    * Who captured a thought: the actor of its `capture` audit row (008) — the
@@ -3448,9 +3833,9 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
-  pluginTx: true, trustCeiling: true, revokedKeys: true, jobSink: false, close: false,
+  pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 
 /**

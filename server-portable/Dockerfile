@@ -94,11 +94,14 @@ COPY plugins /app/plugins
 # container that warning could never fire).
 # db/: the embedding contract the server reads, and since SMD-3476 the
 # coordinator and the core passes it runs, from this image as root
-# (deploy/compose.yaml) — by name, the passes' import graph alone, which
+# (deploy/compose.yaml) — by name, the passes' and the servers' import graph alone, which
 # db/test-coordinator.ts holds this list to (and .dockerignore's allow-list).
 COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts /app/db/
+# The sensitivity patterns, which plugin-sdk.ts's restrictedIn reads: a plugin
+# refuses before a model call what the core marks restricted (SMD-4721).
+COPY db/sensitivity.ts /app/db/
 COPY db/coordinator.ts db/supervise.ts db/slot-relay.ts db/sleep.ts db/extract-entities.ts db/consolidate.ts db/sync-linear.ts \
-     db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/rebuild.ts db/reembed.ts db/env.ts \
+     db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/retag.ts db/rebuild.ts db/reembed.ts db/env.ts \
      db/cli.ts db/connect.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/worker-bootstrap.ts \
      db/ingest-contract.ts db/ingest-linear.ts db/ingest-structure.ts db/priority-writers.ts /app/db/
 COPY releases.json /app/releases.json

@@ -2,32 +2,35 @@
  * run.ts — the run orchestrator (SMD-4087 cut 2b-2b-2; docs/agent-runner.md, "A run, step by step" steps 4-7 and 10).
  * It ties the pieces the earlier cuts built into one local run on the record: the per-run clone (clone.ts), the worker's
  * brief (brief.ts), the worker session, the bundle's verify and import (bundle.ts), the diff, the review session, the
- * one resume, and the gate (gate.ts) — recording each step as it goes (record.ts).
+ * one resume and the review's second read of it (SMD-4573), and the gate (gate.ts) — recording each step as it goes
+ * (record.ts).
  *
  * It drives the sessions through a narrow seam (`runWorker`/`runReview`): the caller turns each SessionRequest into a
  * SessionSpec (paths, settings, the pinned binary, the stand-in Messages API) and calls cut 2a's `runSession`, and the
  * self-check stubs the pair. So run.ts holds the orchestration — the order, the bundle gate, the resume decision, the
  * recording, the failure paths and the cleanup — and nothing of the profile's layout, which cut 2a already proves.
  *
- * Cut 2b's scope stops at the gate: no claim (cut 2c), no push or PR (cut 3). A run that passes the gate leaves its
- * branch in the runner's bare repository and its record at step "gate" with the verdict and no outcome — publishing is
- * what's left. A run that fails records "work-failure" or "env-failure" as the design's hand-back says; the hand-back's
- * own claim and Linear writes are cut 2c, so cut 2b only records the outcome.
+ * The run stops at the gate: the claim, the Linear moves and the hand-back are live.ts's (cut 2c), the push and the
+ * PR publish.ts's (cut 3). A run that passes the gate leaves its branch in the runner's bare repository and its record
+ * at step "gate" with the verdict and no outcome — publishing is what's left. A run that fails records "work-failure"
+ * or "env-failure" as the design's hand-back says, and only records it.
  *
  * A session finished only if its result is a plain success (`sessionEnding`, SMD-4490): Claude Code ends a session it
  * could not finish with a result too, and that result's text is the API's or Claude Code's, never a report.
  */
 
-import { cpSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { lstatSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { buildBrief, buildResumeBrief, buildReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
-import { importBundle, refOf, verifyBundle } from "./bundle.ts";
-import { prepareClone } from "./clone.ts";
+import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
+import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
+import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
+import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -39,7 +42,7 @@ export type SessionRequest = {
   maxBudgetUsd: number;
   /** The session's time limit, in milliseconds. */
   timeLimitMs: number;
-  /** The worker session id to resume (the resume alone), else undefined. */
+  /** The session id to resume — the worker's for its resume, the review's for its second read (SMD-4573) — else undefined. */
   resume?: string;
 };
 
@@ -51,7 +54,7 @@ export type RunDeps = {
   git: GitRun;
   /** Runs a worker session — the first run, or the resume when `req.resume` is set. */
   runWorker: RunSession;
-  /** Runs the review session. */
+  /** Runs a review session — its first read, or its second (SMD-4573) when `req.resume` is set. */
   runReview: RunSession;
   /**
    * The worker session's temp directory, where its bundle goes: the brief names a path under it and `verifyBundle` reads
@@ -70,13 +73,18 @@ export type RunDeps = {
 export type RunLimits = {
   /** The worker's whole budget, over its first run and the resume together ($10). */
   workerBudgetUsd: number;
-  /** The review's budget ($3). */
+  /** The review's whole budget, over its first read and the second, which reads the resume's changes (SMD-4573) ($3). */
   reviewBudgetUsd: number;
   /** The least of the worker's budget that must be left for the resume to run; below it the findings are listed open ($1). */
   resumeMinUsd: number;
+  /** The least of the review's budget that must be left for its second read; below it the worker is not resumed, and the findings are listed open ($1). */
+  secondReviewMinUsd: number;
   workerMs: number;
+  /** The review's time, over both its reads. */
   reviewMs: number;
   resumeMs: number;
+  /** The least of the review's time that must be left for its second read, as secondReviewMinUsd is of its budget (5 minutes). */
+  secondReviewMinMs: number;
 };
 
 /** The run's fixed facts: the ticket, the base, and the identities and limits the sessions and the gate need. */
@@ -98,13 +106,73 @@ export type RunInput = {
   deps: RunDeps;
 };
 
-/** How the run ended: the outcome (null = it reached and passed the gate, publishing left to cut 3), the gate's pass, the record, and the run's directory. */
+/**
+ * How the one resume ended, for the PR body's line (publish.ts): `none`, no resume ran; `taken`, its commit is the one
+ * gated; `way-out`, it took the way out and wrote no bundle; `no-commit`, it made no new commit; `not-taken`, its
+ * changes weren't taken (its session didn't finish, its bundle was unusable or over the bounds, or the review's second
+ * read couldn't read it). In every case but `taken`, the commit gated is the reviewed one.
+ */
+export type ResumeKind = "none" | "taken" | "way-out" | "no-commit" | "not-taken";
+
+/**
+ * What a run that passed the gate hands to the publish step (publish.ts, wired by cut 3b-2b): the commit the gate read,
+ * which is what gets pushed, the runner's own facts the PR body states (the diff's stat, how the resume ended), and the
+ * model text it fences (the worker's report, the resume's words, and the review's findings).
+ */
+export type Publishable = {
+  /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's. */
+  head: string;
+  /** The worker's report on the commit gated: the resumed run's when its commit was taken (the first run's if it said nothing), else the first run's, whose commit is the one gated. */
+  workerReport: string;
+  /** How the one resume ended (`none` when none ran). */
+  resume: ResumeKind;
+  /** The resumed worker's own words when it took the way out or made no new commit, so the PR shows why it left the findings; null otherwise, or when it said nothing. */
+  resumeReport: string | null;
+  /** `git diff --stat` of the commit gated over the base, as the runner took it (its file names are the branch's): empty if it couldn't be taken. */
+  diffStat: string;
+  /**
+   * The findings listed open in the PR body: the review's own that the second read didn't read as addressed (all of
+   * them, as the first report gave them, when no resume was taken), each with the second read's answer when the resume
+   * was taken, then the second read's new problems.
+   */
+  openFindings: string[];
+  /**
+   * The review's findings its second read found a taken resume addressed (SMD-4573): the review session itself,
+   * resumed, read the resume's changes against them. The PR body lists them as the review read them, beside the
+   * resume's report (publish.ts buildPrBody).
+   */
+  addressed: string[];
+};
+
+/** How the run ended: the outcome (null = it reached and passed the gate, publishing left to the caller), the gate's pass, the record, the run's directory, and on a pass what publishing needs. */
 export type RunResult = {
   outcome: Outcome | null;
   gatePassed: boolean;
   record: RunRecord;
   dir: string;
+  /** Set only when the gate passed. */
+  publishable: Publishable | null;
 };
+
+/** A commit id as git prints one: 40 hex digits, or 64 in a SHA-256 repository. */
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The commit a full ref name resolves to, by id; null when it resolves to none. */
+function commitAt(git: GitRun, bareRepo: string, ref: string): string | null {
+  const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  const id = r.stdout.trim();
+  return r.code === 0 && COMMIT_ID.test(id) ? id : null;
+}
+
+/**
+ * The commit the imported branch holds, read once by its full ref name (`refs/heads/<branch>`), so no tag or other ref
+ * of the same short name stands in for it. The run diffs, reviews and gates this id, or a taken resume's (takeResume),
+ * not the name: whatever the ref holds later, what is pushed is what was checked. Null when the ref doesn't resolve to
+ * a commit.
+ */
+export function resolveHead(git: GitRun, bareRepo: string, branch: string): string | null {
+  return commitAt(git, bareRepo, refOf(branch));
+}
 
 /** A lone "nothing found" review report, in the one line the review brief asks for. */
 const NOTHING_FOUND = /^(no (findings|issues|problems|concerns)|nothing (found|to report|of note|wrong)|looks good|lgtm|all (good|clear))\b/i;
@@ -127,6 +195,134 @@ export function resumeDecision(findings: string[], firstRunCostUsd: number | nul
   const spent = typeof firstRunCostUsd === "number" && firstRunCostUsd >= 0 ? firstRunCostUsd : limits.workerBudgetUsd;
   const leftover = Math.max(0, limits.workerBudgetUsd - spent);
   return { resume: findings.length > 0 && leftover >= limits.resumeMinUsd, budgetUsd: leftover, leftover };
+}
+
+/**
+ * Whether the review has room for its second read, and with what budget and time: what its first read left of
+ * `reviewBudgetUsd` and `reviewMs`, each at least its minimum (docs, "Limits"). An unreported cost counts as the whole
+ * budget spent, as the worker's does. The worker is resumed only when this is ok, so no resume's changes go unread.
+ */
+export function secondReviewRoom(firstReadCostUsd: number | null, firstReadMs: number, limits: RunLimits): { ok: boolean; budgetUsd: number; timeMs: number; why: string } {
+  const spent = typeof firstReadCostUsd === "number" && firstReadCostUsd >= 0 ? firstReadCostUsd : limits.reviewBudgetUsd;
+  const budgetUsd = Math.max(0, limits.reviewBudgetUsd - spent);
+  const timeMs = Math.max(0, limits.reviewMs - Math.max(0, firstReadMs));
+  const ok = budgetUsd >= limits.secondReviewMinUsd && timeMs >= limits.secondReviewMinMs;
+  const secs = (ms: number) => `${Math.floor(ms / 1000)} s`;
+  return { ok, budgetUsd, timeMs, why: `the review has $${budgetUsd.toFixed(2)} and ${secs(timeMs)} left, and its second read needs $${limits.secondReviewMinUsd.toFixed(2)} and ${secs(limits.secondReviewMinMs)}` };
+}
+
+/** Where a report's lines end: a newline, a carriage return or both, a vertical tab, a form feed, and NEL and the Unicode line and paragraph separators. */
+const LINE_END = new RegExp(`\r\n|[\n\r\v\f${String.fromCharCode(0x85, 0x2028, 0x2029)}]`);
+/** Characters that don't show (zero-width spaces, direction marks and the like): taken out before a line is read. */
+const FORMAT_CHARS = /\p{Cf}/gu;
+/**
+ * What may come before the code on a line the run reads: spaces, quote and list markers (a numbered one too), a
+ * heading or table mark, and bold, italics or backticks. Letters and digits may not, so the code is never read out of
+ * another word. Single-character classes, so nothing backtracks past linear time.
+ */
+const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
+/** What follows the code on an answer: the finding's label (`F` and its number), markdown allowed around it, a colon and the answer. */
+const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
+/** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
+const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
+/** The one answer that counts a finding as addressed, once its markup and trailing punctuation are off (bareOf). */
+const BARE_ADDRESSED = /^addressed$/i;
+/** A new problem's text saying there is none: it lists nothing. */
+const NOTHING_NEW = /^(none( found| new)?|\(none\)|n\/a|nothing( new| found| else)?|no (new |other |further )?(problems|issues|findings|concerns)( (were )?(found|introduced))?|[-–—])\.?$/i;
+
+/** Take spaces, tabs, `*`, `_`, backticks and table bars off both ends, by a scan rather than a pattern. */
+function trimMarkup(s: string): string {
+  const strip = (c: string) => c === " " || c === "\t" || c === "*" || c === "_" || c === "`" || c === "|";
+  let a = 0;
+  let b = s.length;
+  while (a < b && strip(s[a]!)) a++;
+  while (b > a && strip(s[b - 1]!)) b--;
+  return s.slice(a, b);
+}
+
+/** An answer with its markup and any trailing full stops or exclamation marks off, by a scan: `**addressed**.` gives `addressed`. */
+function bareOf(s: string): string {
+  let t = trimMarkup(s);
+  let b = t.length;
+  while (b > 0 && (t[b - 1] === "." || t[b - 1] === "!")) b--;
+  return trimMarkup(t.slice(0, b));
+}
+
+/**
+ * The text after a colon, without the markup its line opened with: `**<code> F1:** text` and `**<code> F1: text**`
+ * both give `text`. Markup the line didn't open with (`2 ** 10`, `*args`) stays.
+ */
+function unwrapped(opened: string, rest: string): string {
+  let t = rest.trim();
+  if (opened !== "" && t.startsWith(opened)) t = t.slice(opened.length);
+  else if (opened !== "" && t.endsWith(opened)) t = t.slice(0, t.length - opened.length);
+  return t.trim();
+}
+
+/** The trailing run of `*`, `_` and backticks of a line's lead: the markup the line opened with. */
+function openedWith(lead: string): string {
+  let a = lead.length;
+  while (a > 0 && "*_`".includes(lead[a - 1]!)) a--;
+  return lead.slice(a);
+}
+
+/**
+ * The second review's report (brief.ts buildSecondReviewBrief), read for the gate and the PR body. The run reads only
+ * lines that start with this read's code (`code`, made after the resumed worker ended, so nothing it wrote can hold
+ * it), after markup alone; every other line is ignored, however it is quoted or fenced, so no quoted text can answer,
+ * be listed, or hide a line that is read. Characters that don't show are taken out first.
+ * - `<code> F<n>: ...` answers finding n. It counts as addressed only when an answer is a bare `addressed` and no
+ *   other answer to it says otherwise; any other answer ("open — why", "not a finding", "addressed, but ...") leaves
+ *   it open, and `answers` keeps the words, so a person reading the PR sees what the read said of it.
+ * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
+ * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
+ *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
+ */
+export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
+  const yes = new Set<number>();
+  const no = new Set<number>();
+  const answers: string[][] = Array.from({ length: count }, () => []);
+  const added: string[] = [];
+  if (code === "") return { addressed: [], answered: [], answers: [], added: [] };
+  for (const raw of report.split(LINE_END)) {
+    const line = raw.replace(FORMAT_CHARS, "").trimEnd();
+    const at = line.indexOf(code);
+    if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
+    const opened = openedWith(line.slice(0, at));
+    const after = line.slice(at + code.length);
+    const t = ANSWER_TAIL.exec(after);
+    const n = t ? Number(t[1]) : 0;
+    if (t && n >= 1) {
+      const answer = unwrapped(opened, t[2]!);
+      const bare = bareOf(answer);
+      if (bare === "") continue;
+      if (n > count) added.push(`F${n}: ${answer}`);
+      else if (BARE_ADDRESSED.test(bare)) yes.add(n);
+      else {
+        no.add(n);
+        answers[n - 1]!.push(answer);
+      }
+      continue;
+    }
+    const m = NEW_TAIL.exec(after);
+    if (m !== null) {
+      const said = unwrapped(opened, m[1]!);
+      const trimmed = trimMarkup(said);
+      if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) added.push(said);
+    }
+  }
+  const numbers = Array.from({ length: count }, (_, i) => i + 1);
+  return {
+    addressed: numbers.map((n) => yes.has(n) && !no.has(n)),
+    answered: numbers.map((n) => yes.has(n) || no.has(n)),
+    answers: answers.map((r) => r.join("; ")),
+    added,
+  };
+}
+
+/** A fresh answer code for one second read: `R` and ten hex digits, made by the runner after the resumed worker ended. */
+export function answerCode(): string {
+  return `R${randomBytes(5).toString("hex")}`;
 }
 
 /**
@@ -179,7 +375,7 @@ function cleanup(dir: string): void {
   rmSync(reviewCheckout(dir), { recursive: true, force: true });
 }
 
-/** Record a session's cost and turns. A resumed worker reports its cost cumulatively since its first run (docs, "Limits"), so `priorCostUsd` is subtracted to record only this session's own increment. */
+/** Record a session's cost and turns. A resumed session (the worker's resume, the review's second read) reports its cost cumulatively since its first run (docs, "Limits"), so `priorCostUsd` is subtracted to record only this session's own increment. */
 function recordSession(dir: string, role: "worker" | "review", out: SessionOutcome, priorCostUsd: number | null): Ending {
   const raw = typeof out.result?.totalCostUsd === "number" ? out.result.totalCostUsd : null;
   const costUsd = raw === null ? null : priorCostUsd === null ? raw : Math.max(0, raw - priorCostUsd);
@@ -192,25 +388,120 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   return ending;
 }
 
-/** Verify the bundle, import its one ref into the bare repository, and keep a copy beside the record (docs step 6/10). Returns the first failure, or ok. */
-function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, branch: string, git: GitRun): { ok: boolean; problem: string | null } {
-  const v = verifyBundle({ bundlePath, bareRepo, branch, git });
-  if (!v.ok) return v;
-  const imp = importBundle({ bundlePath, bareRepo, branch, git });
-  if (!imp.ok) return imp;
+/** Take out a staged copy a failed step left; one that can't be taken out is left for copyBundleIn's next copy. */
+function discard(path: string): void {
   try {
-    cpSync(bundlePath, bundleFile(dir));
+    rmSync(path, { force: true });
+  } catch {
+    // Left in place: copyBundleIn takes it out before its next copy.
+  }
+}
+
+/**
+ * Copy the session's bundle into the run's directory once (copyBundleIn), verify that copy, import its one ref into the
+ * bare repository, and keep it beside the record (docs step 6/10) only once imported, so what is kept is what was
+ * imported. Returns the first failure, or ok.
+ */
+function verifyImportKeep(dir: string, bundlePath: string, bareRepo: string, branch: string, git: GitRun): { ok: boolean; problem: string | null } {
+  const kept = bundleFile(dir);
+  const staged = `${kept}.incoming`;
+  const copied = copyBundleIn(bundlePath, staged);
+  if (!copied.ok) return copied;
+  const v = verifyBundle({ bundlePath: staged, bareRepo, branch, git });
+  const imp = v.ok ? importBundle({ bundlePath: staged, bareRepo, branch, git }) : v;
+  if (!imp.ok) {
+    discard(staged);
+    return imp;
+  }
+  try {
+    renameSync(staged, kept);
   } catch (e) {
+    discard(staged);
     return { ok: false, problem: `the bundle couldn't be kept: ${trunc((e as Error)?.message ?? String(e))}` };
   }
   return { ok: true, problem: null };
 }
 
-/** The textual diff of the imported branch over the base, with the gate's own flags (gate.ts checkDiff): --text, no external diff, no textconv. */
-function takeDiff(git: GitRun, bareRepo: string, base: string, branch: string): { ok: boolean; text: string; problem: string | null } {
-  const d = git(["-C", bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, branch]);
-  if (d.code !== 0) return { ok: false, text: "", problem: trunc(d.stderr) };
-  return { ok: true, text: d.stdout, problem: null };
+/** Where a resume's bundle is imported: the branch itself is never written by the resume. */
+const RESUME_REF = "refs/runner/resume";
+
+/**
+ * Whether the resume's commit can be taken, its commit, its staged bundle and its net diff over the base; else why not,
+ * and how the resume ended (`kind`): it took the way out (wrote no bundle), made no new commit, or its changes weren't
+ * taken. A takeable commit is taken only once the second review has read it (keepResumeBundle).
+ */
+type ResumeTake = { takeable: true; head: string; staged: string; diff: string } | { takeable: false; why: string; kind: Exclude<ResumeKind, "none" | "taken"> };
+
+/**
+ * Read the resumed worker's bundle, or say why its commit can't be taken. Its bundle is copied into the run's directory
+ * once (copyBundleIn), and that copy is verified as the first bundle's was, then imported with fsck into a staging ref
+ * (RESUME_REF), never the branch. Its commit can be taken only when it is new, builds on the reviewed one, and its
+ * branch stays within the runner's bounds with its diff under the size cap (size.ts, SMD-4635): the copy
+ * is then left staged, for keepResumeBundle to rename over the first run's kept bundle once the second review has read
+ * it, or for the run to discard; otherwise the copy is taken out here. Nothing here writes the branch: the run sets it
+ * to whichever commit it gates. The staging ref is dropped on every path.
+ */
+function takeResume(o: { dir: string; bundlePath: string; bareRepo: string; branch: string; base: string; head: string; sizeCapBytes: number; git: GitRun }): ResumeTake {
+  const { dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git } = o;
+  const unusable = (why: string): ResumeTake => ({ takeable: false, why: `the resume's bundle was unusable (${trunc(why)})`, kind: "not-taken" });
+  // A resumed worker that wrote no bundle took the way out: said so, not as a bad bundle. The run keeps the reviewed
+  // commit and lists the findings open, and a publish shows the worker's reason beside them (the maintainer's
+  // decision for cut 3b-2b, 2026-11-30: publish when there is a reviewed commit).
+  try {
+    lstatSync(bundlePath);
+  } catch {
+    return { takeable: false, why: "the resumed worker wrote no bundle (it took the way out)", kind: "way-out" };
+  }
+  const staged = `${bundleFile(dir)}.resume`;
+  const copied = copyBundleIn(bundlePath, staged);
+  if (!copied.ok) return unusable(copied.problem ?? "");
+  let takeable = false;
+  const drop = () => git(["-C", bareRepo, "update-ref", "-d", "--no-deref", RESUME_REF]);
+  try {
+    const v = verifyBundle({ bundlePath: staged, bareRepo, branch, git });
+    if (!v.ok) return unusable(v.problem ?? "");
+    drop();
+    const fetched = git(["-C", bareRepo, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", staged, `+${refOf(branch)}:${RESUME_REF}`]);
+    if (fetched.code !== 0) return unusable(`git fetch from the bundle failed: ${fetched.stderr}`);
+    const resumed = commitAt(git, bareRepo, RESUME_REF);
+    if (resumed === null) return unusable("its ref doesn't resolve to a commit");
+    if (resumed === head) return { takeable: false, why: "the resumed worker made no new commit", kind: "no-commit" };
+    if (git(["-C", bareRepo, "merge-base", "--is-ancestor", head, resumed]).code !== 0) return unusable("its commit doesn't build on the reviewed one");
+    // A refusal said as what it is, not as an unusable bundle (the bundle verified and imported), and not cut short:
+    // the problem's own length is bounded (size.ts: at most five paths, each shown printable). A read that failed is
+    // the runner's, not a bound the branch is over.
+    const notTaken = (r: SizeRefusal): ResumeTake => ({
+      takeable: false,
+      why: r.bound === "unread" ? `the resume's branch couldn't be read (${r.problem})` : `the resume's branch is over the runner's bounds (${BOUND_WORDS[r.bound]}: ${r.problem})`,
+      kind: "not-taken",
+    });
+    // Before anything of it is read whole, as the first run's: a resume over the bounds is not takeable, so neither the
+    // review's second read nor the gate reads it.
+    const big = sizeProblem(git, bareRepo, base, resumed);
+    if (big) return notTaken(big);
+    const diff = boundedDiff(git, bareRepo, base, resumed, sizeCapBytes);
+    if (!diff.ok) return notTaken(diff);
+    takeable = true;
+    return { takeable: true, head: resumed, staged, diff: diff.text };
+  } finally {
+    drop();
+    if (!takeable) discard(staged);
+  }
+}
+
+/**
+ * Keep a taken resume's staged bundle: rename it over the first run's kept bundle, so what is kept is what the run
+ * gates. Called only once the second review has read the resume's changes. On a failure the staged copy is discarded,
+ * and the first run's bundle stays kept beside the reviewed commit.
+ */
+function keepResumeBundle(dir: string, staged: string): { ok: boolean; problem: string | null } {
+  try {
+    renameSync(staged, bundleFile(dir));
+    return { ok: true, problem: null };
+  } catch (e) {
+    discard(staged);
+    return { ok: false, problem: trunc(`${(e as Error)?.message ?? e}`) };
+  }
 }
 
 /** Write the diff beside the record, owner-only and never through a link. */
@@ -219,11 +510,12 @@ function writeDiff(dir: string, text: string): void {
 }
 
 /**
- * A clean checkout of the base commit for the review session: a clone of the bare repository, detached at the base. It
- * never commits, so it needs no branch or identity (unlike the worker's clone). It writes nothing but through git.
+ * A clean checkout of the base commit for the review session: a clone of the bare repository's `main` alone, as the
+ * worker's is (clone.ts CLONE_MAIN), detached at the base. It never commits, so it needs no branch or identity (unlike
+ * the worker's clone). It writes nothing but through git.
  */
 export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: string, dest: string): { ok: boolean; problem: string | null } {
-  const clone = git(["clone", "--no-hardlinks", "--quiet", bareRepo, dest]);
+  const clone = git([...CLONE_MAIN, bareRepo, dest]);
   if (clone.code !== 0) return { ok: false, problem: `git clone failed: ${trunc(clone.stderr)}` };
   const sw = git(["-C", dest, "switch", "--quiet", "--detach", base]);
   if (sw.code !== 0) return { ok: false, problem: `switch --detach to the base failed: ${trunc(sw.stderr)}` };
@@ -231,10 +523,10 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
 }
 
 /**
- * One whole local run (cut 2b): prepare, work, review (verify/import, diff, review session, the one resume) and gate, on
- * the record. A session, git or bundle failure is recorded as an outcome and the clone and review checkout cleaned up,
- * never thrown; only a catastrophic I/O error (the record itself unwritable) propagates, leaving a run that step 0's
- * reconcile recovers (cut 3). Returns how it ended.
+ * One whole local run (cut 2b): prepare, work, review (verify/import, diff, review session, the one resume and the
+ * review's second read of it) and gate, on the record. A session, git or bundle failure is recorded as an outcome and
+ * the clone and review checkout cleaned up, never thrown; only a catastrophic I/O error (the record itself unwritable)
+ * propagates, leaving a run that step 0's reconcile recovers (cut 3). Returns how it ended.
  */
 export async function run(input: RunInput): Promise<RunResult> {
   const { state, ticket, base, bareRepo, bot, sizeCapBytes, limits, deps } = input;
@@ -243,8 +535,10 @@ export async function run(input: RunInput): Promise<RunResult> {
   const runName = runId(deps.now());
   startRecord(state, { run: runName, ticket: ticket.identifier, base, branch });
   const dir = runDir(state, runName);
+  // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
+  if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
 
-  /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing (cut 3). */
+  /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
     const record = updateRecord(dir, (r) => {
       r.step = step;
@@ -253,7 +547,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (note) r.notes.push(note);
     });
     cleanup(dir);
-    return { outcome, gatePassed, record, dir };
+    return { outcome, gatePassed, record, dir, publishable: null };
   };
 
   // The ticket must be briefable: a malformed id or a character that doesn't show is a work failure before any session (brief.ts).
@@ -282,30 +576,50 @@ export async function run(input: RunInput): Promise<RunResult> {
   if (wEnd.kind === "api-error") return finish("work", "work-failure", `the worker session ${wEnd.why} after ${w.calls.length} tool call(s)`, false);
   if (wEnd.kind !== "finished") return finish("work", "work-failure", `the worker session ${wEnd.why}`, false);
 
-  // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then resume once if there is budget.
+  // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then, if there is room,
+  // resume the worker once and the review to read what it changed.
   updateRecord(dir, (r) => { r.step = "review"; });
   // Keep git from launching background maintenance on the bare repo: an auto-gc or `git maintenance run --auto` after the
-  // import's fetch would repack objects while the review checkout's --no-hardlinks clone copies them, failing it
-  // intermittently (the bare repo is persistent and crosses the thresholds as runs accumulate). Clear any ref this
+  // import's fetch would repack objects while the review checkout's clone reads them, failing it intermittently
+  // (the bare repo is persistent and crosses the thresholds as runs accumulate). Clear any ref this
   // ticket's branch left from an earlier run too (the branch name is deterministic), so this run's bundle imports cleanly
   // rather than as a non-fast-forward of the stale branch; the earlier run's bundle is kept, so nothing is lost, and the
   // resume's import is a fast-forward.
   git(["-C", bareRepo, "config", "gc.auto", "0"]);
   git(["-C", bareRepo, "config", "maintenance.auto", "false"]);
-  git(["-C", bareRepo, "update-ref", "-d", refOf(branch)]);
+  // --no-deref: a ref left as a symbolic ref to `main` (no session can write the bare repository; a crash or a bug could
+  // leave one) would otherwise delete `main`, and the import write through to it.
+  git(["-C", bareRepo, "update-ref", "-d", "--no-deref", refOf(branch)]);
   const imported = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
   // A missing or bad bundle ends the run (a way-out worker writes none). The note carries only the runner's own words:
   // the worker's report is model text, which the record keeps in the session's stream, never in a note (record.ts).
   if (!imported.ok) return finish("review", "work-failure", `the worker's bundle: ${imported.problem}`, false);
-  const diff1 = takeDiff(git, bareRepo, base, branch);
-  if (!diff1.ok) return finish("review", "work-failure", `the diff couldn't be taken: ${diff1.problem}`, false);
+  // From here the run reads the commit the import left, by its id (resolveHead): the diff, the review, the gate and the
+  // push all see the same objects, whatever the ref holds later.
+  let head = resolveHead(git, bareRepo, branch);
+  if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
+  // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
+  // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole
+  // (SMD-4635). The bound is recorded by its key, which the hand-back names in the runner's words; the note has the
+  // problem in full.
+  const big = sizeProblem(git, bareRepo, base, head);
+  const diff1 = big === null ? boundedDiff(git, bareRepo, base, head, sizeCapBytes) : { ok: false as const, ...big };
+  if (!diff1.ok) {
+    const bound = diff1.bound;
+    // A read that failed is the runner's, not a bound the branch is over: said as such, and no bound recorded.
+    if (bound === "unread") return finish("review", "work-failure", `the worker's branch couldn't be read: ${diff1.problem}`, false);
+    updateRecord(dir, (r) => { r.bound = bound; });
+    return finish("review", "work-failure", `the worker's branch is over the runner's bounds (${BOUND_WORDS[bound]}): ${diff1.problem}`, false);
+  }
   writeDiff(dir, diff1.text);
 
   const review = reviewCheckout(dir);
   const rc = prepareReviewCheckout(git, bareRepo, base, review);
   if (!rc.ok) return finish("review", "work-failure", `the review checkout failed: ${rc.problem}`, false);
   const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review });
+  const reviewStarted = deps.now().getTime();
   const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
+  const firstReadMs = deps.now().getTime() - reviewStarted;
   const revEnd = recordSession(dir, "review", rev, null);
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
   // (SMD-4490): parsed, "Invalid API key" would be one finding, the worker resumed to address it.
@@ -313,45 +627,115 @@ export async function run(input: RunInput): Promise<RunResult> {
   const findings = reviewed ? parseFindings(rev.report) : [];
   if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
 
-  // The one resume (docs step 6): with findings and at least resumeMinUsd of the worker's budget left, resume to address
-  // them, and the findings count as fixed. Otherwise they are listed open — in the gate now, and the PR body in cut 3.
+  // The one resume (docs step 6): with findings, at least resumeMinUsd of the worker's budget left, and room for the
+  // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
+  // changes against its findings (SMD-4573): only the findings it reads as addressed count as fixed for the gate and
+  // are handed on as addressed; the rest, and any it finds new, are listed open, in the gate now and the PR body later.
+  // A resume is not taken unless its second read finished and answered every finding; one that addressed none is
+  // taken all the same (maintainer, 2026-11-30), its findings open with the read's answers.
   let workerReport = w.report;
-  let findingsFixed = false;
+  let resumeKind: ResumeKind = "none";
+  let resumeReport: string | null = null;
+  let addressed: boolean[] = findings.map(() => false);
+  let answers: string[] = findings.map(() => "");
+  let added: string[] = [];
   const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
-  if (decision.resume && w.init && typeof w.init.sessionId === "string") {
+  const sessionId = w.init && typeof w.init.sessionId === "string" ? w.init.sessionId : null;
+  const reviewSessionId = rev.init && typeof rev.init.sessionId === "string" ? rev.init.sessionId : null;
+  const room = secondReviewRoom(num(rev.result?.totalCostUsd), firstReadMs, limits);
+  const unread = reviewSessionId === null ? "the review session gave no id to resume it by" : room.ok ? null : room.why;
+  if (decision.resume && sessionId !== null && reviewSessionId !== null && unread === null) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
     const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
-    // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the way
-    // out) then fails verify and falls back, instead of the stale bundle passing and the findings counting as fixed.
+    // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the
+    // way out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
+    // made no new commit.
     rmSync(bundlePath, { force: true });
-    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: w.init.sessionId });
+    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    if (r2End.kind === "finished") {
-      const re = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
-      if (re.ok) {
-        const diff2 = takeDiff(git, bareRepo, base, branch);
-        if (diff2.ok) writeDiff(dir, diff2.text);
-        workerReport = r2.report || w.report;
-        findingsFixed = true;
+    const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
+    if (take.takeable) {
+      // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
+      // over the reviewed one, against its findings. A resume that read doesn't finish, or that leaves a finding
+      // without an answer (an empty report, the way out, answers the run can't read), is not taken: its staged bundle
+      // is discarded, and the reviewed commit and its bundle stay.
+      // Read up to the size cap, as every diff the run takes (size.ts boundedDiff, SMD-4635).
+      const own = boundedDiff(git, bareRepo, head, take.head, sizeCapBytes);
+      let refused: string | null = own.ok ? null : `the resume's changes couldn't be diffed for the review's second read (${own.problem})`;
+      let second: ReturnType<typeof parseSecondReview> | null = null;
+      if (refused === null) {
+        updateRecord(dir, (r) => { r.notes.push(`the resume made ${take.head}; resuming the review to read its changes ($${room.budgetUsd.toFixed(2)} left)`); });
+        // The answer code is made now, after the resumed worker ended: nothing it wrote can hold it.
+        const code = answerCode();
+        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
+        const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
+        if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;
+        else {
+          second = parseSecondReview(rev2.report, findings.length, code);
+          const answered = second.answered.filter(Boolean).length;
+          if (answered < findings.length) refused = `the review's second read answered ${answered} of ${findings.length} finding(s), so it is taken as not having read the resume's changes`;
+        }
+      }
+      if (refused === null) {
+        const keep = keepResumeBundle(dir, take.staged);
+        if (!keep.ok) refused = `the resume's bundle couldn't be kept beside the record (${keep.problem})`;
       } else {
-        updateRecord(dir, (r) => { r.notes.push(`the resume's bundle was unusable (${trunc(re.problem ?? "")}); keeping the pre-resume branch, findings listed open`); });
+        discard(take.staged);
+      }
+      if (refused === null && second !== null) {
+        head = take.head;
+        resumeKind = "taken";
+        workerReport = r2.report || w.report;
+        ({ addressed, answers, added } = second);
+        // Its net diff, taken within the bounds before the resume was takeable (takeResume).
+        writeDiff(dir, take.diff);
+        const taken = head;
+        const read = `the review's second read: ${addressed.filter(Boolean).length} of ${findings.length} finding(s) addressed, ${added.length} new`;
+        updateRecord(dir, (r) => { r.notes.push(`the resume was taken: ${taken}; ${read}`); });
+      } else {
+        const why = refused;
+        resumeKind = "not-taken";
+        updateRecord(dir, (r) => { r.notes.push(`${why}; keeping the pre-resume commit, findings listed open`); });
       }
     } else {
-      updateRecord(dir, (r) => { r.notes.push(`the resumed worker ${r2End.why}; keeping the pre-resume branch, findings listed open`); });
+      // The reviewed commit stays, and the first run's report with it, since that is the commit gated. A resume that
+      // took the way out or made no new commit keeps its words apart: they say why it left the findings.
+      resumeKind = take.kind;
+      if ((take.kind === "way-out" || take.kind === "no-commit") && r2.report.trim() !== "") resumeReport = r2.report;
+      updateRecord(dir, (r) => { r.notes.push(`${take.why}; keeping the pre-resume commit, findings listed open`); });
     }
+  } else if (decision.resume && sessionId === null) {
+    updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (the worker's session gave no id to resume it by)`); });
+  } else if (decision.resume) {
+    // No resume whose changes no review could read: the findings go to a person instead (SMD-4573).
+    updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open, the worker not resumed: no second read could follow (${unread})`); });
   } else if (findings.length > 0) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (no budget to resume: $${decision.leftover.toFixed(2)} left)`); });
   } else if (reviewed) {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
   }
-  const reviewFindings = findings.map((summary) => ({ summary, fixed: findingsFixed }));
+  // The review's own findings, each addressed only as its second read said, an open one with that read's answer
+  // (`not a finding` included, so a person sees it); then the second read's new ones, open.
+  const reviewFindings = [
+    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
+    ...added.map((summary) => ({ summary, fixed: false })),
+  ];
+  // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
+  // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
+  const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
+  // Nothing is gated or handed on from a branch the hand-back would name wrongly. Any failure once the worker session has
+  // started is a work failure (docs, "On a failure"): an environment failure keeps the label, and a write that fails
+  // every run would then take the ticket, and spend a run on it, at every tick.
+  if (set.code !== 0) return finish("review", "work-failure", `${refOf(branch)} couldn't be set to the commit to gate (${trunc(set.stderr)})`, false);
 
-  // Step 7 — gate: on the imported branch, with the runner's own tools; nothing in it comes from the branch.
-  updateRecord(dir, (r) => { r.step = "gate"; });
+  // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
+  // is recorded before the gate reads it, so a record at step gate always names what was gated.
+  const gated = head;
+  updateRecord(dir, (r) => { r.step = "gate"; r.head = gated; });
   const result = gate({
     bareRepo,
     base,
-    branch,
+    branch: gated,
     bot,
     ticket: { identifier: ticket.identifier, verify: ticket.verify },
     workerReport,
@@ -363,6 +747,24 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
-  // The gate passed. Cut 2b stops here: the branch is in the bare repository; publishing (→ "published") is cut 3.
-  return finish("gate", null, `the gate passed (${result.checks.length} checks); the branch is in the bare repository. Publishing is cut 3.`, true);
+  // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
+  // "published") is the caller's (live.ts).
+  const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
+  // The diff's stat for the PR body, taken with the runner's own git as every diff is (no external diff, no textconv,
+  // renames read as a delete and an add, as the gate reads them). The commit is within the runner's bounds by now, so
+  // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
+  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", base, gated]);
+  const diffStat = stat.code === 0 ? stat.stdout : "";
+  return {
+    ...passed,
+    publishable: {
+      head: gated,
+      workerReport,
+      resume: resumeKind,
+      resumeReport,
+      diffStat,
+      openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
+      addressed: findings.filter((_, i) => addressed[i]),
+    },
+  };
 }

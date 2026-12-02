@@ -361,9 +361,15 @@ const WORDS: Record<ToolName, Words> = {
   renew_claim: { render: (o) => say.renderRenewClaim(o), fault: writeFault("renew_claim failed: ") },
   release_claim: { render: (o) => say.renderReleaseClaim(o), fault: writeFault("release_claim failed: ") },
   list_claims: { render: (o) => say.renderListClaims(o), fault: readFault() },
+  // Whose move a claim is (SMD-4596, migration 158).
+  set_claim_waiting: { render: (o) => say.renderSetClaimWaiting(o), fault: writeFault("set_claim_waiting failed: ", say.setClaimWaitingHint) },
+  // The review list (SMD-4596 PR 3, migration 159).
+  review_list: { render: (o) => say.renderReviewList(o), fault: readFault(() => say.reviewListHint) },
   // The per-holder claim cap (SMD-3606 PR 1b, migration 140).
   set_work_claim_cap: { render: (o) => say.renderSetWorkClaimCap(o), fault: writeFault("set_work_claim_cap failed: ", say.setCapHint) },
   release_holder_claims: { render: (o) => say.renderReleaseHolderClaims(o), fault: writeFault("release_holder_claims failed: ", say.releaseHolderHint) },
+  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 160).
+  end_listen_streams: { render: (o) => say.renderEndListenStreams(o), fault: writeFault("end_listen_streams failed: ", say.endListenStreamsHint) },
   // The operator's subject-key repository (SMD-3887 PR 3b-2, migrations 153 and 155).
   set_subject_repo: { render: (o) => say.renderSetSubjectRepo(o), fault: writeFault("set_subject_repo failed: ", say.setSubjectRepoHint) },
   // Priority assertions (SMD-3664).
@@ -586,6 +592,8 @@ export function createMcpApp(deps: McpDeps): Hono {
     max: streams.max,
     perCaller: streams.perCaller,
     callers: [...listening].map(([name, open]) => ({ name, open })).sort((a, b) => b.open - a.open || (a.name < b.name ? -1 : 1)),
+    // The pass that asks whether each caller still stands (SMD-4493): when a request of one was last answered, and since when one has had none.
+    pass: streams.passed(),
   });
   /**
    * Whether the stop has cut what is in flight, on a server that holds listen streams. Such a stop closes the
@@ -689,6 +697,11 @@ export function createMcpApp(deps: McpDeps): Hono {
   if (listen) {
     listen.stopped = () => { for (const say of [...unsaid]) say("stop"); };
     listen.unsaid = () => unsaid.size;
+    listen.unasked = () => {
+      let unasked = 0;
+      for (const s of heldStreams) if (s.digest === undefined) unasked++;
+      return unasked;
+    };
     listen.held = () => {
       const callers = new Map<string, { name: string; digest: string }>();
       for (const s of heldStreams) if (s.digest !== undefined) callers.set(`${s.digest} ${s.name}`, { name: s.name, digest: s.digest });

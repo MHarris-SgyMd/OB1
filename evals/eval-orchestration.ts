@@ -6,7 +6,7 @@
  *   bun eval-orchestration.ts --up <tool> [--with <variant>]…   # brain + candidate, provisioned headlessly
  *   bun eval-orchestration.ts --verify <tool> [--json] [--wait-schedule]
  *   bun eval-orchestration.ts --down <tool>      # removes the project's containers AND volumes
- *   bun eval-orchestration.ts --self-check       # n8n's egress judge, facts and filter, the kit env's forward key, the Activepieces key fill, the redaction; no stack (CI)
+ *   bun eval-orchestration.ts --self-check       # n8n's egress judge, facts and filter, the kit env's forward key, the Activepieces key fill, the redaction, when the forwarding script is run; no stack (CI)
  *
  * <tool> is one of n8n | activepieces | windmill. Each runs as its own compose
  * project, `ob1-orch-<tool>`: deploy/compose.yaml as shipped plus
@@ -71,7 +71,7 @@ import { callTool, listTools, refuses } from "./orchestration/mcp-client.ts";
 import { activepieces, withBrainKeys } from "./orchestration/activepieces.ts";
 import { engineTime, factsFrom, judgeEgress, n8n } from "./orchestration/n8n.ts";
 import { windmill } from "./orchestration/windmill.ts";
-import { brainSql, compose, ENV_FILE, ensureEnv, FORWARDER_NAME, memoryByContainer, run, setEnvValue, setLayout, waitFor } from "./orchestration/stack.ts";
+import { afterUpSays, brainSql, compose, ENV_FILE, ensureEnv, FORWARDER_NAME, forwarding, forwardingCommand, memoryByContainer, run, setEnvValue, setLayout, waitFor } from "./orchestration/stack.ts";
 import { initSecrets } from "../deploy/orchestration/provision.ts";
 
 const ADAPTERS: Record<string, Adapter> = { n8n, activepieces, windmill };
@@ -89,8 +89,9 @@ function usage(msg: string): never {
  * own format, tcpdump's own lines among them. The recorded run's shape
  * passes, and each way out fails. Also checked: the engine's facts parsed from
  * podman's own output, the watcher's filter in its overlay, the kit env's
- * forward key, the Activepieces key fill and `redactKeys`. No stack and no
- * network (CI).
+ * forward key, the Activepieces key fill, `redactKeys`, and when
+ * scripts/podman-forwarding.ts is run around an up and what its status says
+ * (SMD-2929). No stack and no network (CI).
  */
 function selfCheck(): number {
   const T = "2026-09-25 22:17:00.100000 ";
@@ -226,6 +227,21 @@ function selfCheck(): number {
   const throwsMatching = (f: () => unknown, re: RegExp) => { try { f(); return false; } catch (e) { return re.test(String(e)); } };
   expect("withBrainKeys: an unset key is refused", throwsMatching(() => withBrainKeys(ingestFlow, { ORCH_BRAIN_READ_KEY: brainKeys.ORCH_BRAIN_READ_KEY }), /ORCH_BRAIN_CAPTURE_KEY is unset/));
   expect("withBrainKeys: a placeholder left over, in any case, is refused", throwsMatching(() => withBrainKeys(`${ingestFlow} __OB1_brain_key2__`, brainKeys), /still holds a placeholder/));
+  // scripts/podman-forwarding.ts around the up (SMD-2929): when it is run and with what, and what its status says.
+  const PODMANS = "Podman Engine|Conmon|OCI Runtime (crun)|Engine|";
+  // A command as the cases compare it: what follows the script's path, or "not run".
+  // One that is not this bun with --no-env-file on that script is marked "wrongly: "
+  // and so equals no case's text: a failing case prints its name alone, never the mark.
+  const tail = (cmd: string[] | null) => {
+    if (cmd === null) return "not run";
+    const asMeant = cmd.slice(0, 2).join(" ") === `${process.execPath} --no-env-file` && cmd[2].endsWith("/scripts/podman-forwarding.ts");
+    return `${asMeant ? "" : "wrongly: "}${cmd.slice(3).join(" ")}`;
+  };
+  expect("forwarding: under Docker's own engine, and under one that answers nothing, the script is not run", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, "Engine|containerd|runc|")) === "not run" && tail(forwardingCommand("after-up", "ob1-orch-n8n", false, "")) === "not run");
+  expect("forwarding: the docker CLI pointed at podman's engine runs it with the podman on PATH, without the kit's .env", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, PODMANS)) === "before-up");
+  expect("forwarding: after the up it is handed the candidate's project", tail(forwardingCommand("after-up", "ob1-orch-n8n", false, PODMANS)) === "after-up --project ob1-orch-n8n");
+  expect("forwarding: a docker that lists podman's machines is podman under another name, and the podman the script is handed, whatever its engine answers", ["", PODMANS, "Engine|containerd|runc|"].every((server) => tail(forwardingCommand("after-up", "ob1-orch-n8n", true, server)) === "after-up --project ob1-orch-n8n --podman docker"));
+  expect("forwarding: after-up's 3 is the stop, and any other status but 0 a check that was not made", afterUpSays(0) === "forwards" && afterUpSays(3) === "forwards nothing" && [1, 2, 4, 127, 137, -1].every((c) => afterUpSays(c) === "not made"));
   console.log(failed ? `eval-orchestration self-check: ${failed} failed` : `eval-orchestration self-check: OK (${cases.length} cases)`);
   return failed ? 1 : 0;
 }
@@ -273,6 +289,16 @@ async function up(): Promise<void> {
   // and compose started the old one: a brain two migrations behind the tree,
   // with `--build` in the command (SMD-2210, measured).
   const stamp = `${run(["git", "rev-parse", "--short=12", "HEAD"]).out.trim() || "nogit"}+orch${Date.now()}`;
+  // A podman machine's leaked no-forwarding files (SMD-2929, netavark#1497),
+  // cleaned before compose makes the project's networks: one that takes a
+  // bridge name with such a file comes up forwarding nothing. Whatever that
+  // finds, the up goes on, since the check after it is what holds.
+  const before = forwarding(tool, "before-up");
+  if (before) {
+    process.stdout.write(before.out);
+    process.stderr.write(before.err);
+    if (before.code !== 0) console.error(`(podman-forwarding before-up: exit ${before.code}. Going on: the check after the up is what holds.)`);
+  }
   // The proxy and its forwarder too: the brain's only published port is the
   // forwarder's in front of the proxy (SMD-1846, SMD-2583), and nothing the
   // named services wait on starts either; the forwarder waits on the proxy,
@@ -281,10 +307,23 @@ async function up(): Promise<void> {
   // builds the image it and `mcp` run (SMD-2287 PR 6b; `server` did before).
   const r = compose(tool, ["up", "-d", "--build", "postgres", "migrate", "api", "proxy", "forwarder", ...adapter.services, ...variantServices], { OB1_GIT_SHA: stamp });
   if (r.code !== 0) throw new Error(`compose up failed:\n${r.err.slice(-2000)}`);
+  // The check after the up (SMD-2929): a network of this project that
+  // forwards nothing is mended with nothing taken down, or named here, where
+  // the waits below would time out on it; so too where a check found one and
+  // no check after the clean could be made. The stack is left up, for a
+  // look; --down takes it away.
+  const after = forwarding(tool, "after-up");
+  if (after) {
+    process.stdout.write(after.out);
+    process.stderr.write(after.err);
+    const says = afterUpSays(after.code);
+    if (says === "forwards nothing") throw new Error(`a network of ob1-orch-${tool} forwarded nothing, and no check after the clean passed (the lines above say which: it still does not forward, or that check could not be made; SMD-2929, netavark#1497): --down, \`bun ../scripts/podman-forwarding.ts clean\`, --up again (evals/README.md, "On a podman machine")`);
+    if (says === "not made") console.error(`(podman-forwarding after-up: exit ${after.code}, so the check was not made. Going on.)`);
+  }
   await waitFor("the brain's /health", brainHealthy);
   const reported = await fetch("http://127.0.0.1:8012/health", { headers: { "x-brain-key": env.ORCH_BRAIN_READ_KEY } }).then((h) => h.json()).then((j: any) => String(j.commit), () => "unreadable");
   if (reported === "unreadable") {
-    throw new Error("the brain's keyed /health gave no readable answer: on a podman machine the project's egress network has likely lost the host (SMD-2929, netavark#1497; evals/README.md, \"On a podman machine\") — --down, run that ticket's cleanup, --up again");
+    throw new Error("the brain's keyed /health gave no readable answer: on a podman machine the project's egress network has likely lost the host (SMD-2929, netavark#1497; evals/README.md, \"On a podman machine\") — --down, `bun ../scripts/podman-forwarding.ts clean`, --up again");
   }
   if (reported !== stamp) {
     // What the engine holds under the project's names, so the likely stale copy can be seen rather than guessed at.

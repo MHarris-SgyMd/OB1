@@ -170,6 +170,10 @@
       "scope": "write"
     },
     {
+      "name": "end_listen_streams",
+      "scope": "write"
+    },
+    {
       "name": "set_subject_repo",
       "scope": "write"
     },
@@ -212,6 +216,14 @@
     {
       "name": "release_claim",
       "scope": "write"
+    },
+    {
+      "name": "set_claim_waiting",
+      "scope": "write"
+    },
+    {
+      "name": "review_list",
+      "scope": "read"
     }
   ]
 }

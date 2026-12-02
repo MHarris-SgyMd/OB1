@@ -77,7 +77,7 @@ export type Refusal =
   | { code: "CLAIM_RELEASED"; retryable: false; id: string; releasedAt: string | null; takenOver: boolean; releasedBy: string | null; reason: string | null; ticketClosed: boolean } // a renewal of a claim that ended: released (by releasedBy, for reason), or taken over after it lapsed (by releasedBy); ticketClosed: board-sync released it because its ticket closed (SMD-3600)
   | { code: "REFUSED_CLAIM_INPUT"; retryable: false; problem: ClaimProblem; message: string } // an argument 115 refused by its rule (SQLSTATE 22023); message: the database's words, which never carry a token
   | { code: "REFUSED_CLAIM_KEY"; retryable: false; key: string }     // a key the registry calls ingested (an importer's) cannot claim
-  | { code: "CLAIM_UNATTRIBUTED"; retryable: true; cause: "registry_away"; id: string; forced: boolean; lapsedAt?: string } // this key's agent id is not to hand while the registry may answer: its own claim made under it, by its token (forced: false), or a force, which the id classifies
+  | { code: "CLAIM_UNATTRIBUTED"; retryable: true; cause: "registry_away"; id: string; forced: boolean; lapsedAt?: string } // this key's agent id is not to hand while the registry may answer: its own claim made under it, by its token (forced: false), or an operator's act on a claim, which the id classifies (forced: true: a forced release, or set_claim_waiting's parked and lifted)
   | { code: "CLAIM_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown"; id: string; forced: boolean; lapsedAt?: string } // …and the registry cannot answer this server until an operator acts
   // Priority assertions (116, SMD-3664): set_priority, clear_priority, priority_history. `item` is 116's normalised
   // form of the caller's own input, so neither refusal tells a capture-only key what exists.
@@ -97,6 +97,13 @@ export type Refusal =
   | { code: "REFUSED_SUBJECT_REPO_INPUT"; retryable: false; problem: "remap_needs_repo" } // set_subject_repo: remap_previous with no repository to move the keys to
   | { code: "RELEASE_HOLDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // release_holder_claims needs the operator's agent id to classify the key, and the registry does not give it just now (SMD-3606 PR 3)
   | { code: "RELEASE_HOLDER_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
+  // An operator's order that ends one caller's listen streams (160, SMD-4493 PR 3a).
+  | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // end_listen_streams needs the operator's agent id to classify the key, and the registry does not give it just now
+  | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
+  // The name's latest order is younger than the least time between two (160's ob1_listen_order_least_seconds): that
+  // order's id and when it was made, the least time, and when the next may be. Not retryable as it stands: the caller
+  // waits until `againAt`.
+  | { code: "LISTEN_ORDER_TOO_SOON"; retryable: false; orderId: string; orderedAt: string; leastSeconds: number; againAt: string }
   // Open items (117, SMD-3665 PR 2): the item writers' own refusals. ITEM_NOT_FOUND, ITEM_NOT_YOURS and READ_ONLY_KEY
   // above answer them too, an open item named `{kind: "item", key: <its id>}` — ITEM_NOT_YOURS's item null for a
   // proposal a capture-only key may not decide, which names no item it may be told of.
@@ -264,6 +271,8 @@ const FACTS: Facts = {
   SUBJECT_REPO_TOO_MANY_KEYS: (r) => ({ keys: r.keys, targets: r.targets, max: r.max }),
   REFUSED_SUBJECT_REPO_INPUT: (r) => ({ problem: r.problem }),
   RELEASE_HOLDER_UNATTRIBUTED: (r) => ({ cause: r.cause }),
+  LISTEN_ORDER_UNATTRIBUTED: (r) => ({ cause: r.cause }),
+  LISTEN_ORDER_TOO_SOON: (r) => ({ orderId: r.orderId, orderedAt: r.orderedAt, leastSeconds: r.leastSeconds, againAt: r.againAt }),
   // The open items' (SMD-3665 PR 2): ids and the words 117 answers in, never another key's text.
   REFUSED_ITEM_INPUT: (r) => ({ problem: r.problem }),
   ITEM_UNOWNABLE: none,

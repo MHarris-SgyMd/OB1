@@ -91,8 +91,9 @@ MINOR, with an upgrade line. Two things sit outside it:
 - **Maintainer tooling**, which a release neither attaches nor builds into an
   image: `deploy/compose.host-ports.yaml`, the edge (`deploy/edge/`), the
   federated coordinator (`deploy/federated/`), the scripts under `deploy/`
-  (`canary.sh` and its `canary-env.py`, `tier.sh`, `instance.ts`, `smoke.sh`)
-  and the `db/` scripts the migrator does not carry.
+  (`canary.sh` and its `canary-env.py`, `canary-upgrade.sh`, `tier.sh`,
+  `instance.ts`, `smoke.sh`) and the `db/` scripts the migrator does not
+  carry.
 - **Vendored code**: `integrations/`, `extensions/` and the `recipes/` servers,
   which no image carries.
 
@@ -204,7 +205,9 @@ whose images aren't on GHCR. The tag stays where it is.
 in-place writer fed stable's inputs (`deploy/canary.sh up`, which keeps its
 database since SMD-3155), not a refreshed copy of stable's data (decided
 2026-10-25; SMD-2541, SMD-1806). The cutover release, which changes how
-clients reach the brain, soaks at least 24 hours.
+clients reach the brain, soaks at least 24 hours. Moving the canary to a newer
+commit of main is `deploy/canary-upgrade.sh <commit>` (SMD-4605;
+`deploy/README.md`, "Upgrading the canary to a newer commit of main").
 
 ## Deploying
 
@@ -267,11 +270,13 @@ dimension mismatch. Every suite now drops `thought_chunks` first, and
 ```
 
 runs them in CI's order on one shared database, test-live's shards and
-test-upgrade/preflight on their own. Use it before pushing. Beside them it runs
-the suites and self-checks of CI's jobs with no database (`DATABASE_URL` unset,
-as in CI) and every typecheck (SMD-3638). Check 35 holds it to the workflow,
-both ways: a script a step runs, from the same directory, with the same flags
-and environment, or an excuse with its reason (SMD-2903).
+test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717). Use it
+before pushing. Beside them it runs the suites and self-checks of CI's jobs
+with no database (`DATABASE_URL` unset, as in CI) and every typecheck
+(SMD-3638), shared between two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9,
+SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
+runs, from the same directory, with the same flags and environment, or an
+excuse with its reason (SMD-2903).
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding

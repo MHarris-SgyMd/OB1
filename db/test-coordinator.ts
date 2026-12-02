@@ -122,6 +122,11 @@ const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c
   const dumped = CHILDREN.sleep.args({ OB1_SLEEP_DUMP_DIR: "/var/lib/ob1/no such dir", OB1_SLEEP_STATEMENT_TIMEOUT: "0" });
   ok(dumped.slice(-2).join("|") === "--dump-dir|/var/lib/ob1/no such dir" && dumped[dumped.indexOf("--statement-timeout") + 1] === "0",
     "sleep: --dump-dir only when set, the path one argument with its space; a 0 kept, not the default");
+  // Re-tag's opt-out (SMD-2298 PR 4b-3): handed as it is, sleep the judge of the word; unset or blank, no flag, re-tag on.
+  const retagOff = CHILDREN.sleep.args({ OB1_SLEEP_RETAG: "off" });
+  ok(retagOff.slice(-2).join("|") === "--retag|off" && CHILDREN.sleep.args({ OB1_SLEEP_RETAG: "maybe" }).slice(-2).join("|") === "--retag|maybe"
+      && !args("sleep").includes("--retag") && !args("sleep", { OB1_SLEEP_RETAG: "" }).includes("--retag") && CHILDREN.sleep.own.includes("OB1_SLEEP_RETAG") && !CHILDREN.sleep.digits.includes("OB1_SLEEP_RETAG" as never),
+    `sleep: OB1_SLEEP_RETAG handed as --retag, a word sleep refuses unless on or off; unset or blank, none (${retagOff.join(" ")})`);
   ok(CHILDREN.sleep.requireKey && CHILDREN.extract.requireKey && CHILDREN.consolidate.requireKey && !CHILDREN["board-sync"].requireKey,
     "the key guard on the three that name themselves by OB1_WORKER_KEY, not on board-sync");
   ok(CHILDREN.sleep.digits.length === 10 && CHILDREN.extract.digits.join() === "OB1_EXTRACT_FOLLOW,OB1_EXTRACT_WORKERS", "every number setting guarded digits only");
@@ -186,12 +191,17 @@ if (!existsSync(composePath)) {
   ok(missing.length === 0, `every setting a child owns is handed to the coordinator (missing: ${missing.join(", ") || "none"})`);
   ok(JSON.stringify(coordinator?.command) === JSON.stringify(["db/coordinator.ts"]) && coordinator?.profiles === undefined, "its command is the coordinator, and it is a default service");
 
-  // The image carries what the passes import: every db/ module in their graph is
-  // a top-level file .dockerignore lets into the server image's context and its
-  // Dockerfile copies by name — and it copies no db/ script beyond them.
+  // The image carries what the passes and the servers import: every db/ module in
+  // their graph is a top-level file .dockerignore lets into the server image's
+  // context and its Dockerfile copies by name — and it copies no db/ script
+  // beyond them. The servers' entries reach db/ too: the plugin SDK reads
+  // db/sensitivity.ts (SMD-4721). Not dashboard/serve.ts: it imports the GUI's
+  // build output, which a checkout lacks until the image builds it, so bun build
+  // cannot read its graph here; it imports nothing of db/.
   const out = mkdtempSync(join(tmpdir(), "ob1-coordinator-graph-"));
   try {
-    const entries = ["coordinator.ts", ...new Set(Object.values(CHILDREN).map((c) => c.script))].map((f) => join(import.meta.dir, f));
+    const servers = ["../server-portable/api.ts", "../server-portable/preflight.ts", "../mcp-server/index.ts"];
+    const entries = ["coordinator.ts", ...new Set(Object.values(CHILDREN).map((c) => c.script)), ...servers].map((f) => join(import.meta.dir, f));
     const built = Bun.spawnSync([process.execPath, "build", ...entries, "--target", "bun", "--packages", "external", "--outdir", out, `--metafile=${join(out, "meta.json")}`], { cwd: join(import.meta.dir, ".."), stdout: "ignore", stderr: "pipe" });
     const inputs = built.exitCode === 0 ? Object.keys(JSON.parse(readFileSync(join(out, "meta.json"), "utf8")).inputs as Record<string, unknown>) : [];
     const dbFiles = inputs.filter((f) => f.startsWith("db/"));
@@ -203,9 +213,9 @@ if (!existsSync(composePath)) {
     const copied = new Set(dockerfile.replace(/\\\n\s*/g, " ").split("\n").filter((l) => /^COPY .* \/app\/db\/$/.test(l)).flatMap((l) => l.split(/\s+/).slice(1, -1)));
     const missing = dbFiles.filter((f) => f.split("/").length !== 2 || !kept(f) || !copied.has(f));
     const extra = [...copied].filter((f) => f.endsWith(".ts") && !dbFiles.includes(f));
-    ok(built.exitCode === 0 && dbFiles.length >= 15 && dbFiles.includes("db/sleep.ts") && dbFiles.includes("db/supervise.ts"), `the passes' import graph read (${dbFiles.length} db/ modules${built.exitCode === 0 ? "" : `; bun build: ${built.stderr.toString().slice(0, 200)}`})`);
-    ok(missing.length === 0, `every db/ module the passes import reaches the server image: .dockerignore lets it in and the Dockerfile copies it (missing: ${missing.join(", ") || "none"})`);
-    ok(extra.length === 0 && copied.has("db/config.mjs"), `…and the image copies no db/ script the passes do not import, beside the contract the server reads (extra: ${extra.join(", ") || "none"})`);
+    ok(built.exitCode === 0 && dbFiles.length >= 15 && dbFiles.includes("db/sleep.ts") && dbFiles.includes("db/supervise.ts") && dbFiles.includes("db/sensitivity.ts"), `the passes' and the servers' import graph read (${dbFiles.length} db/ modules${built.exitCode === 0 ? "" : `; bun build: ${built.stderr.toString().slice(0, 200)}`})`);
+    ok(missing.length === 0, `every db/ module the passes and the servers import reaches the server image: .dockerignore lets it in and the Dockerfile copies it (missing: ${missing.join(", ") || "none"})`);
+    ok(extra.length === 0 && copied.has("db/config.mjs"), `…and the image copies no db/ script the passes and the servers do not import (extra: ${extra.join(", ") || "none"})`);
     ok(!kept("db/test-coordinator.ts") && !kept("db/test-live.ts"), "…and the suites stay out of it (the guard's teeth: the rules do exclude)");
   } finally {
     rmSync(out, { recursive: true, force: true });

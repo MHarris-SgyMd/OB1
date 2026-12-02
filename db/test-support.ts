@@ -75,6 +75,8 @@ const TABLES = [
   // 115's work claims (SMD-3597): no foreign key either way — a claim names a
   // ticket by its key, not a thought — so its place is free. Its CASCADE takes
   // the helpers whose arguments are its row type.
+  // 158's stamps of whose move a claim is (SMD-4596): before work_claims, which their foreign key names.
+  "work_claim_waits",
   "work_claims",
   // 140's per-holder claim cap (SMD-3606): the operator's cap settings, no
   // foreign key either way; its CASCADE takes its triggers.
@@ -82,6 +84,9 @@ const TABLES = [
   // 153's subject-key repository (SMD-3887): the operator's settings, no
   // foreign key either way; its CASCADE takes its triggers.
   "subject_repo_settings",
+  // 160's orders that end one caller's listen streams (SMD-4493): the operator's
+  // orders, no foreign key either way; its CASCADE takes its triggers.
+  "listen_stream_orders",
   // 116's priority assertions (SMD-3663): no foreign key either way — an
   // assertion names its item by a kind and a key, not a reference — so their
   // place is free. The first's CASCADE takes the helpers whose arguments or
@@ -441,6 +446,13 @@ const FUNCTIONS = [
   "ob1_work_claim_holder_live_count(text, uuid, timestamp with time zone)",
   // 145 (SMD-3606): the operator's one-call release of every live claim a holder holds.
   "release_holder_claims(text, text, jsonb)",
+  // 158 (SMD-4596): whose move a claim is. The two readers take work_claims' row type and go with its CASCADE; named anyway.
+  "ob1_work_claim_waits_guard()",
+  "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
+  "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
+  "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
+  // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
+  "review_list(integer, numeric, jsonb, timestamp with time zone)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
   // reader, the operator setter (which maps the standing keys), the brain_info getter, the mapping's cap, the guard's
   // check that the setter writes, and a scoped key's bare form.
@@ -560,6 +572,10 @@ const FUNCTIONS = [
   "ob1_thread_relink_subject()",
   // 123 (SMD-3669): the agenda and the blockers it names.
   "ob1_item_blockers(text, text)",
+  // 156 (SMD-4594): what each ticket gates, read by the agenda.
+  "ob1_gated_keys(text[], integer, boolean)",
+  // 157 (SMD-4594): the open blockers behind a blocked ticket that nothing blocks, and its own that nothing finishes, read by the agenda.
+  "ob1_blocked_roots(text[])",
   "agenda(jsonb, jsonb, integer, boolean, boolean, boolean, jsonb, timestamp with time zone)",
   // 124 (SMD-4162): the agenda again, under a ninth argument (123's eight-argument one above, dropped by 124, kept for a
   // schema reset at 123).
@@ -614,6 +630,10 @@ const FUNCTIONS = [
   // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
   // thought_validity, named above.)
   "settle_stale_part(uuid, text, text)",
+  // 160 (SMD-4493): an operator's order that ends one caller's listen streams.
+  "ob1_listen_order_least_seconds()",
+  "ob1_listen_stream_orders_guard()",
+  "order_listen_streams_end(text, text, jsonb)",
 ];
 
 /**

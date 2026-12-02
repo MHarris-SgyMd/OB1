@@ -20,8 +20,9 @@
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, UNSHOWN } from "./consolidate.ts";
-import type { ActorStamp, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
+import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -31,6 +32,7 @@ import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.
 import { EVIDENCE_LIMITS, failure, META_KEYS_MAX, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
 import type { ClearPriorityCode, ClearPriorityResult, PriorityHistoryCode, PriorityHistoryResult, SetPriorityCode, SetPriorityResult } from "./core/priority.ts";
 import type { AgendaAnswer, AgendaCode } from "./core/agenda.ts";
+import type { ReviewListAnswer, ReviewListCode } from "./core/review.ts";
 import type { WeightsSet, WeightsSetCode } from "./core/weights.ts";
 import type { FindingReviewCode, FindingReviewed, FindingsListed } from "./core/findings.ts";
 import type { FindingItem, FindingStatement, PriorityFinding } from "./store.ts";
@@ -40,7 +42,8 @@ import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, 
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { ValidityFound, ValidityRecord, ValidityThought } from "./validity.ts";
-import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
+import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
+import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
 import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/workers.ts";
 import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } from "./core/threads.ts";
 import { subjectKeyValid } from "./subject.ts";
@@ -110,6 +113,10 @@ function guard(v: unknown, key = ""): unknown {
   // A setting's setter (set_priority_weights, set_work_claim_cap, set_subject_repo): a key's name too (review pass 1 of
   // SMD-3887 PR 3b-2: the token rule nulled `claude-code@laptop` and an OAuth principal).
   if (typeof v === "string" && key === "setBy") return HOLDER.test(v) ? v : null;
+  // An order's maker and the caller it names (end_listen_streams, SMD-4493 PR 3a): each a key's name, held as a claim's
+  // holder is, to printable ASCII with no space, 200 characters at most. An order takes its caller's name as given, so
+  // any other name is nulled here; the text has it whole, in quotes.
+  if (typeof v === "string" && (key === "orderedBy" || key === "caller")) return HOLDER.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -207,7 +214,7 @@ const movedField = (moved: readonly Moved[] | null | undefined) => typesOf(moved
  * keeps them out. Null when the claims were not read, and from a REST core older than this MCP server.
  */
 const claimedField = (claimed: readonly ClaimedOn[] | null | undefined) =>
-  Array.isArray(claimed) ? claimed.map((c) => ({ id: c.id, ticket: c.ticket, holder: c.holder, ownKey: c.ownKey, state: c.state, claimedAt: c.claimedAt, expiresAt: c.expiresAt })) : null;
+  Array.isArray(claimed) ? claimed.map((c) => ({ id: c.id, ticket: c.ticket, holder: c.holder, ownKey: c.ownKey, state: c.state, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ...(c.waiting ? { waiting: { state: c.waiting.state, source: c.waiting.source } } : {}) })) : null;
 const claimedFields = (h: { claimed?: readonly ClaimedOn[] | null; claimedMore?: number; claimedNotRead?: number }) =>
   ({ claimed: claimedField(h.claimed), claimedMore: h.claimedMore ?? 0, claimedNotRead: h.claimedNotRead ?? 0 });
 /**
@@ -2223,6 +2230,33 @@ export const setSubjectRepoHint = (msg: string): string =>
     ? " — the server's role needs the structure group's grants (subject_repo_settings, thought_facets and the lineage a mapping writes; db/README.md, Grants for a capturing role; migrate.ts --grant issues them)"
     : "";
 
+// ── end_listen_streams (SMD-4493 PR 3a, migration 160) ───────────────────────
+export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCode>): Reply {
+  return render(o, (v) =>
+    // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
+    // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
+    // most, by the schema). A zero-width character is not escaped, and stays unseen here.
+    `No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. Ordered: the listen streams held under ${JSON.stringify(v.order.name)} are ended at the MCP server's next pass, within about a minute (order ${v.order.id}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
+  (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+      ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
+    : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
+    : r.code === "LISTEN_ORDER_UNATTRIBUTED"
+      ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}. Until it does, the lever is restarting the MCP server.`
+    : r.code === "LISTEN_ORDER_TOO_SOON"
+      ? `Refused: an order on this name (${r.orderId}) was made at ${r.orderedAt}, and the least time between two is ${r.leastSeconds} seconds, since each order has every live client of the caller open its stream again. The next may be made after ${r.againAt}.`
+    : unknownRefusal(r),
+  // The order's id, its caller and its maker by name, and its time: the reason is its maker's own sentence, and stays out of the value.
+  (v) => ({ order: { id: v.order.id, caller: v.order.name, orderedBy: v.order.orderedBy, orderedAt: v.order.orderedAt }, leastSeconds: v.leastSeconds, againAt: v.againAt }));
+}
+
+/** end_listen_streams' fault: a database before 160 has neither the function nor its table, and a role without the server group's grant cannot write the order. */
+export const endListenStreamsHint = (msg: string): string =>
+  /order_listen_streams_end|listen_stream_orders/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 160 (db/migrations/160_listen_stream_orders.sql) is not applied"
+    : /permission denied for (table listen_stream_orders|function order_listen_streams_end)/i.test(msg)
+    ? " — the server's role needs the server group's grant on listen_stream_orders (db/README.md, Grants for a capturing role; migrate.ts --grant issues it)"
+    : "";
+
 /** release_holder_claims' fault: a database before 145 has no such function. */
 export const releaseHolderHint = (msg: string): string =>
   /release_holder_claims/.test(msg) && /does not exist|could not find/i.test(msg)
@@ -2464,6 +2498,10 @@ const CLAIMED_IN_TITLE = 2;
  * The rest past the shown counted; the tickets not read counted, with no claim shown too (review pass 1). Null when
  * there is nothing to say.
  */
+/** The three states in the words every reply uses (SMD-4596). */
+const WAITING_WORDS = { work: "in work", maintainer: "waiting on the maintainer", parked: "parked" } as const;
+/** A live claim's state on the claimed label, when known: the state, and whether a stamp says it or the lease is read so. A few words; nothing of the stamper's. */
+const waitingLabel = (w: ClaimedOn["waiting"]) => (w ? `, ${WAITING_WORDS[w.state]} (${w.source === "lease" ? "from its lease, not a stamp" : "by a stamp"})` : "");
 function claimedWords(claimed: readonly ClaimedOn[] | null | undefined, more = 0, notRead = 0, title = false): string | null {
   const all = claimed ?? [];
   const shown = title ? all.slice(0, CLAIMED_IN_TITLE) : all;
@@ -2472,10 +2510,10 @@ function claimedWords(claimed: readonly ClaimedOn[] | null | undefined, more = 0
   if (!shown.length) return title || !unread ? null : `none on the tickets read; ${unread}.`;
   const one = (c: ClaimedOn) => {
     // A title names no piece: the holder's words, as its label is, and a title reaches the model as the result's own (review pass 2).
-    if (title) return `${c.ticket}${c.piece ? " (a piece)" : ""} by ${holderText(c.holder, c.ownKey)}, ${c.state === "lapsed" ? `lapsed at ${c.expiresAt}` : `since ${c.claimedAt}`}`;
+    if (title) return `${c.ticket}${c.piece ? " (a piece)" : ""} by ${holderText(c.holder, c.ownKey)}, ${c.state === "lapsed" ? `lapsed at ${c.expiresAt}` : `since ${c.claimedAt}`}${waitingLabel(c.waiting)}`;
     const who = heldWho({ id: c.id, issue: c.ticket, piece: c.piece, holder: c.holder, holderKind: null, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey });
     const when = c.state === "lapsed" ? `lapsed at ${c.expiresAt}, never released` : `until ${c.expiresAt}`;
-    return `${who} since ${c.claimedAt}, ${when} (claim ${c.id}${c.label ? `, label ${JSON.stringify(oneLine(snipText(c.label, 100)))}` : ""})`;
+    return `${who} since ${c.claimedAt}, ${when}${waitingLabel(c.waiting)} (claim ${c.id}${c.label ? `, label ${JSON.stringify(oneLine(snipText(c.label, 100)))}` : ""})`;
   };
   const words = `${shown.map(one).join("; ")}${rest > 0 ? `; and ${rest} more, which ${title ? "the brain's " : ""}list_claims shows` : ""}${unread ? ` (+${unread})` : ""}`;
   return title ? words : `${words}.`;
@@ -2595,6 +2633,56 @@ export const renderReleaseClaim = (o: Outcome<ReleaseClaimResult, ReleaseClaimCo
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
     : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+
+// ── set_claim_waiting (SMD-4596, migration 158) ──────────────────────────────
+// A stamp's note, the piece it waits behind and its key's name are another key's words: each quoted or cut to one
+// line, never a sentence of ours. The source is always said, so a lease reading never passes for a stamp.
+
+/** What a claim waits behind: the ticket (158 holds it to a key's shape), and its piece quoted. */
+const behindText = (b: ClaimBehind | null) => (b ? `, behind ${oneLine(snipText(b.ticket, 40))}${b.piece ? ` piece ${quoted(b.piece, 100)}` : ""}` : "");
+const noteText = (note: string | null) => (note ? `, note ${quoted(note, 500)}` : "");
+const stampedBy = (by: string | null) => (by ? ` (${oneLine(snipText(by, 80))})` : "");
+/** A holder's stamp beneath a park or a lease reading. */
+const holderStampText = (s: ClaimStamp) => `${WAITING_WORDS[s.state]}${s.since ? ` since ${s.since}` : ""}${behindText(s.behind)}${noteText(s.note)}`;
+/** A claim's state in words: the state, where it came from, since when, what it waits behind, and the note, quoted. */
+export function waitingText(w: ClaimWaiting | null | undefined): string {
+  if (!w) return "its state could not be read";
+  if (w.source === "unknown" || w.state === null) return "its state is unknown: it has no stamp, and no week's lease to read one from";
+  if (w.source === "lease") {
+    return `${WAITING_WORDS.maintainer}, read from its week's lease, not a stamp${w.under ? `; its last stamp, ${holderStampText(w.under)}, is more than a day old` : ""}`;
+  }
+  if (w.state === "parked") {
+    return `${WAITING_WORDS.parked}, by an operator's stamp${stampedBy(w.by)}${w.since ? `, since ${w.since}` : ""}${noteText(w.note)}${w.under ? `; beneath the park, its holder's stamp: ${holderStampText(w.under)}` : ""}`;
+  }
+  return `${WAITING_WORDS[w.state]}, by its holder's stamp${stampedBy(w.by)}${w.since ? `, since ${w.since}` : ""}${behindText(w.behind)}${noteText(w.note)}`;
+}
+export const renderSetClaimWaiting = (o: Outcome<SetClaimWaitingResult, SetClaimWaitingCode>): Reply => render(o,
+  (v) => {
+    const work = `claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)}`;
+    const now = waitingText(v.claim.waiting);
+    return v.outcome === "stamped"
+      ? `Stamped ${work}. It now reads: ${now}. A stamp is not a renewal: no lease moved.`
+      : `Unchanged: your last stamp on ${work} said the same, so nothing was written. It reads: ${now}.`;
+  },
+  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+    : r.code === "CLAIM_NOT_YOURS" ? `${notYours(r)} Only a claim's holder says it is in work or waiting on the maintainer.`
+    : r.code === "CLAIM_UNATTRIBUTED"
+      ? (r.forced
+        ? `Refused: parking claim ${r.id} or lifting its park needs this key's agent id, which classifies an operator, and which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
+        : unattributedText(r))
+    : r.code === "CLAIM_RELEASED" ? `Refused: claim ${r.id} ended${r.releasedAt ? ` at ${r.releasedAt}` : ""}${r.takenOver ? " (it lapsed and was taken over)" : ""}${r.releasedBy ? `, by ${oneLine(snipText(r.releasedBy, 80))}` : ""}; an ended claim takes no stamp.`
+    : r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+      ? `Refused: only a key the operator classified \`operator\` may park a claim or lift a park, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
+    : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may park a claim or lift a park.")
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+
+/** set_claim_waiting's fault: a database before 158 has no such function, or the server's role lacks the grant. */
+export const setClaimWaitingHint = (msg: string): string =>
+  /set_work_claim_waiting/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 158 (db/migrations/158_claim_waiting.sql) is not applied"
+    : /permission denied for table work_claim_waits/i.test(msg)
+    ? " — the server's role needs the claims group's grants on work_claim_waits (migration 158; db/README.md, Grants for a capturing role; migrate.ts --grant issues them)"
+    : "";
 
 export const renderListClaims = (o: Outcome<ListClaimsResult>): Reply =>
   render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_CURSOR"
@@ -2981,6 +3069,45 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
   const cut = marksCut > 0 ? ` (${uncheckedWords(marksCut)})` : "";
   return title ? words : `${words}${cut}.`;
 }
+/** Why an agenda row stands above a better score (SMD-4594): what it gates, its own due time, or both; none for a row nothing moved. */
+function movedNotes(i: AgendaItem): string[] {
+  const moved = i.movedBy ?? [];
+  const byScore = i.scoreRank != null && i.rank < i.scoreRank ? ` (place ${i.scoreRank} by score)` : "";
+  const g = i.gates;
+  const gated = g && moved.includes("gates")
+    ? `ahead because it ${g.hops === 1 ? "blocks" : "gates"} ${quoted(g.key, 80)}, ${levelText(g.level)}${g.dueAt ? `, due ${dueText(g.dueAt)}` : ""}${g.hops > 1 ? `, ${g.hops} links on` : ""}${byScore}`
+    : null;
+  const due = moved.includes("due") ? `ahead by its own due time, read before what it unblocks${gated ? "" : byScore}` : null;
+  return [gated, due].filter((n): n is string => n !== null);
+}
+/**
+ * The agenda's blocked items at or above its first row's level (SMD-4594, migration 157): a heading, then a line each,
+ * naming the rows to start to free it. A key, a title and a blocker are other systems' words: quoted and cut.
+ */
+function blockedAboveLines(b: AgendaBlockedAbove | null | undefined, shown: number): string[] {
+  if (!b || b.total === 0) return [];
+  // A level that is no whole number (an inherited one under a call's own hop weight) has no word (review pass 1).
+  const lv = (n: number) => (Number.isInteger(n) ? levelText(n) : String(n));
+  const more = (n: number) => (n > 0 ? ` and ${n} more` : "");
+  const head = `Blocked${b.floor === null ? ", with nothing to start in this scope" : `, at or above the first row's level (${lv(b.floor)})`}: ${b.total}${b.items.length < b.total ? `, the first ${b.items.length} named` : ""}.`;
+  return [head, ...b.items.map((i) => {
+    const what = i.kind === "ticket" ? `ticket ${quoted(i.key, 80)}${i.status ? ` (${quoted(i.status, 40)})` : ""}` : `open item ${quoted(i.key, 80)}`;
+    const other = i.roots - i.startableTotal;
+    const start = i.startable.length
+      ? `start ${i.startable.map((s) => `${quoted(s.key, 80)} (place ${s.rank}${s.hops > 1 ? `, ${s.hops} links back` : ""}${s.rank > shown ? ", past this list" : ""})`).join(", ")}${more(i.startableTotal - i.startable.length)}`
+      : "nothing to start";
+    const held = other > 0 ? `; ${other} more blocker${other === 1 ? "" : "s"} behind it ${other === 1 ? "is" : "are"} not on this list (claimed, started, not yet startable or out of scope)`
+      : "";
+    // A blocker no order of work finishes (review pass 2): a root elsewhere does not free the item, so it is said
+    // beside what to start. An item with no root at all has every blocker so, and says it the same way (review pass 3).
+    const stuck = i.noWayOut.length ? `; no way through ${i.noWayOut.slice(0, 5).map((k) => quoted(k, 80)).join(", ")}${more(i.noWayOut.length - 5)}: blockers there block each other` : "";
+    // The level compared with the floor, and whose it is when the item states none (review pass 1).
+    const level = i.level !== null ? levelText(i.level) : i.inheritedFrom ? `${lv(i.counted)} inherited from ${quoted(i.inheritedFrom.key, 80)}` : `no priority stated (read as ${i.counted})`;
+    // A live claim on it (review pass 1: read and never said, so the line said "start" for work someone holds).
+    const claimed = i.claimed.length ? `; claimed by ${i.claimed.map((c) => quoted(c.holder, 80)).join(", ")}` : "";
+    return `- ${what} ${quoted(i.title)} — ${i.effective}, ${level}${i.overdue ? ", OVERDUE" : i.dueAt ? `, due ${dueText(i.dueAt)}` : ""}: ${start}${held}${stuck} [blocked by ${i.blockers.slice(0, 10).map((k) => quoted(k, 80)).join(", ")}${more(i.blockers.length - 10)}${claimed}]`;
+  })];
+}
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
 function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
   // `more`: what plan_context's budget left out of this line (SMD-4191), said as "and N more"; the agenda's own lines pass none.
@@ -2992,6 +3119,10 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     // A due time no urgency term states (past the week, or a level 0): said, so the due order's lead is seen (SMD-4192 review pass 1);
     // a level 0's past date said past, as 122 never calls it overdue (review pass 3).
     i.dueAt && !i.overdue && i.urgency === 0 ? `${Date.parse(i.dueAt) <= Date.parse(now) ? "was due" : "due"} ${dueText(i.dueAt)}` : null,
+    // SMD-4594: the list does not follow its scores (docs/priority.md, D6), so a row above a better score says what put
+    // it there (the database's `moved_by`, row against row: review passes 1 and 2): what it gates, its own due time, or
+    // both. A gated item's key is a link's target, another system's free text (053): quoted and cut.
+    ...movedNotes(i),
     i.claimed.length ? `claimed by ${i.claimed.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.claimed)}` : null,
     i.lapsedClaim.length ? `lapsed claim by ${i.lapsedClaim.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.lapsedClaim)}: check before starting` : null,
     // A blocker's identity is free text in another system (053): quoted and cut, as a title is.
@@ -3023,6 +3154,7 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults): a term may cross a level.`);
   const left = [v.leftOut.blocked ? `${v.leftOut.blocked} blocked` : null, v.leftOut.claimed ? `${v.leftOut.claimed} claimed` : null, v.leftOut.started ? `${v.leftOut.started} started (include_started lists them)` : null, v.leftOut.waiting ? `${v.leftOut.waiting} not yet startable` : null].filter(Boolean);
   if (left.length) lines.push(`Left out: ${left.join(", ")}.`);
+  lines.push(...blockedAboveLines(v.blockedAbove, v.items.length));
   if (v.total) lines.push(v.unknown ? `${v.unknown} of ${v.total} carry no priority, stated or inherited (read as medium, not low).` : "Every item listed carries a priority.");
   lines.push(...unreviewedNotes(markFacts(itemGroups(v.items))));
   // The heartbeat's time is its last stamp (a pass running or idle stamps it too), so its outcome is said beside it.
@@ -3034,6 +3166,74 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   : r.code === "ORDER_UNAVAILABLE" ? "Refused: order due needs migration 129 (db/migrations/129_agenda_order.sql), which this brain lacks; ask with the priority order meanwhile"
   : r.code === "REFUSED_WEIGHTS" ? weightsRefusal(r)
   : unknownRefusal(r), AS_JSON);
+
+// ── review_list (SMD-4596 PR 3, migration 159) ───────────────────────────────
+// A piece, a holder's name and a stamp's note are other keys' words: each quoted or cut to one line, never a
+// sentence of ours. A row's state is said in set_claim_waiting's words (waitingText), which always name the source, so
+// a state read from the lease never passes for a stamp.
+
+/** A wait in words, rounded down: under an hour, whole hours to two days, then whole days. */
+const waitedWords = (seconds: number): string => {
+  const h = Math.floor(seconds / 3600);
+  return h < 1 ? "under an hour" : h < 48 ? `${h} hour${h === 1 ? "" : "s"}` : `${Math.floor(h / 24)} days`;
+};
+/** The work a review-list row is on, or waits behind: the ticket (the database holds it to a key's shape), and the piece quoted. */
+const reviewWork = (ticket: string, piece: string | null) => `${oneLine(snipText(ticket, 40))}${piece ? ` piece ${quoted(piece, 100)}` : ""}`;
+/** Why a ranked row stands where it does: risen, its key and the item that gave it, where the row it waits behind stands, and its queue. The work it waits behind is in its state's words (waitingText), said once. */
+function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string[] {
+  // A level that is no whole number (an inherited one, or a call's own unknown weight) has no word.
+  const lv = (n: number) => (Number.isInteger(n) ? levelText(n) : String(n));
+  const g = i.gates, b = i.behind;
+  const due = g?.dueAt ? `, due ${dueText(g.dueAt)}` : "";
+  const front = b?.front ? places.get(b.front) : undefined;
+  return [
+    i.risen && i.waitedSeconds !== null ? (i.waitedSeconds < 3600 ? "risen within the hour" : `risen after ${waitedWords(i.waitedSeconds)}`) : null,
+    !g ? null
+      : g.from === "gated" ? `its ticket gates ${quoted(g.key, 80)}, ${lv(g.level)}${due}`
+      : `${reviewWork(g.key, g.piece)} is queued behind it, ${lv(g.level)}${due}`,
+    !b ? null
+      : b.ring ? `that work waits behind this row in turn, a ring: ranked on its own`
+      : b.deep ? `more than 10 links behind the front of its chain: ranked on its own`
+      : b.front === null ? `that work is not on this list: ranked on its own`
+      : `placed after ${front === undefined ? "its front" : `place ${front}`}`,
+    i.queued > 0 ? `${i.queued} queued behind it` : null,
+  ].filter((n): n is string => n !== null);
+}
+/** One ranked row: its place, the work and its holder, the level in the agenda's words, its state and wait, and why it stands there. */
+function reviewLine(i: ReviewItem, places: ReadonlyMap<string, number>): string {
+  const waited = i.waiting.source === "stamp" && i.waitedSeconds !== null ? `; it has waited ${waitedWords(i.waitedSeconds)}` : "; how long it has waited is not known";
+  const notes = reviewNotes(i, places);
+  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
+}
+/**
+ * The review list: a heading with the counts, a line a ranked row, the rows of unknown state under a heading of their
+ * own, and what was left out.
+ */
+export const renderReviewList = (o: Outcome<ReviewListAnswer, ReviewListCode>): Reply => render(o, (v) => {
+  const ranked = v.items.filter((i) => i.rank !== null), unknown = v.items.filter((i) => i.rank === null);
+  const places = new Map(ranked.map((i) => [i.id, i.rank as number]));
+  const rise = v.riseHours === null ? "no row rises" : `a stamped row that has waited ${v.riseHours} hour${v.riseHours === 1 ? "" : "s"} or more rises to the top of its level`;
+  const lines = v.ranked === 0
+    ? ["No claim waits on the maintainer."]
+    : [`${v.ranked} claim${v.ranked === 1 ? " waits" : "s wait"} on the maintainer${ranked.length < v.ranked ? `, the first ${ranked.length} shown` : ""}, in the order to take them (${rise}):`,
+       ...ranked.map((i) => reviewLine(i, places))];
+  if (v.unknown > 0) {
+    lines.push(`Of unknown state: ${v.unknown}${unknown.length < v.unknown ? `, ${unknown.length === 0 ? "none" : `the first ${unknown.length}`} shown` : ""}. Each has no stamp, and no week's lease to read one from; unranked, the oldest claim first${unknown.length ? ":" : "."}`,
+      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
+  }
+  // A call's own weights, as the agenda says them.
+  if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults).`);
+  lines.push(v.leftOut.inWork || v.leftOut.parked
+    ? `Left out: ${[v.leftOut.inWork ? `${v.leftOut.inWork} in work` : null, v.leftOut.parked ? `${v.leftOut.parked} parked` : null].filter(Boolean).join(", ")}.`
+    : "No live claim was left out: none is in work or parked.");
+  return lines.join("\n");
+}, (r) => r.code === "REFUSED_WEIGHTS" ? weightsRefusal(r) : unknownRefusal(r), AS_JSON);
+
+/** review_list's fault: a database before 159 has no such function; else the agenda's hint, since both read the operator's weights. */
+export const reviewListHint = (msg: string): string =>
+  /\breview_list\(/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 159 (db/migrations/159_review_list.sql) is not applied"
+    : weightSettingHint(msg);
 
 /** A similarity to three places, rounded down, so a value under a bar never prints as the bar (0.7399 is 0.739, not 0.740). */
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);

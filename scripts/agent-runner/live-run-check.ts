@@ -1,14 +1,25 @@
 /**
  * live-run-check.ts — the offline self-check of the executor's new logic (SMD-4087 cut 2c-3): the Verify and named-id
- * parsers, the brief-ticket builder on a stubbed Linear client, and the bare-repo provisioning on a stubbed git. No
- * network, no session, no spend, so CI runs it (`bun scripts/agent-runner/live-run.ts --self-check`). The execute layer's
- * own coverage is added with it.
+ * parsers, the brief-ticket builder on a stubbed Linear client, and the bare repository: its provisioning on a stubbed
+ * git and, since SMD-4574, its sweep, its lock, the refs it may hold, and on real git an old bare repository's sweep, a
+ * new one's, and the per-run clones taking `main` alone. Since cut 3b-2b-2, `--publish`: what it takes from the config
+ * and the App's key, the run's branch on GitHub, the team's Linear git automation, the reads together, the publish main
+ * hands the live run, and main itself, driven on stubs with a state directory of the check's own, to its refusals before
+ * any request and before the claim and to --plan's lines. No network, no session, no spend, so CI runs it
+ * (`bun scripts/agent-runner/live-run.ts --self-check`).
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, STATE_DIR, ensureBareRepo, parseCommitlint, parseNamed, parseVerify, sessionPaths, ticketFor, type ExecCtx } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
+import { APP_KEY_FILE } from "./github.ts";
+import { START_FLAGS } from "./dry-run.ts";
+import { prepareClone } from "./clone.ts";
+import { prepareReviewCheckout } from "./run.ts";
+import { fixtureGit } from "./fixture-git.ts";
 import { pathsProblem } from "./profile.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
@@ -23,14 +34,20 @@ function stubGql(issue: { identifier: string; title: string; description: string
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
-function stubGit(opts: { cloneCode?: number; fetchCode?: number; rev?: string; config?: string } = {}): { git: GitRun; calls: string[][] } {
+function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string } = {}): { git: GitRun; calls: string[][] } {
   const calls: string[][] = [];
+  // A list of listings answers one per call, the last repeated.
+  const listings = Array.isArray(opts.refs) ? [...opts.refs] : [opts.refs ?? "refs/heads/main\n"];
   const git: GitRun = (args) => {
     calls.push(args);
-    if (args.includes("clone")) return { code: opts.cloneCode ?? 0, stdout: "", stderr: opts.cloneCode ? "clone boom" : "" };
+    if (args.includes("init")) return { code: opts.initCode ?? 0, stdout: "", stderr: opts.initCode ? "init boom" : "" };
+    if (args.includes("for-each-ref")) return { code: 0, stdout: listings.length > 1 ? (listings.shift() as string) : listings[0], stderr: "" };
+    if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" }; // no remote.origin: a repository the runner made
+    if (args.includes("gc")) return { code: opts.gcCode ?? 0, stdout: "", stderr: opts.gcCode ? "gc boom" : "" };
+    if (args.includes("fsck")) return { code: 0, stdout: opts.fsck ?? "", stderr: "" };
     if (args.includes("fetch")) return { code: opts.fetchCode ?? 0, stdout: "", stderr: opts.fetchCode ? "fetch boom" : "" };
     if (args.includes("rev-parse")) return { code: 0, stdout: `${opts.rev ?? "a".repeat(40)}\n`, stderr: "" };
-    if (args.includes("config")) return { code: 0, stdout: opts.config ?? "local\tcore.bare\nlocal\tremote.origin.url\n", stderr: "" };
+    if (args.includes("config")) return { code: 0, stdout: opts.config ?? "local\tcore.bare\n", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
   return { git, calls };
@@ -87,19 +104,57 @@ export async function selfCheck(): Promise<number> {
     return r.ok && r.ticket.description === "" && r.ticket.verify.length === 0;
   }, "a null description reads as empty, with no Verify");
 
+  console.log("the runner's git, bounded (SMD-4635)");
+  // `git version` prints about 30 bytes, and has exited by the time Bun reads them: over a bound of 5 it still says so.
+  await ok(() => {
+    const g = gitRunner(tmpdir());
+    const over = g(["version"], { maxBytes: 5 });
+    const under = g(["version"], { maxBytes: 1000 });
+    const free = g(["version"]);
+    return over.overflow === true && under.overflow === false && under.code === 0 && free.overflow === false && free.stdout.startsWith("git version") && under.stdoutBytes === Buffer.byteLength(under.stdout) && under.boundBytes === 1000 && free.boundBytes === undefined;
+  }, "gitRunner says an answer passed its maxBytes (overflow), even one git finished; under the bound, or with none, it doesn't; it counts stdout's bytes as read");
+  await ok(() => {
+    const none = gitRunner(tmpdir())(["version"], { maxBytes: 0 });
+    return none.overflow === true && none.code !== 0 && none.stdout === "";
+  }, "a bound below a byte is refused, git never started: Bun would read a maxBuffer of 0 as none");
+  await ok(() => {
+    // Ten 0xFF bytes in a blob: git writes ten; decoded, each is U+FFFD, three bytes in UTF-8.
+    const repo = mkdtempSync(join(tmpdir(), "obr-bytes-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", repo]);
+      writeFileSync(join(repo, "ff.bin"), Buffer.alloc(10, 0xff));
+      const id = g(["-C", repo, "hash-object", "-w", "ff.bin"]).stdout.trim();
+      const blob = g(["-C", repo, "cat-file", "blob", id]);
+      return blob.stdoutBytes === 10 && Buffer.byteLength(blob.stdout) === 30;
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
+
   console.log("the bare-repo provisioning");
   const tmp = mkdtempSync(join(tmpdir(), "obr-live-run-"));
   try {
     await ok(() => {
       const { git, calls } = stubGit({ rev: "b".repeat(40) });
       const r = ensureBareRepo(git, join(tmp, "a.git"), "/some/checkout");
-      return r.ok && r.base === "b".repeat(40) && calls.some((c) => c.includes("clone")) && calls.some((c) => c.includes("fetch"));
-    }, "a missing bare repo is cloned, then fetched, and the base is its main");
+      const init = calls.find((c) => c.includes("init"));
+      return r.ok && r.base === "b".repeat(40) && r.swept === 0 && init?.includes("--bare") && init.includes("--initial-branch=main") && !calls.some((c) => c.includes("clone")) && calls.some((c) => c.includes("fetch"));
+    }, "a missing bare repo is made empty (init, HEAD at main; never a clone of the checkout), then fetched, and the base is its main");
     await ok(() => {
-      const { git } = stubGit({ cloneCode: 1 });
+      const { git } = stubGit({ initCode: 1 });
       const r = ensureBareRepo(git, join(tmp, "b.git"), "/some/checkout");
-      return !r.ok && r.problem.includes("bare clone");
-    }, "a failed clone is a problem");
+      return !r.ok && r.problem.includes("making the bare repo") && r.problem.includes("init boom");
+    }, "a failed init is a problem");
+    await ok(() => {
+      // SMD-4743: a link planted where RUNNER_MADE goes is refused, never written through.
+      const bare = join(tmp, "link.git");
+      mkdirSync(bare, { recursive: true });
+      const target = join(tmp, "link-target");
+      symlinkSync(target, join(bare, RUNNER_MADE));
+      const r = ensureBareRepo(stubGit().git, bare, "/some/checkout");
+      return !r.ok && r.problem.includes(RUNNER_MADE) && r.problem.includes("ELOOP") && !existsSync(target);
+    }, "a symbolic link at the bare repo's RUNNER_MADE is a problem (the open refuses the link), and the link's target stays unwritten");
     await ok(() => {
       const { git } = stubGit({ fetchCode: 1 });
       const r = ensureBareRepo(git, join(tmp, "c.git"), "/some/checkout");
@@ -110,8 +165,266 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, join(tmp, "d.git"), "/some/checkout");
       return !r.ok && r.problem.includes("hook.x.command (local)") && !calls.some((c) => c.includes("fetch"));
     }, "a bare repo whose config holds a key past the allowlist (a config-based hook) is refused before any fetch");
+    await ok(() => {
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/agent/smd-9-x\n" });
+      const r = ensureBareRepo(git, join(tmp, "e.git"), "/some/checkout");
+      return r.ok && r.swept === 0 && !calls.some((c) => c.includes("update-ref") || c.includes("gc"));
+    }, "a bare repo holding main and agent/ branches alone is left as it is: nothing deleted, no gc");
+    await ok(() => {
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
+      const r = ensureBareRepo(git, join(tmp, "f.git"), "/some/checkout");
+      return !r.ok && r.problem.includes("still holds refs/heads/wip") && !calls.some((c) => c.includes("fetch"));
+    }, "a ref the sweep could not remove is a problem, before any fetch");
+    await ok(() => {
+      const bare = join(tmp, "g.git");
+      const first = ensureBareRepo(stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n", gcCode: 1 }).git, bare, "/some/checkout");
+      const marked = existsSync(join(bare, SWEEP_PENDING));
+      // The next run: the refs are gone (the first run deleted them), and the prune now succeeds.
+      const { git, calls } = stubGit();
+      const second = ensureBareRepo(git, bare, "/some/checkout");
+      return !first.ok && first.problem.includes("gc boom") && marked && second.ok && second.swept === 0 && calls.some((c) => c.includes("gc")) && calls.some((c) => c.includes("fsck")) && !existsSync(join(bare, SWEEP_PENDING));
+    }, "a sweep that fails after deleting the refs leaves its marker, and the next run, with no stray left, still prunes and checks, then removes the marker");
+    await ok(() => {
+      const bare = join(tmp, "h.git");
+      mkdirSync(bare, { recursive: true });
+      writeFileSync(join(bare, SWEEP_PENDING), "pending\n"); // an earlier run's sweep, not finished
+      const r = ensureBareRepo(stubGit({ fsck: "dangling blob abc123\n" }).git, bare, "/some/checkout");
+      return !r.ok && r.problem.includes("1 object(s) no ref reaches") && existsSync(join(bare, SWEEP_PENDING));
+    }, "an object no ref reaches after the prune is a problem, and the marker stays for the next run");
+    /** A bare repository the runner made, as far as the code reads the disk, not through git: HEAD and RUNNER_MADE. */
+    const made = (name: string): string => {
+      const bare = join(tmp, name);
+      mkdirSync(bare, { recursive: true });
+      writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(bare, RUNNER_MADE), "made\n");
+      return bare;
+    };
+    await ok(() => {
+      const bare = made("i.git");
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
+      const r = ensureBareRepo(git, bare, "/some/checkout", false);
+      return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("refs/heads/wip") && !calls.some((c) => c.includes("update-ref") || c.includes("gc") || c.includes("fetch")) && !existsSync(join(bare, SWEEP_PENDING));
+    }, "with sweep off (--plan), a due sweep is a refusal naming what it would delete: nothing deleted, pruned or fetched, and no marker");
+    await ok(() => {
+      // SMD-4743, SMD-4773: a link planted at the sweep's own marker is refused when it is read, before any ref is deleted.
+      const bare = made("link-sweep.git");
+      const target = join(tmp, "link-sweep-target");
+      symlinkSync(target, join(bare, SWEEP_PENDING));
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n" });
+      const r = sweepBareRepo(git, bare);
+      return !r.ok && r.problem.includes(SWEEP_PENDING) && r.problem.includes("not a plain file") && !existsSync(target) && !calls.some((c) => c.includes("update-ref") || c.includes("for-each-ref"));
+    }, "a symbolic link at SWEEP_PENDING is refused as tampering before the sweep lists or deletes a ref, and the link's target stays unwritten");
+    await ok(() => {
+      // SMD-4773: a link at RUNNER_MADE to a file that exists would read as the marker through existsSync; it is refused instead.
+      const bare = join(tmp, "link-made.git");
+      mkdirSync(bare, { recursive: true });
+      writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+      const real = join(tmp, "link-made-real");
+      writeFileSync(real, "made\n");
+      symlinkSync(real, join(bare, RUNNER_MADE));
+      const { git, calls } = stubGit({ refs: "refs/heads/main\n" });
+      const r = sweepBareRepo(git, bare);
+      return !r.ok && r.problem.includes(RUNNER_MADE) && r.problem.includes("not a plain file") && !calls.some((c) => c.includes("update-ref"));
+    }, "a symbolic link at RUNNER_MADE, to a file that exists, is refused as tampering rather than read as the marker");
+    await ok(() => {
+      const { git } = stubGit();
+      const r = ensureBareRepo(git, made("j.git"), "/some/checkout", false);
+      return r.ok && r.swept === 0;
+    }, "with sweep off and nothing due, --plan goes on to fetch main and succeeds, deleting nothing");
+    await ok(() => {
+      const bare = join(tmp, "k.git");
+      const { git, calls } = stubGit();
+      const r = ensureBareRepo(git, bare, "/some/checkout", false);
+      return !r.ok && r.problem.includes("no bare repo") && calls.length === 0 && !existsSync(bare);
+    }, "with sweep off and no bare repo yet, --plan refuses, runs no git and makes none");
+    await ok(() => {
+      // The listing before the deletes holds a stray, the one after none; then the fetch fails.
+      const { git } = stubGit({ refs: ["refs/heads/main\nrefs/heads/wip\n", "refs/heads/main\n"], fetchCode: 1 });
+      const r = ensureBareRepo(git, made("l.git"), "/some/checkout");
+      return !r.ok && r.problem.includes("fetch main") && r.problem.includes("the sweep deleted 1 stray ref(s)");
+    }, "a fetch that fails after a sweep says what the sweep deleted, since that is not undone");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+
+  console.log("the bare repo's lock");
+  const lockDir = mkdtempSync(join(tmpdir(), "obr-lock-"));
+  try {
+    const bare = join(lockDir, "repo.git");
+    await ok(() => {
+      const a = lockBareRepo(bare);
+      const b = lockBareRepo(bare);
+      if (!a.ok) return false;
+      const refused = !b.ok && b.problem.includes(`pid ${process.pid}`);
+      a.release();
+      a.release(); // twice is safe
+      const c = lockBareRepo(bare);
+      const again = c.ok;
+      if (c.ok) c.release();
+      return refused && again;
+    }, "a held lock refuses a second taker, in this process too, naming the holder's pid; released (twice is safe), it can be taken again");
+    await ok(async () => {
+      // Another process takes it, says so, and is then killed: the kernel drops its lock, with no file to clear.
+      const self = join(import.meta.dir, "live-run.ts");
+      const child = Bun.spawn(["bun", "-e", `const { lockBareRepo } = await import(${JSON.stringify(self)}); const l = lockBareRepo(${JSON.stringify(bare)}); console.log(l.ok ? "held" : "refused"); setTimeout(() => {}, 60000);`], { stdout: "pipe", stderr: "ignore" });
+      const reader = child.stdout.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value ?? new Uint8Array());
+      const whileHeld = lockBareRepo(bare);
+      const refused = !whileHeld.ok && whileHeld.problem.includes(`pid ${child.pid}`);
+      if (whileHeld.ok) whileHeld.release();
+      child.kill("SIGKILL");
+      await child.exited;
+      const after = lockBareRepo(bare);
+      const took = after.ok;
+      if (after.ok) after.release();
+      return first.includes("held") && refused && took;
+    }, "a lock another process holds refuses, naming its pid; once that process is killed, the lock is free");
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+
+  console.log("the refs the bare repo may hold");
+  await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/agent/smd-12-a-b\n")) === "[]", "main and the runner's agent/ branches are kept");
+  await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/private-wip\nrefs/tags/v1\nrefs/replace/abc\nrefs/notes/commits\nrefs/remotes/origin/HEAD\nrefs/heads/mainx\nrefs/heads/agent\nrefs/heads/x/agent/y\nrefs/heads/main/x\n")) === JSON.stringify(["refs/heads/private-wip", "refs/tags/v1", "refs/replace/abc", "refs/notes/commits", "refs/remotes/origin/HEAD", "refs/heads/mainx", "refs/heads/agent", "refs/heads/x/agent/y", "refs/heads/main/x"]), "every other ref is a stray: a branch, a tag, a replace ref, a note, a remote, and a name that only starts or ends like a kept one");
+
+  // A real main checkout: a remote with main, the checkout cloned from it, then a branch of unpushed work in the
+  // checkout, packed, and a tag. The secret is that work's blob: no clone the runner makes may hold it, by ref or by
+  // object.
+  console.log("the bare repo and the per-run clones, on real git");
+  const GIT = fixtureGit();
+  const fx = mkdtempSync(join(tmpdir(), "obr-bare-"));
+  try {
+    const env = { PATH: "/usr/bin:/bin", HOME: fx, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Seed", GIT_AUTHOR_EMAIL: "seed@x", GIT_COMMITTER_NAME: "Seed", GIT_COMMITTER_EMAIL: "seed@x" };
+    const git: GitRun = (args) => {
+      const r = Bun.spawnSync([GIT, ...args], { env, stdout: "pipe", stderr: "pipe" });
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+    };
+    const must = (args: string[]): string => {
+      const r = git(args);
+      if (r.code !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.trim()}`);
+      return r.stdout.trim();
+    };
+    const upstream = join(fx, "upstream.git");
+    const checkout = join(fx, "checkout");
+    must(["init", "-q", "--bare", "--initial-branch=main", upstream]);
+    must(["clone", "-q", upstream, checkout]);
+    writeFileSync(join(checkout, "base.txt"), "base\n");
+    must(["-C", checkout, "add", "base.txt"]);
+    must(["-C", checkout, "commit", "-q", "-m", "base"]);
+    must(["-C", checkout, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+    const originMain = must(["-C", checkout, "rev-parse", "refs/remotes/origin/main"]);
+    must(["-C", checkout, "switch", "-q", "-c", "private-wip"]);
+    writeFileSync(join(checkout, "wip.md"), "an unpushed draft\n");
+    must(["-C", checkout, "add", "wip.md"]);
+    must(["-C", checkout, "commit", "-q", "-m", "wip"]);
+    const secret = must(["-C", checkout, "rev-parse", "HEAD:wip.md"]);
+    must(["-C", checkout, "tag", "v0-wip"]);
+    // Left on the unpushed branch, so the old bare repo's HEAD names it, as a clone --bare of a checkout at work would.
+    must(["-C", checkout, "gc", "-q"]);
+    const refsOf = (repo: string): string[] => must(["-C", repo, "for-each-ref", "--format=%(refname)"]).split("\n").filter(Boolean).sort();
+    const holds = (repo: string, sha: string): boolean => git(["-C", repo, "cat-file", "-e", sha]).code === 0;
+    const objectFile = (repo: string, sha: string): string => join(repo, "objects", sha.slice(0, 2), sha.slice(2));
+    const days = new Date("2020-01-01T00:00:00Z");
+
+    // A bare repository as the runner made it before SMD-4574, days old (its object files backdated), with an `agent/`
+    // branch that may be the checkout's own; a tag on main's history, which a clone would follow without --no-tags; and
+    // a .keep on the pack holding the unpushed work, which gc never repacks.
+    const old = join(fx, "old.git");
+    must(["clone", "-q", "--bare", "--no-hardlinks", checkout, old]);
+    must(["-C", old, "update-ref", "refs/heads/agent/smd-9-x", originMain]);
+    must(["-C", old, "tag", "v0-main", originMain]);
+    const packDir = join(old, "objects", "pack");
+    // A multi-pack-index with its bitmap and reverse index, as git maintenance writes one: caches naming the packs the
+    // prune drops.
+    must(["-C", old, "multi-pack-index", "write", "--bitmap"]);
+    for (const f of readdirSync(packDir)) if (f.endsWith(".pack")) writeFileSync(join(packDir, f.replace(/\.pack$/, ".keep")), "");
+    const backdate = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) backdate(p);
+        else utimesSync(p, days, days);
+      }
+    };
+    backdate(join(old, "objects"));
+    await ok(() => refsOf(old).includes("refs/heads/private-wip") && holds(old, secret) && readdirSync(packDir).some((f) => f.endsWith(".keep")), "(the fixture) an old bare repo holds the checkout's unpushed branch and its objects, in a kept pack");
+
+    // The clones first, from the old bare repo as it stands: the branch is there by ref and the blob by object.
+    await ok(() => {
+      const dest = join(fx, "worker");
+      const r = prepareClone({ bareRepo: old, base: originMain, branch: "agent/smd-9-y", dest, bot: { name: "Bot", email: "bot@x" }, git });
+      const refs = refsOf(dest);
+      return r.ok && JSON.stringify(refs) === JSON.stringify(["refs/heads/agent/smd-9-y", "refs/heads/main", "refs/remotes/origin/main"]) && !holds(dest, secret);
+    }, "the worker's clone of a bare repo that holds another branch takes main alone: no ref but main, origin/main and the run's branch, and not the other branch's objects");
+    await ok(() => {
+      const dest = join(fx, "review");
+      const r = prepareReviewCheckout(git, old, originMain, dest);
+      return r.ok && JSON.stringify(refsOf(dest)) === JSON.stringify(["refs/heads/main", "refs/remotes/origin/main"]) && !holds(dest, secret);
+    }, "so does the review's checkout");
+
+    // Its main as the checkout's local main may have been: ahead of origin/main by an unpushed commit, the secret's.
+    must(["-C", old, "update-ref", "refs/heads/main", must(["-C", checkout, "rev-parse", "private-wip"])]);
+    await ok(() => {
+      const r = ensureBareRepo(git, old, checkout, false);
+      return !r.ok && r.problem.includes("needs a sweep") && r.problem.includes("clone --bare") && refsOf(old).includes("refs/heads/private-wip") && holds(old, secret) && !existsSync(join(old, SWEEP_PENDING));
+    }, "--plan on an old bare repo refuses, saying it needs a sweep as one made by clone --bare, and changes nothing: the unpushed branch and its objects stay, and no marker is written");
+    await ok(() => {
+      const r = ensureBareRepo(git, old, checkout);
+      return r.ok && r.base === originMain && r.swept === 5 && JSON.stringify(refsOf(old)) === JSON.stringify(["refs/heads/main"]) && must(["-C", old, "rev-parse", "main"]) === originMain && !holds(old, secret)
+        && must(["-C", old, "symbolic-ref", "HEAD"]) === "refs/heads/main" && git(["-C", old, "config", "--get", "remote.origin.url"]).code === 1
+        && !readdirSync(packDir).some((f) => f.endsWith(".keep") || f.startsWith("multi-pack-index-")) && !existsSync(join(old, SWEEP_PENDING)) && existsSync(join(old, RUNNER_MADE));
+    }, "an old bare repo keeps no ref: main (an unpushed commit ahead), the other branch, its agent/ branch and the tags deleted, main made again from origin/main, the unpushed work's objects pruned (the .keep and the multi-pack-index's bitmap removed), the remote gone, HEAD at main, marked as the runner's, no marker left");
+    await ok(() => {
+      const r = ensureBareRepo(git, old, checkout);
+      return r.ok && r.swept === 0 && r.base === originMain;
+    }, "the next run finds nothing to sweep");
+
+    const fresh = join(fx, "state", "repo.git");
+    await ok(() => {
+      const r = ensureBareRepo(git, fresh, checkout);
+      return r.ok && r.base === originMain && r.swept === 0 && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/main"]) && !holds(fresh, secret) && must(["-C", fresh, "symbolic-ref", "HEAD"]) === "refs/heads/main";
+    }, "a new bare repo holds the checkout's origin/main alone, HEAD at main, and none of its other branches' objects");
+
+    // In a repository the runner made: a run's branch, a symbolic ref naming it (a delete through it would take the
+    // branch), a stray branch, a days-old draft only a reflog on main names (as one written with core.logAllRefUpdates
+    // on would), and a commit written "after the sweep began" (its mtime ahead) with no ref yet, as an import another
+    // git process is making would be: the prune takes the draft and keeps the import, so the check refuses the run and
+    // leaves the marker.
+    must(["-C", fresh, "update-ref", "refs/heads/agent/smd-9-x", originMain]);
+    must(["-C", fresh, "symbolic-ref", "refs/remotes/x/HEAD", "refs/heads/agent/smd-9-x"]);
+    must(["-C", fresh, "update-ref", "refs/heads/wip", originMain]);
+    const draft = must(["-C", fresh, "commit-tree", "-p", originMain, "-m", "a draft only a reflog names", `${originMain}^{tree}`]);
+    must(["-C", fresh, "update-ref", "--create-reflog", "refs/heads/main", draft]);
+    must(["-C", fresh, "update-ref", "refs/heads/main", originMain]);
+    utimesSync(objectFile(fresh, draft), days, days);
+    const inFlight = must(["-C", fresh, "commit-tree", "-p", originMain, "-m", "an import in flight", `${originMain}^{tree}`]);
+    const ahead = new Date(Date.now() + 3_600_000);
+    utimesSync(objectFile(fresh, inFlight), ahead, ahead);
+    await ok(() => {
+      const r = ensureBareRepo(git, fresh, checkout);
+      return !r.ok && r.problem.includes("no ref reaches") && holds(fresh, inFlight) && !holds(fresh, draft) && existsSync(join(fresh, SWEEP_PENDING))
+        && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/main"]);
+    }, "in a repository the runner made, a sweep keeps the run's branch (a symbolic ref naming it deleted itself, not through it), deletes the stray, prunes the draft only a reflog named, keeps an object newer than its start, and refuses the run with the marker left");
+    await ok(() => {
+      must(["-C", fresh, "update-ref", "refs/heads/agent/smd-9-z", inFlight]); // the other process's import lands
+      const r = ensureBareRepo(git, fresh, checkout);
+      return r.ok && r.swept === 0 && !existsSync(join(fresh, SWEEP_PENDING)) && holds(fresh, inFlight) && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main"]);
+    }, "once that import's ref lands, the next run, with no stray left, finishes the pending sweep, keeps the import, and removes the marker");
+
+    // An object written in the sweep's own start second: git prunes what is not past the date it is given, so the date
+    // must be a second before the start's, or this object goes. A stray branch makes the sweep due.
+    const edge = join(fx, "edge", "repo.git");
+    await ok(() => {
+      if (!ensureBareRepo(git, edge, checkout).ok) return false;
+      must(["-C", edge, "update-ref", "refs/heads/wip", originMain]);
+      const start = Math.floor(Date.now() / 1000) * 1000 + 500;
+      const sameSecond = must(["-C", edge, "commit-tree", "-p", originMain, "-m", "written in the start's second", `${originMain}^{tree}`]);
+      const at = new Date(Math.floor(start / 1000) * 1000);
+      utimesSync(objectFile(edge, sameSecond), at, at);
+      const r = sweepBareRepo(git, edge, true, start);
+      return !r.ok && r.problem.includes("no ref reaches") && holds(edge, sameSecond);
+    }, "an object written in the sweep's start second is kept by the prune (the check then refuses the run)");
+  } finally {
+    rmSync(fx, { recursive: true, force: true });
   }
 
   console.log("the runner's fixed paths");
@@ -132,6 +445,285 @@ export async function selfCheck(): Promise<number> {
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/review", "review"), 501) === null, "the review's paths pass pathsProblem");
   await ok(() => { const p = sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"); return p.record === "/Users/x/runs/R/record" && p.configDir === "/Users/x/runs/R/config" && p.tmp === "/private/tmp/obr-aabbccdd"; }, "record and config are subdirs of the run dir; the worker's tmp is the workerTmp");
   await ok(() => pathsProblem({ ...sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), record: "/Users/x/runs/R" }, 501) !== null, "the naive layout (record = the run dir, which holds the clone) is REJECTED by pathsProblem — why the subdirs are needed");
+
+  console.log("the commit identity");
+  const noApp = { githubAppId: null, githubAppInstallationId: null, githubAppSlug: null, githubAppBotUserId: null } as unknown as Config;
+  const withApp = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" } as unknown as Config;
+  await ok(() => { const b = runBot(withApp); return b.app && b.name === "ob1-agent-runner[bot]" && b.email === "362792923+ob1-agent-runner[bot]@users.noreply.github.com"; }, "with the App configured, the sessions commit as its bot user, at the noreply address GitHub attributes to it");
+  await ok(() => { const b = runBot(noApp); const old = runBot({ ...withApp, githubAppBotUserId: null }); return !b.app && b.name === PLACEHOLDER_BOT.name && b.email === PLACEHOLDER_BOT.email && !old.app && old.email === PLACEHOLDER_BOT.email; }, "with none, or with the App but not its bot user's id, as the placeholder");
+
+  console.log("the run's own files, never written through a link (SMD-4773)");
+  const filesRoot = mkdtempSync(join(tmpdir(), "live-run-files-"));
+  try {
+    await ok(() => {
+      const state = join(filesRoot, "state");
+      mkdirSync(state, { recursive: true });
+      const r = writeBotConfig(state, PLACEHOLDER_BOT);
+      // open(2) applies the umask to a new file's mode, as writeFileSync did: the case holds under any umask.
+      return "path" in r && (statSync(r.path).mode & 0o777) === (0o644 & ~process.umask()) && readFileSync(r.path, "utf8").includes(`email = ${PLACEHOLDER_BOT.email}`);
+    }, "the bot's gitconfig is written readable by the sessions' git (0644, under the umask), with the bot's identity");
+    await ok(() => {
+      const configDir = join(filesRoot, "config");
+      const git: GitRun = () => ({ code: 0, stdout: "# base CLAUDE.md\n", stderr: "" });
+      ensureConfigDir({ runnerGit: git, bareRepo: "/x.git", base: "b".repeat(40) }, configDir);
+      const claude = join(configDir, "CLAUDE.md");
+      return readFileSync(claude, "utf8") === "# base CLAUDE.md\n" && (statSync(claude).mode & 0o777) === (0o666 & ~process.umask());
+    }, "the config directory's CLAUDE.md holds the base commit's, with the mode writeFileSync gave it (0666, under the umask)");
+    await ok(() => {
+      const state = join(filesRoot, "state-link");
+      mkdirSync(state, { recursive: true });
+      const target = join(filesRoot, "gitconfig-target");
+      symlinkSync(target, join(state, "bot.gitconfig"));
+      const r = writeBotConfig(state, PLACEHOLDER_BOT);
+      return "problem" in r && r.problem.includes("ELOOP") && !existsSync(target);
+    }, "a symbolic link at bot.gitconfig is a problem, not a throw, and the link's target stays unwritten");
+    await ok(() => {
+      const configDir = join(filesRoot, "config-link");
+      mkdirSync(configDir, { recursive: true });
+      const target = join(filesRoot, "claude-target");
+      symlinkSync(target, join(configDir, "CLAUDE.md")); // dangling: existsSync reads it as absent
+      const git: GitRun = () => ({ code: 0, stdout: "# base CLAUDE.md\n", stderr: "" });
+      let threw = "";
+      try { ensureConfigDir({ runnerGit: git, bareRepo: "/x.git", base: "b".repeat(40) }, configDir); } catch (e) { threw = (e as Error).message; }
+      return threw.includes("ELOOP") && !existsSync(target);
+    }, "a dangling link at the config directory's CLAUDE.md is refused at the write, and the link's target stays unwritten");
+  } finally {
+    rmSync(filesRoot, { recursive: true, force: true });
+  }
+
+  console.log("what --publish needs from the config and the runner's directory (cut 3b-2b-2)");
+  const pubRoot = mkdtempSync(join(tmpdir(), "live-run-publish-"));
+  try {
+    const runnerDir = join(pubRoot, "runner");
+    mkdirSync(runnerDir, { mode: 0o700 });
+    const full = { ...withApp, repo: "owner/name", team: "SMD" } as Config;
+    const said = (r: ReturnType<typeof publishSetup>): string => (r.ok ? "" : r.problem);
+    await ok(() => said(publishSetup({ ...noApp, repo: "MHarris-SgyMd/OB1" } as Config, runnerDir)).includes("names none"), "a config that names no App is refused");
+    await ok(() => { const p = said(publishSetup({ ...full, githubAppBotUserId: null }, runnerDir)); return p.includes("githubAppBotUserId") && p.includes("placeholder"); }, "a config with the App but not its bot user's id is refused: its sessions commit as the placeholder");
+    await ok(() => said(publishSetup(full, runnerDir)).includes(APP_KEY_FILE), "no App key: refused, naming the file");
+    const keyPath = join(runnerDir, APP_KEY_FILE);
+    writeFileSync(keyPath, "not-a-key-but-secret-text\n", { mode: 0o600 });
+    await ok(() => { const p = said(publishSetup(full, runnerDir)); return p.includes("isn't a PEM") && !p.includes("secret-text"); }, "a key that isn't a PEM is refused, without its text");
+    // PEM-shaped, but no key: publishSetup signs once, so it can't pass.
+    writeFileSync(keyPath, "-----BEGIN RSA PRIVATE KEY-----\nQUJD\n-----END RSA PRIVATE KEY-----\n", { mode: 0o600 });
+    await ok(() => { const p = said(publishSetup(full, runnerDir)); return p.includes("can't sign") && !p.includes("QUJD"); }, "a key of the right shape that can't sign is refused here, not at the push after the whole run");
+    const keyOf = (type: "ec" | "rsa", bits = 2048): string => (type === "ec" ? generateKeyPairSync("ec", { namedCurve: "P-256", privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }) : generateKeyPairSync("rsa", { modulusLength: bits, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } })).privateKey.trim();
+    for (const [what, k] of [["an EC key", keyOf("ec")], ["a 1024-bit RSA key", keyOf("rsa", 1024)]] as const) {
+      writeFileSync(keyPath, `${k}\n`, { mode: 0o600 });
+      await ok(() => said(publishSetup(full, runnerDir)).includes("2048 bits"), `${what}, which signs but GitHub refuses, is refused as install refuses it`);
+    }
+    const pem = keyOf("rsa");
+    writeFileSync(keyPath, `${pem}\n`, { mode: 0o600 });
+    await ok(() => { const r = publishSetup(full, runnerDir); return r.ok && r.setup.pem === pem && r.setup.app.appId === "5981420" && r.setup.app.installationId === "187225336" && r.setup.app.repo === "owner/name" && r.setup.app.botLogin === "ob1-agent-runner[bot]"; }, "the App named whole, its bot user's id and its key: the App as the publish uses it, the key trimmed");
+    chmodSync(keyPath, 0o644);
+    await ok(() => !publishSetup(full, runnerDir).ok, "a key others can read is refused (readOwnedFile)");
+    chmodSync(keyPath, 0o600);
+
+    console.log("the run's branch on GitHub, read before the claim");
+    // The run's branch: the name main gives SMD-9, titled "Fix it", in the cases that drive it below.
+    const BRANCH = "agent/smd-9-fix-it";
+    const SHA = "c".repeat(40);
+    const runner = (reply: { code: number; stdout: string; stderr?: string }): { run: Runner; calls: { cmd: string[]; cwd?: string }[] } => {
+      const calls: { cmd: string[]; cwd?: string }[] = [];
+      return { calls, run: async (cmd, opts) => { calls.push({ cmd, ...(opts?.cwd ? { cwd: opts.cwd } : {}) }); return { stderr: "", ...reply }; } };
+    };
+    const hit = runner({ code: 0, stdout: `${SHA}\trefs/heads/${BRANCH}\n` });
+    const inWayOf = async (stdout: string): Promise<string> => JSON.stringify(await remoteBranch(runner({ code: 0, stdout }).run, "o/r", BRANCH));
+    await ok(async () => JSON.stringify(await remoteBranch(hit.run, "MHarris-SgyMd/OB1", BRANCH)) === JSON.stringify({ name: BRANCH, sha: SHA }), "a branch GitHub has: it and its commit");
+    await ok(() => JSON.stringify(hit.calls[0].cmd) === JSON.stringify(["git", ...GIT_SAFE, "ls-remote", "--heads", "https://github.com/MHarris-SgyMd/OB1.git"]) && hit.calls[0].cwd === "/", "read with GIT_SAFE's git, ls-remote of this repo's branches, from outside any repository");
+    await ok(async () => (await inWayOf(`${SHA}\trefs/heads/agent\n`)) === JSON.stringify({ name: "agent", sha: SHA }) && (await inWayOf(`${SHA}\trefs/heads/${BRANCH}/x\n`)) === JSON.stringify({ name: `${BRANCH}/x`, sha: SHA }), "a branch git can't hold beside it (one its name is under, or one under its name) is in its way");
+    await ok(async () => (await inWayOf(`${SHA}\trefs/heads/x/refs/heads/${BRANCH}\n${SHA}\trefs/heads/${BRANCH}-2\n${SHA}\trefs/heads/agent/smd-9-fix\n${SHA}\trefs/heads/main\n`)) === "null" && (await inWayOf("")) === "null", "a name that only ends or starts like it, a sibling, or none: nothing in the way");
+    await ok(async () => (await inWayOf(`${SHA}\trefs/heads/docs/a\u2028b\nnot a line\n${SHA}\trefs/tags/${BRANCH}\n${SHA}\trefs/notes/${BRANCH}\n${SHA}\trefs/heads/${BRANCH}\u00a0\n${SHA}\trefs/heads/agent\u3000\n`)) === "null", "a line it can't read, a tag or a note, or a name that differs from it only by trailing white space: skipped, not the run's, and no throw (one odd branch elsewhere doesn't stop every publish)");
+    await ok(async () => (await inWayOf(`${SHA}\trefs/heads/docs/a\u2028b\r\n${SHA}\trefs/heads/${BRANCH}\r\n`)) === JSON.stringify({ name: BRANCH, sha: SHA }), "the run's branch after an odd line, in a listing with CRLF line ends, is found");
+    await ok(async () => { try { await remoteBranch(runner({ code: 128, stdout: "", stderr: "could not resolve host" }).run, "o/r", BRANCH); return false; } catch (e) { return (e as Error).message.includes("exited 128") && (e as Error).message.includes("resolve host"); } }, "a read that fails throws, with git's words");
+
+    console.log("the team's Linear git automation");
+    const rule = (event: string, state: string | null, target: { branchPattern: string; isRegex: boolean } | null = null, type = "started"): AutomationRule => ({ event, state: state === null ? null : { name: state, type }, targetBranch: target });
+    const moves = (rules: AutomationRule[]): string => { const m = automationMoves(rules, PUBLISH_BASE); return m.problem ?? m.moves.join(","); };
+    await ok(() => moves([]) === "", "no rules: no move");
+    await ok(() => moves([rule("draft", "In Review")]) === "draft → In Review" && moves([rule("start", "In Review")]) === "start → In Review", "a default rule for a draft PR, or for a PR opened, that moves the ticket elsewhere is a move");
+    await ok(() => moves([rule("draft", "In Progress"), rule("start", null)]) === "", "a move to In Progress, where the runner left the ticket, or to no state, is none");
+    await ok(() => moves([rule("draft", "In Progress", null, "unstarted")]) === "draft → In Progress", "a state named In Progress of another type is a move");
+    await ok(() => moves([rule("review", "In Review"), rule("mergeable", "Ready"), rule("merge", "Done", null, "completed")]) === "", "the rules for a review, a mergeable PR and a merge wait on a person, so none counts");
+    await ok(() => moves([rule("draft", "In Review"), rule("draft", null, { branchPattern: "main", isRegex: false })]) === "", "a rule for main overrides the team's default: no state there, no move");
+    await ok(() => moves([rule("draft", null), rule("draft", "In Review", { branchPattern: "main", isRegex: false })]) === "draft → In Review", "and a rule for main that moves the ticket is a move, whatever the default");
+    await ok(() => moves([rule("draft", null), rule("draft", "In Review", { branchPattern: "release", isRegex: false })]) === "", "a rule for another branch doesn't apply");
+    await ok(() => moves([rule("draft", "In Review"), rule("draft", null, { branchPattern: "^ma", isRegex: true })]) === "" && moves([rule("draft", null), rule("draft", "QA", { branchPattern: "^rel", isRegex: true })]) === "", "a regular expression that matches main overrides the default; one that doesn't, doesn't");
+    await ok(() => { const m = automationMoves([rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true }), rule("draft", null, { branchPattern: "\\Amain", isRegex: true })], PUBLISH_BASE); return m.moves.join() === "start → Done" && (m.problem ?? "").includes("(?i)main") && (m.problem ?? "").includes("\\Amain"); }, "every rule is read: a move and each pattern it can't read are all said, not the first alone");
+    await ok(() => ["[\\[]", "^[^\\[]+$", "ma[[]?in", "[a-]", "[\\]]", "\\[\\]", "\\[]"].every((p) => !classReadApart(p)) && ["[]a[b]", "[^]a[b]", "x[]", "a\\\\[]"].every((p) => classReadApart(p)), "a class is read as RE2 writes it: an escaped `[`, or one inside a class, opens nothing, so only a class opened by `[]` or `[^]` is read apart");
+    await ok(() => moves([rule("draft", "In Review", { branchPattern: "^[^\\[]+$", isRegex: true })]) === "draft → In Review", "and such a pattern is read: a rule for it that applies to main moves the ticket");
+    await ok(() => moves([rule("draft", null, { branchPattern: "(?i)MAIN", isRegex: true })]).includes("can't read"), "a regular expression JavaScript can't read is a problem: whether it applies can't be told");
+    await ok(() => ["[]a[b]", "[^]a[b]"].every((p) => moves([rule("draft", "In Progress"), rule("draft", "In Review", { branchPattern: p, isRegex: true })]).includes("can't read")), "a class RE2 and JavaScript read apart (`[]…` or `[^]…`) is a problem, not a rule that doesn't apply");
+    await ok(() => { const m = moves([rule("draft", null, { branchPattern: "(?i)ma\u202ein\u001b[31m", isRegex: true })]); return m.includes("can't read") && !m.includes("\u202e") && !m.includes("\u001b"); }, "the pattern it can't read is shown printable");
+    await ok(() => ["\\Amain\\z", "^main\\z", "\\Qmain\\E", "^[[:alpha:]]+$", "^\\pL+$"].every((p) => moves([rule("draft", "In Progress"), rule("draft", "In Review", { branchPattern: p, isRegex: true })]).includes("can't read")), "RE2 that JavaScript would read as something else (\\z, \\Q…\\E, a POSIX class, \\pL) is a problem too, not a rule that doesn't apply");
+    await ok(() => { const m = moves([rule("draft", "In \u001b[31mReview\u202e")]); return m.startsWith("draft → In") && !m.includes("\u001b") && !m.includes("\u202e"); }, "a state's name is shown printable: no escape or bidi character of Linear's reaches the terminal");
+    const automationGql = (answer: unknown, errors: GqlResult<unknown>["errors"] = []): { gql: Gql; vars: unknown[] } => {
+      const vars: unknown[] = [];
+      return { vars, gql: (async (_q: string, v: unknown) => { vars.push(v); return { data: answer, errors }; }) as unknown as Gql };
+    };
+    const teamsOf = (rules: AutomationRule[], next = false, key = "SMD") => ({ teams: { nodes: [{ key, gitAutomationStates: { nodes: rules, pageInfo: { hasNextPage: next } } }] } });
+    const read = automationGql(teamsOf([rule("draft", "In Review")], false, "ENG"));
+    await ok(async () => (await readAutomation(read.gql, "ENG")).length === 1 && JSON.stringify(read.vars[0]) === JSON.stringify({ key: "ENG" }), "the team's rules, read by its key");
+    const throwsWith = async (p: Promise<unknown>, part: string): Promise<boolean> => { try { await p; return false; } catch (e) { return (e as Error).message.includes(part); } };
+    await ok(async () => await throwsWith(readAutomation(automationGql(teamsOf([], true)).gql, "SMD"), "more git automation rules"), "more rules than one page: throws");
+    await ok(async () => await throwsWith(readAutomation(automationGql(teamsOf([], false, "ENG")).gql, "SMD"), "0 teams"), "no team of that key: throws");
+    await ok(async () => await throwsWith(readAutomation(automationGql(null, [{ message: "boom" }] as GqlResult<unknown>["errors"]).gql, "SMD"), "boom"), "a Linear error: throws");
+
+    console.log("the reads before the claim, together");
+    const app = { appId: "5981420", installationId: "187225336", repo: "MHarris-SgyMd/OB1", botLogin: "ob1-agent-runner[bot]" };
+    const none = runner({ code: 0, stdout: "" });
+    const beforeClaim = (run: Runner, rules: AutomationRule[] = []): ReturnType<typeof readsBeforeClaim> => readsBeforeClaim(run, automationGql(teamsOf(rules)).gql, full, BRANCH, app);
+    const clean = await beforeClaim(none.run);
+    await ok(() => "refused" in clean && clean.refused.length === 0 && clean.lines.some((l) => l.includes(`${BRANCH} is not on GitHub`)) && clean.lines.some((l) => l.includes("no rule of the SMD team")) && clean.lines.some((l) => l.includes("ob1-agent-runner[bot]") && l.includes("into main")), "nothing in the way: no refusal, and the plan's lines say what a publish does");
+    const there = await beforeClaim(hit.run);
+    await ok(() => "refused" in there && there.refused.length === 1 && there.refused[0].includes(BRANCH) && there.refused[0].includes(SHA) && !there.refused[0].includes("open a PR") && there.lines.some((l) => l.includes("NO —") && l.includes(BRANCH)), "the run's branch already on GitHub: refused, naming it and its commit");
+    const inWay = await beforeClaim(runner({ code: 0, stdout: `${SHA}\trefs/heads/agent\n` }).run);
+    await ok(() => "refused" in inWay && inWay.refused.length === 1 && inWay.refused[0].startsWith("agent on GitHub") && inWay.refused[0].includes(`in the way of ${BRANCH}`), "a branch in its way: refused, naming both");
+    const moved = await beforeClaim(none.run, [rule("draft", "In Review")]);
+    await ok(() => "refused" in moved && moved.refused.length === 1 && moved.refused[0].includes("draft → In Review") && moved.refused[0].includes("SMD team"), "a rule that moves the ticket when its PR opens: refused, naming the move");
+    const movedAndUnread = await beforeClaim(none.run, [rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true })]);
+    await ok(() => "refused" in movedAndUnread && movedAndUnread.refused.length === 1 && movedAndUnread.refused[0].includes("start → Done") && movedAndUnread.refused[0].includes("(?i)main"), "a move and a pattern it can't read: both said in the one refusal");
+    const garbled = await beforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run);
+    await ok(() => "refused" in garbled && garbled.refused[0].includes("(at an unread commit)") && !garbled.refused[0].includes(`zz${SHA}`), "a line whose commit isn't a commit id: the branch is still refused, its commit said unread");
+    const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run);
+    await ok(() => "failed" in failedRead && failedRead.failed.includes("no network"), "a read that fails: failed, with its words");
+
+    console.log("--publish in main, before any request");
+    writeFileSync(join(runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });
+    writeFileSync(join(runnerDir, "linear.key"), `lin_api_${"k".repeat(40)}\n`, { mode: 0o600 });
+    const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
+    const appConfig = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner" };
+    const writeConfig = (extra: Record<string, string>): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
+    const drive = async (argv: string[]): Promise<{ code: number; err: string; fetches: number; spawns: number }> => {
+      let fetches = 0;
+      let spawns = 0;
+      const errs: string[] = [];
+      const io: Io = {
+        // A state directory of the self-check's own: a case that wrongly got past its refusal must not reach the runner's.
+        argv, env: {}, runnerDir, execArgv: [...START_FLAGS], cwd: pubRoot, stateDir: join(pubRoot, "drive-state"),
+        fetch: async () => { fetches++; throw new Error("no network in the self-check"); },
+        git: () => ({ code: 1, stdout: "", stderr: "no git in the self-check" }),
+        spawnImpl: () => { spawns++; throw new Error("no spawn in the self-check"); },
+        out: () => {}, err: (m) => errs.push(m),
+      };
+      return { code: await main(io), err: errs.join("\n"), fetches, spawns };
+    };
+    const PINNED = ["--claude", join(pubRoot, "claude"), "--sha256", "a".repeat(64), "--version", "2.1.319"];
+    writeConfig({});
+    const noPin = await drive(["--ticket", "SMD-9", "--execute", "--publish"]);
+    const badSha = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "ABC", "--version", "1"]);
+    const noVersion = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "a".repeat(64)]);
+    await ok(() => noVersion.code === 2 && noVersion.err.includes("--version") && noVersion.fetches === 0, "--execute without --version: refused before any request");
+    await ok(() => noPin.code === 2 && noPin.err.includes("--execute needs --claude") && badSha.code === 2 && badSha.err.includes("64 hex") && noPin.fetches + badSha.fetches === 0, "--execute without the pinned Claude Code, or with a malformed hash, is refused before any request");
+    const noAppRun = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED]);
+    await ok(() => noAppRun.code === 2 && noAppRun.err.includes("names none") && noAppRun.fetches === 0 && noAppRun.spawns === 0, "--execute --publish with no App: refused before any request");
+    writeConfig(appConfig);
+    const noBot = await drive(["--ticket", "SMD-9", "--plan", "--publish"]);
+    await ok(() => noBot.code === 2 && noBot.err.includes("githubAppBotUserId") && noBot.fetches === 0, "--publish with the App but not its bot user's id: refused before any request, --plan too");
+    writeFileSync(join(runnerDir, "github.token"), "not a token\n", { mode: 0o600 });
+    const plain = await drive(["--ticket", "SMD-9", "--plan"]);
+    await ok(() => plain.code === 1 && plain.err.includes("reading the board failed") && plain.fetches === 1, "a run not asked to publish doesn't read the GitHub token: a malformed one doesn't refuse it");
+    writeConfig({ ...appConfig, githubAppBotUserId: "362792923" });
+    const badToken = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED]);
+    await ok(() => badToken.code === 2 && badToken.err.includes("github") && badToken.err.includes("right shape") && !badToken.err.includes("not a token") && badToken.fetches === 0, "a publish reads it, and a malformed one refuses, without its value");
+    rmSync(join(runnerDir, "github.token"));
+    const ready = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED]);
+    await ok(() => ready.code === 1 && ready.err.includes("reading the board failed") && ready.fetches === 1 && ready.spawns === 0, "with the App whole and its key, a publish goes on to read the board");
+
+    console.log("--execute --publish in main, refused before the claim");
+    // Linear answers the board (one ticket, labelled agent-ready), the ticket's text and the team's rules; git answers
+    // ls-remote. Every case here stops before the lock, so the runner's own state directory is never touched.
+    const T0 = "2026-11-01T00:00:00.000Z";
+    const boardIssue = {
+      identifier: "SMD-9", title: "Fix it", priority: 2, createdAt: T0, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
+      inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
+      history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: T0, updatedAt: T0, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
+    };
+    const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const stream = (text: string): ReadableStream<Uint8Array> => new Response(text).body as ReadableStream<Uint8Array>;
+    const liveDrive = async (o: { rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[] }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
+      const sent: string[] = [];
+      const spawned: string[][] = [];
+      const errs: string[] = [];
+      let made = false;
+      let home = "";
+      const io: Io = {
+        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: [...START_FLAGS], cwd: pubRoot,
+        fetch: async (u, init) => {
+          sent.push(u);
+          if (u !== "https://api.linear.app/graphql") return json({ message: "the stub doesn't know this URL" }, 404);
+          const q = String(JSON.parse(String(init?.body)).query);
+          if (q.includes("initiatives(")) return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
+          if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } } });
+          if (q.includes("gitAutomationStates")) return json({ data: { teams: { nodes: [{ key: "SMD", gitAutomationStates: { nodes: o.rules ?? [], pageInfo: { hasNextPage: false } } }] } } });
+          if (q.includes("issue(id:")) return json({ data: { issue: { identifier: "SMD-9", title: "Fix it", description: "## Verify\n- it works" } } });
+          return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [boardIssue] } } });
+        },
+        git: o.git ?? (() => ({ code: 1, stdout: "", stderr: "no git in the self-check" })),
+        spawnImpl: (cmd, opts) => {
+          spawned.push(cmd);
+          home = opts.env.HOME;
+          made = made || existsSync(home);
+          return { stdout: stream(o.lsRemote ?? ""), stderr: stream(o.lsStderr ?? (o.lsCode ? "fatal: unable to access" : "")), exited: Promise.resolve(o.lsCode ?? 0), kill() {} };
+        },
+        out: (m) => o.out?.push(m), err: (m) => errs.push(m),
+      };
+      return { code: await main(io), err: errs.join("\n"), sent, spawned, made, home };
+    };
+    const there2 = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${BRANCH}\n` });
+    await ok(() => there2.code === 2 && there2.err.includes(BRANCH) && there2.err.includes(SHA) && there2.sent.every((u) => u.startsWith("https://api.linear.app/")), "the run's branch already on GitHub: refused, naming it, with no claim asked of the brain");
+    await ok(() => there2.spawned.length === 1 && there2.spawned[0].includes("ls-remote") && there2.spawned[0].at(-1) === "https://github.com/MHarris-SgyMd/OB1.git" && there2.made, "the branches are read with ls-remote, in an empty HOME main made for git");
+    const both = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${BRANCH}\n`, rules: [rule("start", "In Review")] });
+    await ok(() => both.code === 2 && both.err.includes(BRANCH) && both.err.includes("start → In Review"), "both in the way: both said at once, not one per try");
+    const moved2 = await liveDrive({ rules: [rule("draft", "In Review")] });
+    await ok(() => moved2.code === 2 && moved2.err.includes("draft → In Review") && moved2.sent.every((u) => u.startsWith("https://api.linear.app/")), "a Linear rule that moves the ticket when its draft PR opens: refused before the claim");
+    const failed2 = await liveDrive({ lsCode: 128 });
+    await ok(() => failed2.code === 1 && failed2.err.includes("a read before the claim failed") && failed2.sent.every((u) => u.startsWith("https://api.linear.app/")), "a read before the claim that fails: exit 1, no claim");
+    await ok(() => there2.home !== "" && !existsSync(there2.home) && !existsSync(failed2.home), "main removes the HOME it made for git, refused or failed");
+    const ghToken = `ghp_${"h".repeat(36)}`;
+    writeFileSync(join(runnerDir, "github.token"), `${ghToken}\n`, { mode: 0o600 });
+    const leaked = await liveDrive({ lsCode: 128, lsStderr: `fatal: ${ghToken} refused` });
+    rmSync(join(runnerDir, "github.token"));
+    await ok(() => leaked.code === 1 && leaked.err.includes("<a key>") && !leaked.err.includes(ghToken), "the GitHub read token, read for a publish, is masked wherever a message carries it");
+
+    console.log("--plan --publish, through main to its lines (a bare repository of the self-check's own)");
+    const planState = join(pubRoot, "state");
+    mkdirSync(join(planState, "repo.git"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(planState, "repo.git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(planState, "repo.git", RUNNER_MADE), "made\n");
+    const planOut: string[] = [];
+    const planned = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planOut, rules: [rule("draft", "In Review")] });
+    const planText = planOut.join("\n");
+    await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
+    await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
+    const planFailOut: string[] = [];
+    const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });
+    await ok(() => planFailed.code === 0 && planFailOut.join("\n").includes("publish:  NO — a read before the claim failed") && planFailOut.join("\n").includes("unable to access"), "--plan --publish with a read that fails: a NO line saying so, the rest of the plan printed");
+
+    const bareless = join(pubRoot, "bareless-state");
+    mkdirSync(bareless, { mode: 0o700 });
+    const earlyOut: string[] = [];
+    const early = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: bareless, git: stubGit().git, out: earlyOut });
+    await ok(() => early.code === 1 && early.err.includes("no bare repo") && earlyOut.join("\n").includes(`${BRANCH} is not on GitHub`) && !existsSync(join(bareless, "repo.git")), "a plan stopped for want of a bare repository still says what its publish reads found, and makes none");
+    const oddOut: string[] = [];
+    await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: oddOut, lsRemote: `${SHA}\trefs/heads/${BRANCH}/\u202ex\u001b[31m\n` });
+    await ok(() => oddOut.join("\n").includes("is in the way of") && !oddOut.join("\n").includes("\u202e") && !oddOut.join("\n").includes("\u001b"), "the name of a branch in the way is shown printable");
+
+    console.log("the publish main hands the live run");
+    const pubReads: { gql: number } = { gql: 0 };
+    const readsGql = (async () => { pubReads.gql++; throw new Error("the stub board is down"); }) as unknown as Gql;
+    const scan = (t: string): string[] => (t.includes("x") ? ["x"] : []);
+    const lp = livePublishFor({ app, pem }, { run: none.run, fetch: async () => json({}, 500), brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
+    await ok(() => lp.baseBranch === "main" && lp.botLogin === "ob1-agent-runner[bot]" && lp.scanSecrets === scan, "into main, as the App's bot, with the hook's scanner");
+    await ok(async () => { try { await lp.precheck({ briefed: { identifier: "SMD-9", title: "t", description: "" }, leftIn: "In Progress", own: { claimId: "c", branch: BRANCH, head: SHA, bot: app.botLogin, since: T0 } }); return false; } catch (e) { return pubReads.gql === 1 && (e as Error).message.includes("board is down"); } }, "its check is precheck.ts's, over the readers main gives it (Linear here)");
+    await ok(async () => { const r = await lp.github.pushBranch({ branch: BRANCH, commit: "abc" }); return !r.ok && r.final === true && r.detail.includes("full commit id"); }, "its client is the App's (github.ts appClient), which refuses a commit that isn't a full id before any request");
+    // A key that signs, so the client gets as far as asking GitHub for a token, through the fetch main gave it.
+    const asked: { url: string; body: string }[] = [];
+    const viaReads = livePublishFor({ app: { ...app, repo: "owner/name" }, pem }, { run: none.run, fetch: async (u, init) => { asked.push({ url: u, body: String(init?.body ?? "") }); return json({ message: "no" }, 500); }, brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
+    await ok(async () => { const r = await viaReads.github.openDraftPr({ title: "t", head: BRANCH, base: "main", body: "b" }); return !r.ok && asked.length === 1 && asked[0].url === "https://api.github.com/app/installations/187225336/access_tokens" && JSON.parse(asked[0].body).repositories?.[0] === "name"; }, "its client asks GitHub through the readers' fetch (the no-redirect one main gives), for a token on the App's repo alone");
+  } finally {
+    rmSync(pubRoot, { recursive: true, force: true });
+  }
 
   console.log(`${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;

@@ -95,7 +95,8 @@ async function selfCheck(): Promise<void> {
   // The record.
   assert(recordDrift(Object.fromEntries(CASES.map((c) => [c.key, recordedOrder(RECORDED[c.key])]))).length === 0, "the recorded orders read back as themselves");
   assert(recordDrift({}).length === CASES.length, "a run that lists nothing differs from the record in every case");
-  assert(recordDrift({ "same-level": ["sl-b", "sl-c", "sl-a"] }, [first]).some((d) => d.includes("same-level")), "a case whose order moved is named");
+  // The moved order is the record's reversed, whatever the record holds: a PR that moves the line moves no row here.
+  assert(recordDrift({ "same-level": [...recordedOrder(RECORDED["same-level"])].reverse() }, [first]).some((d) => d.includes("same-level")), "a case whose order moved is named");
   assert(recordDrift({}, [], { gone: "x" }).some((d) => d.includes("not a case")), "a recorded order for no case is named");
   assert(CASES.every((c) => { const listed = RECORDED[c.key].replace(" | ", " ").split(" ").filter(Boolean).sort().join(" "); return listed === [...c.gold.flat()].sort().join(" "); }), "each recorded order holds its case's gold tickets, each once");
   // The record's score is computed, never pinned here: a PR that records a new order changes RECORDED alone.

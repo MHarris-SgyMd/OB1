@@ -4926,9 +4926,24 @@ decided the day after these results, and neither is built, so the table above st
   default. The maintainer decided this one too on 2026-11-29 (D13): the lift becomes the default once its guards
   hold. SMD-4601 builds it.
 
+### Results, 2026-11-29: with the key, 3 of the 7 pairs (SMD-4594)
+
+Migration 156 has the agenda order by what a ticket gates, ahead of the count. Run with `--seeded` on this branch:
+
+| Case | Pairs | The agenda's order | Why |
+| --- | --- | --- | --- |
+| `same-level` | 2 of 2 | B, C, A | B and C each gate a High, A three Mediums; the scores stay 3.1, 3.1 and 3.2 |
+| `low-to-critical` | 0 of 2 | High, Medium, Low | Unchanged: the key orders inside one level |
+| `true-and-soft-link` | 1 of 2 | F, T, N | Unchanged: F and T each gate a High, and no read can tell the soft link yet |
+| `date-or-level` | 0 of 1 | Q, P | Unchanged: the key reads the gated level before the gated date, as D2 says; D12's urgency is SMD-4599's |
+
+`RECORDED`'s `same-level` line moved, and no other. SMD-3662's eval, run before and after on the seeded set, did not
+move: the agenda reads top-1 0.429, top-3 0.429, mean tau 0.525 on both, and `agenda_question` 0.714, 0.857 and 0.766.
+None of its seven prompts turns on two items of one level that gate different things.
+
 `true-and-soft-link` needs both the key and the mark. A mark alone leaves F and T tied on the score and on the count,
-and the key order still puts F first; with the key built, T gates a High and a marked F gates nothing. That is
-reckoned from the weights, not run.
+and the key order still puts F first; with the key built (above), T gates a High and a marked F would gate nothing.
+The mark's half is reckoned, not run.
 
 ## A day's board, replayed (SMD-3669)
 
@@ -7772,13 +7787,25 @@ built images.
 the brain's `/health`, or says the brain's keyed `/health` gave no readable
 answer, the project's `egress` network has likely come up with IP
 forwarding off: netavark leaves an internal network's `forwarding = 0`
-sysctl drop-in behind when the network is removed
+sysctl file behind when the network is removed
 ([netavark#1497](https://github.com/containers/netavark/issues/1497)), and a
 later network reusing the bridge name inherits it. The kit's own `--down`
-leaves three or four behind. `--down`, run the cleanup script posted on
-SMD-2929 (it is not in this repo) inside the podman VM (it removes the
-drop-ins no network owns, and any `forwarding = 0` one on an outward
-network's bridge, turning forwarding back on), then `--up` again.
+leaves three or four behind. Where the engine behind `docker` is podman's,
+`--up` now runs `scripts/podman-forwarding.ts before-up` before compose makes
+the project's networks (it writes inside the podman machine: it removes the
+files of bridge names no network holds, and a `forwarding = 0` one on an
+outward network's bridge, turning forwarding back on) and
+`after-up --project ob1-orch-<tool>` once compose has brought the stack up. It
+stops there, leaving the stack up, where a network of the project forwarded
+nothing and no check after the script's clean passed: the lines above its
+error name the network, or say that check could not be made. A first check
+that was not made is said, and `--up` goes on. If `--up` fails so all the
+same: `--down`, run `bun ../scripts/podman-forwarding.ts clean` (from
+`evals/`, as the kit is run), then `--up` again.
+`bun ../scripts/podman-forwarding.ts check --project ob1-orch-<tool>` (the
+kit's project, `ob1-orch-n8n` for n8n) reads whether that project's outward
+networks forward (`deploy/README.md`, "A fresh network that forwards
+nothing").
 
 **The result — n8n and Activepieces pass the POC; Windmill passes C1, C1s, C3
 and C4 but not C2**, because the criteria posted before the run ask for the capture to

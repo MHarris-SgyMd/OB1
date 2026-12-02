@@ -11,14 +11,15 @@
  *   bun scripts/agent-runner/live-check.ts --self-check
  */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { handbackComment, liveRun, type LiveDeps, type LiveInput } from "./live.ts";
-import { bundleFile, diffFile, type Outcome, type RunRecord } from "./record.ts";
+import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
+import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
+import { bundleFile, diffFile, isFinished, readRecord, runDir, startRecord, updateRecord, type Outcome, type RunRecord } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -30,6 +31,8 @@ type FetchScenario = {
   brain?: "stable" | "canary" | "down";
   claim?: "claimed" | "closed" | "held" | "error";
   release?: "released" | "unattributed" | "error";
+  /** The renewal before a publish (cut 3b-2b), answered for publish.ts's real sequence; the week's renewal after it is always clean. */
+  renew?: "clean" | "taken-over" | "refused";
 };
 
 /** A stubbed fetch for claims.ts that records every request, so a test asserts the order and that a step didn't run. */
@@ -38,11 +41,18 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
   const fetch: Fetch = async (url, init) => {
     const method = (init?.method as string | undefined) ?? "GET";
     calls.push({ url, method, body: typeof init?.body === "string" ? init.body : "" });
-    seq.push(url.endsWith("/v1/brain") ? "brain" : url.includes("/release") ? "release" : url.endsWith("/v1/claims") ? "claim" : "fetch?");
+    seq.push(url.endsWith("/v1/brain") ? "brain" : url.includes("/release") ? "release" : url.includes("/renew") ? "renew" : url.endsWith("/v1/claims") ? "claim" : "fetch?");
     const resp = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     if (url.endsWith("/v1/brain")) {
       if (s.brain === "down") throw new Error("ECONNREFUSED");
       return resp(200, { tier: s.brain === "canary" ? "canary" : "stable" });
+    }
+    if (url.includes("/renew") && method === "POST") {
+      const row = { id: "claim-1", issue: "SMD-9", piece: null, holder: "agent-runner", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: "t2", expiresAt: "t3", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" };
+      const lease = (JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { lease_seconds?: number }).lease_seconds;
+      if (lease === 604800 || (s.renew ?? "clean") === "clean") return resp(200, { claim: row });
+      if (s.renew === "taken-over") return resp(200, { claim: row, lapsed: { at: "t0", claimedSince: [{ id: "c2", holder: "someone", holderKind: "agent", ownKey: false, expiresAt: "t9" }], moreSince: 0 } });
+      return resp(403, { code: "FORBIDDEN", message: "no" });
     }
     if (url.includes("/release") && method === "POST") {
       if (s.release === "error") throw new Error("ETIMEDOUT");
@@ -79,7 +89,8 @@ function stubGql(s: GqlScenario, seq: string[] = []): { gql: Gql; calls: { query
     if (query.includes("issue(id")) return data({ issue: { id: "uuid-1", labelIds: [READY, "other"] } });
     if (query.includes("issueUpdate")) {
       const stateId = (variables.input as { stateId?: string })?.stateId;
-      const ok = !(s.updateFail === "all" || s.updateFail === stateId);
+      // A label-only update (a hand-over) carries no stateId: only "all" fails it.
+      const ok = !(s.updateFail === "all" || (s.updateFail !== undefined && s.updateFail === stateId));
       return data({ issueUpdate: { success: ok } });
     }
     if (query.includes("commentCreate")) return data({ commentCreate: { success: s.commentSuccess ?? true } });
@@ -95,14 +106,14 @@ function stubGql(s: GqlScenario, seq: string[] = []): { gql: Gql; calls: { query
  */
 function fakeResult(outcome: Outcome | null, dir = "/obr-no-such-run-dir"): RunResult {
   const record: RunRecord = {
-    run: "2026-01-02T03-04-05-000Z", ticket: "SMD-9", base: "base0", branch: "agent/smd-9-x", claimId: "claim-1", pr: null, pgid: null,
+    run: "2026-01-02T03-04-05-000Z", ticket: "SMD-9", base: "base0", branch: "agent/smd-9-x", head: outcome === "env-failure" ? null : "c".repeat(40), claimId: "claim-1", pr: null, pgid: null,
     step: outcome === null ? "gate" : outcome === "env-failure" ? "prepare" : "work", outcome,
     owed: [], startedAt: "t0", endedAt: outcome === null ? null : "t1",
     sessions: [{ role: "worker", turns: 3, costUsd: 1.5, ended: "result" }, { role: "review", turns: 1, costUsd: 0.2, ended: "result" }],
     gate: outcome === null ? { pass: true, failed: [], ciCheckFiles: [] } : outcome === "work-failure" ? { pass: false, failed: ["branch"], ciCheckFiles: [] } : null,
     notes: [],
   };
-  return { outcome, gatePassed: outcome === null, record, dir };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [] } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -112,6 +123,58 @@ function runDirWith(root: string, name: string, kept: { bundle: boolean; diff: b
   if (kept.bundle) writeFileSync(bundleFile(dir), "bundle");
   if (kept.diff) writeFileSync(diffFile(dir), "diff");
   return dir;
+}
+
+/**
+ * A passing run over a real record under `root`, so what the publish writes to it can be read back: the record as
+ * startRecord made it, the run's bundle kept beside it, and the fake result's fields on top.
+ */
+function passedRun(root: string, name: string): RunResult {
+  const state = join(root, name);
+  const rec = startRecord(state, { run: `r-${name}`, ticket: "SMD-9", base: "base0", branch: "agent/smd-9-x" });
+  const dir = runDir(state, rec.run);
+  writeFileSync(bundleFile(dir), "bundle");
+  const r = fakeResult(null, dir);
+  r.record = { ...r.record, run: rec.run, startedAt: rec.startedAt };
+  return r;
+}
+
+/** What a stub publish saw: its input, the deps the live run bound it to, and what its bound check before publishing was called with. */
+type PublishSeen = { input: PublishInput | null; deps?: PublishDeps | null; precheck: Parameters<LivePublish["precheck"]>[0] | null };
+
+/** A GitHub App client stub for publish.ts's real sequence: the push and the draft PR answer as told, and record what they were asked. */
+function stubGitHub(o: { push?: "ok" | "final"; pr?: "ok" | "final" } = {}, asked: string[] = []): GitHubClient {
+  return {
+    async pushBranch({ branch, commit }) {
+      asked.push(`push ${branch} ${commit}`);
+      return o.push === "final" ? { ok: false, final: true, detail: "GitHub refused the push" } : { ok: true };
+    },
+    async openDraftPr({ title, head, base }) {
+      asked.push(`pr ${title} ${head} ${base}`);
+      return o.pr === "final" ? { ok: false, final: true, detail: "no commits between" } : { ok: true, number: 91, url: "https://github.com/o/r/pull/91" };
+    },
+  };
+}
+
+/** A stub publish wiring answering `res` (or throwing), recording its input and calling the bound check as publish.ts does. */
+function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): LivePublish {
+  return {
+    github: stubGitHub(),
+    async publish(input, deps) {
+      seen.input = input;
+      seen.deps = deps;
+      await input.precheck();
+      if (res === "throw") throw new Error("a bug in the publish wiring");
+      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
+    },
+    async precheck(input) {
+      seen.precheck = input;
+      return { ok: true };
+    },
+    scanSecrets: () => [],
+    botLogin: "ob1-agent-runner[bot]",
+    baseBranch: "main",
+  };
 }
 
 /** Build a LiveInput over the stubs, recording the claimId run() is called with (null if it isn't). */
@@ -147,7 +210,10 @@ export async function selfCheck(): Promise<number> {
     }
   };
   const tokenPath = (dir: string): string => join(claimsDir(dir), "claim-1.json");
-  /** The issueUpdate mutation inputs, in call order (the In Progress move, then the Backlog hand-back). */
+  /**
+   * The issueUpdate mutation inputs, in call order (the In Progress move, then the hand-back: a Backlog move, a relabel,
+   * or both).
+   */
   const updates = (calls: { query: string; variables: Record<string, unknown> }[]): Record<string, unknown>[] =>
     calls.filter((c) => c.query.includes("issueUpdate")).map((c) => c.variables.input as Record<string, unknown>);
 
@@ -288,6 +354,292 @@ export async function selfCheck(): Promise<number> {
       ok(reason.includes("errored before finishing") && !reason.includes("e".repeat(10)) && !reason.includes("f".repeat(10)), "a claim token in the error's words, plain or markdown-escaped, is masked in the release's reason");
     });
 
+    // ── The publish (cut 3b-2b) ─────────────────────────────────────────────────────────────────────────────────
+    /** A passing run asked to publish, over the stubs: `res` is what publish answers, `release` how the brain answers the release. */
+    const publishing = (name: string, res: Partial<PublishResult> | "throw", gqlS: GqlScenario = {}, release: FetchScenario["release"] = "released") => {
+      const dir = join(root, `pub-${name}`);
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(dir, { brain: "stable", claim: "claimed", release }, gqlS, null, seen);
+      const run = passedRun(root, `pub-run-${name}`);
+      const pubSeen: PublishSeen = { input: null, precheck: null };
+      m.input.deps.run = async () => run;
+      m.input.deps.publish = stubPublish(res, pubSeen);
+      return { ...m, dir, run, pubSeen };
+    };
+    const releaseBody = (calls: { url: string; body: string }[]): string => calls.find((c) => c.url.includes("/release"))?.body ?? "";
+    const commentBody = (calls: { query: string; variables: Record<string, unknown> }[]): string => String((calls.find((c) => c.query.includes("commentCreate"))?.variables.input as { body?: string } | undefined)?.body ?? "");
+    /** A run that ended without passing the gate, over a real record: `outcome` in its result and its record, nothing to publish. */
+    const runOf = (name: string, outcome: Outcome) => {
+      const run = passedRun(root, name);
+      run.outcome = outcome;
+      run.publishable = null;
+      updateRecord(run.dir, (rr) => { rr.outcome = outcome; rr.endedAt = "t1"; });
+      return run;
+    };
+    /** A passing run asked to publish over publish.ts's real sequence, its GitHub stubbed: `asked` records the push and the PR. */
+    const realPublishing = (name: string, renew: FetchScenario["renew"]) => {
+      const dir = join(root, `real-${name}`);
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", renew }, {}, null, seen);
+      const run = passedRun(root, `real-run-${name}`);
+      m.input.deps.run = async () => run;
+      const asked: string[] = [];
+      m.input.deps.publish = { github: stubGitHub({}, asked), precheck: async () => ({ ok: true }), scanSecrets: () => [], botLogin: "ob1-agent-runner[bot]", baseBranch: "main" };
+      return { ...m, dir, run, asked };
+    };
+
+    await section("a run asked to publish that passes the gate publishes: the claim held at a week, the ticket left In Progress (cut 3b-2b)", async () => {
+      const p = publishing("ok", { published: true, pushed: true, prNumber: 77, prUrl: "https://github.com/o/r/pull/77", commented: true, step: "done", reason: "published draft PR #77" });
+      const r = await liveRun(p.input);
+      ok(r.stage === "published" && r.outcome === "published" && r.released === "held" && r.prUrl === "https://github.com/o/r/pull/77", `it published${r.stage === "published" ? "" : `: ${r.stage} ${r.detail}`}`);
+      ok(!p.fetchCalls.some((c) => c.url.includes("/release")) && existsSync(tokenPath(p.dir)), "the claim is not released, and its token is kept");
+      const ups = updates(p.gqlCalls);
+      ok(ups.length === 1 && ups[0]?.stateId === "st-ip" && !p.gqlCalls.some((c) => c.query.includes("commentCreate")), "the ticket moved to In Progress alone: no Backlog hand-back, and no hand-back comment (publish comments the PR link)");
+      const i = p.pubSeen.input;
+      ok(i !== null && i.commit === "c".repeat(40) && i.branch === "agent/smd-9-x" && i.title === "[agent] t (SMD-9)" && i.baseBranch === "main" && i.leaseDaySeconds === 86400 && i.leaseWeekSeconds === 604800 && i.claimId === "claim-1", "publish is given the gated commit, the branch, the ticket's own title, the base, and the day and week leases");
+      ok(i !== null && i.body.includes("Agent runner — automated draft") && i.body.includes("f.txt | 1 +") && i.body.includes("### Worker report"), "the body is the runner's: its facts, the diff's stat and the fenced worker report");
+      const pc = p.pubSeen.precheck;
+      ok(pc !== null && pc.leftIn === "In Progress" && pc.briefed.identifier === "SMD-9" && pc.own.claimId === "claim-1" && pc.own.branch === "agent/smd-9-x" && pc.own.head === "c".repeat(40) && pc.own.bot === "ob1-agent-runner[bot]" && pc.own.since === p.run.record.startedAt, "the check before publishing is bound to where the move left the ticket and to the run's own claim, branch, commit, PR and start");
+      const rec = readRecord(p.run.dir);
+      ok(rec.outcome === null && rec.endedAt === null && !isFinished(rec) && rec.notes.some((n) => n.startsWith("publish: published draft PR #77")), "the record is left unsettled, so step 0's reconcile reads it (a finished record is never reconciled)");
+    });
+
+    await section("a published run whose PR-link comment failed leaves the comment owed, in the record too (cut 3b-2b)", async () => {
+      const p = publishing("owed-comment", { published: true, pushed: true, prNumber: 78, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t" }], reason: "published draft PR #78" });
+      const r = await liveRun(p.input);
+      ok(r.stage === "published" && r.owed.some((o) => o.startsWith("comment:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "comment"), "the comment is owed in the result and the record, for step 0");
+    });
+
+    await section("a failed In Progress move tells the check before publishing that the ticket's state is unknown (cut 3b-2b)", async () => {
+      const p = publishing("ip-fail", { published: true, pushed: true, prNumber: 79, prUrl: "u", commented: true, step: "done", reason: "ok" }, { updateFail: "st-ip" });
+      await liveRun(p.input);
+      ok(p.pubSeen.precheck?.leftIn === "unknown", "the check is told the move may not have landed");
+    });
+
+    await section("a ticket closed before its publish: the claim released, the ticket left as the person left it (cut 3b-2b)", async () => {
+      const p = publishing("closed", { handToPerson: true, closed: true, step: "precheck", reason: "pre-publish check failed: SMD-9 was closed (Done)" });
+      const r = await liveRun(p.input);
+      ok(r.stage === "ran" && r.outcome === "no-op" && !r.handedBack && !r.commented && r.released === "released", "it ends as no-op, released, with nothing handed back or commented");
+      ok(updates(p.gqlCalls).length === 1 && !p.gqlCalls.some((c) => c.query.includes("commentCreate")), "no Linear write after the In Progress move: no Backlog move, no relabel, no comment");
+      ok(releaseBody(p.fetchCalls).includes("closed or deleted before publishing") && releaseBody(p.fetchCalls).includes("nothing was pushed"), "the release says it was closed before publishing, nothing pushed");
+      const rec = readRecord(p.run.dir);
+      ok(rec.outcome === "no-op" && rec.endedAt !== null, "the record ends as no-op");
+    });
+
+    await section("a publish stopped by its check is handed over: released, relabelled for a person with its state left as it is, in the runner's words, never the check's (cut 3b-2b)", async () => {
+      const LABEL = "someone's claim label naming agent/smd-9-elsewhere";
+      const p = publishing("precheck", { handToPerson: true, acted: true, step: "precheck", reason: `pre-publish check failed: SMD-9 is held by a claim (${LABEL})` });
+      const r = await liveRun(p.input);
+      ok(r.stage === "ran" && r.outcome === "handed-over" && r.handedBack && r.released === "released", "handed over: released, and its Linear write (the relabel) landed");
+      const overUps = updates(p.gqlCalls);
+      ok(overUps.length === 2 && !("stateId" in (overUps[1] ?? {})) && ((overUps[1]?.labelIds as string[]) ?? []).includes(HANDED) && !((overUps[1]?.labelIds as string[]) ?? []).includes(READY), "relabelled for a person with no state move: agent-ready off, so no tick takes it again, and its state left as the person left it");
+      const c = commentBody(p.gqlCalls);
+      const rel = releaseBody(p.fetchCalls);
+      ok(c.includes("passed the gate, not published") && c.includes("a check before publishing found the ticket or its work changed") && c.includes("labelled the ticket for a person, and left its state as it is") && c.includes("the runner released its claim") && !c.includes(LABEL), "the comment says what stopped it in the runner's words, and not the check's text");
+      ok(rel.includes("not published (a check before publishing") && rel.includes("left as it is") && !rel.includes(LABEL), "so does the release's reason");
+      const rec = readRecord(p.run.dir);
+      ok(rec.outcome === "handed-over" && rec.endedAt !== null && isFinished(rec) && rec.notes.some((n) => n.includes(LABEL)), "the record ends handed over and keeps the check's own reason");
+    });
+
+    await section("another claim met at the renewal is handed over too: relabelled, its state left as it is (cut 3b-2b)", async () => {
+      const p = publishing("renew-held", { handToPerson: true, acted: true, step: "renew", reason: "renew before publishing: the work is held by another claim" });
+      const r = await liveRun(p.input);
+      const ups = updates(p.gqlCalls);
+      ok(r.outcome === "handed-over" && ups.length === 2 && !("stateId" in (ups[1] ?? {})) && commentBody(p.gqlCalls).includes("another claim holds the work, or the claim was ended"), "released, relabelled with no state move, and commented");
+    });
+
+    await section("a final stop that is nobody's act is handed back, not over: a refused renewal, a read the check couldn't complete (cut 3b-2b)", async () => {
+      const refused = publishing("renew-refused", { handToPerson: true, acted: false, step: "renew", reason: "renew before publishing: FORBIDDEN: x" });
+      const r1 = await liveRun(refused.input);
+      ok(r1.outcome === "work-failure" && r1.handedBack && commentBody(refused.gqlCalls).includes("the brain refused it, or couldn't say who claimed the work meanwhile") && !commentBody(refused.gqlCalls).includes("acted on the ticket"), "a refused renewal is handed back, said as the brain's refusal");
+      const unread = publishing("precheck-unread", { handToPerson: true, acted: false, step: "precheck", reason: "pre-publish check failed: its title and description couldn't be read again" });
+      const r2 = await liveRun(unread.input);
+      ok(r2.outcome === "work-failure" && ((updates(unread.gqlCalls)[1]?.labelIds as string[]) ?? []).includes(HANDED) && commentBody(unread.gqlCalls).includes("couldn't confirm the ticket as the run left it"), "a check that couldn't read the ticket hands it back, labelled for a person");
+    });
+
+    await section("a handed-over run whose release didn't land says so, and owes it in the record (cut 3b-2b)", async () => {
+      const p = publishing("over-owed", { handToPerson: true, acted: true, step: "precheck", reason: "x" }, { commentSuccess: false }, "unattributed");
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
+      ok(r.outcome === "handed-over" && r.released === "owed" && rec.owed.some((o) => o.kind === "release" && (o.reason ?? "").includes("its state is left as it is")) && rec.owed.some((o) => o.kind === "comment") && !isFinished(rec), "the release (with its reason) and the comment are owed, and the record isn't finished");
+      ok(commentBody(p.gqlCalls).includes("the release is owed"), "the comment says the release is owed, not that it landed");
+      ok(rec.stop?.step === "precheck" && rec.stop.final && rec.stop.acted && !rec.stop.pushed, "the record keeps where the publish stopped");
+    });
+
+    await section("a closed run whose release didn't land owes it, a stopped publish whose Backlog move didn't land owes it, and a hand-over owes its relabel (cut 3b-2b)", async () => {
+      const c = publishing("closed-owed", { handToPerson: true, closed: true, step: "precheck", reason: "closed" }, {}, "unattributed");
+      await liveRun(c.input);
+      const rec = readRecord(c.run.dir);
+      ok(rec.outcome === "no-op" && rec.owed.some((o) => o.kind === "release" && (o.reason ?? "").includes("closed or deleted before publishing")) && !isFinished(rec), "the closed run owes its release, with its reason");
+      const b = publishing("back-move-owed", { pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { updateFail: "st-bl" });
+      await liveRun(b.input);
+      const rb = readRecord(b.run.dir);
+      ok(rb.outcome === "work-failure" && rb.owed.some((o) => o.kind === "move" && o.to === "Backlog") && !isFinished(rb), "the stopped publish owes its hand-back move, said to Backlog");
+      const h = publishing("over-label-owed", { handToPerson: true, acted: true, step: "precheck", reason: "pre-publish check failed" }, { updateFail: "all" });
+      await liveRun(h.input);
+      const rh = readRecord(h.run.dir);
+      ok(rh.outcome === "handed-over" && rh.owed.some((o) => o.kind === "label" && o.to === undefined) && !rh.owed.some((o) => o.kind === "move") && !isFinished(rh), "a hand-over owes its relabel as a relabel, with no state to move to");
+    });
+
+    await section("a final push refusal pushed nothing, and is said so (cut 3b-2b)", async () => {
+      const p = publishing("push-final", { handToPerson: true, step: "push", reason: "the push was refused" });
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
+      ok(r.outcome === "work-failure" && rec.pushed === undefined && commentBody(p.gqlCalls).includes("it was not pushed") && commentBody(p.gqlCalls).includes("the push was refused"), "no pushed field, and the comment says it was not pushed");
+    });
+
+    await section("a publish that stops on the runner's own error is said so, never as a person's change (cut 3b-2b)", async () => {
+      const p = publishing("error-words", "throw");
+      const r = await liveRun(p.input);
+      const c = commentBody(p.gqlCalls);
+      ok(r.outcome === "work-failure" && r.handedBack && c.includes("the publish stopped on an error in the runner") && !c.includes("a check before publishing"), "handed back, saying the runner erred");
+    });
+
+    await section("a published run whose In Progress move failed tries it again, and owes it when that fails too (cut 3b-2b)", async () => {
+      const p = publishing("ip-twice", { published: true, pushed: true, prNumber: 80, prUrl: "u", commented: true, step: "done", reason: "ok" }, { updateFail: "st-ip" });
+      const r = await liveRun(p.input);
+      const ips = updates(p.gqlCalls).filter((u) => u.stateId === "st-ip").length;
+      ok(r.stage === "published" && ips === 2 && r.owed.some((o) => o.startsWith("move:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "move" && o.to === "In Progress"), "the move is tried twice, then owed in the result and the record");
+      const fine = publishing("ip-once", { published: true, pushed: true, prNumber: 81, prUrl: "u", commented: true, step: "done", reason: "ok" });
+      await liveRun(fine.input);
+      ok(updates(fine.gqlCalls).filter((u) => u.stateId === "st-ip").length === 1 && readRecord(fine.run.dir).owed.length === 0, "a move that landed is not tried again");
+      const once = publishing("ip-retry-lands", { published: true, pushed: true, prNumber: 82, prUrl: "u", commented: true, step: "done", reason: "ok" });
+      let ipCalls = 0;
+      const realGql = once.input.deps.gql;
+      once.input.deps.gql = (async (q: string, v?: Record<string, unknown>) => {
+        if (q.includes("issueUpdate") && (v?.input as { stateId?: string } | undefined)?.stateId === "st-ip" && ipCalls++ === 0) return { data: { issueUpdate: { success: false } }, errors: [] };
+        return realGql(q, v);
+      }) as Gql;
+      const ro = await liveRun(once.input);
+      ok(ro.stage === "published" && !ro.notes.some((n) => n.includes("In Progress")) && ro.owed.length === 0, "a retry that lands drops the failed move's note and owes nothing");
+    });
+
+    await section("a stopped publish's hand-back owes what didn't land, in the record, so it isn't finished (cut 3b-2b)", async () => {
+      const p = publishing("owed-release", { pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { commentSuccess: false }, "unattributed");
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
+      ok(r.released === "owed" && rec.outcome === "work-failure" && rec.owed.some((o) => o.kind === "release") && rec.owed.some((o) => o.kind === "comment") && !isFinished(rec), "the release and the comment are owed in the record, and it isn't finished");
+      ok(rec.pushed === "yes", "and the record says the branch reached GitHub");
+    });
+
+    await section("an owed publish is handed back too, until cut 3b-3 retries it, and nothing is left owed for it (cut 3b-2b)", async () => {
+      const p = publishing("owed", { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" });
+      const r = await liveRun(p.input);
+      ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push didn't complete") && commentBody(p.gqlCalls).includes("until the runner retries publishes"), "handed back, saying the push couldn't be done now and why the ticket comes back");
+      ok(!r.owed.some((o) => o.startsWith("publish")) && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "no publish is left owed: the ticket is a person's now");
+      ok(commentBody(p.gqlCalls).includes("may have reached this repo") && releaseBody(p.fetchCalls).includes("may have reached GitHub") && readRecord(p.run.dir).pushed === "maybe" && readRecord(p.run.dir).stop?.unsent === false && commentBody(p.gqlCalls).includes("the ticket can be run again only once the branch is deleted"), "a push that didn't finish may have landed: the comment, the release and the record say so (its stop not unsent), and the comment that only deleting the branch lets the ticket run again");
+      const u = publishing("unsent", { step: "push", unsent: true, owed: [{ kind: "publish", why: "the push failed: no token", at: "t" }], reason: "the push failed: no token" });
+      const ru = await liveRun(u.input);
+      ok(ru.outcome === "work-failure" && commentBody(u.gqlCalls).includes("the push couldn't start, so nothing reached GitHub") && commentBody(u.gqlCalls).includes("it was not pushed") && !commentBody(u.gqlCalls).includes("may have reached") && !releaseBody(u.fetchCalls).includes("may have reached") && readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran (no token) reached nothing: the comment says it was not pushed, neither it nor the release says it may have, and its record holds no push and says unsent");
+    });
+
+    await section("a branch pushed with no draft PR: the comment and the release say it was pushed (cut 3b-2b)", async () => {
+      const p = publishing("pr-refused", { pushed: true, handToPerson: true, step: "pr", reason: "the branch was pushed but GitHub refused the draft PR: 422" });
+      const r = await liveRun(p.input);
+      const c = commentBody(p.gqlCalls);
+      ok(r.outcome === "work-failure" && c.includes("Branch `agent/smd-9-x` was pushed to this repo, but the runner couldn't confirm a draft PR from it") && c.includes("look for an open PR from it first") && c.includes("open one to publish its work; the ticket can be run again only once the branch is deleted") && !c.includes("open one or delete") && c.includes("the draft PR was refused") && c.includes("ended at step `publish`"), "the comment names the pushed branch, what to do with it, the refusal, and the publish step");
+      ok(releaseBody(p.fetchCalls).includes("pushed to GitHub, a draft PR from it unconfirmed"), "the release says the branch is on GitHub, and a PR from it unconfirmed");
+    });
+
+    await section("a publish that throws is a stopped publish, handed to a person (cut 3b-2b)", async () => {
+      const p = publishing("throw", "throw");
+      const r = await liveRun(p.input);
+      ok(r.outcome === "work-failure" && r.handedBack && r.released === "released" && !existsSync(tokenPath(p.dir)), "handed back and released, never orphaned");
+    });
+
+    await section("a run that fails the gate is never published, and a run not asked to publish is handed back as before (cut 3b-2b)", async () => {
+      const dir = join(root, "pub-gate-fail");
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released" }, {}, "work-failure", seen);
+      const pubSeen: PublishSeen = { input: null, precheck: null };
+      m.input.deps.publish = stubPublish({ published: true, step: "done", reason: "x" }, pubSeen);
+      const r = await liveRun(m.input);
+      ok(r.outcome === "work-failure" && pubSeen.input === null, "a gate failure calls no publish");
+      const failReason = releaseBody(m.fetchCalls);
+      ok(failReason.includes("work-failure") && !failReason.includes("not published"), "and is released as a work failure, not as a publish that stopped");
+      const kept = runDirWith(root, "not-asked", { bundle: true, diff: true });
+      ok(handbackComment(fakeResult(null, kept)).includes("this run was not asked to publish"), "a pass not asked to publish says so");
+    });
+
+    await section("over the real publish: a clean run opens its draft PR, holds its claim at a week, and binds the live run's own deps (cut 3b-2b)", async () => {
+      const { dir, run, asked, ...m } = realPublishing("ok", "clean");
+      const r = await liveRun(m.input);
+      const token = JSON.parse(readFileSync(tokenPath(dir), "utf8")) as { lease_seconds?: number };
+      ok(r.stage === "published" && r.prUrl === "https://github.com/o/r/pull/91" && asked[0] === `push agent/smd-9-x ${"c".repeat(40)}` && asked[1] === "pr [agent] t (SMD-9) agent/smd-9-x main", `the real publish pushed the gated commit and opened the PR${r.stage === "published" ? "" : `: ${r.detail}`}`);
+      ok(token.lease_seconds === 604800 && m.seq.filter((x) => x === "renew").length === 2 && readRecord(run.dir).pr === 91, "its token is at a week, under the live run's own directory, after the day and week renewals, and the record holds the PR");
+      const stubbed = publishing("seam", { published: true, pushed: true, prNumber: 92, prUrl: "u", commented: true, step: "done", reason: "ok" });
+      await liveRun(stubbed.input);
+      const dd = stubbed.pubSeen.deps;
+      ok(dd !== undefined && dd !== null && dd.fetch === stubbed.input.deps.fetch && dd.gql === stubbed.input.deps.gql && dd.runnerDir === stubbed.dir && dd.brainKey === stubbed.input.deps.brainKey && dd.base === CFG.restUrl, "publish is bound to the live run's own fetch, Linear, directory, key and brain base");
+    });
+
+    await section("over the real publish: another claim at the renewal hands over, a refused renewal hands back (cut 3b-2b)", async () => {
+      for (const [renew, want] of [["taken-over", "handed-over"], ["refused", "work-failure"]] as const) {
+        const { asked, ...m } = realPublishing(renew, renew);
+        const r = await liveRun(m.input);
+        const ups = updates(m.gqlCalls);
+        const back = ups[1] ?? {};
+        ok(r.outcome === want && asked.length === 0 && (want === "handed-over" ? !("stateId" in back) : back.stateId === "st-bl") && ((back.labelIds as string[]) ?? []).includes(HANDED), `${renew}: ${want}, nothing pushed, relabelled for a person${want === "handed-over" ? ", its state left" : ", moved to Backlog"}`);
+      }
+    });
+
+    await section("a run that never reached its publish owes what its hand-back didn't land, in its record too (cut 3b-2b)", async () => {
+      const dir = join(root, "gate-owed");
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "unattributed" }, {}, "work-failure", seen);
+      const run = runOf("gate-run-owed", "work-failure");
+      m.input.deps.run = async () => run;
+      m.input.deps.publish = stubPublish({ published: true, step: "done", reason: "x" }, { input: null, precheck: null });
+      const r = await liveRun(m.input);
+      const rec = readRecord(run.dir);
+      ok(r.released === "owed" && rec.owed.some((o) => o.kind === "release" && (o.reason ?? "").length > 0) && !isFinished(rec), "the owed release is in the record, with its reason, and the record isn't finished");
+    });
+
+    await section("a hand-back whose Linear write fails owes it whole, and its comment never says it landed (cut 3b-2b)", async () => {
+      const w = makeInput(join(root, "work-write-owed"), { brain: "stable", claim: "claimed", release: "released" }, { updateFail: "st-bl" }, "work-failure", { claimId: undefined });
+      const wr = runOf("work-write-owed-run", "work-failure");
+      w.input.deps.run = async () => wr;
+      const r = await liveRun(w.input);
+      const rw = readRecord(wr.dir);
+      const cw = commentBody(w.gqlCalls);
+      ok(!r.handedBack && rw.owed.some((o) => o.kind === "move" && o.to === "Backlog") && rw.owed.some((o) => o.kind === "label"), "a work hand-back owes its move and its relabel, both");
+      ok(!cw.includes("the ticket is labelled for a person") && !cw.includes("The ticket is labelled for a person") && cw.includes("that is owed, and retried"), "its comment says the relabel is owed, not that it landed");
+      const e = makeInput(join(root, "env-write-owed"), { brain: "stable", claim: "claimed", release: "released" }, { updateFail: "st-bl" }, "env-failure", { claimId: undefined });
+      const er = runOf("env-write-owed-run", "env-failure");
+      e.input.deps.run = async () => er;
+      await liveRun(e.input);
+      const re = readRecord(er.dir);
+      ok(re.owed.some((o) => o.kind === "move" && o.to === "Backlog") && !re.owed.some((o) => o.kind === "label"), "an env hand-back owes its move to Backlog alone, its label kept");
+      const h = publishing("over-write-owed", { handToPerson: true, acted: true, step: "precheck", reason: "pre-publish check failed" }, { updateFail: "all" });
+      await liveRun(h.input);
+      const ch = commentBody(h.gqlCalls);
+      ok(ch.includes("is to label the ticket for a person (that is owed, and retried)") && !ch.includes("labelled the ticket for a person"), "a hand-over's comment says its relabel is owed when it is");
+      const pb = publishing("pub-write-owed", { pushed: true, handToPerson: true, step: "pr", reason: "refused" }, { updateFail: "st-bl" });
+      await liveRun(pb.input);
+      const cp = commentBody(pb.gqlCalls);
+      ok(!cp.includes("The ticket is labelled for a person") && cp.includes("that is owed, and retried"), "so does a stopped publish's");
+    });
+
+    await section("a draft PR whose answer was lost is never said not opened (cut 3b-2b)", async () => {
+      const p = publishing("pr-lost", { pushed: true, handToPerson: false, step: "pr", reason: "the branch was pushed but the draft PR couldn't be opened: the PR request failed" });
+      const r = await liveRun(p.input);
+      const c = commentBody(p.gqlCalls);
+      const rel = releaseBody(p.fetchCalls);
+      ok(r.outcome === "work-failure" && c.includes("couldn't confirm a draft PR from it") && c.includes("look for an open PR from it first") && !c.includes("no draft PR was opened") && rel.includes("a draft PR from it unconfirmed") && !rel.includes("no draft PR opened"), "the comment and the release say a PR from it is unconfirmed");
+    });
+
+    await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
+      const steps: PublishResult["step"][] = ["precheck", "renew", "push", "pr", "done"];
+      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
+      ok(words.every((w) => w.length > 0 && w.length <= 200) && new Set(words).size >= 9, "each step, final or not, has its own words, none over 200 characters");
+      const p = publishing("long", { pushed: true, handToPerson: false, step: "pr", reason: "x" });
+      p.run.record.branch = `agent/smd-9-${"a".repeat(300)}`;
+      p.run.record.run = "r".repeat(200);
+      await liveRun(p.input);
+      const reason = (JSON.parse(releaseBody(p.fetchCalls) || "{}") as { reason?: string }).reason ?? "";
+      ok(reason.length > 0 && [...reason].length <= REASON_MAX, `a release reason over a long branch and run id is cut to ${REASON_MAX} (${[...reason].length})`);
+    });
+
     await section("the hand-back comment is computed and carries no token", () => {
       const kept = runDirWith(root, "run-kept", { bundle: true, diff: true });
       const body = handbackComment(fakeResult(null, kept));
@@ -297,6 +649,17 @@ export async function selfCheck(): Promise<number> {
       const tokened = fakeResult(null, kept);
       tokened.record.branch = `agent/wc\\_${"e".repeat(64)}`;
       ok(!handbackComment(tokened).includes("e".repeat(10)), "a claim token in its markdown-escaped form, wc\\_…, is masked in the comment too");
+      // A branch over the runner's bounds (SMD-4635): the bound in the runner's words, never the note's file names.
+      const bounded = fakeResult("work-failure", kept);
+      bounded.record.step = "review";
+      bounded.record.gate = null;
+      bounded.record.bound = "file";
+      bounded.record.notes = ["the worker's branch is over the runner's bounds (a file over 1000000 bytes in a commit): commit abc adds or changes a file over 1000000 bytes: secret-plan.txt (2000000 bytes)"];
+      const boundedBody = handbackComment(bounded);
+      ok(boundedBody.includes("Bounds: the worker's branch was over the runner's bounds — a file over 1000000 bytes in a commit.") && !boundedBody.includes("secret-plan"), "a run ended over the bounds names which, in the runner's words, and no file name");
+      const odd = fakeResult("work-failure", kept);
+      (odd.record as { bound?: unknown }).bound = "toString";
+      ok(handbackComment(odd).includes("over the runner's bounds — see the record"), "a bound the runner doesn't know (a record edited by hand) reads as see the record");
       return Promise.resolve();
     });
 

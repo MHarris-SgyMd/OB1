@@ -750,6 +750,14 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     ok(cli.code === 2 && cli.err.startsWith("--max-wait must be a decimal integer >= 1 and <= 86400") && cli.seen === 0 && !(cli.out + cli.err).includes(MARK),
       `sleep.ts --max-wait ${v}: exit 2 in the scanner's words, before connecting (${cli.code}, ${JSON.stringify(cli.err.split("\n")[0].slice(0, 90))}, ${cli.seen})`);
   }
+  // --retag (SMD-2298 PR 4b-3), what the coordinator hands OB1_SLEEP_RETAG as: on or off alone, any other word refused
+  // before connecting, and a value starting with -- by the scanner, so no setting reaches the CLI as a flag.
+  for (const v of ["maybe", "OFF", "--follow"]) {
+    const cli = await counted(["sleep.ts", "--url", AT, "--retag", v]);
+    const said = v.startsWith("--") ? "--retag needs a value; a flag follows it" : `--retag takes on or off, not ${JSON.stringify(v)}`;
+    ok(cli.code === 2 && cli.err.startsWith(said) && cli.seen === 0 && !(cli.out + cli.err).includes(MARK),
+      `sleep.ts --retag ${v}: exit 2, said, before connecting (${cli.code}, ${JSON.stringify(cli.err.split("\n")[0].slice(0, 90))}, ${cli.seen})`);
+  }
   const session = budgetSession({ statementTimeout: 300, workMem: 4, maintenanceWorkMem: 64 });
   const noTimeout = budgetSession({ statementTimeout: 0, workMem: 1, maintenanceWorkMem: 1 });
   ok(JSON.stringify(session) === JSON.stringify({ statement_timeout: "300s", work_mem: "4MB", maintenance_work_mem: "64MB" }) && !("statement_timeout" in noTimeout)
@@ -1065,6 +1073,25 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(JSON.stringify(heldValue.holds) === JSON.stringify([{ pass: "reembed", why: "model-switch", until: null }, { pass: "extract", why: "lookup", until: "2026-11-02T12:00:00.000Z" }])
       && !("holds" in emptyValue) && !("holds" in clearedValue) && JSON.stringify(endedValue.holds) === JSON.stringify([{ pass: "consolidate", why: "provider", until: null }]) && endedValue.ended === true,
     `the stamper writes holds as given, a copy, leaves them out once emptied or cleared, and keeps them on the row's end (${JSON.stringify([heldValue.holds, emptyValue.holds, clearedValue.holds, endedValue.holds])})`);
+}
+
+// The scheduler's own keys on its heartbeat (SMD-2679 PR 4b-2; re-tag's, SMD-2298 PR 4b-2): each written on every
+// stamp, the row's end included, when given, and left out when not.
+{
+  const { passStamper } = await import("./pass-stamp.ts");
+  const writes: string[] = [];
+  const fake = ((_s: TemplateStringsArray, ...v: unknown[]) => { writes.push(String(v[1])); return Promise.resolve([]); }) as never;
+  const both = passStamper({ sql: fake, worker: "sleep", intervalS: 60, reembedJob: "reembed:stub-embed@1024", retagJob: "retag:stub-meta@p2" });
+  await both.alive();
+  const aliveValue = JSON.parse(writes.at(-1) ?? "{}");
+  await both.end("stopped");
+  const endedValue = JSON.parse(writes.at(-1) ?? "{}");
+  const neither = passStamper({ sql: fake, worker: "sleep", intervalS: 60 });
+  await neither.alive();
+  const noneValue = JSON.parse(writes.at(-1) ?? "{}");
+  const keys = [aliveValue, endedValue, noneValue].map((v) => [v.reembedJob ?? null, v.retagJob ?? null]);
+  ok(JSON.stringify(keys) === JSON.stringify([["reembed:stub-embed@1024", "retag:stub-meta@p2"], ["reembed:stub-embed@1024", "retag:stub-meta@p2"], [null, null]]) && endedValue.ended === true,
+    `the stamper writes the scheduler's re-embed and re-tag keys on each stamp, its end included, when given, and neither when not (${JSON.stringify(keys)})`);
 }
 
 // ---------------------------------------------------------------------------

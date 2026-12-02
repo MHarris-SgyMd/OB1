@@ -11,6 +11,9 @@
  *     number, sets the week lease, and comments — and each failure (a throwing precheck or GitHub client, a renew that
  *     can't land, a push or PR failure, a failing week renewal, a failed comment) comes back as the right result, never
  *     thrown. A push or PR refusal the client calls final hands the ticket to a person, with nothing owed.
+ *   - the stamp (SMD-4596): once the PR is open and the week's lease set, the claim is stamped waiting on the maintainer,
+ *     once, with the key in a header and the draft named in the note; a stamp refused, a brain with no such route and a
+ *     network failure each leave the publish as it was and are one line in the record, the token never.
  *
  *   bun scripts/agent-runner/publish-check.ts --self-check
  */
@@ -21,7 +24,7 @@ import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { buildPrBody, fenceFor, prLinkComment, publish, renewVerdict, BODY_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
+import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 
 const DAY = 86_400;
@@ -44,6 +47,9 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     gate: CLEAN_GATE,
     sessions: SESSIONS,
     workerReport: "Did the work. Verify: the grep finds only marked lines.",
+    resume: "none",
+    resumeReport: null,
+    addressed: [],
     openFindings: [],
     ...over,
   };
@@ -61,13 +67,35 @@ const CLAIM_ROW = { id: "claim-1", issue: "SMD-1234", piece: null, holder: "agen
  * one; the step-9 (week) renewal, reached only after a clean step 8, is always clean.
  */
 type RenewScenario = "clean" | "closed" | "taken-over" | "unattributed-retry" | "unattributed-final" | "error" | "week-error";
-function stubFetch(s: RenewScenario, seq: string[] = []): { fetch: Fetch; calls: string[]; leases: number[] } {
+/** How the stub answers the stamp (`POST …/waiting`): as the REST core does for each case, or a transport failure. */
+type StampScenario = "stamped" | "unchanged" | "released" | "not-yours" | "unattributed" | "no-route" | "other-404" | "fault" | "odd-200" | "network" | "echo";
+type StampCall = { url: string; method: string; key: string | null; body: Record<string, unknown> };
+function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = "stamped"): { fetch: Fetch; calls: string[]; leases: number[]; stamps: StampCall[] } {
   const calls: string[] = [];
   const leases: number[] = [];
+  const stamps: StampCall[] = [];
   let renewN = 0;
   const resp = (status: number, b: unknown): Response => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
   const fetch: Fetch = async (url, init) => {
     calls.push(url);
+    if (url.endsWith("/waiting")) {
+      const i = (init ?? {}) as RequestInit;
+      const sent = JSON.parse(String(i.body ?? "{}")) as Record<string, unknown>;
+      stamps.push({ url, method: String(i.method), key: (i.headers as Record<string, string> | undefined)?.["x-brain-key"] ?? null, body: sent });
+      seq.push("stamp");
+      const waiting = { state: "maintainer", source: "stamp", note: sent.note };
+      if (stamp === "network") throw new Error(`ECONNRESET while sending ${String(sent.token)}`);
+      if (stamp === "unchanged") return resp(200, { outcome: "unchanged", claim: { ...CLAIM_ROW, waiting } });
+      if (stamp === "released") return resp(409, { code: "CLAIM_RELEASED", retryable: false, id: "claim-1", takenOver: false });
+      if (stamp === "not-yours") return resp(403, { code: "CLAIM_NOT_YOURS", retryable: false, id: "claim-1", ownKey: false });
+      if (stamp === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away" });
+      if (stamp === "no-route") return resp(404, { code: "NO_ROUTE" }); // the REST core's answer to a path it has no route for (rest/app.ts notFound)
+      if (stamp === "other-404") return resp(404, { code: "CLAIM_NOT_FOUND", retryable: false, id: "claim-1" });
+      if (stamp === "fault") return resp(500, { code: "FAILED", message: "set_claim_waiting failed: migration 158 is not applied" });
+      if (stamp === "odd-200") return resp(200, { claim: CLAIM_ROW });
+      if (stamp === "echo") return resp(400, { code: "REFUSED_CLAIM_INPUT", message: `could not stamp with ${String(sent.token)}` });
+      return resp(200, { outcome: "stamped", claim: { ...CLAIM_ROW, waiting } });
+    }
     try {
       const parsed = JSON.parse(String((init as RequestInit | undefined)?.body ?? "{}"));
       if (typeof parsed.lease_seconds === "number") leases.push(parsed.lease_seconds);
@@ -87,7 +115,7 @@ function stubFetch(s: RenewScenario, seq: string[] = []): { fetch: Fetch; calls:
     if (s === "taken-over") return resp(200, { claim: CLAIM_ROW, lapsed: { at: "t0", claimedSince: [{ id: "c2", holder: "someone", holderKind: "agent", ownKey: false, expiresAt: "t9" }], moreSince: 0 } });
     return resp(200, { claim: CLAIM_ROW });
   };
-  return { fetch, calls, leases };
+  return { fetch, calls, leases, stamps };
 }
 
 /** A stubbed Linear client for the PR-link comment (board.comment reads the issue then creates the comment). */
@@ -107,7 +135,7 @@ function stubGql(commentSuccess = true, seq: string[] = []): { gql: Gql; calls: 
 /** A GitHub client stub that records its arguments, so the test asserts publish passes the right branch/commit/head/base/body. */
 type PushArg = { branch: string; commit: string };
 type PrArg = { title: string; head: string; base: string; body: string };
-function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean } = {}, seq: string[] = []): { client: GitHubClient; pushes: PushArg[]; prs: PrArg[] } {
+function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean } = {}, seq: string[] = []): { client: GitHubClient; pushes: PushArg[]; prs: PrArg[] } {
   const pushes: PushArg[] = [];
   const prs: PrArg[] = [];
   const client: GitHubClient = {
@@ -115,7 +143,7 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
       seq.push("push");
       pushes.push(o);
       if (opts.pushThrows) throw new Error("git push: connection reset");
-      return opts.push === false ? { ok: false, detail: opts.pushDetail ?? "remote rejected", ...(opts.final ? { final: true } : {}) } : { ok: true };
+      return opts.push === false ? { ok: false, detail: opts.pushDetail ?? "remote rejected", ...(opts.final ? { final: true } : {}), ...(opts.unsent ? { unsent: true as const } : {}) } : { ok: true };
     },
     openDraftPr: async (o) => {
       seq.push("pr");
@@ -130,16 +158,16 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
 /** Make a PublishInput over a fresh record, and the deps, for a scenario. */
 function makePublish(
   state: string,
-  opts: { renew?: RenewScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
-): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[] } {
+  opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
+): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[]; stamps: StampCall[] } {
   const n = runSeq++;
   const run = `2026-01-02T03-04-05-${String(n).padStart(3, "0")}Z`;
   startRecord(state, { run, ticket: "SMD-1234", base: "abc1234", branch: "agent/smd-1234-fix-the-thing" });
   const dir = runDir(state, run);
   const seq: string[] = [];
-  const f = stubFetch(opts.renew ?? "clean", seq);
+  const f = stubFetch(opts.renew ?? "clean", seq, opts.stamp ?? "stamped");
   const g = stubGql(opts.comment ?? true, seq);
-  const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final }, seq);
+  const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final, unsent: opts.unsent }, seq);
   const deps: PublishDeps = { github: gh.client, fetch: f.fetch, base: "http://127.0.0.1:8010/api", brainKey: `bk${"0".repeat(60)}`, runnerDir: state, gql: g.gql, now: () => new Date("2026-01-02T03:04:05Z") };
   const precheck: PublishInput["precheck"] =
     opts.precheck === "throw"
@@ -160,7 +188,7 @@ function makePublish(
     body: "the pre-built body",
     precheck,
   };
-  return { input, deps, dir, seq, pushes: gh.pushes, prs: gh.prs, fetchCalls: f.calls, gqlCalls: g.calls, leases: f.leases };
+  return { input, deps, dir, seq, pushes: gh.pushes, prs: gh.prs, fetchCalls: f.calls, gqlCalls: g.calls, leases: f.leases, stamps: f.stamps };
 }
 
 export async function selfCheck(): Promise<number> {
@@ -266,6 +294,35 @@ export async function selfCheck(): Promise<number> {
     ok(fences % 2 === 0, `fence lines are balanced (${fences})`);
   });
 
+  await section("buildPrBody: how the resume ended is said in the runner's words, a line for each kind but none (cut 3b-2b)", () => {
+    const kinds = ["taken", "way-out", "no-commit", "not-taken"] as const;
+    const said = kinds.map((k) => resumeLine(k));
+    ok(resumeLine("none") === null && said.every((l) => l !== null && l.length < 300) && new Set(said).size === kinds.length, "none draws no line; each other kind its own short line");
+    ok(kinds.every((k) => buildPrBody(body({ resume: k }), clean).includes(resumeLine(k)!)) && !buildPrBody(body({}), clean).includes("was resumed"), "each line is in the facts section, and a run with no resume says nothing of one");
+    ok(resumeLine("way-out")!.includes("wrote no new bundle") && resumeLine("way-out")!.includes("reviewed commit is published") && !resumeLine("way-out")!.includes("below") && resumeLine("way-out", true)!.includes("its words are below"), "the way out says it wrote no new bundle and that the reviewed commit is published, and points at the worker's words only when they follow");
+  });
+
+  await section("buildPrBody: the resumed worker's words and the findings its second read found addressed are fenced, scanned sections (cut 3b-2b)", () => {
+    const b = buildPrBody(body({ resume: "way-out", resumeReport: "I stopped: the fix needs a decision.", addressed: ["rename x"], openFindings: ["add a test"] }), clean);
+    const at = (h: string) => b.indexOf(`### ${h}`);
+    ok(b.includes("its words are below") && at("Worker report") > 0 && at("The resumed worker's words") > at("Worker report") && at("Findings the review's second read found addressed") > at("The resumed worker's words") && at("Open review findings") > at("Findings the review's second read found addressed"), "the sections run: worker report, the resume's words, addressed, open");
+    ok(b.includes("I stopped: the fix needs a decision.") && b.includes("rename x"), "each carries its text, inside a fence");
+    const quiet = buildPrBody(body({ resumeReport: "   ", addressed: ["", "  "] }), clean);
+    ok(!quiet.includes("The resumed worker's words") && !quiet.includes("found addressed"), "blank words and blank findings draw no section");
+    const flagged = buildPrBody(body({ resumeReport: "my SECRET reason", addressed: ["a SECRET fix"] }), scanFor("SECRET"));
+    ok(!flagged.includes("my SECRET") && !flagged.includes("a SECRET") && (flagged.match(/_Withheld: the secret scanner/g) ?? []).length === 2, "a flagged section is withheld, each on its own");
+    const huge = "z".repeat(40_000);
+    const big = buildPrBody(body({ workerReport: huge, resumeReport: huge, addressed: [huge], openFindings: [huge] }), clean);
+    ok(big.length <= BODY_CAP && big.includes("Model output omitted") && !big.includes("zzzz"), "four sections over the cap together are dropped whole, under the cap");
+  });
+
+  await section("prTitle: `[agent]`, the ticket's own title and its id, its spaces folded, capped at GitHub's 256 (cut 3b-2b)", () => {
+    ok(prTitle("SMD-9", "Fix the thing") === "[agent] Fix the thing (SMD-9)", "the fixed category, the title, the id in parentheses");
+    ok(prTitle("SMD-9", "  Fix\n\tthe   thing ") === "[agent] Fix the thing (SMD-9)", "runs of whitespace fold to one space");
+    const long = prTitle("SMD-9", "é".repeat(400));
+    ok([...long].length === TITLE_CAP && long.startsWith("[agent] ") && long.endsWith("… (SMD-9)"), "a long title is cut to 256 characters, marked, keeping the id");
+  });
+
   await section("renewVerdict: maps each renew reply to publish / owed / hand-to-a-person", () => {
     const renewed = (over: Partial<Extract<ClaimReply, { kind: "renewed" }>>): ClaimReply => ({ kind: "renewed", claim: {} as never, revived: null, ticketClosed: null, ...over });
     ok(renewVerdict(renewed({})).ok, "a clean renewal publishes");
@@ -305,6 +362,12 @@ export async function selfCheck(): Promise<number> {
 
     const asReleased = renewVerdict({ kind: "released", claim: null, alreadyEnded: false, detail: "rel" });
     ok(!asReleased.ok && (asReleased as { handToPerson: boolean }).handToPerson, "an unexpected 'released' reply to a renew hands to a person");
+
+    const actedOf = (v: ReturnType<typeof renewVerdict>) => !v.ok && (v as { acted?: boolean }).acted === true;
+    ok(actedOf(taken) && actedOf(more) && actedOf(ended) && actedOf(held), "another claim on the work, or the claim ended, is someone's act (cut 3b-2b)");
+    const unreadable = renewVerdict(renewed({ revived: { lapsedAt: "t", others: [], unreadable: true, more: 0 } }));
+    ok(!unreadable.ok && (unreadable as { handToPerson: boolean }).handToPerson && !actedOf(unreadable) && !(unreadable as { reason: string }).reason.includes("another claim was made"), "a revival whose meanwhile claims couldn't be read is final, but nobody's act, and doesn't say another claim was made");
+    ok(!actedOf(final) && !actedOf(refused) && !actedOf(asClaimed) && !actedOf(asReleased) && !actedOf(retry) && !actedOf(err), "a refusal, a final unattributed, an unexpected reply or an outage is nobody's act");
   });
 
   await section("prLinkComment: names the PR, no model text", () => {
@@ -329,6 +392,105 @@ export async function selfCheck(): Promise<number> {
       ok(m.seq.indexOf("renew") < m.seq.indexOf("push") && m.seq.indexOf("push") < m.seq.indexOf("pr") && m.seq.indexOf("pr") < m.seq.indexOf("comment"), "the order is renew, push, PR, comment");
     });
 
+    // ── The stamp (SMD-4596) ──────────────────────────────────────────────────────────────────────────────────────
+    /** What a publish came to, but for the stamp: the fields a stamp must never move. */
+    const outcomeOf = (r: Awaited<ReturnType<typeof publish>>): string => JSON.stringify({ ...r, stamped: null });
+    const recordText = (dir: string): string => JSON.stringify(readRecord(dir));
+    const stampNotes = (dir: string): string[] => readRecord(dir).notes.filter((n) => n.includes("stamped waiting on the maintainer"));
+    const baseline = makePublish(root, {});
+    const baseResult = await publish(baseline.input, baseline.deps);
+
+    await section("publish: the claim is stamped waiting on the maintainer, once, after the PR opens and the week's lease is set", async () => {
+      const m = baseline;
+      ok(m.stamps.length === 1 && m.seq.filter((s) => s === "stamp").length === 1, `one stamp is sent (${m.stamps.length})`);
+      ok(m.stamps[0]?.url === `http://127.0.0.1:8010/api/v1/claims/${m.input.claimId}/waiting` && m.stamps[0]?.method === "POST", "to POST /v1/claims/{id}/waiting on the brain the runner claims through, the claim's id in the path");
+      ok(m.stamps[0]?.key === m.deps.brainKey && !m.stamps[0]?.url.includes(m.deps.brainKey), "with the runner's key in the x-brain-key header, never the URL");
+      ok(JSON.stringify(m.stamps[0]?.body) === JSON.stringify({ state: "maintainer", token: m.input.token, note: "draft PR #777 for review" }), "its body the state maintainer, the claim's token, and a note naming the draft: nothing else");
+      ok(stampNote(777) === "draft PR #777 for review", "the note is the runner's own words and the PR's number");
+      const renews = m.seq.map((s, i) => (s === "renew" ? i : -1)).filter((i) => i >= 0);
+      ok(m.seq.indexOf("pr") < m.seq.indexOf("stamp") && renews[1] < m.seq.indexOf("stamp") && m.seq.indexOf("stamp") < m.seq.indexOf("comment"), `the stamp comes after the draft PR and the week's renewal, before the comment (${m.seq.join(", ")})`);
+      ok(baseResult.stamped === true && baseResult.published, "the result says it was stamped");
+      ok(stampNotes(m.dir).length === 1 && stampNotes(m.dir)[0] === "the claim was stamped waiting on the maintainer", "and the run's record says so in one line");
+    });
+
+    await section("publish: a stamp the brain already holds is a stamp", async () => {
+      const m = makePublish(root, { stamp: "unchanged" });
+      const r = await publish(m.input, m.deps);
+      ok(r.stamped && outcomeOf(r) === outcomeOf(baseResult) && stampNotes(m.dir)[0]?.includes("it already read so"), "an unchanged answer counts as stamped, and the record says the claim already read so");
+    });
+
+    for (const [scenario, what, said] of [
+      ["released", "a stamp refused CLAIM_RELEASED", "refused CLAIM_RELEASED"],
+      ["not-yours", "a stamp refused CLAIM_NOT_YOURS", "refused CLAIM_NOT_YOURS"],
+      ["unattributed", "a stamp refused CLAIM_UNATTRIBUTED", "refused CLAIM_UNATTRIBUTED"],
+      ["no-route", "a brain with no such route (404 NO_ROUTE)", "the brain has no such route yet"],
+      ["other-404", "a 404 that is the claim's, not the route's", "refused CLAIM_NOT_FOUND"],
+      ["fault", "a fault (500)", "the brain answered 500 FAILED"],
+      ["odd-200", "a 200 in a shape the runner doesn't know", "answered 200 in a shape"],
+      ["network", "a network failure", "set_claim_waiting failed: ECONNRESET"],
+    ] as const) {
+      await section(`publish: ${what} — the publish stands as it was, and the record says so in one line`, async () => {
+        const m = makePublish(root, { stamp: scenario });
+        let threw = false;
+        let r;
+        try {
+          r = await publish(m.input, m.deps);
+        } catch {
+          threw = true;
+        }
+        ok(!threw && r && r.stamped === false, "publish returned a result, not stamped");
+        ok(r && outcomeOf(r) === outcomeOf(baseResult), "every other field of the result is what a publish with the stamp landed gives: published, the PR, the lease, the comment, nothing owed, no person");
+        ok(m.stamps.length === 1, `the stamp is sent once and not again (${m.stamps.length})`);
+        const notes = stampNotes(m.dir);
+        ok(notes.length === 1 && notes[0].startsWith("the claim was not stamped waiting on the maintainer (the publish stands") && notes[0].includes(said) && !notes[0].includes("\n"), `the record holds one line saying why (${notes[0] ?? "none"})`);
+        ok(readRecord(m.dir).pr === 777 && readRecord(m.dir).owed.length === 0 && readToken(claimsDir(root), m.input.claimId).lease_seconds === WEEK, "the record keeps the PR number and owes nothing, and the token file keeps the week's lease");
+        ok(m.seq.includes("comment") && m.seq.indexOf("stamp") < m.seq.indexOf("comment"), "the PR link is still commented on the ticket, after it");
+        ok(!recordText(m.dir).includes(m.input.token) && !recordText(m.dir).includes(m.deps.brainKey), "neither the token nor the key is in the record");
+      });
+    }
+
+    await section("publish: a brain that echoes the token in a stamp's refusal — masked in the record", async () => {
+      const m = makePublish(root, { stamp: "echo" });
+      const r = await publish(m.input, m.deps);
+      const notes = stampNotes(m.dir);
+      ok(r.published && !r.stamped && notes.length === 1 && notes[0].includes("refused REFUSED_CLAIM_INPUT") && notes[0].includes("wc_…"), "the refusal is recorded with the token masked");
+      ok(!recordText(m.dir).includes("a".repeat(64)), "no run of the token's digits is in the record");
+      const net = makePublish(root, { stamp: "network" });
+      await publish(net.input, net.deps);
+      ok(!recordText(net.dir).includes("a".repeat(64)) && stampNotes(net.dir)[0]?.includes("wc_…"), "nor when a thrown transport error carries it");
+      ok(stampLine({ kind: "error", detail: `x ${"y".repeat(900)}` }).length <= 400, "a long detail is cut: the line stays a line");
+      const own = stampLine({ kind: "refused", code: "CLAIM_NOT_YOURS", detail: `held under wc_${"c".repeat(64)}` });
+      ok(!own.includes("c".repeat(64)) && own.includes("refused CLAIM_NOT_YOURS"), "stampLine masks a token in a reply's detail itself, whatever the client masked");
+    });
+
+    await section("publish: no stamp before a publish that did not happen", async () => {
+      for (const [what, opts] of [
+        ["a failed precheck", { precheck: false }], ["a renewal that can't land", { renew: "error" }], ["a closed ticket", { renew: "closed" }],
+        ["a failed push", { push: false }], ["a failed draft PR", { pr: false }], ["a throwing draft PR", { prThrows: true }],
+      ] as const) {
+        const m = makePublish(root, opts as Parameters<typeof makePublish>[1]);
+        const r = await publish(m.input, m.deps);
+        ok(!r.published && !r.stamped && m.stamps.length === 0 && stampNotes(m.dir).length === 0, `${what}: nothing is stamped, and the record has no stamp line`);
+      }
+      const week = makePublish(root, { renew: "week-error" });
+      const wr = await publish(week.input, week.deps);
+      ok(wr.published && week.stamps.length === 1 && wr.stamped, "a week's renewal that failed still stamps: the PR is open and the token file holds the week's lease");
+    });
+
+    await section("publish: every result says where the sequence stopped (cut 3b-2b)", async () => {
+      const cases: [Parameters<typeof makePublish>[1], string][] = [
+        [{}, "done"], [{ precheck: false }, "precheck"], [{ precheck: "throw" }, "precheck"], [{ renew: "closed" }, "renew"],
+        [{ renew: "error" }, "renew"], [{ push: false }, "push"], [{ push: false, final: true }, "push"], [{ pr: false }, "pr"], [{ pr: false, final: true }, "pr"],
+      ];
+      const got: string[] = [];
+      for (const [scenario, step] of cases) {
+        const m = makePublish(root, scenario);
+        const r = await publish(m.input, m.deps);
+        got.push(`${r.step === step ? "" : "WRONG "}${JSON.stringify(scenario)}→${r.step}`);
+      }
+      ok(got.every((g) => !g.startsWith("WRONG")), `each stop names its step: ${got.join(", ")}`);
+    });
+
     await section("publish: the PR title is masked of tokens before it reaches GitHub", async () => {
       const m = makePublish(root, {});
       m.input.title = `[core] oops wc_${"f".repeat(64)} (SMD-1234)`;
@@ -342,6 +504,22 @@ export async function selfCheck(): Promise<number> {
       const r = await publish(m.input, m.deps);
       ok(!r.published && r.handToPerson, "not published, handed to a person");
       ok(!m.seq.includes("renew") && !m.seq.includes("push"), "no renew, no push");
+      ok(!r.closed, "a reason that isn't a closed ticket is not said closed");
+      const shut = makePublish(root, { precheck: false });
+      shut.input.precheck = async () => ({ ok: false, reason: "SMD-1234 was closed (Done)", closed: true });
+      const sr = await publish(shut.input, shut.deps);
+      ok(sr.handToPerson && sr.closed && !shut.seq.includes("renew"), "a ticket the check read closed is said closed, and not renewed");
+      const actedM = makePublish(root, { precheck: false });
+      actedM.input.precheck = async () => ({ ok: false, reason: "it was assigned to someone", acted: true });
+      const ar = await publish(actedM.input, actedM.deps);
+      ok(ar.handToPerson && ar.acted && !r.acted, "the check's word that someone acted is passed on, and a reason without it is no act (cut 3b-2b)");
+      // A check's reason can carry other people's text: the result carries it scrubbed and capped, whatever the check did.
+      const hostile = makePublish(root, { precheck: false });
+      const token = `wc_${"c".repeat(64)}`;
+      const gh = `ghp_${"d".repeat(36)}`;
+      hostile.input.precheck = async () => ({ ok: false, reason: `a live claim by codex (${token} ${gh} ${"x".repeat(5000)})` });
+      const h = await publish(hostile.input, hostile.deps);
+      ok(h.handToPerson && !h.reason.includes(token) && !h.reason.includes(gh) && h.reason.length < 2100, "a check's reason is scrubbed of tokens and capped");
     });
 
     await section("publish: the precheck THROWS — owed, not thrown (never-throws contract)", async () => {
@@ -361,11 +539,13 @@ export async function selfCheck(): Promise<number> {
       const m = makePublish(root, { renew: "closed" });
       const r = await publish(m.input, m.deps);
       ok(!r.published && r.handToPerson && !r.pushed, "not published, handed to a person, not pushed");
+      ok(r.closed, "and said closed, so the caller releases the claim and leaves the ticket as it is");
     });
 
     await section("publish: the claim taken over at renew — hand to a person", async () => {
       const m = makePublish(root, { renew: "taken-over" });
       const r = await publish(m.input, m.deps);
+      ok(!r.closed, "a claim taken over is not a closed ticket");
       ok(!r.published && r.handToPerson && !r.pushed, "not published, handed to a person, not pushed");
     });
 
@@ -396,6 +576,10 @@ export async function selfCheck(): Promise<number> {
       ok(!r.published && !r.pushed && r.leaseRenewed, "not published, not pushed, but the claim was confirmed");
       ok(r.owed.some((o) => o.kind === "publish") && !r.handToPerson, "the push failure is owed to retry, not a person's");
       ok(!m.seq.includes("pr"), "it did not open a PR");
+      ok(r.unsent === false, "a push that ran and failed, which may have landed, isn't said unsent");
+      const mu = makePublish(root, { push: false, unsent: true });
+      const u = await publish(mu.input, mu.deps);
+      ok(!u.pushed && u.unsent && u.step === "push" && u.owed.some((o) => o.kind === "publish"), "one the client says never started is said unsent: nothing reached GitHub");
     });
 
     await section("publish: a push GitHub refused for good (final) — a person's, nothing owed, no PR", async () => {

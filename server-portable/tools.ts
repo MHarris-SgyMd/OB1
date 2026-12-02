@@ -85,6 +85,8 @@ export const TOOLS = [
   // SMD-3606 PR 1b (migration 140): the operator's per-holder claim cap; past the scope, the database admits an operator key alone.
   { name: "set_work_claim_cap", scope: "write" },
   { name: "release_holder_claims", scope: "write" },
+  // SMD-4493 PR 3a (migration 160): an operator's order that ends one caller's listen streams; past the scope, the database admits an operator key alone.
+  { name: "end_listen_streams", scope: "write" },
   // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for subject keys; past the scope, the database admits an operator key alone.
   { name: "set_subject_repo", scope: "write" },
   // SMD-3671 PR 2 (migration 142): an operator's decision on a priority finding; past the scope, the database admits an operator key alone.
@@ -98,6 +100,10 @@ export const TOOLS = [
   { name: "claim_work", scope: "write" },
   { name: "renew_claim", scope: "write" },
   { name: "release_claim", scope: "write" },
+  // SMD-4596 (migration 158): whose move a claim is. The holder stamps with its token; past the scope, the database admits an operator key alone to park.
+  { name: "set_claim_waiting", scope: "write" },
+  // SMD-4596 PR 3 (migration 159): the review list, a read over the claims that wait on the maintainer.
+  { name: "review_list", scope: "read" },
 ] as const satisfies readonly ToolEntry[];
 
 /** Every tool name as a literal union — the type a tool name is checked against. */

@@ -682,7 +682,15 @@ tickets its metadata files it under (a ticket row's `issue`, a note's
 `ticket`) and the first 50 others its text mentions (the rest counted in
 `claimedNotRead`): each claim's id, ticket, piece, holder, `ownKey` when the
 holder is the caller's own key, label, times and `state`, the first ten
-(`claimedMore` the rest). Over MCP `search_thoughts`, `search_thoughts_keyword`
+(`claimedMore` the rest). A live claim whose state is known also carries
+`waiting` (SMD-4596, migration 158): its `state`, `work` (in work), `maintainer`
+(waiting on the maintainer) or `parked`, and its `source`, `stamp` or `lease`
+(read from the week's lease, not a stamp). The text says it in a few words
+after the lease's end, `…, until …, waiting on the maintainer (by a stamp)` or
+`(from its lease, not a stamp)`, and a title after `since …`. An unknown state,
+a lapsed claim, and a state that could not be read add nothing. The label never
+carries a stamp's note. The state is read in the claims' own statement, so the
+label costs no read more. Over MCP `search_thoughts`, `search_thoughts_keyword`
 and `list_thoughts` print `⚠ Claimed: SMD-3379 piece "PR 1b-2" by codex since
 …, until … (claim …, label "…")` — `lapsed at …, never released` for a lapsed
 one — the piece and label quoted on one line as the holder's own words, and
@@ -1323,7 +1331,7 @@ brains, and a key equal to it names that thought.
 ## Work claims (SMD-3598)
 
 Every brain records who holds a ticket, or one piece of it, so two agents never
-build the same change (migration 115, SMD-3597). Four tools reach it, each over REST
+build the same change (migration 115, SMD-3597). Five tools reach it, each over REST
 and MCP alike:
 
 - **`claim_work`** (`POST /v1/claims`, write scope): a ticket (`SMD-3379`) and,
@@ -1347,7 +1355,109 @@ and MCP alike:
   counted them. A count, not a sign of activity: how often a holder renews is
   set by its client (a Claude Code agent at each commit and push, and its
   session hook's timer where the claims hook is pasted; the agent runner when it
-  publishes), and a live claim is held whatever it reads.
+  publishes), and a live claim is held whatever it reads. Each claim also carries
+  `waiting`, whose move it is (migration 158, SMD-4596; below).
+- **`set_claim_waiting`** (`POST /v1/claims/{id}/waiting`, write scope; SMD-4596,
+  migration 158): a stamp saying whose move a claim is. `state` is `work` (in work)
+  or `maintainer` (waiting on the maintainer), the holder's, with the claim's
+  `token` as a renewal takes it; or `parked` and `lifted`, an operator key's, by
+  its agent id, with no token. A `maintainer` stamp may name the work it waits
+  behind (`behind_ticket`, `behind_piece`; a piece alone is a piece of the claim's
+  own ticket), and any stamp a `note` of at most 500 characters. The answer is
+  `{outcome, claim}`: `outcome` is `stamped`, or `unchanged` when the caller's last
+  stamp said the same and nothing was written, so a client may stamp at every
+  turn; `claim` carries its `waiting` as it reads now. A stamp is not a renewal:
+  no lease moves and no renewal is counted. A park stands over the holder's
+  stamps until an operator lifts it: a holder's stamp under a park is written,
+  the claim still reads `parked`, and the stamp shows as `waiting.under`. A
+  lapsed claim not yet released takes a stamp. Never a token in any answer.
+
+**Who stamps** (SMD-4596 PR 4). Three clients, each where it knows the state:
+
+- **A session's hook stamps `work`** when a prompt arrives, where the claims hook
+  is pasted (`recipes/session-capture-hook/`, 1.13.0) and the worktree holds one
+  live claim: a prompt means work has resumed. With several claims in one
+  worktree it stamps none, since a prompt does not say which it is about, and
+  the agent stamps each. It stamps nothing at a turn's end, since a turn can end
+  while the session waits on its own run.
+- **The agent stamps `maintainer`** when it hands back and the next move is the
+  maintainer's, with a `note` saying what is asked and, for a pull request
+  stacked on another, the work it waits behind (CLAUDE.md and AGENTS.md, "Claim
+  your work", step 5). An agent whose client has no such hook stamps `work`
+  itself when it resumes.
+- **The agent runner stamps `maintainer`** over REST when it publishes its draft
+  pull request (`scripts/agent-runner/publish.ts`), best-effort.
+
+A brain whose release predates the stamps has no `set_claim_waiting`. Each
+client then skips the stamp and carries on, and starts stamping by itself once
+the brain has it. `parked` and `lifted` stay the operator's.
+
+**A claim's `waiting`** is `{state, source, since, by, byKind, note, behind, under}`
+on every claim `list_claims` lists and on `set_claim_waiting`'s answer:
+
+- `state`: `work`, `maintainer`, `parked`, or null when unknown.
+- `source`: where the state came from. `stamp`: a stamp says it, at `since`, by
+  the key `by` (`byKind` its kind). `lease`: no stamp says it, or only a `work`
+  stamp more than a day old, and the claim is live under a week's lease, which a
+  session sets when its pull request opens; read as `maintainer`, with `since`
+  null. A reading, not a stamp. `unknown`: neither.
+- `note` and `behind` (`{ticket, piece}`, `piece` null for a whole ticket) are
+  the stamper's own words: data. Over MCP the text quotes them on one line.
+- `under`: the holder's newest stamp beneath a park, or the `work` stamp a lease
+  reading is read over; null otherwise.
+
+`list_claims` says whether the state was read: `waitingRead` is true, or false
+with `waitingUnread` saying why, and then every claim's `waiting` is null and
+says nothing. `before_158`: the brain has no migration 158. `ungranted`: the
+server's role lacks SELECT on `work_claim_waits`, which a role granted the
+`claims` group before 158 does; `migrate.ts --grant <role> --groups claims`
+gives it, and preflight's `ticket claims` row says so. The listing itself still
+answers in both cases. `claim_work`, `renew_claim` and `release_claim` answer a
+claim with no `waiting` field: they do not read it. `set_claim_waiting` on a
+brain before 158 is a fault naming the migration.
+
+**The review list** (`review_list`, `GET /v1/review-list`, read scope; SMD-4596,
+migration 159) answers what the maintainer should review or merge next, of the
+work already claimed. Its rows are the live claims. A claim waiting on the
+maintainer is ranked, whether a stamp says so or its week's lease is read so; a
+claim of unknown state is listed after the ranked rows with `rank` null, the
+oldest first; a claim in work and a parked one are left out and counted. The
+input is `limit` (1 to 100, 20 by default), `rise_hours` (0 to 8760; absent, the
+database's 24) and `weights`, the agenda's own, each a query parameter over REST
+(`weights[unknown]=3`). The answer is `{items, total, ranked, unknown, leftOut:
+{inWork, parked}, riseHours, weights, now}`, and each item:
+
+- `rank`, and the claim: `id`, `issue`, `piece`, `holder`, `holderKind`, `label`,
+  `claimedAt`, `expiresAt`.
+- `waiting`, as `list_claims` gives it. Its `source` says whether a stamp or the
+  lease says the claim waits; a state read from the lease is never shown as a
+  stamp.
+- `level`, the level of the claim's ticket as the agenda counts it, and
+  `levelTerm`, the term that gave it (stated, inherited, or unknown); `effective`.
+- `risen`: the row has waited at least the rise age by its stamp, and stands at
+  the top of its level. `waitedSeconds` is that wait. A row read from its lease
+  has neither: its wait is not known.
+- `gates`, the item that gave the row its key: `{key, piece, level, dueAt, from}`.
+  `from` is `gated`, what the claim's ticket gates along blocks links, as the
+  agenda reads it; or `queued`, the ticket of a row that waits behind this one.
+- `behind`: `{ticket, piece, front, ring, deep}`, the work the stamp says the claim
+  waits behind. `front` is the claim id of the ranked row on exactly that work,
+  and the row is placed after it whatever its own level. The row is ranked on
+  its own where `front` is null (that work is unclaimed, in work, parked or
+  merged), where rows wait behind each other (`ring`), and past 10 links back in
+  a chain (`deep`). `queued` counts the ranked rows placed behind a row.
+- `size`: null. Nothing states a size yet (SMD-4600).
+
+The order is the database's (docs/priority.md, "As built (SMD-4596)"). Over MCP
+the text is a heading with the counts, a line a ranked row with its place, work,
+holder, level, state and why it stands there, the rows of unknown state under a
+heading of their own, and what was left out. A note, a piece and a holder's
+name are their writers' words, quoted on one line. A weight the
+database refuses is `REFUSED_WEIGHTS` (400), as the agenda answers it. On a
+brain before 159 the read is a fault naming the migration. Under a role that may
+not read `work_claims` or `work_claim_waits` it is a fault that names the table
+and the fix, never an empty list; preflight's `review list` row says so before a
+client meets it.
 
 **The token** is a bearer secret to its key: anyone holding it under that key acts as
 the holder. It travels in a JSON body, never a URL, and as a bind parameter, never
@@ -1368,17 +1478,19 @@ calls does.
 | --- | --- | --- |
 | `WORK_CLAIMED` | 409 | A live claim covers the work. `heldBy` names each claim: id, holder, kind, times and `ownKey` (the caller's own key holds it: another session of it, or this one without its token), never its label. |
 | `CLAIM_LIMIT` | 409 | The holder already holds its cap of live claims — the operator's per-holder cap, or the built-in 50 — so a new claim is refused until one ends or an operator raises the cap (`set_work_claim_cap`). `cap` and `held` name the cap and the holder's live-claim count; a renewal is never capped (SMD-3606, migration 140). |
-| `CLAIM_NOT_YOURS` | 403 | Not this key with this token. `forced: true` means a force refused: the key is no operator by agent id. `ownKey: true`: the caller's own key holds it under a token this call did not give. |
-| `CLAIM_RELEASED` | 409 | A renewal of a claim that ended: released, or `takenOver` after it lapsed (stop work on it). `claim_work` with the caller's own ended claim's token, on that claim's work, answers it too, rather than making a new claim (SMD-3654); on other work the token is ignored and a new claim made. |
+| `CLAIM_NOT_YOURS` | 403 | Not this key with this token. `forced: true` means a force refused: the key is no operator by agent id. `ownKey: true`: the caller's own key holds it under a token this call did not give. `set_claim_waiting` answers it for a `work` or `maintainer` stamp from any caller but the holder. |
+| `CLAIM_RELEASED` | 409 | A renewal of a claim that ended: released, or `takenOver` after it lapsed (stop work on it). `claim_work` with the caller's own ended claim's token, on that claim's work, answers it too, rather than making a new claim (SMD-3654); on other work the token is ignored and a new claim made. `set_claim_waiting` answers it for any stamp of an ended claim, the holder's or an operator's. |
 | `CLAIM_NOT_FOUND` | 404 | No claim with that id. |
-| `REFUSED_CLAIM_INPUT` | 400 | An argument migration 115 refuses by its rule; `problem` names which (`ticket`, `piece`, `label`, `reason`, `token`, `lease`; `key_name`, a key named past 200 characters, is the deployment's to fix; `other`, a rule this server does not name). |
+| `REFUSED_CLAIM_INPUT` | 400 | An argument migration 115 refuses by its rule; `problem` names which (`ticket`, `piece`, `label`, `reason`, `token`, `lease`; `key_name`, a key named past 200 characters, is the deployment's to fix; `other`, a rule this server does not name). `set_claim_waiting` adds `note` and `behind` (migration 158: something to wait behind on a state other than `maintainer`, a blank piece, a claim waiting behind its own work), and answers `token` for a `work` or `maintainer` stamp sent without one. |
 | `REFUSED_CLAIM_KEY` | 403 | An ingested (importer's) key, which cannot claim. |
 | `CLAIM_CAP_UNATTRIBUTED` | 503 | `set_work_claim_cap` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `PRIORITY_UNATTRIBUTED`, for the cap setter (SMD-3606 PR 1b). |
 | `RELEASE_HOLDER_UNATTRIBUTED` | 503 | `release_holder_claims` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for the holder-release (SMD-3606 PR 3). |
+| `LISTEN_ORDER_UNATTRIBUTED` | 503 | `end_listen_streams` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for an order that ends one caller's listen streams (SMD-4493 PR 3a). |
+| `LISTEN_ORDER_TOO_SOON` | 409 | `end_listen_streams`: the name's latest order is younger than the least time between two orders on one name, 20 minutes. `orderId` is that order and `orderedAt` when it was made, `leastSeconds` the least time, and `againAt` when the next may be made. Not retryable as it stands: wait until then (SMD-4493 PR 3a). |
 | `SUBJECT_REPO_UNATTRIBUTED` | 503 | `set_subject_repo` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong or refusing (`registry_misconfigured`, `registry_refused`: not retryable until an operator acts). |
 | `SUBJECT_REPO_TOO_MANY_KEYS` | 409 | `set_subject_repo`'s mapping would move more keys than one mapping takes: `keys`, `targets` (null where the keys alone passed the cap) and `max`. Nothing is set; batching is SMD-4559. |
 | `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
-| `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, which needs the id to classify an operator. |
+| `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, or `set_claim_waiting`'s `parked` or `lifted`, each of which needs the id to classify an operator. A `parked` or `lifted` from a key the registry does not classify operator is `REFUSED_NOT_OPERATOR` (403), as the operator-only tools below answer it. On `set_claim_waiting`'s `work` or `maintainer`, `forced: false` as on a renewal: the token is the claim's, so keep it. |
 
 A whole ticket and any of its pieces are the same work; two different pieces are not.
 Each call is one statement, so its own READ COMMITTED transaction holding one ticket's
@@ -1479,6 +1591,31 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `{holder, released, claims}`: `released` the count ended, `claims` each ended claim's id,
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
+- **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PR 3a,
+  migration 160): the operator orders one caller's listen streams ended, the lever short
+  of restarting `mcp` (`docs/mcp-listen-streams.md`, decision 4). `name` is the caller's
+  whole name, 1 to 512 characters, exactly as keyed `/health` shows it under `listen`; it
+  is taken as given, white space and case counting, and is not looked up, so an order for
+  a name that holds no stream is taken and ends nothing. `reason`, 500 characters
+  at most, is kept with the order, its white space collapsed, and may not be blank
+  once cleaned of control and zero-width characters; neither may hold a NUL or a
+  lone surrogate. The order is a row in `listen_stream_orders`, kept for ever; no
+  operation lists the orders, and a reader of the database does. The answer says the
+  order was made, never what it ended: `{order: {id, name, reason, orderedBy,
+  orderedAt}, leastSeconds, againAt}` over REST; the tool's value carries the order's
+  `id` and `orderedAt`, and its `caller` and `orderedBy` where each is a plain name
+  (printable ASCII with no space, 200 characters at most) and null otherwise, the text
+  giving the name whole, in quotes. Each order has every live client of the caller open
+  its stream again, so a second on one name inside 20 minutes is refused
+  `LISTEN_ORDER_TOO_SOON` (409) with the order in the way and `againAt`: five orders then
+  span 80 minutes at the least, under the five reopens in an hour after which a client
+  waits. Past the scope, the database admits a key the operator classified `operator`, by
+  its agent id, alone, a token caller so classified among them: any other is refused
+  `REFUSED_NOT_OPERATOR` (403), before anything of the name's orders is read; while the registry
+  cannot give the key's agent id the call is refused `LISTEN_ORDER_UNATTRIBUTED` (503,
+  retryable where the registry is away), and the lever is the restart again. No MCP
+  server applies an order yet: reading one on the pass and ending the streams is
+  SMD-4493's next change, and until then an order is recorded and ends nothing.
 - **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
   migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
   GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
@@ -1604,7 +1741,7 @@ it, each over REST and MCP alike:
 | `decide_item_close` | `POST /v1/item-proposals/{id}/decision` | capture | `{outcome: accepted\|rejected, proposal, item, event}` |
 | `item_history` | `GET /v1/items/{id}` | read | `{item, events, proposals}` |
 | `list_items` | `GET /v1/items` | read | `{items, truncated}`, each item with `overdue` and `pendingProposals` |
-| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, boardSync, claimsRead, claimsLive, keyed, order, weights, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124), a tie by the sooner due time, then the more open items it unblocks (migration 137, SMD-4264), then kind and key, each with its terms, claims and blockers, a ticket with its `status` and `statusType`; a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`) |
+| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`) |
 | `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,500 to 17,200 characters at the default 8 hits and about 55,500 for the largest shape tested: each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations and 3 priorities, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers and one holder of each kind kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; each cut counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap. A query_log row of its own kind (126), saying why a board was not read |
 
 - **Capture proposes items** (SMD-3665 PR 3a). A capture that writes a thought opens a
@@ -1771,7 +1908,9 @@ MCP tools do rather than a copy of it:
   `release_stale_leases`, `run_worker`'s dry run), which the keyed REST POSTs
   (`/worker-retry-failed`, `/worker-release-leases`, `/worker-run`) call too.
   `core/claims.ts` holds the work-claim tools (`claim_work`, `renew_claim`,
-  `release_claim`, `list_claims`, SMD-3598) over migration 115's functions, and
+  `release_claim`, `list_claims`, SMD-3598; `set_claim_waiting`, SMD-4596, over
+  158's) over migration 115's functions, `core/review.ts` the review list
+  (`review_list`, SMD-4596) over 159's, and
   `core/priority.ts` and `core/items.ts` the priority and open-item tools over 116's and
   117's. `core/caller.ts` is what those three share (SMD-3780): a store call that
   returns, rather than throws, the refusal the database raised (an argument, or for
@@ -1948,15 +2087,33 @@ stripped (`X-Forwarded-Prefix`).
   by a lock ends the read at 250 ms. From the forwarder's own lookup, which
   meets the fault first when the REST core has no cached answer for the
   forwarder, it is `BUSY` with `credential: "forwarder"`, after that lookup's
-  retries, some two seconds. A name has no bound but the body's, 1 MiB, so 256
+  retries, some two seconds. Each pair also carries `order` where an operator
+  has ordered that name's listen streams ended (`end_listen_streams`,
+  migration 160): the name's latest order, as `{id, at, ageSeconds}`, its age
+  as its row was read, by the database's clock as `at` is. `ordersRead`
+  is true where every order on a name asked of is in the answer, and false
+  where the orders could not be read. They are read after the revocations,
+  their lock wait capped at 250 ms and the read at a second, and are never
+  the answer's failure: where they cannot be read (a database before 160,
+  a role without the server group's grant on `listen_stream_orders`, a
+  held table) every pair is answered with its standing and no order,
+  `ordersRead` is false, and the REST core says so in one line as that
+  begins and one as it ends. (Behind a pooler in statement mode the
+  revocations' own read fails first, and the answer is the 503.) A name
+  that holds a NUL can have no order and is left out of the read; a
+  question of such names alone reads nothing and is answered `ordersRead:
+  true`, which says nothing of whether the orders can be read. A name has
+  no bound but the body's, 1 MiB, so 256
   names of some four thousand characters each are a 413 for all of them. A
   digest read as revoked also loses the REST core's cached answer, so its key's
   next request is looked up and refused then, not up to
   `OB1_AGENT_CACHE_TTL_MS` later. The exceptions are a lookup of that key
   already in flight, which caches its earlier answer again, and a registry that
   cannot be reached at that next request, which serves the key by name. The
-  route is what the MCP server will ask of the callers whose listen streams it
-  holds (`docs/mcp-listen-streams.md`); nothing asks it yet.
+  route is what the MCP server asks, once a minute, of the callers whose listen
+  streams it holds (`docs/mcp-listen-streams.md`, SMD-4493); a server that
+  holds none asks nothing, except while a pass of its has had no answer, when
+  it asks of no caller; and no server holds one yet.
 - **Authorization** is the key's: `x-brain-key`, `x-access-key` or `Authorization:
   Bearer` — never `?key=`, which only URL-only MCP connectors need. No key or a
   wrong one is a 401 `UNAUTHORIZED`, a revoked one a 401 `REVOKED`, a busy registry
@@ -1993,7 +2150,9 @@ stripped (`X-Forwarded-Prefix`).
   (SMD-4493), where a key or a bearer token in a caller's header is refused
   403, whatever it is. So a holder of a forwarder key can ask of any digest
   whether its key is revoked or still listed, and so try guesses at a key, 256
-  a request. Guessing finds no key `keygen.ts` minted; it could find an old
+  a request; and of any caller's name, whether an operator has ordered that
+  name's listen streams ended, with the order's id and when. Guessing finds no
+  key `keygen.ts` minted; it could find an old
   single key someone chose.
   The public `/api` route deletes the header, so it is read only inside the
   stack (`rest-client/` sends it, and nothing in the stack does until the MCP
