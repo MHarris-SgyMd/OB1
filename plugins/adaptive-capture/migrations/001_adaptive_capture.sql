@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS classification_outcomes (
   -- 0 to 10, after the consistency check's penalty; 10 for a type the caller named.
   confidence      integer     NOT NULL CHECK (confidence BETWEEN 0 AND 10),
   auto_classified boolean     NOT NULL,
+  -- The caller named the type (hint_type): the classifier chose nothing, so its verdict moves no threshold.
+  hinted          boolean     NOT NULL DEFAULT false,
   title           text        NOT NULL,
   tags            text[]      NOT NULL DEFAULT '{}',
   project         text,

@@ -4920,6 +4920,10 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   assert(h.status === 200 && classifyCalls.length === 1 && h.body.classified?.type === "meeting" && h.body.classified?.confidence === 10 && h.body.auto_classify === true && userText(0).includes('you MUST answer "type": "meeting"'),
     `a type the caller names: the model told so, its own type overruled, confidence 10, one call, auto-classified (${JSON.stringify(h.body).slice(0, 200)})`);
 
+  const hDone = await ac("complete", { outcome_id: h.body.outcome_id, accepted: true });
+  assert(hDone.status === 200 && hDone.body.already === false && UUID.test(String(hDone.body.thought_id)) && hDone.body.threshold === 0.75 && (await threshold("meeting")) === undefined,
+    `completing an outcome whose type the caller named captures it and moves no threshold: the classifier chose nothing (${JSON.stringify(hDone.body).slice(0, 160)})`);
+
   // ── An answer out of shape is replaced, field by field ──
   classifying = said({ type: "recipe", title: "", tags: "not a list", project: 7, due_date: "2026-13-45", confidence: "very" });
   const odd = await ac("classify", { text: "a strange answer comes back" });
@@ -5066,7 +5070,7 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   // ── Each type's threshold and outcomes, every key's counted ──
   const ths = await ac("thresholds", {}, { as: KEYS.reader });
   const rows = ((ths.body.types ?? []) as Body[]).map((t) => [t.item_type, t.threshold, t.sample_count, t.classified, t.accepted, t.declined, t.open].join(":"));
-  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.73:3:3:2:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:0:0:1 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
+  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.73:3:3:2:1:0 lesson:0.73:1:1:1:0:0 meeting:0.75:0:1:1:0:0 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
     `thresholds, for a read key: each type in order, a type with no completion at 0.75 and no samples, its outcomes counted (${rows.join(" ")})`);
   assert(AC.defang("<Capture>") === "<_capture>" && AC.TYPES.length === 8 && AC.wellFormed("a\uD800b\uDC00c😀") === "a�b�c😀",
     "the plugin's own helpers, as exported: a lone surrogate either way round is U+FFFD, a pair is kept");

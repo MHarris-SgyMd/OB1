@@ -149,8 +149,8 @@ export default definePlugin({
           const threshold = t ? Number(t.threshold) : THRESHOLD.start;
           const auto = hint_type !== undefined || classified.confidence / 10 >= threshold;
           const [o] = await sql<{ id: string }>`
-            INSERT INTO classification_outcomes (model, item_type, confidence, auto_classified, title, tags, project, due_date, text, classified_by, classified_agent, trust)
-            VALUES (${first.model}, ${classified.type}, ${classified.confidence}, ${auto}, ${classified.title},
+            INSERT INTO classification_outcomes (model, item_type, confidence, auto_classified, hinted, title, tags, project, due_date, text, classified_by, classified_agent, trust)
+            VALUES (${first.model}, ${classified.type}, ${classified.confidence}, ${auto}, ${hint_type !== undefined}, ${classified.title},
                     (SELECT coalesce(array_agg(t ORDER BY n), '{}') FROM jsonb_array_elements_text((${JSON.stringify(classified.tags)}::text)::jsonb) WITH ORDINALITY AS x(t, n)),
                     ${classified.project}, ${classified.due_date}::date, ${text}, ${ctx.caller.name}, ${ctx.caller.agentId ?? null}, ${trust ?? null})
             RETURNING id`;
@@ -161,7 +161,7 @@ export default definePlugin({
     }),
     complete: operation({
       title: "Complete a classification with the person's verdict",
-      description: `Records whether the person accepted an outcome classify made, and, if they did, captures its text through the core as the caller (source adaptive-capture; the classification in metadata as classified_type, title, tags, project, due_date and confidence). The type's threshold then moves ${THRESHOLD.step} down when accepted (it auto-classifies sooner) or up when declined, within ${THRESHOLD.min} to ${THRESHOLD.max}. correction records the type the person said it is; the capture keeps the classifier's. An outcome is completed once: completing it again answers what the first did (already). Only the key that classified it may complete it: any other, or an id no outcome has, is NO_SUCH_OUTCOME (404). OUTCOME_BUSY (409) while another completion of it is running; ask again once it has answered. A completion holds the outcome for 300 s; one whose capture outlasts that can lose it to another completion, and is answered OUTCOME_TAKEN (409) with the thought it captured (thought_id). A refusal of the core's capture is CORE_REFUSED: 503 when the core says it is worth retrying, 422 otherwise, with the outcome left open.`,
+      description: `Records whether the person accepted an outcome classify made, and, if they did, captures its text through the core as the caller (source adaptive-capture; the classification in metadata as classified_type, title, tags, project, due_date and confidence). The type's threshold then moves ${THRESHOLD.step} down when accepted (it auto-classifies sooner) or up when declined, within ${THRESHOLD.min} to ${THRESHOLD.max}, unless the caller named the type (hint_type): the classifier chose nothing then, and nothing moves. correction records the type the person said it is; the capture keeps the classifier's. An outcome is completed once: completing it again answers what the first did (already). Only the key that classified it may complete it: any other, or an id no outcome has, is NO_SUCH_OUTCOME (404). OUTCOME_BUSY (409) while another completion of it is running; ask again once it has answered. A completion holds the outcome for 300 s; one whose capture outlasts that can lose it to another completion, and is answered OUTCOME_TAKEN (409) with the thought it captured (thought_id). A refusal of the core's capture is CORE_REFUSED: 503 when the core says it is worth retrying, 422 otherwise, with the outcome left open.`,
       scope: "capture",
       method: "POST",
       path: "/outcomes/{outcome_id}/complete",
@@ -225,12 +225,17 @@ export default definePlugin({
         }
         const step = accepted ? -THRESHOLD.step : THRESHOLD.step;
         const done = await ctx.db.tx(async (sql) => {
-          const [won] = await sql<{ item_type: string }>`
+          const [won] = await sql<{ item_type: string; hinted: boolean }>`
             UPDATE classification_outcomes
                SET user_accepted = ${accepted}, user_correction = ${correction ?? null}, thought_id = ${thoughtId}, completed_at = now(), text = NULL, claimed_at = NULL, claim_token = NULL
              WHERE id = ${outcome_id} AND completed_at IS NULL AND claim_token = ${token}::uuid
-            RETURNING item_type`;
+            RETURNING item_type, hinted`;
           if (!won) return null;
+          // A type the caller named was never the classifier's choice: its verdict moves no threshold.
+          if (won.hinted) {
+            const [held] = await sql<{ threshold: number }>`SELECT threshold FROM capture_thresholds WHERE item_type = ${won.item_type}`;
+            return held ? Number(held.threshold) : THRESHOLD.start;
+          }
           // One statement, so completions of two outcomes at once each move the threshold.
           const [t] = await sql<{ threshold: number }>`
             INSERT INTO capture_thresholds (item_type, threshold, sample_count, updated_at)
