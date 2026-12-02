@@ -1758,9 +1758,9 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     `the table's findings rows: the counts, none (before 084, why), ? when not read, no table (${[readText, quiet, staleOnly, lostFindings, noTables, pre084].map((t) => `${line(t, "Proposals")} + ${line(t, "Relations")}`).join(" / ")})`);
   // The Settled parts row (SMD-4446 PR 3a-3), under the Proposals row: the queue in the words preflight's row has, the
   // record carrying the counts; no table before 151; `?` and a Not read entry where the read did not answer.
-  const partsInfo = await brainInfo(server, async () => planted(159, { settledParts: { pending: 3, stale: 1, oldestPendingS: 172805 } }), 1000);
+  const partsInfo = await brainInfo(server, async () => planted(161, { settledParts: { pending: 3, stale: 1, oldestPendingS: 172805 } }), 1000);
   const partsTable = renderBrainInfo(partsInfo).split("\n");
-  const partsLost = renderBrainInfo(await brainInfo(server, async () => planted(159, { settledParts: null, unread: { settledParts: { reason: "refused", message: "permission denied for table settled_parts" } } }), 1000));
+  const partsLost = renderBrainInfo(await brainInfo(server, async () => planted(161, { settledParts: null, unread: { settledParts: { reason: "refused", message: "permission denied for table settled_parts" } } }), 1000));
   const partsAt = partsTable.findIndex((l) => l.startsWith("Settled parts:"));
   assert(partsAt > 0 && partsTable[partsAt - 1].startsWith("Proposals:")
       && partsTable[partsAt] === "Settled parts:   3 pending, the oldest judged 2 d ago; 1 stale — the list_settled_parts tool, or cd db && bun consolidate.ts --url $DATABASE_URL --parts, shows each with its two quotes (status stale, or --parts stale, for the stale ones)"
@@ -10368,7 +10368,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const { parsePartsCursor, partsCursor, samePartSelection, PART_SELECTION_WORDS, proposalCursor: proposalsCur, listCursor: thoughtsCur } = await import("./core/list-cursor.ts");
   const { partBlock, partQuoteText, partWaits, PARTS_WAIT_KEY, INGESTED_NOTICE } = await import("./render.ts");
   const O = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", N = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", P = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", W = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-  // A row as migration 159's listing gives it: a pending part whose older thought holds the statement, each context
+  // A row as migration 161's listing gives it: a pending part whose older thought holds the statement, each context
   // reaching its text's edge.
   const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     id: P, status: "pending", holder: "older", statement: "We ship the exporter by Friday", shown_by: "the exporter shipped on Thursday", word: "implements", word_group: "done_or_settled",
@@ -10828,7 +10828,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && filters.content[0].text === "Refused: that cursor was made with `status: all`, `judge_key: consolidate:a+b@p4d6` — pass the same filters with it, or leave out `after` to start the list again."
       && plainFilters.content[0].text === "Refused: that cursor was made with `status: pending` and no other filter — pass the same filters with it, or leave out `after` to start the list again."
       && (filters.structuredContent as { code?: unknown; made?: { list?: unknown; judgeKey?: unknown } }).code === "REFUSED_CURSOR" && (filters.structuredContent as { made?: { list?: unknown; judgeKey?: unknown } }).made?.judgeKey === "consolidate:a+b@p4d6"
-      // The hint names the listing's file by the number and the name the tree gives it (review pass 2: its own "159" was pinned).
+      // The hint names the listing's file by the number and the name the tree gives it (review pass 2: its own "161" was pinned).
       && partsHint("function list_settled_parts(text, integer, text, timestamp with time zone, uuid, integer) does not exist") === ` — ${PARTS_LISTING_HINT}` && PARTS_LISTING_HINT.includes(` needs migration ${listingFile.slice(0, 3)} (db/migrations/${listingFile})`) && /^\d{3}_parts_listing\.sql$/.test(listingFile)
       && partsHint('relation "supersession_proposals" does not exist') === "" && partsHint("boom") === ""
       // A role that may not read one of the four tables the listing reads: a group that grants it, the server's for
@@ -10926,7 +10926,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     "a timeout that says neither, and a cancel: both too": partRows[10].fix === `${CAPPED} ${OR_LOCKED}` && partRows[11].status === "warn" && partRows[11].fix === `${CAPPED} ${OR_LOCKED}`,
     // Every remedy of the row but the grant's, read as the row gives it: none names a migration, by a number or by a
     // file (review pass 4: the clause read three remedies that equalities above it already held, by a pattern that
-    // saw neither a file's name nor a number from 160 on, so it could not fail).
+    // saw neither a file's name nor a number from 162 on, so it could not fail).
     "no remedy but the grant's names a migration, by number or by file": partRows.filter((_, i) => i !== 1).every((r) => !/migration \d|\d{3}_[a-z0-9_]+\.sql|(?<![0-9])[0-9]{3}(?![0-9])/.test(r.fix ?? ""))
       && /migration 151/.test(partRows[1].fix ?? ""),
     "a table out of reach: the search path": partRows[3].status === "warn" && /search_path/.test(partRows[3].fix ?? ""),
@@ -11016,17 +11016,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && new SettledUnread("no_function").code === "no_function" && /^settled_parts_on\(uuid\[\], integer\) is not on this brain: /.test(new SettledUnread("no_function").message),
     `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws, and one the store ruled out from the catalog; the log says why once a read, a ruled-out one by its reason (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
   // Review pass 2: a failed read is said once a reason until a read succeeds. Every page read makes this read, so a
-  // line a failure was a line a search on a brain before migration 160.
+  // line a failure was a line a search on a brain before migration 162.
   const saidOnce: string[] = [];
   console.error = (l: unknown) => { saidOnce.push(String(l)); };
-  const before160 = () => settledOnPage(partsStore(Object.assign(new Error("function settled_parts_on(uuid[], integer) does not exist"), { errno: "42883" })), [{ id: O }]);
+  const before162 = () => settledOnPage(partsStore(Object.assign(new Error("function settled_parts_on(uuid[], integer) does not exist"), { errno: "42883" })), [{ id: O }]);
   let onceCounts = "threw";
   try {
     await settledOnPage(partsStore({}), [{ id: O }]);
-    const three = [await before160(), await before160(), await before160()];
+    const three = [await before162(), await before162(), await before162()];
     const afterThree = saidOnce.length;
     await settledOnPage(partsStore({}), [{ id: O }]);
-    await before160();
+    await before162();
     onceCounts = `${three.every((r) => r === null)}/${afterThree}/${saidOnce.length}`;
   } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(onceCounts === "true/1/2", `a read that fails three times for one reason is not read each time and said once; after a read that succeeds, the next failure is said again (${onceCounts})`);

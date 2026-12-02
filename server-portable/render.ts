@@ -1304,7 +1304,7 @@ const RELATIONS_UNREAD = "Judged relations could not be read: a result without a
  * named no cause, where fetch's does and the claims' and the priorities' page notes do). The value carries none, and
  * the log says a reason once until a read succeeds, so the line may be an earlier read's.
  */
-const SETTLED_UNREAD_WHY = "The server's log says why (a brain before migration 160 and a server role without SELECT on settled_parts are the two lasting causes).";
+const SETTLED_UNREAD_WHY = "The server's log says why (a brain before migration 162 and a server role without SELECT on settled_parts are the two lasting causes).";
 /**
  * The page's note where the settled parts were not read (SMD-4446 PR 3c-2). "A settled statement", and not one "a
  * later record settled": a part can stand on the newer thought of a pair, shown by the older (review pass 4).
@@ -1654,7 +1654,7 @@ const PARTS_DENIED = new Map<string, string>([
   ["ob1_agents", ` — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: ${grantGroup("server")}, which holds SELECT on it, as the capture group does`],
 ]);
 /**
- * The hint a parts listing's fault carries in the tool's text: a brain short of 159 fails naming the listing, and the
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 161 fails naming the listing, and the
  * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
