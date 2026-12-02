@@ -645,9 +645,16 @@ const APPLY_067_PARTS = "Apply db/migrations/067_pass_settles_stale.sql, then db
  * guard would refuse a hand apply ahead of 151.
  */
 const APPLY_149 = "Apply db/migrations/149_thought_validity.sql.";
+const APPLY_149_PARTS = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql — 154 last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.";
 /** The parts' table, where no ledger says whether its file is recorded: the migrator applies it and the files after it that the ledger does not record. */
 const APPLY_151 = "Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record.";
-const APPLY_149_PARTS = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql — 154 last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.";
+/**
+ * What the re-run does not mend (SMD-4446 PR 3a-3, review pass 4): a parts' table that was renamed. Run on PostgreSQL
+ * 16, the migrator's re-run made a new, empty settled_parts with its primary key alone: the three indexes 151 and
+ * the listing's file make stayed on the renamed table, whose names they keep, the run exited 0, and a part's write
+ * then raised 42P10. The row then has an empty table to count, and reads ok. So its remedy says the other step.
+ */
+const PARTS_RENAMED = "If the table still stands under another name, rename it back instead (ALTER TABLE <that name> RENAME TO settled_parts): the re-run makes a new, empty settled_parts, the indexes the old one holds keep their names, so the new one gets none, and every part's write then fails.";
 /**
  * 046's rule — the kind from the key, never the payload — stands when the audit
  * trigger's body carries its sentinel (046) or calls ob1_append_thought_event
@@ -5385,19 +5392,32 @@ if (configFailed) {
         // part, only when the table could not be read. Which parts wait for the
         // pass, and for what, is the lineage row's.
         //
-        // Review pass 3: the table not there while the ledger records 151 (dropped or renamed by hand, lost in a
-        // restore) read "migration 151 not applied", a skip with no remedy beside a ledger that says it is. The
-        // validity row and the subject repository's ask the ledger for that state, and so does this one: a
-        // failure that names the re-run, or a warning where this role cannot read the ledger.
+        // Review pass 3: the table not there while the ledger records 151 (dropped by hand, lost in a restore) read
+        // "migration 151 not applied", a skip with no remedy beside a ledger that says it is. The validity row and
+        // the subject repository's ask the ledger for that state, and so does this one: a failure that names the
+        // re-run, or a warning where this role cannot read the ledger.
+        //
+        // Review pass 4: it asks as those two do, with a read of its own. It took the table's absence from the
+        // record's catalog read, made before the ledger's: a preflight that overlapped the migrator's commit of 151
+        // saw no table and then a ledger that records it, and failed a brain that was mid-migration. And that read
+        // calls a table absent only where no schema holds the name, so a namesake outside public sent a brain with
+        // no table of its own to the search path's warning, whose remedy points the brain at the other schema.
+        // Here the table is asked for in public, after the ledger was read. The consequence named is the one true
+        // from 151 on (it named the validity tool and the listing, which are 154's and the listing file's). And the
+        // remedy says what to do with a table that was renamed, which the re-run does not mend (PARTS_RENAMED).
         {
-          const noTable = facts.settledParts === null && facts.unread.settledParts === undefined;
-          const FAULTS = "the validity tool and the parts' listing fault";
+          const probe = await sql.unsafe(`SELECT to_regclass('public.settled_parts') IS NOT NULL AS has_t`)
+            .then((r) => (r as { has_t: boolean }[])[0]?.has_t === true, () => null);
+          // A probe that failed says nothing: the record's own read answers, with why it did not.
+          const noTable = probe === false;
+          const FAULTS = "every read and write of a settled part faults";
           if (noTable && ledger.has("151")) {
-            add("settled parts", "fail", `migration 151's settled_parts missing though the ledger records 151; ${FAULTS}`, ledgerRemedy("151", APPLY_151));
+            add("settled parts", "fail", `migration 151's settled_parts missing though the ledger records 151; ${FAULTS}`, `${ledgerRemedy("151", APPLY_151)} ${PARTS_RENAMED}`);
           } else if (noTable && ledgerPresent && !ledgerRead) {
-            add("settled parts", "warn", `settled_parts missing, and ${whyUnread}, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, ledgerRemedy("151", APPLY_151));
+            add("settled parts", "warn", `settled_parts missing, and ${whyUnread}, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, `${ledgerRemedy("151", APPLY_151)} ${PARTS_RENAMED}`);
           } else {
-            const r = settledPartsRow(facts.settledParts, facts.unread.settledParts);
+            // No table in public and no ledger that records 151: the skip, whatever another schema holds.
+            const r = noTable ? settledPartsRow(null, undefined) : settledPartsRow(facts.settledParts, facts.unread.settledParts);
             add("settled parts", r.status, r.detail, r.fix);
           }
         }

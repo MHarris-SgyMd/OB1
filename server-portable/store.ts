@@ -748,9 +748,12 @@ export type CaptureResult = {
 
 /**
  * A proposal's statuses (029's CHECK; `stale` since 063) and its verdicts, one list each. The row's type below, the
- * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there) and the checks a reply
- * makes of a value (render.ts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in four
- * places, and a status added to one would have printed in a reply's text and come out null in its value).
+ * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there), the words the CLI's
+ * --list takes (db/consolidate.ts) and the checks the settled parts' reply makes of a whole-thought proposal's status
+ * and verdict (render.ts's safeParts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in
+ * four places, and a status added to one would have printed in a reply's text and come out null in its value).
+ * The proposals' own listing gives a row's status and verdict in its value as they come, as it did before this
+ * list was one (review pass 4: this said every reply's checks are made from these).
  */
 export const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
 export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
@@ -3541,12 +3544,12 @@ export interface ThoughtStore {
   /**
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
    * of each in the order its text says them and how many stand in all: migration 160's read (parts-on.ts; SMD-4446
-   * PR 3c). A part stands on its thought while the text says the statement: a text unmoved since the part was judged is
-   * not judged again, and one that has moved is asked for whole words. The reads use it to SHOW a
-   * thought's parts: it labels, and ranks nothing. `words`: with the other thought's words and head, as fetch shows
-   * a part, or without them, left in the database, as a page marks one. Empty when nothing is given or none holds a
-   * part. Throws on a schema before 160 or for a role that may not read the parts: the label's reader
-   * (core/settled.ts) takes that as not read, and the read it labels goes on.
+   * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
+   * and ranks nothing. `words`: with the other thought's words and head, as fetch shows a part, or without them,
+   * left in the database, as a page marks one. Empty when nothing is given or none holds a part. Throws on a schema
+   * before 160 or for a role that may not read the parts (SqlStore: SettledUnread, the catalog asked and no
+   * statement sent to fail; PR 3c-1's review pass 4), and for any other fault: the label's reader
+   * (core/settled.ts) takes each as not read, and the read it labels goes on.
    */
   settledPartsAmong(ids: string[], per: number, words: boolean): Promise<Record<string, PartsOn>>;
 

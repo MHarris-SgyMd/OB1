@@ -157,7 +157,8 @@ export interface DatabaseFacts {
    * judged, by the database's clock (null when none is pending). A pending part whose text has moved since it was
    * judged counts as pending here: which parts wait for the pass, and for what, is consolidate.ts --status's count
    * and preflight's lineage row's, which compare the texts. Null when the table is absent (no `unread` entry: before
-   * 151) or not read (`unread` names it). Not a stats read: preflight's settled parts row reads it.
+   * 151, or a table gone from a brain past it, which each row tells apart by the ledger) or not read (`unread` names
+   * it). Not a stats read: preflight's settled parts row reads it.
    */
   settledParts: SettledPartsQueue | null;
   /**
@@ -1535,6 +1536,10 @@ export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | 
 /** The server group's grant on the parts' store, as the settled parts row names it (settledPartsRow, below). */
 const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role).";
 
+/** What a timeout of the settled parts' read is answered with (settledPartsRow, below): a lock Postgres names, or else both things it can be. */
+const PARTS_LOCKED = "A migration or a long transaction holds a lock on settled_parts: run preflight again once it has finished.";
+const PARTS_CAPPED = "The count outran the statement cap: it reads every undecided part. Count them with no cap of this read's: cd db && bun consolidate.ts --url <the owner's connection string> --status. If the role's or the database's own statement_timeout is shorter than the count, that is the cap.";
+const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration or a long transaction holds settled_parts, and preflight run again once it has finished reads it.";
 /**
  * The settled parts' queue, in one wording for brain_info's row and preflight's (SMD-4446 PR 3a-3): ok with the pending,
  * the oldest's age and the stale, and where each part is shown; a skip before 151; a warning when the read was refused
@@ -1545,14 +1550,17 @@ const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the
  * transaction holds and which passes, or the statement cap, which the count outran. Review pass 3: one paragraph
  * answered both, and its one step for the cap was to apply the listing's migration "where the ledger stops short",
  * which is nowhere on a stack brain, whose migrator runs before preflight. The count can be read with no cap of
- * this read's, and the row says how. It names no migration by number.
+ * this read's, and the row says how. A timeout's remedies name no migration by number.
+ *
+ * Review pass 4: a lock is the whole answer only where Postgres says a lock stopped the read. A statement timeout
+ * was answered with the cap alone, and a wait on a lock ends as one wherever the role's or the database's own
+ * statement_timeout is no longer than this read's second for a lock: the row then told the operator to count a
+ * table that a migration held. Every timeout that names no lock gets both answers now, a statement's among them.
  */
-const PARTS_LOCKED = "A migration or a long transaction holds a lock on settled_parts: run preflight again once it has finished.";
-const PARTS_CAPPED = "The count outran the statement cap: it reads every undecided part. Count them with no cap of this read's: cd db && bun consolidate.ts --url <the owner's connection string> --status. If the role's or the database's own statement_timeout is shorter than the count, that is the cap.";
 export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
-    const timeout = /lock timeout/.test(u.message) ? PARTS_LOCKED : /statement timeout/.test(u.message) ? PARTS_CAPPED : `${PARTS_LOCKED} With nothing holding it: ${PARTS_CAPPED.charAt(0).toLowerCase()}${PARTS_CAPPED.slice(1)}`;
+    const timeout = /lock timeout/.test(u.message) ? PARTS_LOCKED : `${PARTS_CAPPED} ${PARTS_OR_LOCKED}`;
     return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout, reads: "settled_parts" });
   }
   if (f.pending === 0 && f.stale === 0) return { status: "ok", detail: "none pending" };
@@ -2758,12 +2766,22 @@ function proposalsLine(db: DatabaseSummary): string {
   return `${p.pending} pending (the oldest judged ${p.oldestPendingS === null ? "?" : `${ago(p.oldestPendingS)} ago`}${boardTail(p.boardPairs, db.unread["proposals.boardPairs"])})${stale}`;
 }
 
-/** The Settled parts row (SMD-4446 PR 3a-3): the queue, none, or why it was not read. */
-export function settledPartsLine(db: Pick<DatabaseSummary, "settledParts" | "unread">): string {
+/**
+ * The Settled parts row (SMD-4446 PR 3a-3): the queue, none, or why it was not read. A brain with no table says
+ * migration 151 is not applied, unless the record's own ledger fact says the brain is at 151 or past it: then the
+ * table is gone from a brain that had it, and the row says so and names preflight, whose row fails there with the
+ * remedy (review pass 4: this row said "not applied" a few rows under "Migrations: 159 applied", while preflight
+ * on the same read failed). The fact is the ledger's highest number, absent where the ledger was not read.
+ */
+export function settledPartsLine(db: Pick<DatabaseSummary, "settledParts" | "unread"> & { highestMigration?: number | null }): string {
   const f = db.settledParts;
   if (f === null) {
     const u = db.unread.settledParts;
-    return u ? `? (${deniedObject(u.message)?.name ?? "settled_parts"} ${unreadWords(u)})` : "no table — migration 151 is not applied";
+    if (u) return `? (${deniedObject(u.message)?.name ?? "settled_parts"} ${unreadWords(u)})`;
+    const at = db.highestMigration ?? null;
+    return at !== null && at >= 151
+      ? `no table, though the ledger is at migration ${pad3(at)} and 151 makes it — preflight's settled parts row says how to mend it`
+      : "no table — migration 151 is not applied";
   }
   // Read, the words are preflight's row's (settledPartsRow): one wording.
   return settledPartsRow(f, undefined).detail;

@@ -27,7 +27,7 @@ import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartPosition, type PartStatus } from "./part-listing.ts";
-import { partsOn, type PartsOn } from "./parts-on.ts";
+import { partsOn, partsUnreadNow, SettledUnread, type PartsOn, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
@@ -261,6 +261,8 @@ export class SqlStore implements ThoughtStore {
    * answer pays nothing more. "Unreadable" is never remembered: there the catalog is asked at each read (review pass 1).
    */
   private waitingReadableAt = 0;
+  /** The same for migration 160's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
+  private settledReadableAt = 0;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
   constructor(url: string, opts: { max?: number; pluginPassword?: string } = {}) {
@@ -1826,10 +1828,36 @@ export class SqlStore implements ThoughtStore {
     return listParts(this.sql, opts);
   }
 
+  /**
+   * Null when migration 160's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
+   * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the read cannot be
+   * made, one small catalog read at each label, never a statement sent to fail and its ERROR line in the Postgres
+   * log (PR 3c-1's review pass 4: fetch sent one at every call, on a brain before 160 and for a role without the
+   * table; with this cut every page read would have).
+   */
+  private async settledUnreadNow(): Promise<PartsUnread | null> {
+    if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
+    const unread = await partsUnreadNow(this.sql);
+    if (unread === null) this.settledReadableAt = Date.now();
+    return unread;
+  }
+
   async settledPartsAmong(ids: string[], per: number, words: boolean): Promise<Record<string, PartsOn>> {
     // Migration 160, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
-    return partsOn(this.sql, idList(ids), per, words);
+    // The catalog is asked first (settledUnreadNow), and a read it rules out is refused as SettledUnread with no
+    // statement sent. A statement that fails all the same, "readable" remembered from before a migration was undone
+    // or a grant revoked, or any other fault (a lock's 55P03 among them), drops the memory: the next read asks again.
+    const asked = idList(ids);
+    if (asked.length === 0) return {};
+    const unread = await this.settledUnreadNow();
+    if (unread !== null) throw new SettledUnread(unread);
+    try {
+      return await partsOn(this.sql, asked, per, words);
+    } catch (e) {
+      this.settledReadableAt = 0;
+      throw e;
+    }
   }
 
   async listChanges(f: ChangeFilters): Promise<AuditChange[]> {

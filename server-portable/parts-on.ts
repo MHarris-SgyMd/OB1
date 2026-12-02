@@ -25,8 +25,9 @@ export type PartOther = { id: string; created_at: string | null; trust: string |
  * other thought's, each as the part's row keeps them; `shownBy` is null where the read was asked for no words. `group` is what anything that acts on a part reads (151's
  * word_group), `word` the writer's label, kept as data. `otherIs`: which of the pair the other thought is, by capture
  * order. `holderEdited`: the thought's text has moved since the part was judged, the statement still in it.
- * `shownByInText`: the other thought's text says the words that show it, as written or as the fold reads them. A text
- * unmoved since the part was judged is not judged again; one that has moved is asked for whole words.
+ * `shownByInText`: the other thought's text says the words that show it, as written or as the fold reads them. When
+ * a part stands, and how a text is asked for a quote, is the function's rule: 160's header, item 2, and its COMMENT
+ * (PR 3c-1's review pass 4: the rule was written out here as well, one of a dozen copies to keep alike).
  */
 export type PartOn = {
   id: string;
@@ -60,6 +61,40 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
     holderEdited: r.holder_edited === true,
     shownByInText: r.shown_by_in_text === true,
   };
+}
+
+/** Why 160's read cannot be made on a brain, as its catalog says it: the function is not there, or this role holds no SELECT on the parts' table. */
+export type PartsUnread = "no_function" | "ungranted";
+const UNREAD_WHY: Record<PartsUnread, string> = {
+  no_function: "settled_parts_on(uuid[], integer) is not on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
+  ungranted: "this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant",
+};
+/**
+ * The parts cannot be read, and the catalog said so before a statement was sent to fail (PR 3c-1's review pass 4).
+ * `code` is the reason, where a statement that failed carries Postgres's `errno`: the label's reader logs whichever
+ * it is given.
+ */
+export class SettledUnread extends Error {
+  readonly code: PartsUnread;
+  constructor(why: PartsUnread) {
+    super(UNREAD_WHY[why]);
+    this.name = "SettledUnread";
+    this.code = why;
+  }
+}
+
+/**
+ * Null when the read can be made, else why not. Asked of the catalog through to_regprocedure and to_regclass, which
+ * raise for nothing that is not there and find a name along the search path, as the statement itself does: the form
+ * of store-sql.ts's waitingUnreadNow, which says why each is asked so. Neither waits on a lock held on the table
+ * (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at once). A table gone from under the function, which is
+ * made by hand and which preflight fails, is not told apart here: the statement is sent and fails, as any other fault.
+ */
+export async function partsUnreadNow(sql: SQL): Promise<PartsUnread | null> {
+  const [r] = (await sql`
+    SELECT to_regprocedure('settled_parts_on(uuid[], integer)') IS NOT NULL AS reader,
+           CASE WHEN to_regclass('settled_parts') IS NULL THEN NULL ELSE has_table_privilege('settled_parts', 'SELECT') END AS granted`) as { reader: boolean; granted: boolean | null }[];
+  return !r?.reader ? "no_function" : r.granted === false ? "ungranted" : null;
 }
 
 /**

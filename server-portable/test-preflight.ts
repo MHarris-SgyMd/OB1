@@ -2845,7 +2845,6 @@ else {
   // oldest pending part's age, the stale beside them, a decided part not counted, and the age the oldest PENDING
   // part's, an older stale one beside it. The parts are rows made by hand, as the one above is, each with a time of
   // its own given at the insert: 151's trigger keeps a row's judged_at.
-  const partsBase = (await claims`SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'stale')::int AS stale FROM settled_parts`)[0] as { pending: number; stale: number };
   const handPart = (o: string, n: string, statement: string, status: string, age: string) =>
     `('${o}'::uuid, '${n}'::uuid, 'older', '${statement}', 'the words that show it', 'resolves', 'for the settled parts row', ${fpNow(o)}, ${fpNow(n)}, 'consolidate:for-the-parts-row@p4d6', now() - interval '${age}', '${status}', ${status === "accepted" || status === "rejected" ? "now()" : "NULL"})`;
   const insertParts = async (values: string[]) => ((await claims.unsafe(`
@@ -2858,8 +2857,7 @@ else {
   const partsQueued = await run(SQL_ENV);
   await claims.unsafe(`DELETE FROM settled_parts WHERE id IN (${queueParts.map((id) => `'${id}'`).join(", ")})`);
   const PARTS_LIST = "cd db && bun consolidate.ts --url $DATABASE_URL --parts";
-  assert(partsBase.pending === 0 && partsBase.stale === 0
-      && row(partsQueued.out, "settled parts").trimEnd().endsWith(`  2 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
+  assert(row(partsQueued.out, "settled parts").trimEnd().endsWith(`  2 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
       && /^\s*✓\s+settled parts\s+2 pending, /m.test(partsQueued.out),
     `the settled parts row counts the pending with the oldest pending part's age and the stale beside them, not a decided part and not an older stale one's age, ok — a queue, not a fault (${row(partsQueued.out, "settled parts").trim().slice(0, 240)})`);
   await claims`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.8, 'stub reason', 0.9, ${CONS}, NULL)`;
@@ -3415,6 +3413,11 @@ else {
   await parts067.unsafe(`ALTER TABLE settled_parts_away RENAME TO settled_parts`);
   assert(pre067NoParts.code === 0 && /!  lineage\s+every derived row has its lineage row, but rebuild_derived is from before 067/.test(pre067NoParts.out) && /Apply db\/migrations\/067_pass_settles_stale\.sql, then db\/migrations\/150_rebuild_requeues_tags\.sql — 150 last defines rebuild_derived/.test(fix(pre067NoParts.out, "lineage")) && !/settled_parts/.test(fix(pre067NoParts.out, "lineage")),
          `…and 067 then 150 on a brain with no parts' table (${fix(pre067NoParts.out, "lineage").trim().slice(0, 240)})`);
+  // SMD-4446 PR 3a-3, review pass 4. The settled parts row on that brain, which keeps no ledger: the skip, with no
+  // remedy. (Six runs reached this arm and none read it, so the row could warn or fail every brain from before 151
+  // with every suite passing.)
+  assert(/^\s*·\s+settled parts\s+not checked — settled_parts does not exist \(migration 151 not applied\)\s*$/m.test(pre067NoParts.out) && fix(pre067NoParts.out, "settled parts") === "",
+         `…and its settled parts row is the skip of a brain from before 151, with no remedy (${row(pre067NoParts.out, "settled parts").trim().slice(0, 160)})`);
   // The remedy followed, a file at a time: 067 alone leaves rebuild_derived with no arm for a part and none that
   // requeues a tags row, the walk with no part in its order and the lineage writer, 063's, refusing the kind; the
   // parts' file after it puts all of them back, 150's arm with its own.
@@ -3868,7 +3871,7 @@ else {
       try { noParts = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (heldParts) await claims.unsafe("GRANT SELECT ON settled_parts TO ob1_pf_capture"); }
       // The function gone while the ledger records 149 (a --baseline adoption): a failure naming the re-run, not a skip —
       // read as the owner, who reads the ledger; this role cannot, and is told so in a warning.
-      let noFn: { out: string }, noFnUnread: { out: string }, noFnNoParts: { out: string }, noPartsRecorded: { out: string };
+      let noFn: { out: string }, noFnUnread: { out: string }, noFnNoParts: { out: string }, noPartsRecorded: { out: string }, noPartsUnrecorded: { out: string }, refusedBesideLedger: { out: string };
       // This suite's brain keeps no ledger: plant one recording 149 (as [ledger] below plants 014's), removed after.
       const plantedLedger = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
       if (plantedLedger) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
@@ -3884,13 +3887,22 @@ else {
         // A brain from before the parts' table: the by-hand remedy is 149's alone (the migrator applies the stale
         // parts' file in its turn, and its guard would refuse a hand apply ahead of 151).
         await claims.unsafe("ALTER TABLE settled_parts RENAME TO settled_parts_away_pf");
-        try { noFnNoParts = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER TABLE settled_parts_away_pf RENAME TO settled_parts"); }
+        // …and as the owner, who reads a ledger that records 149 and not 151: the skip (review pass 4).
+        try { noFnNoParts = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); noPartsUnrecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally { await claims.unsafe("ALTER TABLE settled_parts_away_pf RENAME TO settled_parts"); }
         // SMD-4446 PR 3a-3, review pass 3. The parts' table gone while the ledger records 151, read as the owner, who
         // reads the ledger: a failure that names the re-run, as the validity row's above. (It skipped as "migration
         // 151 not applied", beside a ledger that says it is, and named no remedy.)
         const added151 = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('151_settled_parts.sql', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+        // Review pass 4. A role refused the table, beside a ledger that records 151: the table is there, so the row
+        // is the grant's warning and never "missing" (the refused run above is made before any ledger stands).
+        await claims.unsafe("REVOKE SELECT ON settled_parts FROM ob1_pf_capture");
+        try { refusedBesideLedger = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (heldParts) await claims.unsafe("GRANT SELECT ON settled_parts TO ob1_pf_capture"); }
         await claims.unsafe("ALTER TABLE settled_parts RENAME TO settled_parts_away_pf");
+        // …beside a table of that name in another schema, which is no table of this brain's (review pass 4: the
+        // row took "no table" to mean none in any schema, so a namesake sent it to the search path's warning).
+        await claims.unsafe("CREATE SCHEMA IF NOT EXISTS pf_namesake; CREATE TABLE IF NOT EXISTS pf_namesake.settled_parts (id int)");
         try { noPartsRecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } finally {
+          await claims.unsafe("DROP TABLE IF EXISTS pf_namesake.settled_parts; DROP SCHEMA IF EXISTS pf_namesake");
           await claims.unsafe("ALTER TABLE settled_parts_away_pf RENAME TO settled_parts");
           if (added151) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '151_settled_parts.sql' AND sha256 = 'test'`);
         }
@@ -3914,10 +3926,18 @@ else {
       // test-server's row.)
       assert(/^\s*!\s+settled parts\s+could not verify: permission denied for table settled_parts/m.test(noParts.out)
              && /^\s*→ Grant the server's role SELECT on settled_parts — the server group's row \(SMD-4446, migration 151\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture,server/.test(fix(noParts.out, "settled parts"))
-             && /^\s*!\s+settled parts\s+settled_parts missing, and .*so whether migration 151 is recorded is unknown; if it is, the validity tool and the parts' listing fault\s*$/m.test(noFnNoParts.out)
+             && /^\s*!\s+settled parts\s+settled_parts missing, and .*so whether migration 151 is recorded is unknown; if it is, every read and write of a settled part faults\s*$/m.test(noFnNoParts.out)
              && /Apply db\/migrations\/151_settled_parts\.sql and the migrations after it: .* — or, if the ledger already records 151 /.test(fix(noFnNoParts.out, "settled parts"))
-             && /^\s*✗\s+settled parts\s+migration 151's settled_parts missing though the ledger records 151; the validity tool and the parts' listing fault\s*$/m.test(noPartsRecorded.out)
-             && /^\s*→ The ledger records that migration but the schema installed is older/.test(fix(noPartsRecorded.out, "settled parts")),
+             && /^\s*✗\s+settled parts\s+migration 151's settled_parts missing though the ledger records 151; every read and write of a settled part faults\s*$/m.test(noPartsRecorded.out)
+             && /^\s*→ The ledger records that migration but the schema installed is older/.test(fix(noPartsRecorded.out, "settled parts"))
+             // Review pass 4: both remedies say what to do with a table that was renamed, which the re-run does not mend.
+             && [noPartsRecorded, noFnNoParts].every((r) => fix(r.out, "settled parts").includes(" If the table still stands under another name, rename it back instead (ALTER TABLE <that name> RENAME TO settled_parts): "))
+             // …a ledger that is read and stops before 151 is the skip, with no remedy (on a brain that keeps a ledger of its own, which records 151, the failure)…
+             && (plantedLedger ? /^\s*·\s+settled parts\s+not checked — settled_parts does not exist \(migration 151 not applied\)\s*$/m.test(noPartsUnrecorded.out) && fix(noPartsUnrecorded.out, "settled parts") === ""
+                               : /^\s*✗\s+settled parts\s+migration 151's settled_parts missing though the ledger records 151/m.test(noPartsUnrecorded.out))
+             // …and a role refused the table beside a ledger gets the grant, as it does with none.
+             && /^\s*!\s+settled parts\s+could not verify: permission denied for table settled_parts/m.test(refusedBesideLedger.out) && /Grant the server's role SELECT on settled_parts/.test(fix(refusedBesideLedger.out, "settled parts"))
+             && !/settled parts\s+.*missing/.test(row(refusedBesideLedger.out, "settled parts")),
         `…and the settled parts row: without SELECT on settled_parts a warning with the server group's grant, not a skip; without the table, a failure with the re-run where the ledger records 151, and a warning naming both remedies where the ledger cannot be read (${row(noParts.out, "settled parts").trim().slice(0, 120)} | ${row(noFnNoParts.out, "settled parts").trim().slice(0, 120)} | ${row(noPartsRecorded.out, "settled parts").trim().slice(0, 120)})`);
       // …and the work claims (review pass 2), which place a waiting part behind a failed one: a server's role holds no
       // SELECT there unless extraction or the subject pool is on. One part is made to wait, between two thoughts with

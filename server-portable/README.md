@@ -896,12 +896,23 @@ An accepted part shows on its thought when it is fetched, and the search and lis
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
 where each is shown; `none pending` when there is none, `no table — migration
-151 is not applied` before 151, and `?` when its read did not answer. A pending
+151 is not applied` before 151, `no table, though the ledger is at migration …`
+where the table is gone from a brain at 151 or past it (it names preflight,
+whose row fails there), and `?` when its read did not answer. A pending
 part whose text has moved since it was judged counts as pending here:
 `consolidate.ts --status` and preflight's `lineage` row say which parts wait
 for the pass, and for what. Preflight's `settled parts` row says the queue in
-the same words. It never warns for a queue, only for a read that did not
-answer, and skips before 151.
+the same words. It never warns for a queue. It warns for a read that did not
+answer, with that read's own remedy: the server group's grant, or for a
+timeout the count (`consolidate.ts --status`) and the wait for a lock, a lock
+alone where Postgres names one. It skips before 151. And it **fails**, which
+stops a start, where `settled_parts` is missing from `public` though the
+ledger records 151: every read and write of a settled part faults there. Its
+remedy is the migrator's re-run, or, where the table still stands under
+another name, renaming it back: the re-run does not mend a rename (it makes
+a new, empty table without the old one's indexes). Where the role cannot
+read the ledger the same state is a warning that names both remedies
+(review passes 3 and 4).
 `Findings` is what became of the findings board-sync posted to the board
 (SMD-2681's `board_findings_posted`, SMD-2682), one per ticket pair and word
 this brain posted: accepted (its proposal accepted, or the board linking the
@@ -1173,8 +1184,9 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
   is the thought's own. REST's title is unmarked: `settled` and `settledMore` say it there.
 - **`settled: null`** says the parts couldn't be read, and the fetch goes on. The log says why once a reason, until a
   read of the parts succeeds, a page's among them: the line may be an earlier read's, a search's hours before. Over
-  MCP the title then starts `[settled parts not read]` and a `settledNote` says so; REST's answer carries
-  `settled: null` alone.
+  MCP the title then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause;
+  REST's answer carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 160's own bound,
+  as 098's): past that it is not read.
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
   - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
     mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
@@ -1205,7 +1217,9 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
 - **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
-the first, or a brain before 160, gives `settled: null`.
+the first, or a brain before 160, gives `settled: null`. The store asks the catalog for both before it reads, and
+remembers for a minute that it could read, so neither sends a statement to fail at every fetch and every page read
+(PR 3c-1's review pass 4).
 
 ## Worker-queue write actions
 

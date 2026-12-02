@@ -5,12 +5,9 @@
 // done. A reviewer's accept makes it stand: the accept supersedes and demotes nothing, and a read of the thought says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
 // PR 3). One rule for every read, migration 160's: an accepted part stands on its thought while the thought's text
-// says the statement, both read as the part's identity reads a statement. A text unmoved since the part was judged is
-// not judged again (review pass 3), and one that has moved is asked for whole words, so a statement edited
-// out, or that an edit ran on into a letter or digit, is on no read, and a pending, stale or rejected part never is.
-// One an edit continued past a punctuation mark ("$5" to "$5.50") still stands, with `editedSince` true (SMD-4638).
-// Standing is read from the words each time: a statement that is in the text again is shown again. The parts of
-// a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
+// says the statement. The rule whole, with what an edit does to a part, is that file's header (item 2) and the
+// function's COMMENT, and is not written out here (PR 3c-1's review pass 4: it was, one of a dozen copies). The
+// parts of a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
 //
 // fetch gives each part whole: the statement (the thought's own words), the words that show it and the thought they
 // are from, with its trust. MCP's reply marks that thought's title where it is outside text, as a relation's other
@@ -96,7 +93,9 @@ const SETTLED_LABEL = "settled";
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 160, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
- * thought with none is absent. The
+ * thought with none is absent. SqlStore tells the first two from the catalog and throws its own SettledUnread, so no
+ * statement is sent to fail at each read (PR 3c-1's review pass 4); a lock not granted in the function's 200 ms is
+ * one of the reads that fail. The
  * superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there
  * `supersededBy` reads null and nothing is said (PR 3c-1's review pass 2: this said every failed read gives null;
  * SMD-4639). A store whose read throws is taken as not read, as the parts' is, and so is a part the shape refuses.

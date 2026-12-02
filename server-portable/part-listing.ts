@@ -41,13 +41,14 @@ export const PART_CONTEXT = 120;
 export type PartQuote = { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean };
 
 /**
- * One thought of a part's pair as it is now: `head` its first 200 characters, `edited` whether its text has moved
+ * One thought of a part's pair as it is now: `head` its first 200 characters and `headMore` whether its text goes on
+ * beyond them (review pass 4: a reader told that from the cleaned head's length), `edited` whether its text has moved
  * since the part was judged, `trust` the word its text was written under (`ingested`: outside text, which a listing
  * marks before it prints the text, SMD-1724; null where none is recorded), and `supersededBy` the thought that
  * supersedes it now: its newest successor by capture time, as every read of a thought names one (068's rule; review
  * pass 2: the listing named the first, as the proposals' listing does, 094); null when none does.
  */
-export type PartSide = { id: string; created_at: string | null; head: string; edited: boolean; trust: string | null; supersededBy: string | null };
+export type PartSide = { id: string; created_at: string | null; head: string; headMore: boolean; edited: boolean; trust: string | null; supersededBy: string | null };
 
 /**
  * The whole-thought proposal on a part's pair (029 holds one a pair): `supersedingId` the thought an accept made
@@ -91,20 +92,31 @@ export type PartPage = { parts: SettledPart[]; next: PartPosition | null; remain
 
 const text = (v: unknown): string | null => (v == null ? null : String(v));
 
+/**
+ * The thought that holds a part's statement, as every reader takes it: `newer`, or else `older`. 151's CHECK admits
+ * the two words alone; a value off the wire can carry another, and it is read as the older thought's. One rule for
+ * the listing's row, the block and the reply's value (SMD-4446 PR 3a-2, review pass 4: each had typed it, and the
+ * two in render.ts had each read the raw word once in an earlier pass).
+ */
+export const holderOf = (p: { holder?: unknown }): "older" | "newer" => (p.holder === "newer" ? "newer" : "older");
+/** The quote a part takes from one side: the statement from its holder, the words that show it from the other thought. */
+export const sideQuote = (p: { holder?: unknown; statement: PartQuote; shownBy: PartQuote }, side: "older" | "newer"): PartQuote =>
+  holderOf(p) === side ? p.statement : p.shownBy;
+
 /** list_settled_parts's row → SettledPart. */
 export function normalisePart(r: Record<string, unknown>): SettledPart {
   const quote = (name: "statement" | "shown_by"): PartQuote =>
     ({ text: String(r[name]), inText: r[`${name}_in_text`] === true, before: text(r[`${name}_before`]), after: text(r[`${name}_after`]),
        moreBefore: r[`${name}_more_before`] === true, moreAfter: r[`${name}_more_after`] === true });
   const side = (name: "older" | "newer"): PartSide =>
-    ({ id: String(r[`${name}_id`]), created_at: isoTimestampOrNull(r[`${name}_created_at`]), head: String(r[`${name}_head`] ?? ""), edited: r[`${name}_edited`] === true,
+    ({ id: String(r[`${name}_id`]), created_at: isoTimestampOrNull(r[`${name}_created_at`]), head: String(r[`${name}_head`] ?? ""), headMore: r[`${name}_head_more`] === true, edited: r[`${name}_edited`] === true,
        trust: text(r[`${name}_trust`]), supersededBy: text(r[`${name}_superseded_by`]) });
   const name = text(r.reviewed_by);
   const agentRecorded = r.reviewed_by_agent === true;
   return {
     id: String(r.id),
     status: String(r.status) as PartStatus,
-    holder: r.holder === "newer" ? "newer" : "older",
+    holder: holderOf(r),
     word: String(r.word),
     group: String(r.word_group) as PartGroup,
     reason: String(r.reason),
@@ -145,8 +157,8 @@ export async function listParts(sql: SQL, opts: { status?: PartStatus | null; li
     rows = (await sql`
       SELECT id, status, holder, statement, shown_by, word, word_group, reason, judge_key, judged_at, reviewed_at, review_note,
              reviewed_by, reviewed_by_agent, reviewed_by_kind, reviewed_by_kind_now,
-             older_id, older_created_at, older_head, older_edited, older_trust, older_superseded_by,
-             newer_id, newer_created_at, newer_head, newer_edited, newer_trust, newer_superseded_by,
+             older_id, older_created_at, older_head, older_head_more, older_edited, older_trust, older_superseded_by,
+             newer_id, newer_created_at, newer_head, newer_head_more, newer_edited, newer_trust, newer_superseded_by,
              statement_in_text, statement_before, statement_after, statement_more_before, statement_more_after,
              shown_by_in_text, shown_by_before, shown_by_after, shown_by_more_before, shown_by_more_after,
              whole_id, whole_status, whole_verdict, whole_superseding_id, whole_by_pass, whole_note, page_key, remaining
