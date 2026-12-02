@@ -2421,7 +2421,25 @@ for streams whose clients are gone. It is the REST core's
 `end_listen_streams`, a tool and `POST /v1/listen-streams/orders`, for a key
 classified `operator` alone, with the caller's whole name as `listen` shows it
 on keyed `/health` (below) and a reason; `server-portable/README.md` has the
-operation whole. The order is a row in the database. The MCP server reads it
+operation whole.
+
+In short, with a caller at its bound and its clients gone: read the caller's
+name under `listen` on keyed `/health`, and call the tool with the operator's
+key, from an MCP client that holds it or by hand:
+
+```bash
+curl -s -H "x-brain-key: $KEY" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"end_listen_streams","arguments":{"name":"<the name under listen>","reason":"<why>"}}}' \
+  http://127.0.0.1:${SERVER_PORT:-8000}/mcp
+```
+
+Within about a minute `mcp` writes a `listen_end` line whose `end` is
+`ordered` for each stream it ended, and the caller's count under `listen`
+falls. If nothing has happened two minutes on: hold the name against `listen`,
+letter for letter; look in `mcp`'s log for a `listen pass:` line; and the
+restart is the other lever. What follows is each of those at length.
+
+The order is a row in the database. The MCP server reads it
 on the same once-a-minute asking, and ends the streams held under that name
 that were opened before the order, whatever key each was opened under: a
 minute at most, and that pass's requests. A caller whose streams are all
@@ -2450,10 +2468,11 @@ counted back from when the pass asked. That is no later than it was made, so a
 stream opened after an order is not ended by it. One opened in the moment
 before it, less than the pass's request took, can be missed, and the order is
 then spent: the next may be made once the 20 minutes have passed, and the
-restart is the other lever. The machine's clock set back around an order can
-misplace it by up to what it was set back, either way: a stream opened after
-the order is ended, or one opened before it is missed
-(`docs/mcp-listen-streams.md`, decision 4, "Why that clock", has each case).
+restart is the other lever. The machine's clock set back around an order, or
+set either way while a pass is asking, can misplace the order by up to what
+it was set, either way: a stream opened after the order is ended, or one
+opened before it is missed (`docs/mcp-listen-streams.md`, decision 4, "Why
+that clock", has each case).
 An order made before `mcp` last started ends nothing: every stream
 that server holds was opened after it. A caller that no longer stands and is
 ordered too has the streams under its key ended as `revoked`, and any other
@@ -2483,10 +2502,11 @@ reads them, and keyed `/health` does not say them: an order that has ended
 nothing two minutes on is looked for in `mcp`'s log. The cause named is the
 first one met, and is not said again if it changes. With no stream held
 nothing is asked for the orders' sake, where an outage is asked after. A time
-of orders unread is over, with no line, at a pass that finds no stream held;
-and the first line is written again if a stream is held again and the orders
-are still not given. So the second line, where there is one, counts a time
-through which a stream was held at every pass.
+of orders unread is over, with no line, at a pass that has no caller to ask
+of: no stream held, or only streams held under no digest. The first line is
+written again if a caller is asked of again and the orders are still not
+given. So the second line, where there is one, counts a time through which a
+caller was asked of at every pass.
 
 An order that was read and ended nothing writes nothing at all: no `ordered`
 end, and neither of the two lines. The name is taken as given, so a name
@@ -2494,8 +2514,15 @@ mistyped, or one that holds no stream opened before the order, reads the same
 in the log as an order made a moment ago. `listen` on keyed `/health` has
 each name whole, to hold the order's against.
 
-An `ordered` end with no row behind it in `listen_stream_orders` is not the
-stack's own doing: whatever answers `mcp` in `api`'s place can end streams by
+No operation lists the orders. They are read in the database:
+
+```bash
+podman compose -f deploy/compose.yaml exec postgres psql -U postgres openbrain -c "SELECT id, name, ordered_by, ordered_at FROM listen_stream_orders ORDER BY ordered_at DESC LIMIT 5"
+```
+
+An `ordered` end whose name and time fit no row there (a line's `agent` is
+the name's first 64 characters) is not the stack's own doing: whatever
+answers `mcp` in `api`'s place, at its `OB1_REST_URL`, can end streams by
 name, as it could already by saying `revoked` of a caller.
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an

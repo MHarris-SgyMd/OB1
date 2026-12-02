@@ -27,9 +27,9 @@
 // What it says: one line as an outage begins and one as it ends, where a line at each pass would be one a
 // minute; one line while streams are held for callers no digest was given for, which it cannot ask of; one
 // for a pass that throws, which the timer writes; and, where an answer gives the standings and not the orders,
-// one line as that begins and one as it ends. Nothing is asked for the orders' sake with no stream held: at a pass
-// that finds none, a time of orders unread is over, with no line, and it is said again if one is held again and an
-// answer still gives none.
+// one line as that begins and one as it ends. Nothing is asked for the orders' sake with no caller to ask of: at a
+// pass that finds none, a time of orders unread is over, with no line, and it is said again if one is asked of
+// again and an answer still gives none.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import type { ListenStreams } from "./listen-streams.ts";
 
@@ -198,7 +198,7 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
   let unaskedSaid = false;
   /** The id of the order last applied to each name, the name ordered last coming last (decision 4). */
   const applied = new Map<string, string>();
-  /** When the pass was made that first had an answer without the orders, until one gives them. */
+  /** When the pass was made that first had an answer without the orders: until one gives them, or a pass finds no caller to ask of. */
   let ordersUnreadSince: number | null = null;
   let running: Promise<PassResult> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -219,9 +219,10 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // so that the outage ends when the REST core answers and not whenever a stream is next held. Ended here
     // unsaid, its beginning was said again each time a stream came back; left unasked, it stood for a day with
     // the REST core well.
-    // Orders unread are no such case: with no stream held nothing is asked for them, as agreed. A time of orders
-    // unread is of the streams held: at a pass that finds none it is over, unsaid, there being no stream for an
-    // order to end; and it is said again, as begun then, if a stream is held again and an answer still gives none.
+    // Orders unread are no such case: with no caller to ask of nothing is asked for them, as agreed. A time of
+    // orders unread is of the callers asked of: at a pass that finds none, no stream being held or only streams
+    // under no digest, which no order reaches, it is over, unsaid; and it is said again, as begun then, if a
+    // caller is asked of again and an answer still gives none.
     // (Left standing through such a time, a later failure to read them wrote no line, and "read again" counted days.)
     const noCaller = callers.length === 0;
     if (noCaller) ordersUnreadSince = null;
