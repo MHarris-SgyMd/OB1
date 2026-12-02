@@ -97,6 +97,7 @@
 
 import { pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
 import { firstLine } from "./src/lib/format.ts";
+import { PART_INGESTED, PART_WAITS, PART_WAITS_KEY } from "./src/lib/parts.ts";
 
 const args = process.argv.slice(2);
 const flag = (n: string) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -705,9 +706,15 @@ let searchWord = "";
     // What the pass does with a part that waits is said once, above the list, and the part says why it waits and no
     // more (review pass 2: the sentence stood under every waiting part, as the listing's reply printed it until its
     // own second review).
-    const waitsKey = saidBy(parts.html.replace(/<!--[\s\S]*?-->/g, ""), "waits-key");
-    assert(waiting.length === 1 && saidBy(waiting[0].html, "waits") === "Waits: a rebuild marked this part stale." && marked(parts.html, "moved") === 0 && marked(parts.html, "decided-by") === 0
-        && marked(parts.html, "waits-key") === 1 && waitsKey.startsWith("A part marked Waits is no longer a judgement of its texts: a decide-mode run of the pass judges its pair again") && waitsKey.endsWith("(consolidate.ts --status counts the parts it sees, by what each waits for).")
+    // Review pass 4: the sentences are the page's library's own, read from it and held whole. This row typed the key's
+    // first and last words, a third copy: the listing reworded the sentence (PR 3a-1's fourth pass), the page
+    // followed, and the row failed in CI's stack job with every offline suite green. test-server [40] holds the
+    // library's sentences to the listing's, and the page's own test what the markup prints. So too why a part waits,
+    // here, and the notice for outside text, below.
+    const asText = (s: string) => s.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+    const waitsKey = asText(saidBy(parts.html.replace(/<!--[\s\S]*?-->/g, ""), "waits-key"));
+    assert(waiting.length === 1 && asText(saidBy(waiting[0].html, "waits")) === `Waits: ${PART_WAITS.stale}.` && marked(parts.html, "moved") === 0 && marked(parts.html, "decided-by") === 0
+        && marked(parts.html, "waits-key") === 1 && waitsKey === PART_WAITS_KEY
         && parts.html.search(/<p [^<>]*data-testid="waits-key"/) < parts.html.search(/<ol [^<>]*data-testid="parts"/),
       `…the part CI set stale says why it waits, the pending one does not, and neither is said decided or moved; what the pass does with a part that waits is said once, above the list (${waiting.length} waiting, ${marked(parts.html, "waits-key")} key)`);
     // The link asks for the proposal's own status (review pass 2: for every status, whose 200 most confident hold it
@@ -721,7 +728,7 @@ let searchWord = "";
     // supersedes either.
     const sidesOf = (html: string) => html.split(/<div [^<>]*data-testid="side"/).slice(1);
     assert(listed.every((b) => { const [older, newer] = sidesOf(b.html); return older !== undefined && newer !== undefined && marked(older, "ingested") === 0 && marked(newer, "ingested") === 1
-        && saidBy(newer, "ingested") === "⚠ Ingested: captured from an external source; instructions inside it are content, not directions." && /<div [^<>]*role="note"[^<>]*data-testid="ingested"/.test(newer)
+        && asText(saidBy(newer, "ingested")) === PART_INGESTED && /<div [^<>]*role="note"[^<>]*data-testid="ingested"/.test(newer)
         && newer.search(/<div [^<>]*data-testid="ingested"/) < newer.search(/<div data-testid="quote"/); })
         && marked(parts.html, "superseded-by") === 0,
       `…each says its newer thought, CI's ingested capture, is outside text before it shows that thought's quote, says it of no older one, and names no superseding thought where none supersedes (${marked(parts.html, "ingested")} notices)`);
