@@ -741,20 +741,22 @@ await withBroker(registry({ slots: 2, reserve: 0 }), async (b) => {
 
 await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   // A grant kept at one close, taken back, and kept again at a later close is the later close's: the first close's
-  // timer leaves it. The keeping is 800 ms here, the second close half of it after the first (SMD-4715: 2 s, 1 s).
+  // timer leaves it. The keeping is 1 s here, the second close begun half of it after the first's (SMD-4715: 2 s, 1 s).
+  // Each time is taken before its close begins: the broker's timer starts after it, and a timer never fires early.
   const s1 = await connect(b, KEYS.stable), c = await connect(b, KEYS.canary);
   ask(s1, "n1:g", "background"); await s1.next("go", "n1:g");
   ask(c, "c1", "background"); await c.next("queued", "c1");
+  const closing1 = performance.now();
   await s1.close();
   const s2 = await connect(b, KEYS.stable);
   s2.send({ op: "held", id: "n1:g", base: BASE, model: "qwen3:8b", cls: "background" }); await s2.next("go", "n1:g");
-  await sleep(400);
+  await sleep(closing1 + 500 - performance.now());
+  const closing = performance.now();
   await s2.close();
-  const closed = performance.now();
-  ok(!(await c.next("go", "c1", 600)), "the first close's timer, firing first, leaves the grant the second close kept");
-  ok(!!(await c.next("go", "c1", 2000)) && performance.now() - closed >= 700, "the second close's own keeping gives it back", Math.round(performance.now() - closed));
+  ok(!(await c.next("go", "c1", closing + 800 - performance.now())), "the first close's timer, firing first, leaves the grant the second close kept");
+  ok(!!(await c.next("go", "c1", 2000)) && performance.now() - closing >= 1000, "the second close's own keeping gives it back", Math.round(performance.now() - closing));
   await c.close();
-}, 800);
+}, 1000);
 
 await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   // A brain's grant on one socket, its ask again on another of its sockets still open (a half-open old one): moved, go.
@@ -781,6 +783,8 @@ await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   const c = await connect(b, KEYS.canary);
   ask(c, "c0", "background"); await c.next("go", "c0");
   const raw = await rawBrain(b, KEYS.third);
+  // Its last frame sent: the broker hears it after this, so its end comes no sooner than idle_s from here.
+  const sent = performance.now();
   raw.send({ op: "ask", id: "q", base: BASE, model: "qwen3:8b", cls: "background" });
   await until(() => pool(b).waiting.third === 1, 2000);
   // Its last frame heard by now: silent past half its idle_s at the sleep's end.
@@ -789,9 +793,10 @@ await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   await sleep(heard + IDLE_MS / 2 + 50 - performance.now());
   done(c, "c0");
   ok(!!(await c.next("go", "c1", 1000)) && !raw.closed(), "the slot freed goes past the silent socket's older ask to the brain that answers, the silent one still open", raw.closed());
-  // Not before idle_s: heard 0.8 of it ago, the socket is still open (the end can come no sooner, so this costs no slack).
-  await sleep(heard + IDLE_MS * 0.8 - performance.now());
-  ok(!raw.closed(), "a silent socket is not ended before its idle_s", Math.round(performance.now() - heard));
+  // Not before idle_s: 0.8 of it after the frame was sent, the socket is still open. A timer never fires early, so this
+  // holds whatever the load.
+  await sleep(sent + IDLE_MS * 0.8 - performance.now());
+  ok(!raw.closed(), "a silent socket is not ended before its idle_s", Math.round(performance.now() - sent));
   ok(await until(() => raw.closed(), 2 * IDLE_MS) && !pool(b).waiting.third, "and is ended at idle_s, its ask withdrawn", pool(b));
   raw.destroy();
   await c.close();
@@ -838,7 +843,8 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
   await until(() => old.saw("go"), 2000);
   const t0 = performance.now();
   const s = await connect(b, KEYS.third);
-  // Within PROBE of the open, not sooner (the ping is sent at the open, after t0) and well before idle_s.
+  // Ended once PROBE has passed since the open, not sooner (the ping is sent at the open, after t0), and well before
+  // idle_s: under 4 s.
   ok(await until(() => old.closed(), 5000) && performance.now() - t0 >= PROBE && performance.now() - t0 < 4000, `the brain's older socket, unanswering, is ended at its new one's open, once the probe's time is out (${Math.round(performance.now() - t0)} ms)`, performance.now() - t0);
   const c = await connect(b, KEYS.canary);
   ask(c, "c1", "background");
