@@ -24,7 +24,7 @@ export async function validity(ctx: Ctx, _principal: Principal, input: Input<"va
   const ids = input.ids.map((s) => s.trim().toLowerCase());
   const a = await (await ctx.store()).thoughtValidity(ids);
   if (a.ok) {
-    // The mark's read is 160's, the one fetch and the pages make, and it says a failure as they do: once a reason,
+    // The mark's read is 162's, the one fetch and the pages make, and it says a failure as they do: once a reason,
     // under their label, until a read of the parts succeeds (review pass 4: the brain's function swallowed the
     // failure, so a client that only asked validity left no line in any log). A mark not read for the role, or by a
     // read from before the mark, is no failure of that read and says nothing here.

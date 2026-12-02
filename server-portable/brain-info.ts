@@ -2770,7 +2770,7 @@ function proposalsLine(db: DatabaseSummary): string {
  * The Settled parts row (SMD-4446 PR 3a-3): the queue, none, or why it was not read. A brain with no table says
  * migration 151 is not applied, unless the record's own ledger fact says the brain is at 151 or past it: then the
  * table is gone from a brain that had it, and the row says so and names preflight, whose row fails there with the
- * remedy (review pass 4: this row said "not applied" a few rows under "Migrations: 159 applied", while preflight
+ * remedy (review pass 4: this row said "not applied" a few rows under "Migrations: 161 applied", while preflight
  * on the same read failed). The fact is the ledger's highest number, absent where the ledger was not read.
  */
 export function settledPartsLine(db: Pick<DatabaseSummary, "settledParts" | "unread"> & { highestMigration?: number | null }): string {

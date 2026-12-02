@@ -1320,7 +1320,7 @@ const RELATIONS_UNREAD = "Judged relations could not be read: a result without a
  * named no cause, where fetch's does and the claims' and the priorities' page notes do). The value carries none, and
  * the log says a reason once until a read succeeds, so the line may be an earlier read's.
  */
-const SETTLED_UNREAD_WHY = "The server's log says why (a brain before migration 160 and a server role without SELECT on settled_parts are the two lasting causes).";
+const SETTLED_UNREAD_WHY = "The server's log says why (a brain before migration 162 and a server role without SELECT on settled_parts are the two lasting causes).";
 /**
  * The page's note where the settled parts were not read (SMD-4446 PR 3c-2). "A settled statement", and not one "a
  * later record settled": a part can stand on the newer thought of a pair, shown by the older (review pass 4).
@@ -1672,7 +1672,7 @@ const PARTS_DENIED = new Map<string, string>([
   ["ob1_agents", ` — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: ${grantGroup("server")}, which holds SELECT on it, as the capture group does`],
 ]);
 /**
- * The hint a parts listing's fault carries in the tool's text: a brain short of 159 fails naming the listing, and the
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 161 fails naming the listing, and the
  * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
@@ -3771,7 +3771,7 @@ export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, Veri
 // The value is the read's JSON (AS_JSON): each axis's records are data a client reads. The text gives each thought's
 // three states (validity's found state under an unknown), the first three records behind its validity, its newest three
 // review records with who decided or checked, its orphaned lineage rows counted, and what was not read; the rest is the value's.
-// Since migration 161 (SMD-4446 PR 3c-3) the validity state is followed by the partly settled mark, where the thought
+// Since migration 163 (SMD-4446 PR 3c-3) the validity state is followed by the partly settled mark, where the thought
 // holds an accepted settled part: how many parts, then the first three, each by its id, what it says of a statement,
 // and the thought that shows it. No statement is quoted: the mark carries none, and fetch shows each of a thought's
 // first PARTS_ON_FETCH.
@@ -3913,10 +3913,10 @@ const PARTLY_SETTLED = `Partly settled: a reviewer accepted that another thought
  * 4: a read that could not be run had one note for a missing function and a closed one, each with the other's
  * remedy beside its own, and none for a lock):
  * - the role: the read names `part` unread where its role may not read the parts' table, whichever read it is;
- * - missing, refused, a lock: the key is null with `part` read, and the call's `settledUnread` names which. 160's
+ * - missing, refused, a lock: the key is null with `part` read, and the call's `settledUnread` names which. 162's
  *   function or one under it is away, or closed to the role, or the read gave up on a lock after its 200 ms;
  * - the read: the same key where the value names no cause, a core that does not say which of the three;
- * - no mark: the answer has no `settled` key beside its `settledMore`, a thought_validity from before 161;
+ * - no mark: the answer has no `settled` key beside its `settledMore`, a thought_validity from before 163;
  * - an older core: the answer has neither key, a REST core from before the mark. Nothing says the brain lacks a
  *   migration, so the note names no migrator command;
  * - the shape: a mark this server does not read, as a REST core of another release can send.
@@ -3927,11 +3927,11 @@ const MARK_NOT_KNOWN = "so whether a statement of the thought is settled is not 
 const MARK_READ_NOT_RUN = `Partly settled not read: the brain's read of the parts standing on a thought could not be run, ${MARK_NOT_KNOWN}`;
 const MARK_UNREAD_NOTE: Record<MarkCause, string> = {
   role: `Partly settled not read: the server's role may not read settled_parts (\`part\` is under not read), ${MARK_NOT_KNOWN} The server group's grant gives it the table: preflight's settled parts row says how.`,
-  missing: `${MARK_READ_NOT_RUN} Migration 160's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back.`,
-  refused: `${MARK_READ_NOT_RUN} Migration 160's settled_parts_on, or a function under it, is closed to the server's role, which a grant of EXECUTE mends: preflight's validity row names the function.`,
+  missing: `${MARK_READ_NOT_RUN} Migration 162's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back.`,
+  refused: `${MARK_READ_NOT_RUN} Migration 162's settled_parts_on, or a function under it, is closed to the server's role, which a grant of EXECUTE mends: preflight's validity row names the function.`,
   lock: `Partly settled not read: the brain's read of the parts standing on a thought waited on a lock past the 200 ms it gives one, ${MARK_NOT_KNOWN} Nothing is missing: a migration or a table's maintenance holds the lock, and a call made once it is gone reads the parts.`,
-  read: `${MARK_READ_NOT_RUN} The answer does not say why. Migration 160's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back; or is closed to the server's role, which a grant of EXECUTE mends; or the read waited on a lock, and a later call reads the parts.`,
-  no_mark: `Partly settled not read: the brain's validity read answered with no mark, ${MARK_NOT_KNOWN} Its thought_validity is from before migration 161 (db/migrations/161_partly_settled.sql). Where 161 is not applied, \`cd db && bun migrate.ts --url <url>\` applies it; where an earlier file's read was applied by hand over it, a plain run skips the recorded file, and \`cd db && bun migrate.ts --url <url> --reapply\` runs every file again, 161 last.`,
+  read: `${MARK_READ_NOT_RUN} The answer does not say why. Migration 162's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back; or is closed to the server's role, which a grant of EXECUTE mends; or the read waited on a lock, and a later call reads the parts.`,
+  no_mark: `Partly settled not read: the brain's validity read answered with no mark, ${MARK_NOT_KNOWN} Its thought_validity is from before migration 163 (db/migrations/163_partly_settled.sql). Where 163 is not applied, \`cd db && bun migrate.ts --url <url>\` applies it; where an earlier file's read was applied by hand over it, a plain run skips the recorded file, and \`cd db && bun migrate.ts --url <url> --reapply\` runs every file again, 163 last.`,
   older_core: `Partly settled not read: the REST core behind this server answered with no mark and no count of one, as a core from before the mark does, ${MARK_NOT_KNOWN} Nothing here says the brain lacks a migration: bring the core to this server's release.`,
   shape: `Partly settled not read: the answer's mark is of a shape this server does not read, as a REST core of another release can send one, ${MARK_NOT_KNOWN} The value carries the mark as it came.`,
 };
