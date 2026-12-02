@@ -1181,11 +1181,14 @@ supersedes whole shows its parts all the same, and `fetch` does not name what su
   part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
   is the thought's own. REST's title is unmarked: `settled` and `settledMore` say it there.
 - **`settled: null`** says the parts couldn't be read: the log says why, and the fetch goes on. Over MCP the title
-  then starts `[settled parts not read]` and a `settledNote` says so; REST's answer carries `settled: null` alone.
+  then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause; REST's answer
+  carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 160's own bound, as 098's):
+  past that it is not read.
 - **The pages carry none yet.** `search_thoughts`, `search_thoughts_keyword` and `list_thoughts` follow (PR 3c-2).
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
-the first, or a brain before 160, gives `settled: null`.
+the first, or a brain before 160, gives `settled: null`. The store asks the catalog for both before it reads, and
+remembers for a minute that it could read, so neither sends a statement to fail at every fetch (review pass 4).
 
 ## Worker-queue write actions
 

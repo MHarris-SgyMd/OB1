@@ -10880,7 +10880,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
 
   // The read (PR 3c-1): the accepted parts that stand on a thought, as fetch carries them. The row as a value; the
   // label, best-effort; the fields fetch gives; and the marks its reply adds.
-  const { normalisePartOn, PARTS_ON_FETCH } = await import("./parts-on.ts");
+  const { normalisePartOn, PARTS_ON_FETCH, SettledUnread } = await import("./parts-on.ts");
   const { settledOf, settledResult } = await import("./core/settled.ts");
   const { renderFetch } = await import("./render.ts");
   // Review pass 3: a label that throws, a reply that does not parse and a row that reads past what a value holds
@@ -10937,14 +10937,19 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const realError = console.error;
   console.error = (l: unknown) => { loggedParts.push(String(l)); };
   // A label that throws is this row's failure, not the suite's end (review pass 1: nothing caught it).
-  let failed: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", failedAfter: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw";
+  let failed: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", failedAfter: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", ruledOut: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw";
   try {
     failed = await settledOf(partsStore(Object.assign(new Error("function settled_parts_on(uuid[], integer) does not exist"), { errno: "42883" })), [{ id: O }]);
     failedAfter = await settledOf(partsStore({ [O]: { total: 1, parts: [on] } }, Object.assign(new Error("permission denied for table thoughts"), { errno: "42501" })), [{ id: O }]);
+    // Review pass 4: the shipped store asks the catalog first, and refuses a read it rules out with its own error
+    // and no statement sent. The reader takes that as not read too, and the log names the reason by its word.
+    ruledOut = await settledOf(partsStore(new SettledUnread("ungranted")), [{ id: O }]);
   } catch { /* said by the row below */ } finally { console.error = realError; }
-  assert(failed === null && failedAfter === null && loggedParts.length === 2
-      && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts"),
-    `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws; the log says why once a read (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
+  assert(failed === null && failedAfter === null && ruledOut === null && loggedParts.length === 3
+      && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts")
+      && loggedParts[2] === "settled: the settled parts read failed (ungranted): this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant; results carry settled: null"
+      && new SettledUnread("no_function").code === "no_function" && /^settled_parts_on\(uuid\[\], integer\) is not on this brain: /.test(new SettledUnread("no_function").message),
+    `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws, and one the store ruled out from the catalog; the log says why once a read, a ruled-out one by its reason (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
   // fetch's fields: only where the thought holds a part, the count of the rest only where there is one, and null when not read.
   reads(() => JSON.stringify(settledResult(null, O)) === '{"settled":null}' && JSON.stringify(settledResult(labelled, N)) === "{}" && JSON.stringify(settledResult({}, O)) === "{}"
       && settledResult(labelled, O).settled?.length === 2 && settledResult(labelled, O).settledMore === 3 && !("settledMore" in settledResult({ [O]: { settled: hit!.settled, settledMore: 0 } }, O)),
@@ -10996,7 +11001,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && fetchedMarked.settled[0].shownBy === "the exporter shipped on Thursday" && fetchedMarked.settled[1].shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday`
       && fetchedMarked.settled[1].statement === "the count stands at 40" && JSON.stringify(fetchedMarked).split(INGESTED_NOTICE).length === 2 && hit!.settled[1].shownBy === "the exporter shipped on Thursday"
       && !("settledNote" in fetchedMarked) && plainFetch.title === "A title" && !("settled" in plainFetch) && !("settledNote" in plainFetch)
-      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read (for instance, a brain before migration ${onFile.slice(0, 3)}, or a server role without SELECT on settled_parts): it may hold one.`
+      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
     `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
   // Review pass 3: the title's mark is one helper's, for a related thought and for the thought that shows a part.

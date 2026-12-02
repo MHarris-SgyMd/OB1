@@ -1314,7 +1314,7 @@ try {
   try { pre160 = await fetched(older); } catch (e) { pre160Threw = (e as Error).message; }
   finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const back = await fetched(older);
-  assert(pre160 !== null && pre160.v.settled === null && pre160.v.title.startsWith("[settled parts not read] ") && (pre160.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read (for instance, a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)},`)
+  assert(pre160 !== null && pre160.v.settled === null && pre160.v.title.startsWith("[settled parts not read] ") && (pre160.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and`)
       && pre160.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
     `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre160 ? pre160.v.title.slice(0, 40) : `the fetch faulted: ${pre160Threw.slice(0, 120)}`})`);
 

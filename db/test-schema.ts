@@ -173,6 +173,12 @@ function lastDefinerOf(fn: string): string {
   if (!f) throw new Error(`no migration defines ${fn}`);
   return f;
 }
+/**
+ * content_fingerprint_of's body as 016 wrote it. 159's listing and 160's read each write its fold out and take
+ * "moved" from the function, so [144] and [145] hold the function to this text and to 016 as its last definer: a
+ * later file that changes what it folds fails both until each read is redefined with it.
+ */
+const FINGERPRINT_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
 /** 016's rule, asked of the database rather than re-derived here; [19] and [24] each declared it. */
 const fpOf = async (content: string) =>
   (await db.query<{ f: string }>(`SELECT content_fingerprint_of($1) AS f`, [content])).rows[0].f;
@@ -25934,7 +25940,6 @@ console.log("\n[144] Migration 159: the settled parts' listing — list_settled_
     // the listing is redefined with it: by the function's own source and its last definer, read here (review pass
     // 4: the eight texts alone passed for five of eleven changed folds a reviewer tried, curly quotes and a soft
     // hyphen among them, which none of the eight holds).
-    const FP_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
     const fpSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
     const fpDefiner = lastDefinerOf("content_fingerprint_of");
     const AWKWARD = ["[144] lantern a\u00a0no-break space", "[144] lantern zero\u200bwidth", "[144] lantern narrow\u202fno-break", "[144] lantern composed \u00e9t\u00e9", "[144] lantern decomposed e\u0301te\u0301", "[144] lantern form\ffeed and line\u2028separator", "[144] lantern \u3000ideographic space\u3000", "[144] lantern CAPITALS \t and\n breaks  "];
@@ -25945,8 +25950,8 @@ console.log("\n[144] Migration 159: the settled parts' listing — list_settled_
       const r = byId(await list("pending", 100, JUDGE)).get(pa);
       if (!r || r.older_edited || r.newer_edited) misread.push(JSON.stringify(t));
     }
-    assert(misread.length === 0 && fpSource === FP_RULE && fpDefiner.startsWith("016_"),
-      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from: 016's, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; ${fpDefiner}; ${fpSource === FP_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
+    assert(misread.length === 0 && fpSource === FINGERPRINT_RULE && fpDefiner.startsWith("016_"),
+      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from: 016's, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; ${fpDefiner}; ${fpSource === FINGERPRINT_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
 
     // A re-apply is a no-op: one function of each name, the index as it was, the listing the same.
     const before = JSON.stringify(await list(null, 50, JUDGE));
@@ -25979,35 +25984,50 @@ console.log("\n[145] Migration 160: the settled parts that stand on a thought �
   await db.exec(`SELECT set_agent_kind('[145] op', 'operator')`);
 
   try {
-    // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
-    // comment, its three sentinels, its own plan-cache setting, and the index: the holder, for accepted rows alone.
+    // The shape, a cell for each thing held, so a failure names its cell. Review pass 4: one assert of some
+    // twenty-four conjuncts stood here, its message naming none, and half of them pinned the source's text for what
+    // the read costs and answers: how often a helper's name stands in it, that position( does not, two MATERIALIZED,
+    // one call written out, the literal 500. A body that answered and cost the same failed them, and a comment
+    // naming a helper would have. Those are out: the cost is held by counting calls, below, and the answers by the
+    // rows. What stays is what no row can see: the catalog's facts, the sentinels, and the two clauses a plan is
+    // read from, which PGlite's planner (it runs with enable_seqscan off) would not show.
     const meta = await one<{ d: boolean; v: string; cols: string; cfg: string | null }>(`SELECT p.prosecdef AS d, p.provolatile AS v, array_to_string(p.proconfig, ',') AS cfg,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
     const body = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).s);
     const COLS = "holder_id,id,statement,shown_by,word,word_group,other_is,other_id,other_created_at,other_trust,other_head,judged_at,accepted_at,holder_edited,shown_by_in_text,place,total";
     const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_accepted_holder_idx'`))?.d ?? "";
-    assert((await functionsNamed("settled_parts_on")) === 1 && lastDefinerOf("settled_parts_on") === file && meta.d === false && meta.v === "s" && meta.cols === COLS
-        && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && comment.includes(`(${NUM}, SMD-4446)`) && /ob1:parts-on-a-thought/.test(body) && /ob1:a-part-shows-while-its-thought-says-it/.test(body)
-        && /ON (public\.)?settled_parts USING btree \(holder_id\) WHERE \(status = 'accepted'(::text)?\)$/.test(index)
-        // The read asks the index's own terms: the status and the holder, and nothing that would read the rest of the table.
-        && /WHERE s\.status = 'accepted' AND s\.holder_id = ANY\(p_ids\)/.test(body)
-        // PR 3a-1's review pass 1: where a text says a quote is 159's helper, position() never. PR 3c-1's review pass 1:
-        // it is asked once a part of the holder's folded text, the one scale every place is on, and twice of the other
-        // thought's for the rows returned; a holder's text is folded for the places and fingerprinted in a CTE kept
-        // whole, one call of each (016's fingerprint folds the text once more inside it: SMD-4643), as the one that
-        // carries the place is; the other thought's head is the reads' 500 characters; and the statement is planned
-        // once a connection, the function's own setting. (Review pass 2: two pins on names of an earlier draft are out.)
-        // Review pass 3: a part's quote is placed by 159's ob1_part_quote_place, which does not judge again a text the
-        // part was judged at: once a part for the holder's folded text, and once for the other thought's fold, where
-        // its text as written does not say the words whole (that one arm asks the plain helper first, and takes the
-        // other thought's fingerprint, the function's second call of 016's, only when it is reached).
-        && body.split("ob1_part_quote_place(").length === 3 && body.split("ob1_quote_place(").length === 2 && !/position\(/.test(body) && /holders AS MATERIALIZED \(/.test(body) && /placed AS MATERIALIZED \(/.test(body)
-        && /ob1:a-holder-is-read-once/.test(body) && body.split("content_fingerprint_of(").length === 3 && body.split("regexp_replace(h.content").length === 2
-        && /ob1_part_quote_place\(h\.folded, lower\(btrim\(regexp_replace\(m\.statement/.test(body) && /left\(x\.content, 500\)/.test(body) && meta.cfg === "plan_cache_mode=force_generic_plan"
-        // …and gives its rows in one order: by thought, then where its text says each, then the part's id.
-        && /ORDER BY g\.holder_id, g\.place, g\.id;\s*END\s*$/.test(body),
-      `one settled_parts_on, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the three sentinels, a holder's text folded for the places and fingerprinted by one call of each, every place on the folded scale, its own plan-cache setting, the index on the holder for accepted rows, the read asking by that index's terms, and its rows in one order (${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
+    const cells: [string, boolean][] = [
+      ["one function", (await functionsNamed("settled_parts_on")) === 1],
+      ["this file its last definer", lastDefinerOf("settled_parts_on") === file],
+      ["SECURITY INVOKER", meta.d === false],
+      ["STABLE", meta.v === "s"],
+      [`its ${COLS.split(",").length} columns in order`, meta.cols === COLS],
+      [`its comment naming ${NUM}`, new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && comment.includes(`(${NUM}, SMD-4446)`)],
+      ["the three sentinels", /ob1:parts-on-a-thought/.test(body) && /ob1:a-holder-is-read-once/.test(body) && /ob1:a-part-shows-while-its-thought-says-it/.test(body)],
+      // Planned once a connection, and 098's bound on a lock's wait (review pass 4), in the order the file sets them.
+      ["its two settings", meta.cfg === "plan_cache_mode=force_generic_plan,lock_timeout=200ms"],
+      ["the index on the holder for accepted rows", /ON (public\.)?settled_parts USING btree \(holder_id\) WHERE \(status = 'accepted'(::text)?\)$/.test(index)],
+      // The read asks the index's own terms: the status and the holder, and nothing that would read the rest of the table.
+      ["the read asking by that index's terms", /WHERE s\.status = 'accepted' AND s\.holder_id = ANY\(p_ids\)/.test(body)],
+      // …and gives its rows in one order: by thought, then where its text says each, then the part's id.
+      ["its rows in one order", /ORDER BY g\.holder_id, g\.place, g\.id;\s*END\s*$/.test(body)],
+    ];
+    const broken = cells.filter(([, held]) => !held).map(([name]) => name);
+    assert(broken.length === 0,
+      `one settled_parts_on: ${cells.map(([name]) => name).join(", ")} (${broken.length ? `NOT SO: ${broken.join("; ")}` : "each holds"}; ${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
+
+    // Review pass 4. The read looks for a quote through 016's fold written out, and takes "moved" from 016's
+    // function: one rule in two places, as in 159's listing, which [144] holds the same way. Every fold in the body
+    // is by the rule's own pattern, and the function is the one the copies were written from: its source word for
+    // word, and 016 its last definer. A later file that changes what the function folds fails here until this read
+    // is redefined with it (no row of this section or of [20cw] failed for one the fourth code review simulated).
+    const code = stripSqlComments(body);
+    const folds = code.split("regexp_replace(").length - 1, byRule = code.split(", '\\s+', ' ', 'g')").length - 1;
+    const ruleSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
+    const ruleDefiner = lastDefinerOf("content_fingerprint_of");
+    assert(folds === 4 && byRule === folds && ruleSource === FINGERPRINT_RULE && ruleDefiner.startsWith("016_"),
+      `the fold the read writes out is the one content_fingerprint_of says "moved" by: four folds in the body, each by the rule's own pattern, and the function 016's, its source word for word (${folds} folds, ${byRule} by the pattern; ${ruleDefiner}; ${ruleSource === FINGERPRINT_RULE ? "the rule as copied" : ruleSource.slice(0, 120)})`);
 
     type Row = {
       holder_id: string; id: string; statement: string; shown_by: string; word: string; word_group: string; other_is: string; other_id: string; other_created_at: Date | string | null;
@@ -26150,9 +26170,12 @@ console.log("\n[145] Migration 160: the settled parts that stand on a thought �
     await db.query(`SELECT delete_thought($1::uuid)`, [BULK_N]);
     assert(before === 50 && (await on([BULK_O], 50)).length === 0, `a part goes with either of its thoughts: the other thought deleted, nothing stands on the holder (${before} → 0)`);
 
-    // It reads only: no thought's pointer is set, and no row of the table moved.
+    // Nothing here superseded a thought, and the parts are those written less the pair deleted. This is 151's
+    // behaviour, an accept that points at nothing and a cascade, and not the read's (review pass 4: the row said "no
+    // read having moved one", and held nothing of the read). The read cannot write: it is STABLE, which the shape
+    // row holds, and Postgres refuses a write in such a function (run on PostgreSQL 16: 0A000).
     const marks = await one<{ pointed: number; rows: number }>(`SELECT (SELECT count(*)::int FROM thoughts WHERE content LIKE '[145]%' AND supersedes IS NOT NULL) AS pointed, (SELECT count(*)::int FROM settled_parts WHERE reason LIKE '[145]%') AS rows`);
-    assert(marks.pointed === 0 && marks.rows === 5, `no thought of the section is superseded, and the parts' rows are as they were written: five, with no read having moved one (${marks.pointed}, ${marks.rows})`);
+    assert(marks.pointed === 0 && marks.rows === 5, `no accept of the section superseded a thought, and the parts' rows are those written less the deleted pair's: five (${marks.pointed}, ${marks.rows})`);
 
     // Review pass 1: a part stands on its thought while the text says its statement as whole words, the pass's own
     // rule (159's ob1_quote_place): an edit that leaves the statement inside a longer word or number takes the part

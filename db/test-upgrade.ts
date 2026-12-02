@@ -8383,6 +8383,50 @@ console.log("\n[20cw] Migration 160: onto a populated brain at the file before i
          && (seamAfter !== undefined) === (helper > 0) && (seamAfter === undefined || seamAfter.holder_edited === true),
     `a text the part was judged at is not judged again on this database (${ctype160}): an accepted part whose statement the pass took after a vowel sign stands on its unmoved thought, where the helper alone says ${helper}; once the text is edited the helper is asked, and the part ${seamAfter === undefined ? "is on no read" : "still stands"} (place ${seamOn?.place})`);
 
+  const partsAfterSeam = await parts();
+  // Review pass 4. A read goes to its holders by their keys, whatever the planner expects of the parts' table.
+  // Asked as IN (SELECT …), the one plan the function keeps was a hash semi-join over every thought of a brain this
+  // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
+  // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
+  // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
+  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  let planRead = "the seeded transaction did not run";
+  try {
+    await sql.begin(async (tx: SQL) => {
+      await tx.unsafe(`INSERT INTO thoughts (id, content, content_fingerprint)
+        SELECT t.id, t.c, content_fingerprint_of(t.c)
+          FROM (SELECT g, ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid AS id,
+                       rpad('upgrade 160, plan ' || g || ': ' || (SELECT string_agg('claim ' || g || '-' || j || ' stands for now. ', '' ORDER BY j) FROM generate_series(1, 20) j),
+                            1100, 'some filler words stand here and there ') AS c
+                  FROM generate_series(1, 600) g) t
+         ORDER BY md5(t.g::text)`);
+      await tx.unsafe(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+        SELECT o.id, w.id, 'older', 'claim ' || g || '-' || j || ' stands for now', 'claim ' || (g + 1) || '-1 stands for now', 'updates', 'made up for the plan',
+               o.content_fingerprint, w.content_fingerprint, '${KEY}', timestamptz '2026-10-01 00:00:00+00' + make_interval(secs => g * 100 + j), 'accepted', timestamptz '2026-10-02 00:00:00+00'
+          FROM generate_series(1, 599, 2) g
+          JOIN thoughts o ON o.id = ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid
+          JOIN thoughts w ON w.id = ('00000000-0000-4000-8000-' || lpad((g + 1)::text, 12, '0'))::uuid
+         CROSS JOIN generate_series(1, 5) j
+         ORDER BY md5(g::text || ':' || j::text)`);
+      await tx.unsafe(`ANALYZE thoughts`);
+      await tx.unsafe(`ANALYZE settled_parts`);
+      const scansSoFar = async () => Number(((await tx.unsafe(`SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'thoughts'`)) as { seq_scan: string | number }[])[0]?.seq_scan ?? -1);
+      const holderOf = (g: number) => `'00000000-0000-4000-8000-${String(g).padStart(12, "0")}'`;
+      const start = await scansSoFar();
+      const one = ((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY[${holderOf(3)}]::uuid[], 20)`)) as unknown[]).length;
+      const afterOne = await scansSoFar();
+      const page = ((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY[${[1, 3, 5, 7, 9, 11, 13, 15, 17, 19].map(holderOf).join(", ")}]::uuid[], 3)`)) as unknown[]).length;
+      const afterPage = await scansSoFar();
+      const heap = Number(((await tx.unsafe(`SELECT relpages FROM pg_class WHERE relname = 'thoughts'`)) as { relpages: number }[])[0].relpages);
+      planRead = `${one} rows and ${afterOne - start} scans for one holder; ${page} rows and ${afterPage - afterOne} scans for a page of ten; a heap of ${heap} pages`;
+      throw new Error("rolled back on purpose");
+    });
+  } catch (e) {
+    if ((e as Error).message !== "rolled back on purpose") planRead = `it threw: ${(e as Error).message.slice(0, 160)}`;
+  }
+  assert(/^5 rows and 0 scans for one holder; 30 rows and 0 scans for a page of ten; a heap of \d{2,} pages$/.test(planRead) && (await parts()) === partsAfterSeam,
+    `a read goes to its holders by their keys: on a brain of 600 thoughts with five accepted parts on every other one, the read starts no sequential scan of thoughts for one holder or for a page of ten, and the seeding is rolled back (${planRead})`);
+
   await sql.close();
 }
 

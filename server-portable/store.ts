@@ -3528,11 +3528,11 @@ export interface ThoughtStore {
   /**
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
    * of each in the order its text says them and how many stand in all: migration 160's read (parts-on.ts; SMD-4446
-   * PR 3c). A part stands on its thought while the text says the statement: a text unmoved since the part was judged is
-   * not judged again, and one that has moved is asked for whole words. The reads use it to SHOW a
-   * thought's parts: it labels, and ranks nothing. Empty when nothing is given or none holds a part. Throws on a
-   * schema before 160 or for a role that may not read the parts: the label's reader (core/settled.ts) takes that
-   * as not read, and the read it labels goes on.
+   * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
+   * and ranks nothing. Empty when nothing is given or none holds a part. Throws on a schema before 160 or for a role
+   * that may not read the parts (SqlStore: SettledUnread, the catalog asked and no statement sent to fail; review
+   * pass 4), and for any other fault: the label's reader (core/settled.ts) takes each as not read, and the read it
+   * labels goes on.
    */
   settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>>;
 

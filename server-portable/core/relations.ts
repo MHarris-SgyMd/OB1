@@ -33,8 +33,8 @@ export type RelationsHit = { relations: RelationShown[]; relationsMore: number }
 /** The `relations` read: the thought, how many relations stand under the word asked for, the page, and the cursor past it (null at the end). */
 export type RelationsResult = { id: string; relation: RelationWord | null; total: number; relations: RelationShown[]; cursor: string | null };
 
-/** A trust as one of the brain's words, or none: a word this server does not know is not given. The settled label reads it too (core/settled.ts). */
-export const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
+/** A trust as one of the brain's words, or none: a word this server does not know is not given. Read by otherThought alone, which both labels build from (review pass 4: it was exported for a reader that never was). */
+const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
 /**
  * Another thought as a label shows it: its id, its title where `words` (its text, or the head of it) are given, its
  * trust as one of the brain's words, its time and the thought superseding it. The relations label's `other` and the

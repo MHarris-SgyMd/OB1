@@ -5981,6 +5981,16 @@ PR 3c): what a read of a thought shows of its accepted parts.
     times, and one that holds parts 0.22 to 0.55 against 0.17 to 0.23, 1.2 to
     2.4 times. At ten to a thousand thoughts the two forms run alike (0.99 to
     1.05 times in one session).
+  - **The holders are read by their keys** (review pass 4). Asked as
+    `IN (SELECT …)`, that one plan was a hash semi-join over every thought of
+    a small brain. On PostgreSQL 16, 600 thoughts of about 1,100 characters
+    with five accepted parts on every other one: 122 buffers for one holder,
+    against 25 by its key.
+  - **It waits at most 200 ms for a lock**, 098's bound. A lock held on
+    `settled_parts` costs a read 200 ms and its label, never the hold: the
+    call fails with `55P03`, which the servers' reads take as parts not
+    read. The claimed, relations and priority labels have no bound yet
+    (SMD-4699).
 - **`settled_parts_accepted_holder_idx`** on `(holder_id)`, for accepted rows
   alone: a read asks by the page of thoughts it returns. Measured on 30,000
   parts over 3,000 thoughts of about 1,100 characters, 14,000 of them
