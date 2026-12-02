@@ -445,8 +445,8 @@ async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, c
  */
 export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean };
 
-/** An owed step for the run's record, its words masked of tokens and cut short; a move's target and a release's reason kept whole beside them. */
-export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason"> = {}): OwedStep {
+/** An owed step for the run's record, its words masked of tokens and cut short; a move's target, a release's reason and whether its hand-back stands, a branch's commit and a comment's kind kept whole beside them. */
+export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason" | "stands" | "sha" | "about"> = {}): OwedStep {
   return { kind, why: maskTokens(why).slice(0, 300), at: new Date().toISOString(), ...extra };
 }
 

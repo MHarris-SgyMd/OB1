@@ -30,14 +30,30 @@ export type Outcome = (typeof OUTCOMES)[number];
 
 /** A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before publishing): step 0 retries it each tick (cut 3). */
 export type OwedStep = {
-  kind: "release" | "comment" | "label" | "move" | "capture" | "publish";
+  kind: "release" | "comment" | "label" | "move" | "capture" | "publish" | "branch";
   why: string;
   at: string;
   /** For a `move`: the state it goes to (cut 3b-2b). */
   to?: "In Progress" | "Backlog";
   /** For a `release`: the reason to release with, whole (cut 3b-2b). */
   reason?: string;
+  /**
+   * For a `release`: the rest of the hand-back stands even if the brain had already ended the claim (cut 3b-3b). Set
+   * when the hand-back was decided from what ended it (a merged PR's, or a claim taken while its PR was open), so
+   * board-sync's or another holder's end of the claim is no reason to leave the ticket alone.
+   */
+  stands?: true;
+  /** For a `branch`: the run's branch on GitHub is deleted only while it is still at this commit, the PR's head when it closed (cut 3b-3b). */
+  sha?: string;
+  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or a published run's PR link. */
+  about?: CommentAbout;
 };
+
+/**
+ * The comments a published run owes (cut 3b-3b): its PR's link, its PR merged, closed without merging, the claim taken
+ * while its PR was open, and CI's result on the head the runner pushed.
+ */
+export type CommentAbout = "pr-link" | "merged" | "closed" | "taken" | "ci";
 
 /** The gate's verdict, as the record keeps it: whether it passed and which checks failed (gate.ts computes it). */
 export type GateSummary = { pass: boolean; failed: string[]; ciCheckFiles: string[] };
@@ -99,6 +115,17 @@ export type RunRecord = {
    * hand-back land whole, or still owes it.
    */
   handed?: "moved" | "labelled" | "left";
+  /**
+   * How a published run's PR ended for the runner, as step 0's reconcile read it (cut 3b-3b): merged, closed without
+   * merging, handed to a person (`to`: who asked for changes, or whom the ticket was assigned or delegated to), or its
+   * claim taken while the PR was open (`why`, in the runner's words). Its comment is said from it. A record without
+   * the field had no PR, or its PR is still open.
+   */
+  prEnd?: { state: "merged" | "closed" | "handed" | "taken"; at: string; to?: string; why?: string };
+  /** What became of a published run's branch on GitHub once its PR closed (cut 3b-3b): deleted (or already gone), or left because it had moved since. A record without the field hasn't settled it. */
+  branchEnd?: "deleted" | "left";
+  /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
+  ci?: { head: string; failed: string[] };
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

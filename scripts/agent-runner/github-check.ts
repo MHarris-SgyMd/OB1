@@ -15,7 +15,11 @@
  *   - the bare repository: a config key past the allowlist, in any scope git reads, refused before a token is minted;
  *     replace refs and grafts off (gitEnv); no hook of the repository's run at the runner's fetch (LOCAL_GIT);
  *   - installationRepos, read with a metadata token for the whole installation, and checkGithubApp end to end on a
- *     stand-in GitHub and a fake gh.
+ *     stand-in GitHub and a fake gh;
+ *   - the branch's deletion once its PR closed (cut 3b-3b): a real delete from the local remote, only while the branch
+ *     is at the commit the PR closed on (git's lease), a branch someone pushed to since left, one already gone said so;
+ *   - the reads of a published run (cut 3b-3b, `prReads`): the PR, who asks for changes, the App's PRs from a branch,
+ *     and CI's runs on a commit, made with the read token or none, never the App's.
  *
  *   bun scripts/agent-runner/github-check.ts --self-check
  */
@@ -29,7 +33,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { branchFor } from "./record.ts";
 import { gitRunner, LOCAL_GIT } from "./live-run.ts";
 import { checkGithubApp } from "./setup.ts";
-import { INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, installationRepos, installationToken, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
+import { INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
 
 const NOW = Date.parse("2026-11-24T12:00:00Z");
 /** A token in GitHub's stateless form (`ghs_<app id>_<JWT>`, about 520 characters, with `_`, `.` and `-`), which GitHub has minted since 2026. */
@@ -501,9 +505,160 @@ export async function selfCheck(): Promise<number> {
       const r = await c.pushBranch({ branch: BRANCH, commit: tip });
       ok(!r.ok && !r.final && r.detail.includes("git push threw") && !r.detail.includes(TOKEN.slice(4, 24)), "a result, not thrown, no piece of the token left");
     });
+
+    // The branch's deletion (cut 3b-3b): the stand-in API answers where the branch is from the local remote itself.
+    const REF = `https://api.github.com/repos/MHarris-SgyMd/OB1/git/ref/heads/${BRANCH}`;
+    const at = (repo: string): string | null => {
+      try {
+        return sh(["rev-parse", "--verify", "--quiet", `refs/heads/${BRANCH}`], repo);
+      } catch {
+        return null;
+      }
+    };
+    const refRoute = (repo: string, over?: (m: string, u: string) => Response | null) =>
+      stubFetch((m, u) => tokenRoute(m, u) ?? over?.(m, u) ?? (m === "GET" && u === REF ? (at(repo) === null ? json({ message: "Not Found" }, 404) : json({ ref: `refs/heads/${BRANCH}`, object: { sha: at(repo), type: "commit" } })) : json({ message: "unrouted" }, 404)));
+    const deleter = (repo: string, f: ReturnType<typeof stubFetch>, g: GitSpawn = localGit) => appClient({ app: APP, pem: PEM, fetch: f.fetch, git: g, bareRepo: source, home, remote: repo, now: () => NOW });
+
+    await section("deleteCommand: the lease is the delete's condition, the token in git's environment, no plain force", () => {
+      const sha = "a".repeat(40);
+      const c = deleteCommand({ bareRepo: "/b", remote: "https://github.com/o/r.git", branch: BRANCH, expect: sha, token: TOKEN, home: "/h" });
+      ok(c.argv.includes(`--force-with-lease=refs/heads/${BRANCH}:${sha}`) && c.argv.at(-1) === `:refs/heads/${BRANCH}` && c.argv.at(-2) === "https://github.com/o/r.git", "one deleting refspec, leased on the commit its PR closed at");
+      ok(!c.argv.some((a) => a === "--force" || a === "-f" || a.startsWith("+")) && c.argv.includes("--no-verify") && c.argv.includes("core.hooksPath=/dev/null"), "no plain force, and no hooks");
+      ok(!c.argv.join(" ").includes(TOKEN) && c.env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")), "the token in git's environment alone");
+    });
+
+    await section("deleteOutcome: deleted, refused (read where it is), or failed (retry)", () => {
+      const ref = `refs/heads/${BRANCH}`;
+      ok("deleted" in deleteOutcome({ code: 0, stdout: `To x\n-\t:${ref}\t[deleted]\nDone\n`, stderr: "" }, BRANCH) && deleteOutcome({ code: 0, stdout: `-\t:${ref}\t[deleted]\n`, stderr: "" }, BRANCH).deleted, "a `-` line is deleted");
+      const stale = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[rejected] (stale info)\n`, stderr: "" }, BRANCH);
+      ok(!stale.deleted && stale.refused && stale.detail.includes("stale info"), "a `!` line is refused, with git's words");
+      const other = deleteOutcome({ code: 1, stdout: `-\t:refs/heads/other\t[deleted]\n`, stderr: "" }, BRANCH);
+      ok(!other.deleted && !other.refused, "another ref's line isn't this branch's");
+      const broke = deleteOutcome({ code: 128, stdout: "", stderr: "fatal: unable to access" }, BRANCH);
+      ok(!broke.deleted && !broke.refused && broke.detail.includes("exited 128"), "git failing before any ref is retried");
+    });
+
+    await section("deleteBranch: a real delete, only while the branch is where its PR closed", async () => {
+      const remote = join(root, "delete-target.git");
+      sh(["init", "-q", "--bare", remote]);
+      const f = refRoute(remote);
+      const c = deleter(remote, f);
+      ok((await c.pushBranch({ branch: BRANCH, commit: tip })).ok && at(remote) === tip, "the branch is on the remote at the run's commit");
+      seen.length = 0;
+      const r = await c.deleteBranch(BRANCH, tip);
+      ok(r.ok && r.was === "deleted" && at(remote) === null, "deleted while it is at the commit its PR closed on");
+      const pushes = seen.filter((x) => x.argv.includes("push"));
+      ok(pushes.length === 1 && pushes[0].argv.includes(`--force-with-lease=refs/heads/${BRANCH}:${tip}`) && seen.every((x) => !x.argv.join(" ").includes(TOKEN)), "one leased push deleted it, the token in no argument");
+      ok(revoked(f.sent).length === mints(f.sent) && mints(f.sent) === 2, "each step's token was revoked once it was done");
+      const gone = await c.deleteBranch(BRANCH, tip);
+      ok(gone.ok && gone.was === "gone", "a branch already gone (GitHub deleted it at the merge) is said so, not an error");
+      // Someone pushes to the branch after the PR closed: the lease refuses, and the branch is left.
+      ok((await c.pushBranch({ branch: BRANCH, commit: tip })).ok, "pushed again");
+      const later = join(root, "later");
+      sh(["clone", "-q", "--branch", BRANCH, remote, later]);
+      writeFileSync(join(later, "c.txt"), "c\n");
+      sh(["add", "c.txt"], later);
+      sh(["commit", "-q", "-m", "a person's commit"], later);
+      sh(["push", "-q", "origin", BRANCH], later);
+      const theirs = at(remote);
+      const moved = await c.deleteBranch(BRANCH, tip);
+      ok(!moved.ok && moved.moved === true && moved.detail.includes("someone pushed to it") && at(remote) === theirs, "a branch someone pushed to since is left, for good (moved), their commit with it");
+      const stillThere = await deleter(remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ ref: `refs/heads/${BRANCH}`, object: { sha: tip } }) : null))).deleteBranch(BRANCH, tip);
+      ok(!stillThere.ok && !stillThere.moved, "refused though GitHub says it is still where it was: retried, not left");
+      const unread = await deleter(remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ message: `boom ${TOKEN}` }, 500) : null))).deleteBranch(BRANCH, tip);
+      ok(!unread.ok && !unread.moved && unread.detail.includes("500") && !unread.detail.includes(TOKEN.slice(4, 30)), "where it is can't be read: retried, GitHub's words scrubbed of the token");
+    });
+
+    await section("deleteBranch: refused before a token is minted — another prefix, no full commit, a tampered config", async () => {
+      const f = refRoute(target);
+      const c = deleter(target, f);
+      const other = await c.deleteBranch("main", tip);
+      ok(!other.ok && other.moved === true && other.detail.includes("only its own"), "a branch outside agent/smd-<n>-<slug> is never deleted");
+      const short = await c.deleteBranch(BRANCH, tip.slice(0, 12));
+      ok(!short.ok && !short.moved, "a commit that isn't a full id is refused");
+      const tampered = await deleter(target, f, async (argv) => (argv.includes("config") ? { code: 0, stdout: "local\thttp.proxy\n", stderr: "" } : { code: 0, stdout: "", stderr: "" })).deleteBranch(BRANCH, tip);
+      ok(!tampered.ok && tampered.detail.includes("http.proxy"), "a config that could redirect the token is refused");
+      ok(mints(f.sent) === 0, "no token was minted for any of them");
+      const noToken = await deleter(target, stubFetch(() => json({ message: "This installation has been suspended" }, 403)), async (argv) => (argv.includes("push") ? (() => { throw new Error("git ran"); })() : { code: 0, stdout: "local\tcore.bare\n", stderr: "" })).deleteBranch(BRANCH, tip);
+      ok(!noToken.ok && !noToken.moved && noToken.detail.includes("403"), "a token that can't be minted is a retry, and git doesn't push");
+      const thrown = await deleter(target, refRoute(target), async (argv) => { if (argv.includes("push")) throw new Error(`spawn failed near ${TOKEN}`); return { code: 0, stdout: "local\tcore.bare\n", stderr: "" }; }).deleteBranch(BRANCH, tip);
+      ok(!thrown.ok && !thrown.moved && !thrown.detail.includes(TOKEN.slice(4, 24)), "a throwing git is a result, the token scrubbed");
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+
+  await section("prReads: the run's PR — open, merged or closed — only the App's from the run's branch", async () => {
+    const PR = "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/901";
+    const head = "c".repeat(40);
+    const answer = (over: Record<string, unknown>) => stubFetch((m, u) => (m === "GET" && u === PR ? json({ ...prRow({ head: { ref: BRANCH, sha: head, repo: { full_name: "MHarris-SgyMd/OB1" } } }), ...over }) : json({ message: "unrouted" }, 404)));
+    const read = (f: ReturnType<typeof stubFetch>, token: string | null = null) => prReads({ fetch: f.fetch, app: { repo: APP.repo, botLogin: APP.botLogin }, token }).pr(901, BRANCH);
+    const open = answer({ state: "open", merged: false });
+    const o = await read(open, "ghp_readTokenForRateLimitsOnly000000000000");
+    ok(o.ok && o.state === "open" && o.head === head, "open, with its head commit");
+    const auth = (open.sent[0].init.headers as Record<string, string>).Authorization;
+    ok(auth === "Bearer ghp_readTokenForRateLimitsOnly000000000000" && open.sent[0].init.redirect === "manual" && (open.sent[0].init.method ?? "GET") === "GET", "read with the runner's read token, following no redirect");
+    const anon = answer({ state: "open", merged: false });
+    await read(anon);
+    ok(!("Authorization" in (anon.sent[0].init.headers as Record<string, string>)), "with no read token, unauthenticated: never the App's token");
+    const m = await read(answer({ state: "closed", merged: true }));
+    ok(m.ok && m.state === "merged", "closed and merged: merged");
+    const c = await read(answer({ state: "closed", merged: false }));
+    ok(c.ok && c.state === "closed", "closed, not merged: closed");
+    const odd = await read(answer({ state: "closed" }));
+    ok(!odd.ok, "closed with no word on whether it merged isn't guessed");
+    const theirs = await read(answer({ state: "open", user: { login: "someone" } }));
+    ok(!theirs.ok && theirs.detail.includes("isn't the App's"), "a PR someone else opened isn't the run's");
+    const elsewhere = await read(answer({ state: "open", head: { ref: "agent/smd-1-other", sha: head, repo: { full_name: "MHarris-SgyMd/OB1" } } }));
+    ok(!elsewhere.ok, "a PR from another branch isn't the run's");
+    const noHead = await read(answer({ state: "open", head: { ref: BRANCH, sha: "nope", repo: { full_name: "MHarris-SgyMd/OB1" } } }));
+    ok(!noHead.ok && noHead.detail.includes("head commit"), "no head commit: not read");
+    const missing = await read(stubFetch(() => json({ message: "Not Found" }, 404)));
+    ok(!missing.ok && missing.detail.includes("404"), "GitHub's refusal is said with its status");
+    const broke = await read(stubFetch(() => { throw new Error("ECONNRESET ghp_readTokenForRateLimitsOnly000000000000"); }), "ghp_readTokenForRateLimitsOnly000000000000");
+    ok(!broke.ok && broke.detail.includes("ECONNRESET") && !broke.detail.includes("readToken"), "a broken transport is a result, the read token scrubbed");
+  });
+
+  await section("prReads: the App's PRs from a branch, newest first; who asks for changes, by each reviewer's latest verdict", async () => {
+    const r = prReads({ fetch: stubFetch((m, u) => (u.includes("/pulls?state=all") ? json([prRow({ number: 7, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/7" }), prRow({ number: 9, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/9" }), prRow({ number: 11, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/11", user: { login: "someone" } })]) : json({ message: "unrouted" }, 404))).fetch, app: APP, token: null });
+    const from = await r.prsFrom(BRANCH);
+    ok(from.ok && from.prs.map((p) => p.number).join() === "9,7", "the App's own, newest first; another's isn't the run's");
+    const reviews = (pages: unknown[][]) => {
+      const f = stubFetch((m, u) => {
+        const page = Number(/[?&]page=(\d+)/.exec(u)?.[1] ?? 0);
+        return u.startsWith("https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/901/reviews?per_page=100&page=") ? json(pages[page - 1] ?? []) : json({ message: "unrouted" }, 404);
+      });
+      return { r: prReads({ fetch: f.fetch, app: APP, token: null }), f };
+    };
+    const rv = (login: string, state: string) => ({ user: { login }, state });
+    const one = reviews([[rv("alice", "CHANGES_REQUESTED"), rv("alice", "APPROVED"), rv("bob", "APPROVED"), rv("bob", "CHANGES_REQUESTED"), rv("carol", "COMMENTED"), rv("dave", "CHANGES_REQUESTED"), rv("dave", "COMMENTED"), rv("erin", "CHANGES_REQUESTED"), rv("erin", "DISMISSED"), rv("ob1-agent-runner[bot]", "CHANGES_REQUESTED"), rv("bad name`)", "CHANGES_REQUESTED")]]);
+    const got = await one.r.changesRequested(901);
+    ok(got.ok && got.by.join() === "bob,dave,someone", "a later approval or dismissal undoes a request, a comment doesn't; the App's own never counts; a login not shaped like one is `someone`");
+    const many = reviews([Array.from({ length: 100 }, () => rv("x", "APPROVED")), [rv("y", "CHANGES_REQUESTED")]]);
+    const paged = await many.r.changesRequested(901);
+    ok(paged.ok && paged.by.join() === "y" && many.f.sent.length === 2, "a full page reads the next");
+    const endless = reviews(Array.from({ length: 6 }, () => Array.from({ length: 100 }, () => rv("x", "APPROVED"))));
+    const capped = await endless.r.changesRequested(901);
+    ok(!capped.ok && capped.detail.includes("more reviews") && endless.f.sent.length === 5, "past five pages it says there are more than it reads, rather than guess");
+  });
+
+  await section("prReads: CI on a commit — finished only when every run on it has, and which didn't pass", async () => {
+    const sha = "d".repeat(40);
+    const runsOf = (rows: unknown[], total?: number) => prReads({ fetch: stubFetch((m, u) => (u === `https://api.github.com/repos/MHarris-SgyMd/OB1/actions/runs?head_sha=${sha}&per_page=100&page=1` ? json({ total_count: total ?? rows.length, workflow_runs: rows }) : json({ message: "unrouted" }, 404))).fetch, app: APP, token: null }).ci(sha);
+    const run = (name: string, status: string, conclusion: string | null, head = sha) => ({ name, status, conclusion, head_sha: head });
+    const none = await runsOf([]);
+    ok(none.ok && !none.finished && none.runs === 0, "no run yet: not finished");
+    const going = await runsOf([run("Brain Checks", "in_progress", null)]);
+    ok(going.ok && !going.finished && going.runs === 1, "a run still going: not finished");
+    const green = await runsOf([run("Brain Checks", "completed", "success"), run("Other", "completed", "skipped"), run("x", "completed", "success", "e".repeat(40))]);
+    ok(green.ok && green.finished && green.failed.length === 0 && green.runs === 2, "every run on the commit finished and passed (another commit's run not counted)");
+    const red = await runsOf([run("Brain Checks", "completed", "failure"), run("Lint", "completed", "cancelled"), run("Docs", "completed", "neutral")]);
+    ok(red.ok && red.finished && red.failed.join() === "Brain Checks,Lint", "the runs that didn't pass, by name (cancelled among them)");
+    const shape = await prReads({ fetch: stubFetch(() => json({ runs: [] })).fetch, app: APP, token: null }).ci(sha);
+    ok(!shape.ok, "an answer that isn't a list of runs isn't read as none");
+    const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ci("main");
+    ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
+  });
 
   /** A PR client over a routed stand-in, minting from the token route. */
   const prClient = (route: (m: string, u: string, b: unknown) => Response | null) => {
