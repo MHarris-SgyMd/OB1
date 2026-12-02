@@ -377,13 +377,19 @@ export function deleteCommand(opts: { bareRepo: string; remote: string; branch: 
  * or gone, or GitHub refused it), which the caller tells apart by reading where the branch is now. Anything else (git
  * failing before any ref) is retried.
  */
-export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | { deleted: false; refused: boolean; detail: string } {
+export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | { deleted: false; refused: boolean; passing: boolean; detail: string } {
   const ref = `refs/heads/${branch}`;
   const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
   const flag = line?.[0];
   if (out.code === 0 && flag === "-") return { deleted: true };
-  if (flag === "!") return { deleted: false, refused: true, detail: `the delete of ${branch} was refused: ${said(line?.split("\t")[2] ?? "rejected", 160)}` };
-  return { deleted: false, refused: false, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
+  if (flag === "!") {
+    const why = said(line?.split("\t")[2] ?? "rejected", 160);
+    // GitHub's passing errors, as pushOutcome reads them, and git's own lease check (`stale info`: the branch wasn't
+    // where it was expected when git looked): a retry may mend those.
+    const passing = /^\[rejected\] \(stale info\)/.test(why) || /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
+    return { deleted: false, refused: true, passing, detail: `the delete of ${branch} was refused: ${why}` };
+  }
+  return { deleted: false, refused: false, passing: true, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
 }
 
 /**
@@ -545,7 +551,7 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     },
     async deleteBranch(branch, expect) {
       if (!COMMIT_ID.test(expect)) return { ok: false, detail: "refusing to delete: the commit the branch should be at isn't a full commit id" };
-      if (!PUSH_BRANCH.test(branch)) return { ok: false, moved: true, detail: `refusing to delete ${JSON.stringify(said(branch, 80))}: the runner deletes only its own agent/smd-<n>-<slug> branches` };
+      if (!PUSH_BRANCH.test(branch)) return { ok: false, left: true, detail: `refusing to delete ${JSON.stringify(said(branch, 80))}: the runner deletes only its own agent/smd-<n>-<slug> branches` };
       const problem = await configProblem("delete a branch");
       if (problem) return { ok: false, detail: problem.detail };
       const t = await mintToken();
@@ -560,8 +566,10 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
         const at = await branchAt(d.fetch, d.app.repo, t.token, branch);
         if ("error" in at) return { ok: false, detail: `${out.detail}; then reading where it is failed: ${scrubToken(at.error, t.token)}` };
         if (at.sha === null) return { ok: true, was: "gone" };
-        if (at.sha === expect) return { ok: false, detail: `${out.detail} (it is still at ${expect.slice(0, 12)})` };
-        return { ok: false, moved: true, detail: `${branch} is at ${at.sha.slice(0, 12)} now, not ${expect.slice(0, 12)} where its PR closed: someone pushed to it` };
+        // Still where its PR left it: refused by GitHub itself (a ruleset, a hook), which no retry mends, unless its words
+        // say it was passing or it was git's lease check (the branch moved and came back between the two reads).
+        if (at.sha === expect) return out.passing ? { ok: false, detail: `${out.detail} (it is still at ${expect.slice(0, 12)})` } : { ok: false, left: true, detail: `GitHub refused to delete ${branch}, still at ${expect.slice(0, 12)}: ${out.detail}` };
+        return { ok: false, left: true, detail: `${branch} is at ${at.sha.slice(0, 12)} now, not ${expect.slice(0, 12)} where its PR closed: someone pushed to it` };
       } catch (e) {
         return { ok: false, detail: `deleting ${branch} failed: ${errSaid(e, t.token)}` };
       } finally {
@@ -610,7 +618,7 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       const r = await get(`pulls/${n}`, `PR #${n}`);
       if (!r.ok) return r;
       const row = (r.body && typeof r.body === "object" ? r.body : {}) as PrRow & { state?: unknown; merged?: unknown; head?: { sha?: unknown } | null };
-      if (!ourPr(row, d.app, branch)) return { ok: false, detail: `PR #${n} isn't the App's PR from ${branch}` };
+      if (ourPr(row, d.app, branch)?.number !== n) return { ok: false, detail: `PR #${n} isn't the App's PR from ${branch}` };
       const sha = row.head?.sha;
       if (typeof sha !== "string" || !COMMIT_ID.test(sha)) return { ok: false, detail: `GitHub answered PR #${n} without its head commit` };
       if (row.state === "open") return { ok: true, state: "open", head: sha };
@@ -622,8 +630,19 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       const r = await get(`pulls?state=all&per_page=30&head=${encodeURIComponent(`${owner}:${branch}`)}`, `the PRs from ${branch}`);
       if (!r.ok) return r;
       if (!Array.isArray(r.body)) return { ok: false, detail: "GitHub answered the PR lookup with something that isn't a list" };
-      const prs = (r.body as PrRow[]).map((row) => ourPr(row, d.app, branch)).filter((p): p is { number: number; url: string } => p !== null);
+      const prs: { number: number; url: string; createdAt: string | null }[] = [];
+      for (const row of r.body as (PrRow & { created_at?: unknown })[]) {
+        const pr = ourPr(row, d.app, branch);
+        if (pr) prs.push({ ...pr, createdAt: typeof row.created_at === "string" && Number.isFinite(Date.parse(row.created_at)) ? row.created_at : null });
+      }
       return { ok: true, prs: prs.sort((a, b) => b.number - a.number) };
+    },
+    async basedOn(branch) {
+      const r = await get(`pulls?state=open&per_page=10&base=${encodeURIComponent(branch)}`, `the open PRs based on ${branch}`);
+      if (!r.ok) return r;
+      if (!Array.isArray(r.body)) return { ok: false, detail: "GitHub answered the PR lookup with something that isn't a list" };
+      const nums = (r.body as { number?: unknown }[]).map((p) => p?.number).filter((x): x is number => typeof x === "number" && Number.isInteger(x) && x > 0);
+      return { ok: true, prs: nums };
     },
     async changesRequested(n) {
       // Each reviewer's latest verdict, in GitHub's order (oldest first): a comment alone changes none.
@@ -632,6 +651,8 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
         const r = await get(`pulls/${n}/reviews?per_page=100&page=${page}`, `PR #${n}'s reviews`);
         if (!r.ok) return r;
         if (!Array.isArray(r.body)) return { ok: false, detail: `GitHub answered PR #${n}'s reviews with something that isn't a list` };
+        // A full fifth page may be the end: the sixth read says whether anything follows.
+        if (page === READ_PAGES + 1 && r.body.length > 0) return { ok: false, detail: `PR #${n} has more reviews than the runner reads (${READ_PAGES * 100})` };
         for (const rv of r.body as { user?: { login?: unknown } | null; state?: unknown }[]) {
           const login = rv?.user?.login;
           const state = rv?.state;
@@ -639,28 +660,36 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
           if (state === "APPROVED" || state === "CHANGES_REQUESTED" || state === "DISMISSED") latest.set(login.toLowerCase(), { login, state });
         }
         if (r.body.length < 100) break;
-        if (page === READ_PAGES) return { ok: false, detail: `PR #${n} has more reviews than the runner reads (${READ_PAGES * 100})` };
       }
       const by = [...latest.values()].filter((v) => v.state === "CHANGES_REQUESTED" && v.login.toLowerCase() !== d.app.botLogin.toLowerCase()).map((v) => (LOGIN.test(v.login) ? v.login : "someone"));
       return { ok: true, by };
     },
     async ci(sha) {
       if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
-      const runs: { name: string; status: string; conclusion: string | null }[] = [];
+      const runs: { name: string; status: string; conclusion: string | null; workflow: string; order: number }[] = [];
       for (let page = 1; ; page++) {
         const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
         if (!r.ok) return r;
         const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
         if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
-        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown }[]) {
+        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown }[]) {
           if (w?.head_sha !== sha) continue;
-          runs.push({ name: typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow", status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null });
+          const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
+          const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
+          runs.push({ name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order });
         }
         if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
         if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
       }
-      const finished = runs.length > 0 && runs.every((w) => w.status === "completed");
-      return { ok: true, finished, runs: runs.length, failed: finished ? runs.filter((w) => w.conclusion === null || !PASSED.has(w.conclusion)).map((w) => w.name) : [] };
+      // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
+      // concurrency) was superseded, not failed.
+      const latest = new Map<string, (typeof runs)[number]>();
+      for (const w of runs) if ((latest.get(w.workflow)?.order ?? -1) < w.order) latest.set(w.workflow, w);
+      const judged = [...latest.values()];
+      // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
+      const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
+      const finished = judged.length > 0 && judged.every(done);
+      return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
     },
   };
 }

@@ -126,6 +126,15 @@ export type RunRecord = {
   branchEnd?: "deleted" | "left";
   /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
   ci?: { head: string; failed: string[] };
+  /**
+   * When a published run's claim's lease ends, as the brain last said at a renewal step 0's reconcile read (cut 3b-3b
+   * review pass 1). Past it, the claim may have lapsed, and a renewal that doesn't say it revived the claim (its reply
+   * lost) has the ticket's claims listed for one made or renewed meanwhile (CLAUDE.md step 4). A record without the
+   * field reads its run's start plus its token's lease, a bound the real end is never before.
+   */
+  leaseEnd?: string;
+  /** How a settled published run's claim came to end (cut 3b-3b review pass 1): the runner released it, or the brain had already ended it (board-sync, an operator, a take-over). Its comment says which. */
+  claimEnd?: "released" | "ended";
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

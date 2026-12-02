@@ -386,6 +386,7 @@ export async function selfCheck(): Promise<number> {
       ok(m.pushes[0]?.branch === "agent/smd-1234-fix-the-thing" && m.pushes[0]?.commit === "d".repeat(40), "pushBranch got the run's branch and the gated commit");
       ok(m.prs[0]?.head === m.input.branch && m.prs[0]?.head === m.pushes[0]?.branch && m.prs[0]?.base === "main" && m.prs[0]?.body === m.input.body, "openDraftPr got the pushed branch as its head, the base and the body");
       ok(readRecord(m.dir).pr === 777, "the record holds the PR number");
+      ok(readRecord(m.dir).owed.length === 0, "its link's comment, owed in the record with the PR's number, came off once said");
       ok(readToken(claimsDir(root), m.input.claimId).lease_seconds === WEEK, "the token file's lease is bumped to a week after the PR opens");
       ok(m.seq.filter((s) => s === "renew").length === 2, "two renewals: the day-lease confirm, then the week lease after the PR");
       ok(m.leases.length === 2 && m.leases[0] === DAY && m.leases[1] === WEEK, "step 8 renews with the day lease, step 9 with the week lease");
@@ -659,8 +660,9 @@ export async function selfCheck(): Promise<number> {
       const m = makePublish(root, { comment: false });
       const r = await publish(m.input, m.deps);
       ok(r.published && r.prNumber === 777 && !r.commented, "published but the comment didn't land");
-      ok(r.owed.some((o) => o.kind === "comment") && !r.owed.some((o) => o.kind === "publish"), "only the comment is owed");
-      ok(readRecord(m.dir).pr === 777, "the PR number is still recorded");
+      ok(r.owed.some((o) => o.kind === "comment" && o.about === "pr-link") && !r.owed.some((o) => o.kind === "publish"), "only the comment is owed, as the PR's link");
+      const rec = readRecord(m.dir);
+      ok(rec.pr === 777 && rec.owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "the PR number is recorded, with its link's comment owed in the record itself (so a stop before the comment leaves it for step 0)");
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

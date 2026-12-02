@@ -311,7 +311,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       owed.push(...recordOwed.map((o) => `${o.kind}: ${o.why}`));
       // The outcome stays unset: the run isn't settled until step 0's reconcile reads its PR (a record with an outcome
       // and nothing owed is finished, and a finished record is never reconciled).
-      settle(result.dir, (r) => { r.owed.push(...recordOwed); });
+      // publish.ts owes its PR link's comment in the record itself, written with the PR's number: not twice.
+      settle(result.dir, (r) => { r.owed.push(...recordOwed.filter((o) => !(o.kind === "comment" && o.about === "pr-link" && r.owed.some((x) => x.kind === "comment" && x.about === "pr-link")))); });
       return { stage: "published", claimId, outcome: "published", ran: true, handedBack: false, commented: res.commented, released: "held", owed, notes, prUrl: res.prUrl, detail: `published: draft PR #${res.prNumber}` };
     }
     if (res.handToPerson && res.closed) {

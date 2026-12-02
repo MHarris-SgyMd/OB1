@@ -540,6 +540,15 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("owed-comment", { published: true, pushed: true, prNumber: 78, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t" }], reason: "published draft PR #78" });
       const r = await liveRun(p.input);
       ok(r.stage === "published" && r.owed.some((o) => o.startsWith("comment:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "comment"), "the comment is owed in the result and the record, for step 0");
+      // publish.ts owes the link's comment in the record itself, with the PR's number (cut 3b-3b review pass 1): not twice.
+      const q = publishing("owed-link-once", { published: true, pushed: true, prNumber: 79, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t", about: "pr-link" }], reason: "published draft PR #79" });
+      const inner = q.input.deps.publish!.publish!;
+      q.input.deps.publish!.publish = async (input, deps) => {
+        updateRecord(input.dir, (rec) => { rec.pr = 79; rec.owed.push({ kind: "comment", why: "comment the PR link on SMD-9", at: "t0", about: "pr-link" }); });
+        return inner(input, deps);
+      };
+      await liveRun(q.input);
+      ok(readRecord(q.run.dir).owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "a link's comment publish owed in the record is owed once, not again from its result");
     });
 
     await section("a failed In Progress move tells the check before publishing that the ticket's state is unknown (cut 3b-2b)", async () => {
