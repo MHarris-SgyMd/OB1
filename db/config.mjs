@@ -1296,6 +1296,38 @@ export function parseRetagKey(key) {
 }
 
 /**
+ * The ways out of the sleep scheduler's re-tag hold (`key`): ob1_config.retag_key
+ * records `named`, where this configuration tags under `model` at the tree's
+ * prompt `version` (SMD-2298 PR 4b-3, review passes 1 and 5). Defined once, so
+ * the scheduler's log line and preflight's sleep row say one thing (PR 4b-4).
+ * A key a newer tree recorded is that tree's to run: a switch here would take
+ * the corpus back. Otherwise the switch, under this configuration's model named
+ * so a shell's other OB1_METADATA_MODEL records no third key, from a checkout
+ * at the stack's release; and the recorded key kept only where this tree could
+ * run it — another model at this version — its model set back for api and the
+ * coordinator both, as the api tags each capture under it too. `quote` makes a
+ * model one shell word; `show` makes the recorded key and the model printable.
+ *
+ * @param {string} named
+ * @param {string} model
+ * @param {number} version
+ * @param {(s: string) => string} quote
+ * @param {(s: string) => string} [show]
+ * @returns {string}
+ */
+export function retagHoldWays(named, model, version, quote, show = (s) => s) {
+  const shown = show(named);
+  const rec = parseRetagKey(named);
+  if (rec !== null && rec.promptVersion > version) {
+    return `${shown} was recorded by a tree whose tag prompt is version ${rec.promptVersion}, newer than this tree's: run this stack from that tree's release, whose scheduler re-tags under it — a --switch-key here would take the corpus back to version ${version}.`;
+  }
+  const keep = rec !== null && rec.promptVersion === version
+    ? `; to keep ${shown}, set OB1_METADATA_MODEL back to ${quote(rec.model)} in deploy/.env and recreate api and the coordinator (up -d api coordinator) — the api tags each capture under it too, or every capture lands behind the recorded key`
+    : rec !== null ? ` — ${shown}'s tag prompt, version ${rec.promptVersion}, is older than this tree's, which no setting here runs under` : ` — ${shown} is no key db/retag.ts makes (retag:<model>@p<version>), which no run is under`;
+  return `To re-tag the corpus under ${retagKey(model, version)}, run cd db && OB1_METADATA_MODEL=${quote(model)} bun retag.ts --url $DATABASE_URL --switch-key --limit 1 from a checkout at this stack's release, the scheduler's runs taking the rest — its --dry-run first counts what is behind it, one call to ${show(model)} a thought${keep}.`;
+}
+
+/**
  * The re-tag backlog (SMD-2298), defined once: db/retag.ts pools by it and
  * preflight's `retag pass` row counts by it, so the two cannot disagree on
  * what is behind its tags (PR 3a: the predicate had lived in the worker
@@ -2638,6 +2670,16 @@ export const ROLE_GRANTS = Object.freeze({
     // board (SMD-2682). Soft as the rest: without it the Findings row says
     // the table is not readable by this role, and nothing else changes.
     Object.freeze({ table: "board_findings_posted", privileges: Object.freeze(["SELECT"]),           since: "087" }),
+    // An operator's orders that end one caller's listen streams (160, SMD-4493):
+    // `POST /v1/callers/standing` reads each name's latest order at every pass
+    // of an MCP server, and `end_listen_streams` writes one through
+    // order_listen_streams_end, which runs as the caller and reads the table
+    // too. Soft as the rest: without SELECT the pass is answered with no order
+    // and the REST core says so in a line, and the operation faults; without
+    // INSERT the operation faults, and its hint names this grant. 160 carries
+    // SELECT to a role that reads ob1_agent_keys already, and INSERT to one
+    // that inserts there.
+    Object.freeze({ table: "listen_stream_orders", privileges: Object.freeze(["SELECT", "INSERT"]), since: "160" }),
     // forget_thought (SMD-1723) runs as its owner since 144, which revoked it
     // from PUBLIC: EXECUTE is all a role needs to forget, and the stores it
     // reaches stay the owner's. Soft as the rest of this group — without it

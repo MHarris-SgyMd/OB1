@@ -51,6 +51,7 @@ export const CALLS = {
   release_claim: (c, p, i) => c.releaseClaim(p, i),
   list_claims: (c, p, i) => c.listClaims(p, i),
   set_claim_waiting: (c, p, i) => c.setClaimWaiting(p, i),
+  review_list: (c, p, i) => c.reviewList(p, i),
   thread: (c, p, i) => c.thread(p, i),
   relations: (c, p, i) => c.relations(p, i),
   // The plugin rides here too: 117 lets a plugin's call state a priority on an item its row stands for (SMD-3665 PR 2).
@@ -60,6 +61,7 @@ export const CALLS = {
   set_work_claim_cap: (c, p, i) => c.setWorkClaimCap(p, i),
   set_subject_repo: (c, p, i) => c.setSubjectRepo(p, i),
   release_holder_claims: (c, p, i) => c.releaseHolderClaims(p, i),
+  end_listen_streams: (c, p, i) => c.endListenStreams(p, i),
   priority_history: (c, p, i) => c.priorityHistory(p, i),
   list_priority_findings: (c, p, i) => c.listPriorityFindings(p, i),
   review_priority_finding: (c, p, i) => c.reviewPriorityFinding(p, i),

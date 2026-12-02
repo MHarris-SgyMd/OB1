@@ -30,7 +30,7 @@
  * offline: a stand-in GitHub API, and a real push into a local bare repository.
  */
 
-import { createSign } from "node:crypto";
+import { createPrivateKey, createSign } from "node:crypto";
 import { GIT_SAFE, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, gitEnv, jsonOf, type Fetch } from "./facts.ts";
 import type { GitHubClient } from "./publish.ts";
 import { shownText } from "./guard.ts";
@@ -78,6 +78,23 @@ export function appJwt(appId: string, pem: string, nowMs: number): string {
   const signer = createSign("RSA-SHA256");
   signer.update(`${head}.${claims}`);
   return `${head}.${claims}.${b64url(signer.sign(pem))}`;
+}
+
+/**
+ * Whether a PEM is an RSA private key of 2048 bits or more that can sign a JWT (RS256), so a key that fits the shape but
+ * not the maths, isn't RSA, or is short, is caught at install, and by live-run.ts before a publish. Whether it is this
+ * App's key, only check-github-app can tell.
+ */
+export function canSign(pem: string): boolean {
+  try {
+    const key = createPrivateKey(pem);
+    // GitHub's App keys are RSA, and the JWT is RS256: an EC key would sign, and GitHub would refuse what it signed.
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) return false;
+    createSign("RSA-SHA256").update("probe").sign(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -421,13 +438,14 @@ export function appClient(d: AppClientDeps): GitHubClient {
         // Every scope git would read for the push (local, worktree, and any other), not the local file alone.
         keys = await d.git(["-C", d.bareRepo, "config", "--show-scope", "--name-only", "--list"], gitEnv(d.home));
       } catch (e) {
-        return { ok: false, detail: `reading the bare repository's config threw: ${errSaid(e)}` };
+        return { ok: false, unsent: true, detail: `reading the bare repository's config threw: ${errSaid(e)}` };
       }
-      if (keys.code !== 0) return { ok: false, detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
+      if (keys.code !== 0) return { ok: false, unsent: true, detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
       const risky = repoConfigProblems(keys.stdout);
       if (risky.length) return { ok: false, final: true, detail: `refusing to push from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
       const t = await mintToken();
-      if (!t.ok) return { ok: false, detail: t.detail };
+      // No token, no push: the push never ran, so nothing can have reached GitHub (live.ts says the branch wasn't pushed).
+      if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
       try {
         const cmd = pushCommand({ bareRepo: d.bareRepo, remote, branch, commit, token: t.token, home: d.home });
         const raw = await d.git(cmd.argv, cmd.env);
