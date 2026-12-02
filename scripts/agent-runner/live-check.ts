@@ -454,6 +454,11 @@ export async function selfCheck(): Promise<number> {
       (errored.input.runInput as { state: string }).state = join(root, "errored-run");
       errored.input.deps.run = async () => { throw new Error("the record couldn't be read back"); };
       const er = await liveRun(errored.input);
+      const lost = makeInput(join(root, "errored-no-record"), { brain: "stable", claim: "claimed", release: "closed-meanwhile" }, {}, null, { claimId: undefined });
+      (lost.input.runInput as { state: string }).state = join(root, "no-such-state");
+      lost.input.deps.run = async () => { throw new Error("the record couldn't be written"); };
+      const lr = await liveRun(lost.input);
+      ok(!lost.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && !lr.handedBack && lr.owed.some((o) => o.includes("already been ended")), "a run that threw with no record to write, its claim ended by board-sync meanwhile: the ticket is left as it is");
       const erec = readRecord(eRun.dir);
       ok(er.outcome === "work-failure" && erec.outcome === "work-failure" && isFinished(erec) && commentBody(errored.gqlCalls).includes("errored before it finished"), "a run that threw: its own record settled, written ahead and finished, so step 0 neither hands it back again nor says it stopped");
     });

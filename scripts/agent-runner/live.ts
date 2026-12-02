@@ -268,6 +268,13 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       return { stage: "ran", claimId, outcome: "work-failure", ran: true, handedBack: done.handedBack, commented: done.commented, released: done.released, owed, notes, prUrl: null, detail: `run errored: ${why}` };
     }
     const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason });
+    // Read as every release is (claims.ts releaseOf): a claim the brain had already ended some other way (board-sync
+    // after the ticket closed, an operator, a take-over) leaves the ticket as it is.
+    if (releaseOf(rel, reason) === "ended") {
+      deleteToken(claimsDir(d.runnerDir), claimId);
+      owed.push(`the claim had already been ended, so ${ident} is left as it is`);
+      return { stage: "ran", claimId, outcome: "work-failure", ran: true, handedBack: false, commented: false, released: "released", owed, notes, prUrl: null, detail: `run errored: ${why}` };
+    }
     const released = settleRelease(rel, d.runnerDir, claimId, owed);
     const back = await handBack(d.gql, input.cfg, { identifier: ident, kind: "work", readyLabelId: d.readyLabelId, handedBackLabelId: d.handedBackLabelId });
     if (!back.ok) owed.push(`hand ${ident} back (work): ${back.detail}`);
