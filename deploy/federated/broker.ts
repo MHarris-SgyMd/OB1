@@ -276,9 +276,9 @@ export function loadedOf(text: string): string[] | null {
 }
 
 /** A server's list read: its text, or why not — in the broker's words, never the server's. */
-export async function readList(url: string): Promise<{ text: string } | { why: string }> {
+export async function readList(url: string, timeoutMs = PS_TIMEOUT_MS): Promise<{ text: string } | { why: string }> {
   try {
-    const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(PS_TIMEOUT_MS), headers: { accept: "application/json" } });
+    const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
     if (res.status !== 200 || !res.body) {
       try { await res.body?.cancel(); } catch { /* gone already */ }
       return { why: res.status >= 300 && res.status < 400 ? "a redirect, not followed" : `HTTP ${res.status}` };
@@ -295,7 +295,7 @@ export async function readList(url: string): Promise<{ text: string } | { why: s
     }
     return { text: Buffer.concat(chunks).toString("utf8") };
   } catch (e) {
-    return { why: (e as Error)?.name === "TimeoutError" ? `no answer in ${PS_TIMEOUT_MS / 1000} s` : "no answer" };
+    return { why: (e as Error)?.name === "TimeoutError" ? `no answer in ${timeoutMs / 1000} s` : "no answer" };
   }
 }
 
@@ -510,8 +510,11 @@ export type Broker = {
   residency(): ResidencyView; turn(): void; refresh(): Promise<void>;
 };
 
-/** Starts serving the registry's brains. `port` 0 takes a free one (a test's). */
-export function startBroker(reg: Registry, opts: { hostname?: string; port?: number; log?: (line: string) => void; now?: () => number; keepMs?: number; twinLapseMs?: number; psMs?: number; psStaleMs?: number; psOffSayMs?: number } = {}): Broker {
+/** Starts serving the registry's brains. `port` 0 takes a free one (a test's). `idleMs`, `probeMs` and
+ *  `psTimeoutMs` are a test's, as `keepMs` is: its own liveness clock in milliseconds, past the registry's whole
+ *  seconds (8 at least), so a row proves a silent socket's end without waiting out 8 s; the hello still says the
+ *  registry's idle_s, and Bun's own idle timeout keeps it (SMD-4715). */
+export function startBroker(reg: Registry, opts: { hostname?: string; port?: number; log?: (line: string) => void; now?: () => number; keepMs?: number; twinLapseMs?: number; psMs?: number; psStaleMs?: number; psOffSayMs?: number; idleMs?: number; probeMs?: number; psTimeoutMs?: number } = {}): Broker {
   const log = opts.log ?? ((line: string) => console.log(`slots: ${line}`));
   /** The broker's clock, in ms: performance.now() unless a test hands it one it moves itself. */
   const clock = opts.now ?? (() => performance.now());
@@ -538,7 +541,9 @@ export function startBroker(reg: Registry, opts: { hostname?: string; port?: num
   let nextConn = 1;
   const keepMs = opts.keepMs ?? KEEP_MS;
   const twinLapseMs = opts.twinLapseMs ?? TWIN_LAPSE_MS;
-  const idleMs = reg.idleS * 1000;
+  const idleMs = opts.idleMs ?? reg.idleS * 1000;
+  const probeMs = opts.probeMs ?? PROBE_MS;
+  const psTimeoutMs = opts.psTimeoutMs ?? PS_TIMEOUT_MS;
   /** Each brain's kept grants by id, at most MAX_HELD a brain (the oldest given back past it: review pass 3, a brain
    *  reconnecting fast left 81,920 and 108 MB), each closed socket's freed by one timer. */
   const keptBy = reg.brains.map(() => new Map<string, { g: Grant; token: number }>());
@@ -880,7 +885,7 @@ export function startBroker(reg: Registry, opts: { hostname?: string; port?: num
     if (r.reading) return r.reading;
     const mine = ++r.seq;
     r.readAt = performance.now();
-    r.reading = readList(r.url).then((got) => {
+    r.reading = readList(r.url, psTimeoutMs).then((got) => {
       r.reading = null;
       if (stopping) return;
       const names = "text" in got ? loadedOf(got.text) : null;
@@ -1265,14 +1270,16 @@ export function startBroker(reg: Registry, opts: { hostname?: string; port?: num
   // The broker's own liveness, on real time: a socket not heard from (frame or pong) for idle_s is ended, its close
   // handler doing the rest; one quiet a third of it is pinged; and each pool turned again, so a socket heard from anew
   // has its asks granted (review pass 4: Bun's idle clock, reset at each send, never closed a dead socket being granted to).
+  // It looks each second, or each quarter of idle_s or half the probe's time where those are shorter: a test's, since
+  // PROBE_MS's half is the second itself and idle_s is 8 s at least.
   const live = setInterval(() => {
     const now = performance.now();
     for (const set of connsBy) for (const c of [...set]) {
       if (now - c.heardAt > idleMs) { c.end(); continue; }
-      if (c.probedAt !== undefined && c.heardAt < c.probedAt && now - c.probedAt > PROBE_MS) {
+      if (c.probedAt !== undefined && c.heardAt < c.probedAt && now - c.probedAt > probeMs) {
         c.probeEnded = true;
         // Each said: a probe end is rare, and one open may end two (review pass 7: a throttled line hid the second).
-        log(`brain ${c.brain.name}'s socket ${c.id} did not answer the ping its newer socket's open sent within ${PROBE_MS / 1000} s: ended, its grants given back`);
+        log(`brain ${c.brain.name}'s socket ${c.id} did not answer the ping its newer socket's open sent within ${probeMs / 1000} s: ended, its grants given back`);
         c.end();
         continue;
       }
@@ -1280,7 +1287,7 @@ export function startBroker(reg: Registry, opts: { hostname?: string; port?: num
     }
     for (let b = 0; b < twins.length; b++) if (twins[b]) noteTwins(b);
     turnAll();
-  }, Math.max(100, Math.min(1000, idleMs / 4)));
+  }, Math.max(100, Math.min(1000, idleMs / 4, probeMs / 2)));
   // Each server's list, read every PS_S, and every PS_FAST_S while a load is under way there.
   const psTick = residencies.size ? setInterval(() => {
     const now = performance.now();
