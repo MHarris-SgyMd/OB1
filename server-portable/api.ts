@@ -60,6 +60,7 @@ export function restApp(log?: (line: string) => void, tokenCheck?: () => TokenCh
     tokens: tokenCheck ?? tokens,
     resolve: (principal) => agents().resolve(db(), principal),
     revoked: (keyHashes) => agents().revoked(db(), keyHashes),
+    orders: (names) => core.latestListenOrders(names),
     track: calls.track,
     plugins,
     hooks,
