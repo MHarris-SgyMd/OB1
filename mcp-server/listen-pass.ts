@@ -19,15 +19,17 @@
 // that each order is applied once however the clocks read: while its id is remembered, a stream opened again
 // after it is not ended by it at a later pass.
 // The order is placed in time by its age, counted back from when the request that brought it was sent: no later
-// than it was made, so no stream opened after it is ended, and one opened in the moment before it can be missed.
+// than it was made, so no stream opened after it is ended, and one opened in the moment before it can be missed
+// (on a clock that is not set back meanwhile: docs/mcp-listen-streams.md, decision 4, "Why that clock").
 // A caller answered `revoked` or `unknown` and ordered too has those streams ended as `revoked`, and what is left
 // under its name as ordered. With no answer no order is applied, and it waits for a pass that reads it.
 //
 // What it says: one line as an outage begins and one as it ends, where a line at each pass would be one a
 // minute; one line while streams are held for callers no digest was given for, which it cannot ask of; one
 // for a pass that throws, which the timer writes; and, where an answer gives the standings and not the orders,
-// one line as that begins and one as it ends. Nothing is asked for the orders' sake with no stream held: the second
-// line is then written by the next pass that is given them, and counts from the first.
+// one line as that begins and one as it ends. Nothing is asked for the orders' sake with no stream held: at a pass
+// that finds none, a time of orders unread is over, with no line, and it is said again if one is held again and an
+// answer still gives none.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import type { ListenStreams } from "./listen-streams.ts";
 
@@ -217,9 +219,12 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // so that the outage ends when the REST core answers and not whenever a stream is next held. Ended here
     // unsaid, its beginning was said again each time a stream came back; left unasked, it stood for a day with
     // the REST core well.
-    // Orders unread are no such case: with no stream held and no outage open nothing is asked, as agreed, and the
-    // time of orders unread stands until an answer gives them to a pass with a stream held.
+    // Orders unread are no such case: with no stream held nothing is asked for them, as agreed. A time of orders
+    // unread is of the streams held: at a pass that finds none it is over, unsaid, there being no stream for an
+    // order to end; and it is said again, as begun then, if a stream is held again and an answer still gives none.
+    // (Left standing through such a time, a later failure to read them wrote no line, and "read again" counted days.)
     const noCaller = callers.length === 0;
+    if (noCaller) ordersUnreadSince = null;
     if (noCaller && unansweredSince === null) return nothing;
     const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);
     const toEnd: Pair[] = [];

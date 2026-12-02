@@ -2424,12 +2424,14 @@ on keyed `/health` (below) and a reason; `server-portable/README.md` has the
 operation whole. The order is a row in the database. The MCP server reads it
 on the same once-a-minute asking, and ends the streams held under that name
 that were opened before the order, whatever key each was opened under: a
-minute at most, and that pass's requests. Each is sent a closing frame, its
+minute at most, and that pass's requests. A caller whose streams are all
+held under no digest, as a REST core from before SMD-4493 gives none, is not
+asked of, and no order reaches it. Each is sent a closing frame, its
 place comes back, and its end is `ordered` (below). That end is the one record
 that an order was applied: the operation's answer says the order was made, not
 what it ended, and an order for a name that holds no stream ends none. A
-stream the caller opens after the order is kept. The order keeps no caller
-out: a client that is still there opens its stream again at once, one of its
+stream the caller opens after the order is kept, a clock set back aside
+(below). The order keeps no caller out: a client that is still there opens its stream again at once, one of its
 reopens in the hour, and to keep a caller out its key is revoked.
 
 What an order costs: the caller's live streams go with the dead, and each live
@@ -2445,12 +2447,14 @@ the steps that give sessions a key of the agent's kind).
 Each order is applied once. The server remembers the order it last applied to
 a name, and places an order in time by its age as the database read it,
 counted back from when the pass asked. That is no later than it was made, so a
-stream opened after an order is not ended by it, unless the machine's clock
-was set back between the two by more than the time between them. One opened
-in the moment before it, less than the pass's request took, can be missed,
-and the order is then spent: the next may be made once the 20 minutes have
-passed, and the restart is the other lever. An order made before `mcp` last
-started ends nothing: every stream
+stream opened after an order is not ended by it. One opened in the moment
+before it, less than the pass's request took, can be missed, and the order is
+then spent: the next may be made once the 20 minutes have passed, and the
+restart is the other lever. The machine's clock set back around an order can
+misplace it by up to what it was set back, either way: a stream opened after
+the order is ended, or one opened before it is missed
+(`docs/mcp-listen-streams.md`, decision 4, "Why that clock", has each case).
+An order made before `mcp` last started ends nothing: every stream
 that server holds was opened after it. A caller that no longer stands and is
 ordered too has the streams under its key ended as `revoked`, and any other
 under its name as `ordered`.
@@ -2478,16 +2482,21 @@ Both lines are log records, as the pass's others are. No metric and no alert
 reads them, and keyed `/health` does not say them: an order that has ended
 nothing two minutes on is looked for in `mcp`'s log. The cause named is the
 first one met, and is not said again if it changes. With no stream held
-nothing is asked for the orders' sake, as it is in an outage: the second line
-is written by the next pass that asks of a caller and is given the orders,
-and its seconds count
-from the first line, not how long the orders could not be read.
+nothing is asked for the orders' sake, where an outage is asked after. A time
+of orders unread is over, with no line, at a pass that finds no stream held;
+and the first line is written again if a stream is held again and the orders
+are still not given. So the second line, where there is one, counts a time
+through which a stream was held at every pass.
 
 An order that was read and ended nothing writes nothing at all: no `ordered`
 end, and neither of the two lines. The name is taken as given, so a name
 mistyped, or one that holds no stream opened before the order, reads the same
 in the log as an order made a moment ago. `listen` on keyed `/health` has
 each name whole, to hold the order's against.
+
+An `ordered` end with no row behind it in `listen_stream_orders` is not the
+stack's own doing: whatever answers `mcp` in `api`'s place can end streams by
+name, as it could already by saying `revoked` of a caller.
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
 up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured
