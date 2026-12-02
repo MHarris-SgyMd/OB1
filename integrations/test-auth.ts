@@ -4,8 +4,8 @@
  * auth path: the extension servers did (SMD-1252, FORK.md change 64) until
  * SMD-2311 made the six plugins and retired meal-planning's shared server, and
  * the recipes and integrations that compared a key the same way (SMD-1455,
- * change 67) do — three workers, the HTTP API and the webhook receiver being
- * plugins since SMD-2690 and the entity-extraction worker retired (SMD-3319). No vendored
+ * change 67) do — three workers now: the HTTP API and the webhook receiver
+ * became plugins with SMD-2690, and the entity-extraction worker retired (SMD-3319). No vendored
  * MCP server is left, so the MCP kind and the keepalive copy every MCP server's
  * reply went through (_shared/sse.ts, SMD-2001) retired with SMD-3747, and this
  * suite moved here from extensions/ with the install it runs on.
