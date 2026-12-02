@@ -261,7 +261,9 @@ const Routed = z.object({
   similar_to: ContactRef.nullable(),
   linked: z.boolean().describe("The thought is linked to the contact"),
   already_linked: z.boolean(),
-  refused: z.string().nullable().describe("Why the thought was not linked: NOTES_FULL, the contact's notes at their limit"),
+  refused: z.string().nullable().describe("Why the thought was not linked: NOTES_FULL, the contact's notes at their limit; NO_SUCH_CONTACT, the contact deleted meanwhile"),
+  relationship_type: z.string().nullable().describe("The relationship the model read, one of the nine, for add_contact's tags when a pending person is added"),
+  role: z.string().nullable().describe("The role the model read, for add_contact's title when a pending person is added"),
 });
 
 export default definePlugin({
@@ -701,7 +703,7 @@ export default definePlugin({
     }),
     route_capture: operation({
       title: "Capture a note and route its people and to-dos",
-      description: `Captures a note through the brain as the caller (source professional-crm, its domain as metadata.crm_domain) and routes it, as the Schema-Aware Routing recipe did. The brain's classifier model reads who it names, each with a relationship and a role. Each person is found by name among the contacts, or added as one (the role as their title, the relationship as a tag), and the thought is linked to them as link_thought links one; a contact found gains a title only if it had none, and a relationship tag only if it has none of the nine. A name near a contact's (the same first name, or one inside the other: Rob and Robert) is pending: nothing is added or linked, and similar_to names the contact, for a person to decide. The note's to-dos are the brain's own: a write key's fresh capture proposes the to-dos its extractor reads as open items, from this thought, for a write key to confirm, and action_items lists the unsettled items read from this thought. Under deny the capture's extraction is the caller's call and needs a term letting the caller's captures out (actor:<key name>), or action_items is empty. A mention is not a touchpoint, so no interaction is logged and no contact's last_contacted moves: log_interaction records one. The same text again is a re-capture of its thought (existed), its people routed to what is there already and its to-dos those still unsettled from the first capture. At most ${ROUTE_LIMITS.people} people a note. RESTRICTED_CONTENT (422) refuses, before any model sees it, a text holding what looks like a national id, a card or account number, a key, a token or a password. PROVIDER_UNAVAILABLE (503, retryable) while the model does not answer; ROUTING_REFUSED (422) when the egress gate holds the call (under deny, OB1_EGRESS_ALLOW needs plugin:professional-crm); ROUTING_FAILED (422) for another refusal of the model's; CORE_REFUSED for the core's refusal of the capture (503 when worth retrying). Nothing is captured or routed when the model refuses.`,
+      description: `Captures a note through the brain as the caller (source professional-crm, its domain as metadata.crm_domain) and routes it, as the Schema-Aware Routing recipe did. The brain's classifier model reads who it names, each with a relationship and a role. Each person is found by name among the contacts, or added as one (the role as their title, the relationship as a tag), and the thought is linked to them as link_thought links one; a contact found gains a title only if it had none, and a relationship tag only if it has none of the nine. A name near a contact's (the same first name, or one inside the other: Rob and Robert) is pending: nothing is added or linked, and similar_to names the contact, for a person to decide. The note's to-dos are the brain's own: a write key's fresh capture proposes the to-dos its extractor reads as open items, from this thought, for a write key to confirm, and action_items lists the unsettled items read from this thought. Under deny the capture's extraction is the caller's call and needs a term letting the caller's captures out (actor:<key name>), or action_items is empty. A mention is not a touchpoint, so no interaction is logged and no contact's last_contacted moves: log_interaction records one. The same text again is a re-capture of its thought (existed), its people routed to what is there already and its to-dos those still unsettled from the first capture. At most ${ROUTE_LIMITS.people} people a note. RESTRICTED_CONTENT (422) refuses, before any model sees it, a text holding what looks like a national id, a card or account number, a key, a token or a password. PROVIDER_UNAVAILABLE (503, retryable) while the model does not answer; ROUTING_REFUSED (422) when the egress gate holds the call (under deny, OB1_EGRESS_ALLOW needs plugin:professional-crm); ROUTING_FAILED (422) for another refusal of the model's; CORE_REFUSED for the core's refusal of the capture (503 when worth retrying). The note is captured before the model is asked, so a text the brain was told to forget is refused (CORE_REFUSED, FORGOTTEN) before any model sees it; when the model then refuses, the refusal carries thought_id, nobody is routed, and the same call again routes it.`,
       scope: "write",
       annotations: ADDS,
       method: "POST",
@@ -723,17 +725,25 @@ export default definePlugin({
         if (!(await zoneOk(ctx, time_zone))) return unknownZone(time_zone!);
         const restricted = restrictedIn(note);
         if (restricted) return refuse(422, "RESTRICTED_CONTENT", { pattern: restricted, message: "the note looks like it holds a secret; nothing was sent to the model or captured" });
-        const answer = await ctx.model.chat({ system: ROUTE_PROMPT, user: `<capture>\n${defangCapture(note)}\n</capture>`, json: true, temperature: 0.1, max_tokens: 1500 });
-        if (!answer.ok) {
-          const r = answer.refusal;
-          if (r.code === "PROVIDER_UNAVAILABLE") return refuse(503, "PROVIDER_UNAVAILABLE", { to: r.to, reason: r.reason });
-          if (r.code === "REFUSED_EGRESS") return refuse(422, "ROUTING_REFUSED", { refused: r.code, reason: r.reason });
-          return refuse(422, "ROUTING_FAILED", { refused: r.code, detail: "detail" in r ? r.detail : r.message });
-        }
-        const routing = readRouting(answer.value.json ?? {});
-        const captured = await ctx.call("capture_thought", { content: note, source: "professional-crm", metadata: { crm_domain: routing.domain }, ...(trust ? { trust } : {}) });
+        // Captured first: the core refuses a text the brain was told to forget before any provider sees it (FORGOTTEN), and
+        // the route's own model call must not send it either. The domain goes on the thought once the model has read it.
+        const captured = await ctx.call("capture_thought", { content: note, source: "professional-crm", ...(trust ? { trust } : {}) });
         if (!captured.ok) return refuse(captured.refusal.retryable ? 503 : 422, "CORE_REFUSED", { refused: captured.refusal.code });
         const thoughtId = captured.value.id;
+        const answer = await ctx.model.chat({ system: ROUTE_PROMPT, user: `<capture>\n${defangCapture(note)}\n</capture>`, json: true, temperature: 0.1, max_tokens: 1500 });
+        if (!answer.ok) {
+          // The thought stands; routing it waits on the model. The same call again re-captures it (existed) and routes it.
+          const r = answer.refusal;
+          const kept = { thought_id: thoughtId, message: "the note is captured as thought_id; nobody is routed until the model answers: the same call again routes it" };
+          if (r.code === "PROVIDER_UNAVAILABLE") return refuse(503, "PROVIDER_UNAVAILABLE", { to: r.to, reason: r.reason, ...kept });
+          if (r.code === "REFUSED_EGRESS") return refuse(422, "ROUTING_REFUSED", { refused: r.code, reason: r.reason, ...kept });
+          return refuse(422, "ROUTING_FAILED", { refused: r.code, detail: "detail" in r ? r.detail : r.message, ...kept });
+        }
+        const routing = readRouting(answer.value.json ?? {});
+        // The domain the model read, on a thought this call wrote: an edit of its metadata under the caller's key. A thought
+        // the note already was (existed) is left as it is, whoever wrote it. A refusal leaves the domain off and the route
+        // answers on.
+        if (captured.value.existed !== true) await ctx.call("update_thought", { id: thoughtId, metadata_patch: { crm_domain: routing.domain } });
         // Marked as link_thought marks a thought: by the trust it is stamped with. A fresh capture's is the declaration capped at
         // the key's kind; a re-capture's is the first capture's, read back.
         let ingested = (await ctx.caller.trust(trust ?? null)) === "ingested";
@@ -778,7 +788,7 @@ export default definePlugin({
         });
         const people: z.input<typeof Routed>[] = [];
         for (const r of resolved) {
-          const base = { name: r.m.name, action: r.action, contact: r.contact, similar_to: r.similar };
+          const base = { name: r.m.name, action: r.action, contact: r.contact, similar_to: r.similar, relationship_type: r.m.relationship_type, role: r.m.role };
           if (!r.contact) {
             people.push({ ...base, linked: false, already_linked: false, refused: null });
             continue;

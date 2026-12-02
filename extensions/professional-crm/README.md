@@ -48,6 +48,7 @@ In Daemonic Brain the CRM is a **plugin**: [`plugins/professional-crm`](../../pl
 - `professional_crm_link_thought` — **The bridge:** link a thought from your brain to a contact
 - `professional_crm_prep_context` — **Meeting prep:** everything about a contact in one briefing
 - `professional_crm_stale_contacts` — Relationships going cold
+- `professional_crm_route_capture` — Capture a note, link the people it names to their contacts, and answer its to-dos as open items (SMD-3320)
 
 The old server's tools carried a `crm_` prefix of their own; the plugin's name prefixes them now. The plugin's [README](../../plugins/professional-crm/README.md) gives each one's input, output and refusals.
 
@@ -76,11 +77,11 @@ docker compose up -d migrate api mcp
 docker compose up -d --force-recreate --no-deps app   # the operator GUI, so it reaches the recreated REST core; it signs everyone out
 ```
 
-The migrator makes the plugin's tables, and the servers start with its twelve tools.
+The migrator makes the plugin's tables, and the servers start with its thirteen tools.
 
 ### 2. Check Your AI Sees It
 
-Your MCP client lists the `professional_crm_*` tools on the brain's own connector, once it refreshes its tool list. A read key sees the six that read. A write key sees all twelve.
+Your MCP client lists the `professional_crm_*` tools on the brain's own connector, once it refreshes its tool list. A read key sees the six that read. A write key sees all thirteen.
 
 ### 3. Test It
 
