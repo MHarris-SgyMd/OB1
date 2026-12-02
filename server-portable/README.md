@@ -1910,7 +1910,7 @@ REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`: each thought's three states with the records each was read from, the partly settled mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
+| `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
 
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
   (400). A list of 100 ids fits the 16 KB request line Bun allows; 1,000 would not.
@@ -1931,8 +1931,17 @@ REST and MCP alike:
     with a part reads superseded, an unchallenged one unchallenged.
   - **`settled: null`** says the read didn't read the parts. Either the server's role
     holds no SELECT on `settled_parts` (`unread` names `part`), or migration 160's read of
-    them couldn't be run (`part` read): the function, or the one under it, is away or
-    closed to the role.
+    them couldn't be run (`part` read): its function, or one under it, is away or closed
+    to the role, or it waited on a lock past the 200 ms it gives one. The rest of the
+    answer stands each time.
+  - **`settledUnread`**, beside `thoughts`, says why, each cause that holds: `role`,
+    `no_mark`, `missing`, `refused`, `lock`. It is absent where the mark was read. The
+    brain's read gives the state where it was tried and could not be made, and the core
+    says the failure once a reason in its log, as `fetch` and the pages say theirs.
+    (Review pass 4: the causes were the answer's shape to tell, an absent key against a
+    null one, which only MCP's text decoded; a function away and one closed answered
+    alike; and a lock's timeout, which 160's read raises since PR 3c-1's fourth pass,
+    would have failed the whole call.)
   - **No `settled` key, beside a `settledMore` of 0,** says the brain's read carries no
     mark: its `thought_validity` is from before 161. Where 161 isn't applied a plain
     `migrate.ts` run applies it. Where an earlier file's read was applied by hand over
@@ -1942,7 +1951,9 @@ REST and MCP alike:
   - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
     each of the first three parts with its marks in the pages' words, counts the rest,
     keys a part edited since it was judged once a reply, as the pages do, and says once
-    what the mark means. Parts that weren't read get a note for each cause that holds.
+    what the mark means. Parts that weren't read get a note for each cause that holds,
+    each with its own remedy: a re-run for a function that is away, a grant for one that
+    is closed, and for a lock that nothing is missing.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.
@@ -1950,7 +1961,8 @@ REST and MCP alike:
   its tables reads the axes resting on that table as `unknown`, naming it in `unread`.
   Preflight's `validity` row says which, and fails when the ledger records 149 but the
   function is missing. It warns where the read under the partly settled mark can't run:
-  160's function or a helper under it missing, or closed to the server's role.
+  160's function or a helper under it missing, or closed to the server's role. Where a
+  table is closed to the role as well, the row says both.
 
 ## Where a tool's logic lives (SMD-2283)
 

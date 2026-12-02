@@ -26442,8 +26442,12 @@ console.log("\n[146] Migration 161: the validity read's partly settled mark — 
   const onFile = files.find((f) => f.endsWith("_parts_on_thoughts.sql")) ?? "no _parts_on_thoughts.sql";
   const SIG = "thought_validity(uuid[])";
   // The sentence this file adds to the function's comment, whole (review pass 1: the rows read its first and last
-  // words with anything between).
-  const MARK_SENTENCE = ` Since migration ${file.slice(0, 3)} (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (${onFile.slice(0, 3)}) reads them, at most 3 in the order its text says them with total counting them all (fetch shows a thought's first 20 with their words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.`;
+  // words with anything between). Review pass 4: its count of parts is the function's own c_parts, read from the
+  // file, where both were typed (a c_parts of 20 left the catalog saying "at most 3" with every row passing once
+  // three counts were retyped); and it names no count of the server's, which a change of fetch's bound would have
+  // left wrong in every brain.
+  const C_PARTS = /\bc_parts\s+constant\s+int\s*:=\s*(\d+)\s*;/.exec(readFileSync(join(MIGRATIONS, file), "utf8"))?.[1] ?? "no c_parts";
+  const MARK_SENTENCE = ` Since migration ${file.slice(0, 3)} (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (${onFile.slice(0, 3)}) reads them, at most ${C_PARTS} in the order its text says them with total counting them all (fetch shows more of a thought's, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope's settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read's 200 ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.`;
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("thought_validity", "settled_parts_on", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
   await db.exec(`DELETE FROM thoughts WHERE content LIKE '[146]%'`);
@@ -26479,16 +26483,17 @@ console.log("\n[146] Migration 161: the validity read's partly settled mark — 
     // comment lines (a statement put in above `IF r_part THEN` was inside a `[\s\S]*?` and passed, a contested thought
     // then reading unknown past fifty ids); the key is its line whole; the comment's sentence is the sentence. And
     // four pieces more since the answer is gathered in an array and made JSON once.
-    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // Review pass 2: the read is in a block of its own, under five comment lines that name the files by number.
     const listingFile = files.find((f) => f.endsWith("_parts_listing.sql")) ?? "no _parts_listing.sql";
     const MARK_READ = [
       "  IF r_part THEN",
       `    -- A block of its own (review pass 2): ${onFile.slice(0, 3)}'s read, or ${listingFile.slice(0, 3)}'s helper under`,
-      "    -- it, can be away or closed to the caller on a brain changed by hand. The",
-      "    -- mark is then not read, null with `part` still read, and the rest of the",
-      "    -- answer stands, as fetch and the pages answer `settled: null` there.",
-      `    -- Before, every validity call raised, where ${staleFile.slice(0, 3)}'s body answered.`,
+      "    -- it, can be away or closed to the caller on a brain changed by hand, and",
+      "    -- since PR 3c-1's fourth pass it gives up on a lock after 200 ms (55P03:",
+      "    -- review pass 4). The mark is then not read, null with `part` still read,",
+      "    -- the envelope says which of the three it was, and the rest of the answer",
+      "    -- stands, as fetch and the pages answer `settled: null` there. Before,",
+      `    -- every validity call raised, where ${staleFile.slice(0, 3)}'s body answered.`,
       "    BEGIN",
       "      SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled",
       "        FROM (SELECT s.holder_id, max(s.total) AS total,",
@@ -26497,27 +26502,31 @@ console.log("\n[146] Migration 161: the validity read's partly settled mark — 
       "                               ORDER BY s.place, s.id) AS parts",
       "                FROM settled_parts_on(v_ids, c_parts) s",
       "               GROUP BY s.holder_id) x;",
-      "    EXCEPTION WHEN undefined_function OR insufficient_privilege THEN",
+      "    EXCEPTION WHEN undefined_function OR insufficient_privilege OR lock_not_available THEN",
       "      v_mark_read := false;",
+      "      v_mark_why  := SQLSTATE;",
+      "      v_mark_said := SQLERRM;",
       "    END;",
       "  END IF;",
     ].join("\n");
     const SENTINEL = [
       "  -- ob1:partly-settled-sits-beside-the-state — a CONTRACT SENTINEL, not prose",
-      "  -- (the 014 convention), read by db/test-schema.ts. The accepted settled",
-      "  -- parts standing on each thought asked for: a statement of its text that",
-      "  -- the other thought of a pair shows no longer holds, or is done, while the",
-      "  -- thought stands (docs/claim-validity.md; docs/subject-anchored-claims.md,",
-      `  -- row 8). One read for the call, ${onFile.slice(0, 3)}'s: the read fetch and the search and`,
-      "  -- list pages make, so the mark here and the parts there cannot disagree. It",
-      "  -- is carried beside the validity state below and moves nothing: no state,",
-      "  -- no found level and no record of any axis reads it. Behind its own IF, as",
-      "  -- every read here is: a role that may not read settled_parts is never",
-      "  -- planned against it, gets null for the mark, and has `part` in unread.",
+      "  -- (the 014 convention), read by db/test-schema.ts and by preflight's",
+      "  -- validity row, which takes it for \"this body carries the mark\". The",
+      "  -- accepted settled parts standing on each thought asked for: a statement",
+      "  -- of its text that the other thought of a pair shows no longer holds, or",
+      "  -- is done, while the thought stands (docs/claim-validity.md;",
+      `  -- docs/subject-anchored-claims.md, row 8). One read for the call, ${onFile.slice(0, 3)}'s:`,
+      "  -- the read fetch and the search and list pages make, so the mark here and",
+      "  -- the parts there cannot disagree. It is carried beside the validity state",
+      "  -- below and moves nothing: no state, no found level and no record of any",
+      "  -- axis reads it. Behind its own IF, as every read here is: a role that may",
+      "  -- not read settled_parts is never planned against it, gets null for the",
+      "  -- mark, and has `part` in unread.",
     ].join("\n");
     const KEY_PAD = " ".repeat(20);
     const PIECES: [string | RegExp, string][] = [
-      [`  -- partly settled (${NUM}): how many parts of a thought the read lists, the\n  -- accepted parts standing on each thought asked for, by the thought's id\n  -- (null until read, and where no thought asked for holds one), and whether\n  -- ${onFile.slice(0, 3)}'s read of them answered: not for a role that may not read the parts,\n  -- for whom it is not made, and not where it could not be run.\n  c_parts     constant int := 3;\n  v_settled   jsonb;\n  v_mark_read boolean := r_part;\n`, ""],
+      [`  -- partly settled (${NUM}): how many parts of a thought the read lists, the\n  -- accepted parts standing on each thought asked for, by the thought's id\n  -- (null until read, and where no thought asked for holds one), and whether\n  -- ${onFile.slice(0, 3)}'s read of them answered: not for a role that may not read the parts,\n  -- for whom it is not made, and not where it could not be run.\n  c_parts     constant int := ${C_PARTS};\n  v_settled   jsonb;\n  v_mark_read boolean := r_part;\n  -- Where that read was tried and could not be made: its SQLSTATE and what\n  -- Postgres said, for the answer's envelope (review pass 4).\n  v_mark_why  text;\n  v_mark_said text;\n`, ""],
       // Review pass 3: the sentinel's comment as its text, the read's file by the number the tree gives it. A pattern
       // for "comment lines" stood here: it took any line, a number left behind by a renumber among them, and a
       // lone carriage return as part of a comment, which Postgres ends there.
@@ -26526,7 +26535,7 @@ console.log("\n[146] Migration 161: the validity read's partly settled mark — 
       ["  -- Each thought's answer, gathered as an array and made JSON once at the end\n  -- (SMD-4446 PR 3c-3, review pass 1): appended to a jsonb array, the whole\n  -- answer was copied at every thought.\n  v_out       jsonb[] := '{}';\n", "  v_out       jsonb := '[]'::jsonb;\n"],
       ["      v_out := array_append(v_out, v_gone);\n", "      v_out := v_out || jsonb_build_array(v_gone);\n"],
       ["    v_out := array_append(v_out, jsonb_build_object(\n", "    v_out := v_out || jsonb_build_array(jsonb_build_object(\n"],
-      ["  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', to_jsonb(v_out));", "  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', v_out);"],
+      ["  -- The envelope says why the mark was not read, where its read was tried and\n  -- could not be made. Absent otherwise: an answer whose mark was read, or\n  -- was not asked for, is as it was.\n  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', to_jsonb(v_out))\n         || CASE WHEN v_mark_why IS NULL THEN '{}'::jsonb\n                 ELSE jsonb_build_object('settled_unread', jsonb_build_object('state', v_mark_why, 'message', v_mark_said)) END;", "  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', v_out);"],
     ];
     const COMMENT_PIECES: [string | RegExp, string][] = [
       ["validity:{state, found, records, settled}, review:{state, records}", "validity:{state, found, records}, review:{state, records}"],
@@ -26715,22 +26724,46 @@ console.log("\n[146] Migration 161: the validity read's partly settled mark — 
     // it renamed away, and EXECUTE on the read taken from the role that asks.
     const whole = await read([O1, S_O, BARE]);
     const raised = (e: unknown): V[] => [{ id: `raised ${String((e as { code?: string }).code ?? "?")}`, found: false, unread: [] }];
+    // Review pass 4: the envelope's reason beside each answer, as its state and what Postgres said.
+    const why: string[] = [];
+    type Envelope = { ok: boolean; thoughts: V[]; settled_unread?: { state?: string; message?: string } };
+    const readSaying = async (ids: (string | null)[]): Promise<V[]> => {
+      const r = (await one<{ r: Envelope }>(READ_SQL, [ids])).r;
+      why.push("settled_unread" in r ? `${r.settled_unread?.state}: ${r.settled_unread?.message}` : "no key");
+      return r.thoughts;
+    };
     const awayRead = async (away: string, back: string): Promise<V[]> => {
       await db.exec(away);
-      try { return await read([O1, S_O, BARE]); } catch (e) { return raised(e); } finally { await db.exec(back); }
+      try { return await readSaying([O1, S_O, BARE]); } catch (e) { why.push(`raised ${String((e as { code?: string }).code ?? "?")}`); return raised(e); } finally { await db.exec(back); }
     };
     const noRead = await awayRead(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`, `ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`);
     const noHelper = await awayRead(`ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_away`, `ALTER FUNCTION ob1_quote_place_away(text, text) RENAME TO ob1_quote_place`);
     const CLOSED_TABLES = "thoughts, ob1_superseded_by, supersession_proposals, deliverable_events, thought_facets, derivations, thought_chunks, thought_entities, ob1_entity_edges, thought_audit, thought_forgotten, settled_parts";
     await db.exec(`DROP ROLE IF EXISTS ob1_146_closed; CREATE ROLE ob1_146_closed; GRANT SELECT ON ${CLOSED_TABLES} TO ob1_146_closed; REVOKE EXECUTE ON FUNCTION settled_parts_on(uuid[], int) FROM PUBLIC`);
     let closed: V[];
-    try { await db.exec(`SET ROLE ob1_146_closed`); closed = await read([O1, S_O, BARE]); }
-    catch (e) { closed = raised(e); }
+    try { await db.exec(`SET ROLE ob1_146_closed`); closed = await readSaying([O1, S_O, BARE]); }
+    catch (e) { why.push(`raised ${String((e as { code?: string }).code ?? "?")}`); closed = raised(e); }
     finally { await db.exec(`RESET ROLE; GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int) TO PUBLIC; REVOKE ALL ON ${CLOSED_TABLES} FROM ob1_146_closed; DROP ROLE ob1_146_closed`); }
     const NOT_RUN = "unchallenged|null| superseded|null| unchallenged|null|";
-    assert(unreadSaid(noRead) === NOT_RUN && unreadSaid(noHelper) === NOT_RUN && unreadSaid(closed) === NOT_RUN
-        && lessMark(noRead) === lessMark(whole) && lessMark(noHelper) === lessMark(whole) && lessMark(closed) === lessMark(whole) && JSON.stringify(await read([O1, S_O, BARE])) === JSON.stringify(whole),
-      `where the read of the parts cannot be run, its function away, the helper under it away, or EXECUTE closed to the role, the mark is null with part still read and every other key of the answer is as it was; put back, the mark is read again (${unreadSaid(noRead)} ; ${unreadSaid(noHelper)} ; ${unreadSaid(closed)})`);
+    // Review pass 4: a lock. 160's read gives up on one after 200 ms (PR 3c-1's fourth pass), and the handler named
+    // two states, so a lock would have failed the whole call. One session holds no lock against itself, so the read
+    // is replaced by one that raises what a lock's timeout raises; test-upgrade's leg for this file holds the lock
+    // itself, on PostgreSQL 16. And any other failure of the read still fails the call, by choice: one that raises a
+    // statement's timeout does.
+    const RAISES = (state: string, said: string) => `ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away;
+      CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int DEFAULT 3) RETURNS TABLE (holder_id uuid, id uuid, statement text, shown_by text, word text, word_group text, other_is text, other_id uuid, other_created_at timestamptz, other_trust text, other_head text, judged_at timestamptz, accepted_at timestamptz, holder_edited boolean, shown_by_in_text boolean, place int, total int)
+        LANGUAGE plpgsql STABLE AS $f$ BEGIN RAISE EXCEPTION '${said}' USING ERRCODE = '${state}'; END $f$`;
+    const BACK = `DROP FUNCTION settled_parts_on(uuid[], int); ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
+    const locked = await awayRead(RAISES("55P03", "canceling statement due to lock timeout"), BACK);
+    const timedOut = await awayRead(RAISES("57014", "canceling statement due to statement timeout"), BACK);
+    const after = await readSaying([O1, S_O, BARE]);
+    assert(unreadSaid(noRead) === NOT_RUN && unreadSaid(noHelper) === NOT_RUN && unreadSaid(closed) === NOT_RUN && unreadSaid(locked) === NOT_RUN
+        && lessMark(noRead) === lessMark(whole) && lessMark(noHelper) === lessMark(whole) && lessMark(closed) === lessMark(whole) && lessMark(locked) === lessMark(whole) && JSON.stringify(after) === JSON.stringify(whole),
+      `where the read of the parts cannot be run, its function away, the helper under it away, EXECUTE closed to the role, or a lock's timeout raised, the mark is null with part still read and every other key of the answer is as it was; put back, the mark is read again (${unreadSaid(noRead)} ; ${unreadSaid(noHelper)} ; ${unreadSaid(closed)} ; ${unreadSaid(locked)})`);
+    assert(why.length === 6 && /^42883: function settled_parts_on\(.*\) does not exist/.test(why[0]) && /^42883: function ob1_quote_place\(.*\) does not exist/.test(why[1])
+        && /^42501: permission denied for function settled_parts_on/.test(why[2]) && why[3] === "55P03: canceling statement due to lock timeout" && why[4] === "raised 57014" && why[5] === "no key"
+        && timedOut[0]?.id === "raised 57014",
+      `the envelope says which it was, by the state Postgres gave and its words: a function away (the read's or the helper's), EXECUTE refused, a lock's timeout; a statement's timeout under the read fails the call, as any other failure does; and an answer whose mark was read has no such key (${why.map((w) => w.slice(0, 44)).join(" | ")})`);
 
     // Review pass 3. One read for the call, behind an IF of its own, held by counting the read's calls. (Eleven clauses
     // read the function's source for it, and each is a clause of the comparison with the stale parts' file below. And

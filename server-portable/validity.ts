@@ -37,6 +37,20 @@ export const VALIDITY_CAP = 100;
  * change made for fetch would have moved here and not in the database.
  */
 export const VALIDITY_PARTS = 3;
+/**
+ * Why a call's partly settled mark was not read, each cause that holds, as the value names them (review pass 4: the
+ * causes were told apart by the answer's shape alone, an absent key against a null one, which only the MCP reply
+ * decoded, and a read that could not be run answered alike for its three causes).
+ * - `role`: the server's role may not read settled_parts (each thought's `unread` names `part`);
+ * - `no_mark`: the brain's thought_validity is from before migration 161 and carries no mark;
+ * - `missing`, `refused`, `lock`: 160's read of the parts was tried and could not be made. Its function or a helper
+ *   under it is away (42883), EXECUTE is closed to the role (42501), or a lock was not granted in the 200 ms the read
+ *   waits (55P03). 161's envelope gives the state.
+ */
+export const MARK_UNREAD = ["role", "no_mark", "missing", "refused", "lock"] as const;
+export type MarkUnread = (typeof MARK_UNREAD)[number];
+/** The states 161's handler answers as "not read", by the cause each is. */
+const MARK_STATE_CAUSE: Record<string, MarkUnread> = { "42883": "missing", "42501": "refused", "55P03": "lock" };
 
 export type ValidityState = (typeof VALIDITY_STATES)[number];
 export type ReviewState = (typeof REVIEW_STATES)[number];
@@ -72,7 +86,8 @@ export type ValidityFound = {
    * read of them could not be run (`part` read). Absent, beside a `settledMore` of 0: the brain's read carries no
    * mark, a thought_validity from before migration 161 (review pass 2: absent and null were one null, so a read
    * without the mark under a role without the table named the role alone). A REST core from before the mark sends
-   * neither key, which the MCP reply tells from this (review pass 3).
+   * neither key, which the MCP reply tells from this (review pass 3). Which of these a call met is the value's
+   * `settledUnread` to say, in words (review pass 4): absent here does not mean "none", as it does on fetch.
    */
   validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled?: ValidityPart[] | null; settledMore: number };
   review: { state: ReviewState; records: ValidityRecord[] };
@@ -84,9 +99,13 @@ export type ValidityFound = {
 export type ValidityMissing = { id: string; found: false; forgotten: boolean | null; forgottenAt: string | null; unread: string[] };
 export type ValidityThought = ValidityFound | ValidityMissing;
 
-/** thought_validity's answer: the thoughts, or its refusal of the call whole. */
+/**
+ * thought_validity's answer: the thoughts, or its refusal of the call whole. `settledUnread`: why the found thoughts'
+ * mark was not read, each cause that holds, absent where it was read or no thought was found. `markFailed`: what
+ * Postgres said where 160's read was tried and could not be made, for the log; it is no part of the value.
+ */
 export type ValidityAnswer =
-  | { ok: true; cap: number; thoughts: ValidityThought[] }
+  | { ok: true; cap: number; thoughts: ValidityThought[]; settledUnread?: MarkUnread[]; markFailed?: { state: string; message: string } }
   | { ok: false; error: "TOO_MANY"; cap: number; given: number }
   | { ok: false; error: "NO_IDS"; cap: number }
   | { ok: false; error: "NOT_READABLE"; cap: number; unread: string[] };
@@ -173,7 +192,22 @@ export function normaliseValidity(r: unknown, what: string): ValidityAnswer {
   if (!o || cap === undefined) throw new Error(`${what} answered no envelope this server reads`);
   if (o.ok === true) {
     if (!Array.isArray(o.thoughts)) throw new Error(`${what} answered no thoughts this server reads`);
-    return { ok: true, cap, thoughts: (o.thoughts as unknown[]).map((t) => thoughtOf(t, what)) };
+    const thoughts = (o.thoughts as unknown[]).map((t) => thoughtOf(t, what));
+    // 161's envelope names the state where the mark's read was tried and could not be made (review pass 4). A state
+    // it does not answer so is no answer this server reads, as a word it was not told of is none.
+    const failed = o.settled_unread == null ? undefined : obj(o.settled_unread);
+    const state = failed?.state;
+    if (o.settled_unread != null && (typeof state !== "string" || !Object.hasOwn(MARK_STATE_CAUSE, state))) throw new Error(`${what} answered a reason for an unread mark this server does not read`);
+    const found = thoughts.filter((t): t is ValidityFound => t.found);
+    const causes: MarkUnread[] = [
+      ...(found.some((t) => t.unread.includes("part")) ? ["role" as const] : []),
+      ...(found.some((t) => t.validity.settled === undefined) ? ["no_mark" as const] : []),
+      ...(found.length && typeof state === "string" ? [MARK_STATE_CAUSE[state]] : []),
+    ];
+    return {
+      ok: true, cap, thoughts, ...(causes.length ? { settledUnread: causes } : {}),
+      ...(typeof state === "string" ? { markFailed: { state, message: typeof failed?.message === "string" ? failed.message : "" } } : {}),
+    };
   }
   if (o.ok === false && o.error === "TOO_MANY" && count(o.given) !== undefined) return { ok: false, error: "TOO_MANY", cap, given: count(o.given)! };
   if (o.ok === false && o.error === "NO_IDS") return { ok: false, error: "NO_IDS", cap };

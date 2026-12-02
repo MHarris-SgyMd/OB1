@@ -4045,6 +4045,37 @@ else {
              && markClosed !== null && /!  validity\s+thought_validity present, but the read under its partly settled mark cannot run: settled_parts_on\(uuid\[\], int\) closed to the server's role\./.test(markClosed.out)
              && /^\s*→ Grant the server's role EXECUTE on what is closed to it \(GRANT EXECUTE ON FUNCTION <name> TO <role>\)/.test(fix(markClosed.out, "validity")),
         `…and where the read under the partly settled mark cannot run: its function away beside a ledger that records its file, a warning whose remedy is the re-run; EXECUTE on it closed to the server's role, a warning that names the function and the grant (${markRecorded ? validityLine(markRecorded.out).slice(0, 140) : "preflight did not run"} | ${markClosed ? validityLine(markClosed.out).slice(0, 150) : "preflight did not run"})`);
+      // Review pass 4. Both warnings where both hold. The mark's stood behind the tables' as an else, so a role that
+      // reads less than every table of the read was never told the read under the mark cannot run, and the role
+      // the grants' table prescribes for a server (capture and server) is such a role. Here the role may not SELECT one
+      // of them, and 160's function is away: the row says both, and gives both remedies.
+      let bothHold: { out: string } | null = null;
+      await claims.unsafe("REVOKE SELECT ON thought_audit FROM ob1_pf_capture; ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf");
+      try { bothHold = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } catch { /* said by the row below */ } finally {
+        await claims.unsafe("ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on; GRANT SELECT ON thought_audit TO ob1_pf_capture");
+      }
+      assert(bothHold !== null && /!  validity\s+the server's role cannot SELECT thought_audit: the validity read answers the axes resting on them unknown, naming them in unread; and the read under its partly settled mark cannot run: settled_parts_on\(uuid\[\], int\) missing\. The validity tool answers partly settled not read/.test(bothHold.out)
+             && fix(bothHold.out, "validity").includes("Grant the server's role SELECT on them, if the read should see those records (") && fix(bothHold.out, "validity").includes(`db/migrations/${MARK_ON_FILE}`),
+        `…and a role that cannot SELECT a table of the read is told that and that the read under the mark cannot run, where both hold, with both remedies (${bothHold ? validityLine(bothHold.out).slice(0, 200) : "preflight did not run"})`);
+      // …and the helpers under the read. Every state above renames or closes 160's function, so the two helpers the
+      // row's list also names were held by no row: taken off the list, every suite passed, and a brain whose helper
+      // is away, where the validity call answers its mark not read, read ok. One away, then the other closed to the
+      // role, then both of one kind: each named, the two said apart, each with its own remedy.
+      const helperRun = async (make: string, undo: string): Promise<{ out: string } | null> => {
+        await claims.unsafe(make);
+        try { return await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } catch { return null; } finally { await claims.unsafe(undo); }
+      };
+      const helperAway = await helperRun("ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_away_pf", "ALTER FUNCTION ob1_quote_place_away_pf(text, text) RENAME TO ob1_quote_place");
+      const helperClosed = await helperRun("REVOKE EXECUTE ON FUNCTION ob1_part_quote_place(text, text, boolean) FROM PUBLIC", "GRANT EXECUTE ON FUNCTION ob1_part_quote_place(text, text, boolean) TO PUBLIC");
+      const awayAndClosed = await helperRun("ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_away_pf; REVOKE EXECUTE ON FUNCTION settled_parts_on(uuid[], int) FROM PUBLIC",
+        "ALTER FUNCTION ob1_quote_place_away_pf(text, text) RENAME TO ob1_quote_place; GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int) TO PUBLIC");
+      const CANNOT_RUN = "thought_validity present, but the read under its partly settled mark cannot run: ";
+      assert(helperAway !== null && validityLine(helperAway.out).includes(`${CANNOT_RUN}ob1_quote_place(text, text) missing. `) && fix(helperAway.out, "validity").includes(`db/migrations/${MARK_ON_FILE}`)
+             && helperClosed !== null && validityLine(helperClosed.out).includes(`${CANNOT_RUN}ob1_part_quote_place(text, text, boolean) closed to the server's role. `) && fix(helperClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>")
+             && !fix(helperClosed.out, "validity").includes("db/migrations/")
+             && awayAndClosed !== null && validityLine(awayAndClosed.out).includes(`${CANNOT_RUN}ob1_quote_place(text, text) missing; settled_parts_on(uuid[], int) closed to the server's role. `)
+             && fix(awayAndClosed.out, "validity").includes(`db/migrations/${MARK_ON_FILE}`) && fix(awayAndClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>"),
+        `…and a helper under the read away or closed is named as the read's own function is: one missing with the files that make it, one closed with the grant alone, and one of each said apart with both remedies (${helperAway ? validityLine(helperAway.out).slice(60, 190) : "preflight did not run"} | ${awayAndClosed ? validityLine(awayAndClosed.out).slice(60, 230) : "preflight did not run"})`);
       // …and the warning is for a thought_validity that carries the mark. A read from before it (a brain between the
       // parts' table and the mark's file), with 160's function away, has no mark to read: its row is ok. A function
       // of that name without the mark's sentinel stands in for the older read here.

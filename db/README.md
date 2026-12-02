@@ -6044,9 +6044,13 @@ state once the parts' store lands.
   - **None** is `{total: 0, parts: []}`. Where the role may not read
     `settled_parts` it is null, and `part` is in `unread`, as it was. It is
     null too, with `part` read, where 160's read could not be run: the
-    function or the helper under it away, or EXECUTE closed to the caller.
-    The rest of the answer stands either way (review pass 2: every validity
-    call raised there, where 154's body answered).
+    function or the helper under it away, EXECUTE closed to the caller, or a
+    lock not granted in the 200 ms that read waits. The envelope then carries
+    `settled_unread`, `{state, message}`: the SQLSTATE and what Postgres
+    said. The rest of the answer stands each time (review pass 2: every
+    validity call raised there, where 154's body answered; review pass 4: a
+    lock's timeout was not among the states the handler named, and the three
+    answered alike).
 - **It moves no state.** No state, found level or record of the three axes
   reads an accepted part. A superseded thought with one reads superseded,
   and an unchallenged one unchallenged. An undecided part is freshness's to

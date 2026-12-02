@@ -87,7 +87,7 @@ const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: 
  * said once a reason until a read succeeds. Every page read makes this read, so a brain before 160 or a role without
  * the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
  */
-const SETTLED_LABEL = "settled";
+export const SETTLED_LABEL = "settled";
 
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's

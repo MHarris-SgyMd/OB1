@@ -2760,7 +2760,7 @@ if (configFailed) {
                      -- …and 160's read of the parts standing on a thought: where it stands, the partly settled file last
                      -- defines thought_validity, and 067's remedy ends at it (SMD-4446 PR 3c-3, review pass 1).
                      to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
-                     -- …and whether this role may read it: the server group's and the worker group's since 151. The census
+                     -- …and whether this role may read the parts' table: the server group's and the worker group's since 151. The census
                      -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
                      COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
                      -- …and the work claims, which place a waiting part behind a failed one. A server's role holds no SELECT
@@ -3571,15 +3571,23 @@ if (configFailed) {
             add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity tool faults until it is");
           } else if (vl.unreadable.includes("thoughts")) {
             add("validity", "warn", "the server's role cannot SELECT thoughts: the validity tool faults", "Grant the server its read group (db/README.md, Grants).");
-          } else if (vl.unreadable.length) {
-            add("validity", "warn", `the server's role cannot SELECT ${vl.unreadable.join(", ")}: the validity read answers the axes resting on them unknown, naming them in unread`,
-                "Grant the server's role SELECT on them, if the read should see those records (db/README.md, Grants).");
-          } else if (vl.has_mark && (vl.mark_read_missing.length || vl.mark_read_closed.length)) {
-            const said = [vl.mark_read_missing.length ? `${vl.mark_read_missing.join(", ")} missing` : "", vl.mark_read_closed.length ? `${vl.mark_read_closed.join(", ")} closed to the server's role` : ""].filter(Boolean).join("; ");
-            add("validity", "warn", `thought_validity present, but the read under its partly settled mark cannot run: ${said}. The validity tool answers partly settled not read, and fetch and the search and list pages answer settled: null`,
-                [vl.mark_read_missing.length ? ledgerRemedy(MARK_READ_FILE.slice(0, 3), APPLY_MARK_READ) : "", vl.mark_read_closed.length ? GRANT_MARK_READ : ""].filter(Boolean).join(" "));
           } else {
-            add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
+            // Two warnings that can hold at once, each said where it holds (review pass 4: the second stood behind
+            // the first as an else, so it was never said for a role that reads less than every table of the read,
+            // which the role db/README.md prescribes for a server is: capture and server, without three of them).
+            const missing = vl.mark_read_missing, closed = vl.mark_read_closed;
+            const tables = vl.unreadable.length
+              ? { what: `the server's role cannot SELECT ${vl.unreadable.join(", ")}: the validity read answers the axes resting on them unknown, naming them in unread`,
+                  remedy: "Grant the server's role SELECT on them, if the read should see those records (db/README.md, Grants)." }
+              : null;
+            const mark = vl.has_mark && (missing.length || closed.length)
+              ? { what: `the read under its partly settled mark cannot run: ${[missing.length ? `${missing.join(", ")} missing` : "", closed.length ? `${closed.join(", ")} closed to the server's role` : ""].filter(Boolean).join("; ")}. The validity tool answers partly settled not read, and fetch and the search and list pages answer settled: null`,
+                  remedy: [missing.length ? ledgerRemedy(MARK_READ_FILE.slice(0, 3), APPLY_MARK_READ) : "", closed.length ? GRANT_MARK_READ : ""].filter(Boolean).join(" ") }
+              : null;
+            if (tables && mark) add("validity", "warn", `${tables.what}; and ${mark.what}`, `${tables.remedy} ${mark.remedy}`);
+            else if (tables) add("validity", "warn", tables.what, tables.remedy);
+            else if (mark) add("validity", "warn", `thought_validity present, but ${mark.what}`, mark.remedy);
+            else add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
           }
         }
 
