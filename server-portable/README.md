@@ -896,12 +896,23 @@ An accepted part shows on its thought when it is fetched ("Settled parts on a th
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
 where each is shown; `none pending` when there is none, `no table — migration
-151 is not applied` before 151, and `?` when its read did not answer. A pending
+151 is not applied` before 151, `no table, though the ledger is at migration …`
+where the table is gone from a brain at 151 or past it (it names preflight,
+whose row fails there), and `?` when its read did not answer. A pending
 part whose text has moved since it was judged counts as pending here:
 `consolidate.ts --status` and preflight's `lineage` row say which parts wait
 for the pass, and for what. Preflight's `settled parts` row says the queue in
-the same words. It never warns for a queue, only for a read that did not
-answer, and skips before 151.
+the same words. It never warns for a queue. It warns for a read that did not
+answer, with that read's own remedy: the server group's grant, or for a
+timeout the count (`consolidate.ts --status`) and the wait for a lock, a lock
+alone where Postgres names one. It skips before 151. And it **fails**, which
+stops a start, where `settled_parts` is missing from `public` though the
+ledger records 151: every read and write of a settled part faults there. Its
+remedy is the migrator's re-run, or, where the table still stands under
+another name, renaming it back: the re-run does not mend a rename (it makes
+a new, empty table without the old one's indexes). Where the role cannot
+read the ledger the same state is a warning that names both remedies
+(review passes 3 and 4).
 `Findings` is what became of the findings board-sync posted to the board
 (SMD-2681's `board_findings_posted`, SMD-2682), one per ticket pair and word
 this brain posted: accepted (its proposal accepted, or the board linking the

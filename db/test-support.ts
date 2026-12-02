@@ -1100,6 +1100,18 @@ export function createAssert(): {
 }
 
 /**
+ * A row whose condition reads into a value that may be of another shape: the condition is given as a function, and
+ * one that throws while reading fails the row. Written inside assert()'s argument, the same read throws before
+ * assert is called, and the suite ends at a TypeError with no tally and no later row (SMD-4446 PR 3a-2, review pass
+ * 4: three passes had each mended such reads with an idiom of their own, in one suite at a time).
+ */
+export const guarded = (assert: (cond: unknown, label: string) => void) => (cond: () => unknown, label: string): void => {
+  let held: unknown = false;
+  try { held = cond(); } catch { /* the row fails */ }
+  assert(held, label);
+};
+
+/**
  * Where a sharded suite's assertions were made (SMD-3614). test-live and
  * test-preflight run their sections by shard, each section's header asking
  * want(), so an assertion made outside every section runs in every shard and
