@@ -5741,8 +5741,11 @@ of a part that is not the pass.
   - **Each row** is the part as its row holds it (the holder, both quotes, the
     word and its group, the reason, the pass, the decision and who made it,
     with the registry's kind now beside the kind recorded then) and both
-    thoughts as they are now: id, capture time, first 200 characters, whether
-    the text has moved since the part was judged, its trust (`ingested` for
+    thoughts as they are now: id, capture time, first 200 characters and
+    whether the text goes on beyond them (`_head_more`; review pass 4: a
+    reader told that from what was left of the head once cleaned, so a
+    long thought that opens on padding printed as a whole short one),
+    whether the text has moved since the part was judged, its trust (`ingested` for
     outside text, which a listing marks before it prints the text) and the
     thought that supersedes it now: its newest successor by capture time,
     which every read of a thought names (068). The proposals' listing names
@@ -5764,7 +5767,9 @@ of a part that is not the pass.
     `context` characters either side of their first place in it (120 by
     default, 500 at most), and `_more_before` and `_more_after` say whether
     the text goes on beyond each; all are `NULL` otherwise. A statement the
-    text says twice is shown at its first place.
+    text says twice is shown at the first place the database reads as whole
+    words, and at its first place where it reads none so
+    (`ob1_part_quote_place`, below).
   - **The whole-thought proposal on the same pair,** if one stands: its id,
     status, verdict and the thought an accept made stand; `whole_by_pass`,
     whether its rejection is the pass's own settle (067), which no reviewer
@@ -5791,8 +5796,9 @@ of a part that is not the pass.
   Multilingual Plane are letters or digits to the database alone (the
   vowel signs and points of Thai, Devanagari, Hebrew and Arabic; circled
   letters) and 316 to the pass alone (superscript digits, fractions,
-  circled digits). So a part's reader asks this function only of a text
-  that has moved (`ob1_part_quote_place`, below).
+  circled digits). So a part's reader takes this function's word for
+  whether a text holds a quote only of a text that has moved; of one that
+  has not it asks where the quote stands (`ob1_part_quote_place`, below).
   - **An end the pass took in is not asked.** A row stores the run the pass
     took from the text (`ownWords`). That run can begin or end on a mark the
     pass takes in with no test of what stands beside it: an emphasis mark
@@ -5823,9 +5829,15 @@ of a part that is not the pass.
   one that stops at one, "the count is 5" beside a circled letter. It was
   the third seam between the two rules in three passes, so they are no
   longer asked to agree where the pass has answered. Where an unmoved
-  text holds the characters more than once and the database reads none of
-  the places as whole words, the first is shown, which need not be the
-  one the pass read: the row keeps the words, not where they stood.
+  text holds the characters more than once, the place shown need not be
+  the one the pass read: the row keeps the words, not where they stood,
+  and the database's classes choose among the places. A first place the
+  pass took is passed over for a later one where a circled letter or a
+  vowel sign stands before it, and where the database reads none of the
+  places as whole words the first is shown (review pass 4: this named the
+  second case alone, and the sentences above said the helper is asked
+  only of a text that has moved). A row that recorded where its run stood
+  would end it (SMD-4529).
 - **`settled_parts_listing_idx`** on `(status, judged_at, id)`: the listing's
   selection and its order, so a page of the pending queue does not read the
   decided rows. That holds under a plan made for the call's own arguments.
@@ -5872,9 +5884,18 @@ of a part that is not the pass.
     decide-mode run that has its newer thought in hand for another reason
     settles it then (review pass 3: this said no run takes it up). An
     accept is still refused. A part's `WAITS` line says why it waits. What the pass
-    does with a waiting part is said once a listing, under the headline, and
-    promises no run: the pass takes up the parts it sees waiting (review
-    pass 2: every waiting part carried the sentence, which promised a run).
+    does with a waiting part is said once a listing, under the headline. It
+    promises no part a run: a run takes a waiting part up where it can, and
+    `--status` says how many that is as things stand and what each of the
+    others waits for, a vector, a rebuild or a retry of a failed claim
+    (review pass 2: every waiting part carried the sentence, which promised
+    a run; review pass 4: it said a run judges or removes a part once the
+    pass sees it waiting, which is so of none of those three kinds).
+  - **The status lines name it.** `consolidate.ts --status`, and each run's
+    closing summary, end their count of the parts with "`--parts` shows
+    them", as the queue's line names `--list`; `db/rebuild.ts --status`
+    names it where a part waits (review pass 4: no line any tool printed
+    said how to read a part, but the listing's own).
   - **`WHOLE`, of a proposal the pass settled,** says that, and the settle's
     own note is printed under it, which says why (review pass 3: the line
     sent its reader to `--list` for the note, and `--list` reads no
@@ -5965,6 +5986,16 @@ PR 3c): what a read of a thought shows of its accepted parts.
     times, and one that holds parts 0.22 to 0.55 against 0.17 to 0.23, 1.2 to
     2.4 times. At ten to a thousand thoughts the two forms run alike (0.99 to
     1.05 times in one session).
+  - **The holders are read by their keys** (review pass 4). Asked as
+    `IN (SELECT …)`, that one plan was a hash semi-join over every thought of
+    a small brain. On PostgreSQL 16, 600 thoughts of about 1,100 characters
+    with five accepted parts on every other one: 122 buffers for one holder,
+    against 25 by its key.
+  - **It waits at most 200 ms for a lock**, 098's bound. A lock held on
+    `settled_parts` costs a read 200 ms and its label, never the hold: the
+    call fails with `55P03`, which the servers' reads take as parts not
+    read. The claimed, relations and priority labels have no bound yet
+    (SMD-4699).
 - **`settled_parts_accepted_holder_idx`** on `(holder_id)`, for accepted rows
   alone: a read asks by the page of thoughts it returns. Measured on 30,000
   parts over 3,000 thoughts of about 1,100 characters, 14,000 of them
