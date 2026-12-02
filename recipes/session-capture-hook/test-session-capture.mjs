@@ -1073,21 +1073,38 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     return { ms, ok: !r.includes("zq8pw") };
   });
   assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
-  // SMD-4767: once a hex rule had read a run of 16 or more hex digits, Bun's JIT stopped skipping to the places a match
-  // can start, and at each place in a run of white space the rule's lookbehinds read back over the run: 50 KB took about
-  // 2 s, 400 KB minutes. Each rule now looks for a hex digit before it reads back. After such a run, 64 KB of spaces,
-  // tabs or mixed white space (one-byte characters, or with a no-break and an em space) is read by each hex rule in
-  // under 50 ms, and scanned whole in under 0.5 s.
-  const ws4767 = [" ", "\t", " \t \n\r\f\v ", " \t" + String.fromCharCode(0xa0, 0x2003)].map((u) => "key " + u.repeat(65_536 / u.length) + " end");
-  const hex4767 = SECRET_PATTERNS.filter(([name]) => /hex token/.test(name));
-  scanForSecrets("seen 0123456789abcdef ok", { every: true, softWrap: true });
-  const slow4767 = [];
-  for (const [name, re] of hex4767) {
-    re.test("0123456789abcdef");
-    ws4767.forEach((t, i) => { const t0 = performance.now(); re.test(t); const ms = performance.now() - t0; if (ms >= 50) slow4767.push(`${name.slice(0, 12)} shape ${i}: ${Math.round(ms)} ms`); });
-  }
-  ws4767.forEach((t, i) => { const t0 = performance.now(); const r = redactSecrets(t, { softWrap: true }); const ms = performance.now() - t0; if (ms >= 500 || r.text !== t) slow4767.push(`whole shape ${i}: ${Math.round(ms)} ms`); });
-  assert(hex4767.length === 2 && slow4767.length === 0, `after a run of 16 hex digits, 64 KB of spaces, tabs or mixed white space is read by each hex rule in under 50 ms and scanned whole in under 0.5 s (SMD-4767) (${slow4767.join("; ") || "all were"})`);
+  // SMD-4767: once a hex rule had read a text with hex in it (a run of 16 hex digits, two short git shas), Bun's JIT
+  // stopped skipping to the places a match can start, in text of that width (one-byte or two-byte), and at each place in
+  // a run of white space the rule's lookbehinds read back over the run: 64 KB took about 3 s, 400 KB over 90 s. Each rule
+  // now looks for a hex digit before it reads back. The first such text decides, so each width is read in a process of
+  // its own whose rules read `0123456789abcdef` first (two-byte: with an em space after it): there, 64 KB of spaces,
+  // tabs or mixed white space is read by each hex rule in under 50 ms and redacted whole, unchanged, in under 0.5 s.
+  // 64 KB, not 400: on a regression each text then fails in seconds, not minutes.
+  const units4767 = (twoByte) => (twoByte ? [" ", "\t", " \t" + String.fromCharCode(0xa0, 0x2003)] : [" ", "\t", " \t \n\r\f\v "]);
+  const child4767 = (twoByte) => `
+    const { SECRET_PATTERNS, redactSecrets } = await import(${JSON.stringify(join(HERE, "lib", "secrets.mjs"))});
+    const wide = ${JSON.stringify(twoByte ? String.fromCharCode(0x2003) : "")}, hex = "0123456789abcdef" + (wide && " " + wide);
+    const rules = SECRET_PATTERNS.filter(([name]) => /hex token/.test(name));
+    for (const [, re] of rules) re.test(hex);
+    redactSecrets("seen " + hex + " ok", { softWrap: true });
+    const texts = ${JSON.stringify(units4767(twoByte))}.map((u) => "key " + u.repeat(65_536 / u.length) + wide + " end");
+    let slow = "";
+    for (const [name, re] of rules) for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(); re.test(t); const ms = performance.now() - t0;
+      if (ms >= 50) slow = name.slice(0, 12) + " text " + i + ": " + Math.round(ms) + " ms";
+    }
+    for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(), same = redactSecrets(t, { softWrap: true }).text === t, ms = performance.now() - t0;
+      if (ms >= 500 || !same) slow = "whole text " + i + ": " + Math.round(ms) + " ms" + (same ? "" : ", changed");
+    }
+    console.log(JSON.stringify({ rules: rules.length, slow }));`;
+  const runs4767 = [false, true].map((twoByte) => {
+    const r = spawnSync(process.execPath, ["-e", child4767(twoByte)], { encoding: "utf8", timeout: 300_000 });
+    try { return { twoByte, ...JSON.parse(r.stdout.trim().split("\n").pop()) }; } catch { return { twoByte, rules: 0, slow: `exit ${r.status}: ${(r.stderr ?? "").slice(0, 200)}` }; }
+  });
+  assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and redacted whole, unchanged, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");

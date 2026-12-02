@@ -178,9 +178,10 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // `\s{2}` read a blank line as the gap, and a bare key on its own line before one went out); a non-breaking or
   // other Unicode space is a gap still, as db/sensitivity.ts reads it after its fold (review pass 3).
   // SMD-4767: the rule looks for a hex digit where it stands before it reads back. Bun's JIT skips to the next place a
-  // match can start, but not once the rule has read a run of 16 or more hex digits: from then on each place in a run
-  // of white space ran the lookbehinds, each reading back over the run, and 400 KB of spaces took minutes. The
-  // lookahead keeps every match: each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
+  // match can start, but not once the rule has read some texts with hex in them (a run of 16 hex digits, two short git
+  // shas), and then only in text of their width, one-byte or two-byte: from then on each place in a run of white space
+  // ran the lookbehinds, each reading back over the run, and 400 KB took over 90 s. The lookahead keeps every match:
+  // each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
   // A work claim's token (migration 115, SMD-3598): `wc_` and 64 lowercase hex digits, which proves a claim to any
   // agent under the key that holds it. The 64-hex rule never sees it — its lookbehind refuses a run after `_` — and
   // the entropy rule skips hex (SMD-3615). Read on the raw text, a URL's included. An underscore beside it does not
