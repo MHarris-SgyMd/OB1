@@ -1416,9 +1416,10 @@ names itself when it forwards a key (SMD-2287's `mcp-server/`). For the same
 reason the one route a forwarder's key reaches alone,
 `POST /v1/callers/standing` (SMD-4493), is not reached through `/api`: it
 reads that header. Inside the stack whoever holds the forwarder's key can ask
-it of any key's digest whether that key is revoked or still listed, so the
-forwarder's key is guarded as the stack's env file is. The REST core's writes
-record their door as `open-brain-api`
+it of any key's digest whether that key is revoked or still listed, and of any
+caller's name whether, and when, an operator has ordered that name's listen
+streams ended, so the forwarder's key is guarded as the stack's env file is.
+The REST core's writes record their door as `open-brain-api`
 (`thought_audit.origin`), the MCP server's at `/mcp` among them, carried by it,
 and the jobs it
 starts are its own (migration 078): its start marks its own unfinished jobs
@@ -1814,6 +1815,8 @@ machine):
 bun scripts/podman-forwarding.ts check --project open-brain   # reads only
 bun scripts/podman-forwarding.ts clean --dry-run              # what clean would do
 bun scripts/podman-forwarding.ts clean                        # writes inside the machine
+bun scripts/podman-forwarding.ts before-up                    # what a launcher runs before its up
+bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
 ```
 
 - **`check`** lists each outward bridge network (of the compose project
@@ -1851,12 +1854,41 @@ bun scripts/podman-forwarding.ts clean                        # writes inside th
   `clean` and the `up` in any case. So it is the `check` that holds. A
   network whose bridge is not up yet passes it unless a leaked file sits on
   that name, so run it once the stack's containers are up.
+- **`before-up` and `after-up --project NAME`** are that rule as two
+  commands, for a launcher. `before-up` is `clean`, run again while it exits
+  1, three times at most. `after-up` is `check` for the stack just brought
+  up and, where it fails, one `clean` and the check again, whatever the
+  clean's own status. That second check decides. Where it passes, exit 0.
+  Where it does not, exit 3: a network of that stack still forwards
+  nothing, or the check could not be made (the machine not read, nothing
+  there to read any more, the stack's networks gone) and the first one
+  stands. That is 3 and not 1, which is also what bun gives a script it
+  could not run. Where the first check could not be made it is exit 2, and
+  so too where it finds no network on the machine carrying NAME, the stack
+  being on another engine than that machine's: it says so and writes
+  nothing.
+- **Who runs them:** `deploy/canary.sh up` (through `deploy/forwarding.sh`)
+  and the eval kit's `--up`, where their engine is podman's: podman itself,
+  under its own name or as a `docker` that lists podman's machines (a link
+  to it, or a shim), or the docker CLI pointed at a podman machine. The
+  canary's `up` goes on whatever `before-up` finds. Where `after-up` exits
+  3 it stops the canary's servers and exits 1, before its wait for the
+  canary's answer, which would give up after minutes. A transient failure of
+  the machine at the check after the clean also stops a canary whose network
+  was mended, and the lines above the stop say which it was. A first check
+  that was not made is said, and that wait is what holds. Neither launcher can
+  name a machine: where podman's default one is stopped and another runs, each
+  run says so and makes no check. A stack brought up by hand, stable's
+  included, has the two run by hand.
 
-Both verbs exit 0, saying why, where there is nothing for them to read:
+Every verb exits 0, saying why, where there is nothing for it to read:
 podman is not installed, podman is run as root, the machine is neither
 running nor starting, or its login is not root and it holds no netavark file
-(netavark writes none for a rootless engine). Podman or the machine failing
-is exit 2 at any point of a run, never a pass: a call that fails, or is
+(netavark writes none for a rootless engine). For the check
+`after-up` makes after its clean, nothing to read is no pass: the
+check before it read a network that failed. Podman or the machine
+failing is exit 2 at any point of a run (3 from `after-up` once its
+first check has failed), never a pass: a call that fails, or is
 killed for giving no answer in two minutes; a machine that stops after the
 write; a machine podman calls starting that is not up yet; the default
 machine stopped while another runs (name the one to read). A network list
@@ -3466,9 +3498,10 @@ the key. Accepting unattended waits on a judge that can tell conflicts apart
 
 `sleep` in `OB1_PASSES` runs `db/sleep.ts --follow`, the sleep scheduler
 (SMD-1794, SMD-2678), as the coordinator's child. It runs the `workers`
-pass's two followers' work, and re-embed, in work periods: a period begins once
-a pass has work and no live call has landed for `OB1_SLEEP_CAPTURE` seconds
-(unset, 20), and runs the re-derive sweep, then re-embed when the brain has
+pass's two followers' work, re-embed and re-tag, in work periods: a period
+begins once a pass has work and no live call has landed for
+`OB1_SLEEP_CAPTURE` seconds (unset, 20), and runs the re-derive sweep, then
+re-embed when the brain has
 vectors not at `OB1_EMBEDDING_MODEL`, or thoughts with none (SMD-2679; none
 on a brain the server embeds at its own model, so no embedding call) — alone
 until its pool drains, or for `OB1_SLEEP_REEMBED_SHARE` seconds while
@@ -3558,7 +3591,39 @@ each call starts: on a model server of one slot a call of consolidation's
 waits out the sweep's call in hand, which its 120 s alone could time out. So a
 hung judgement takes that long a pair to notice, and a hung provider up to
 twice that, the probe after the call getting the same, until SMD-3379 PR 2b
-keeps a slot's wait out of the limit. A
+keeps a slot's wait out of the limit.
+Beside them runs re-tag (`db/retag.ts`'s following run, SMD-2298): each
+thought whose tags are behind its text or the recorded key's recipe is tagged
+again as a capture is, one call to `OB1_METADATA_MODEL` a thought. It starts
+where the subject sweep does, once a period, and yields to extraction's calls
+where the judge's passes do; where the judge's model is another on one local
+model server, it also waits while a judge call is in flight, so the two
+models take turns rather than each loading the other. The period stays open
+until what is behind is re-tagged. **Upgrading to the release that brings
+it:** where `ob1_config.retag_key` records no key, the first period records
+this stack's (the metadata model and the tree's tag prompt version) and
+re-tags the corpus behind it — on a brain tagged at capture under that model,
+the thoughts tagged before migration 061 and the captures that fell back.
+Count it first in the stack: `podman compose -f deploy/compose.yaml run --rm
+--no-deps coordinator db/coordinator.ts run sleep --dry-run`, with the -f files
+and -p the stack was started with, whose `retag` line is the number. A
+`retag.ts --follow` run by hand keeps the scheduler down while it runs re-tag,
+as a re-embed follower does: stop it and retire its row as preflight's
+`workers` row says, or set `OB1_SLEEP_RETAG=off` (below) to keep running it by
+hand. The scheduler never switches a key: while `ob1_config.retag_key` records
+another — `OB1_METADATA_MODEL` changed, a new tag prompt version — re-tag is
+held (`key`), the other passes running on, and its log and preflight's `sleep`
+row give the ways out: `cd db && OB1_METADATA_MODEL=<the stack's model> bun
+retag.ts --url $DATABASE_URL --switch-key --limit 1` from a checkout at the
+stack's release, the scheduler's runs taking the rest; or, where the recorded
+key is another model's at this prompt version, that model set back in
+`deploy/.env` and `api` and the coordinator recreated (`up -d api
+coordinator`), since the api tags each capture under it too. A key recorded
+while re-tag runs stops it after the thought in hand. Anything else that ends
+it sets it down for the period alone, said on `heartbeat:sleep`, the others
+running on. `OB1_SLEEP_RETAG=off` keeps re-tag out of the scheduler, as does a
+metadata model name its row cannot carry; a `db/retag.ts` run by hand is then
+its runner. A
 migration run beside the scheduler — `migrate.ts`' lock held
 at two polls, or the ledger moved — stops its passes and ends it with exit
 75, and the coordinator starts it again at once to wait the migration out
@@ -3633,7 +3698,9 @@ earlier in this period (outage), is tried again at the claim passes' turn's
 end` (SMD-4384); `budget:`
 at its start names the session settings in force, and a statement past its
 timeout says `<pass>: a statement passed the pass's statement_timeout (300 s)`
-and `<pass> held until a restart`. Each period begins with the re-derive
+and `<pass> held until a restart`; re-tag's hold says `re-tag held (key):`
+with its ways out, and a set-down `re-tag set down … (<kind>)` with its cause.
+Each period begins with the re-derive
 sweep, which says `re-derive: N orphaned lineage row(s) swept` when it deletes
 any. A period that says `working:` and no consolidating line while writes keep
 arriving still has backlog to extract: a thought captured before the period
@@ -3726,7 +3793,10 @@ role's or the database's own: a statement past it holds its pass until a
 restart, the others going on), `OB1_SLEEP_WORK_MEM` and
 `OB1_SLEEP_MAINTENANCE_WORK_MEM` in MB
 (1–2097151, unset 4 and 64). Preflight's `sleep` row says the budget and any
-pass a statement holds. **Upgrading to 2.0.0:** `OB1_SLEEP_QUIET` and
+pass a statement holds. `OB1_SLEEP_RETAG` (`on` or `off`, unset on; SMD-2298)
+keeps re-tag in the periods or out of them; any other word the scheduler
+refuses at its start (exit 2) and runs no pass at all, which preflight's
+`sleep` row warns of. **Upgrading to 2.0.0:** `OB1_SLEEP_QUIET` and
 `OB1_SLEEP_BUDGET` were removed — the coordinator no longer reads them, so
 delete them from `deploy/.env`. A period now begins on work rather than after
 a quiet, and runs until its pools drain rather than to a clock, so a backlog
@@ -3766,11 +3836,17 @@ judges some neighbours on the old model's vectors until the backlog is done;
 `OB1_SLEEP_REEMBED_SHARE=0` re-embeds it all first. A new name its heartbeat
 row cannot carry (ASCII letters, digits and `. _ : @ / + -`, `<name>@<width>`
 at most 120 characters) keeps re-embed out of sleep: then `reembed.ts` run by
-hand finishes it (SMD-3486).
+hand finishes it (SMD-3486). A new `OB1_METADATA_MODEL` names another re-tag
+key as well: once the coordinator is back, the scheduler holds re-tag (`key`)
+until `retag.ts --switch-key --limit 1`, under the new model, records it, its
+periods then re-tagging the rest, one call a thought (the re-tag paragraph
+above).
 
 Since SMD-2752 it checks each claim pass's start
 once, before its first period — not re-embed's, which each period with work
-starts and whatever refuses it sets down for that period (SMD-2679): a bad
+starts and whatever refuses it sets down for that period (SMD-2679), nor
+re-tag's, whose refusal at the check or a period's start sets it down for that
+period alone (SMD-2298): a bad
 `OB1_WORKER_KEY`, a model not served (the judge's too) or an extraction key
 recorded under another model ends each
 start at once (exit 2, `heartbeat:sleep` ended failed), and its supervisor

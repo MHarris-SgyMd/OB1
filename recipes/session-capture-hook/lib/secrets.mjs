@@ -83,7 +83,9 @@ export const SECRET_PATTERNS = [
   // the `d` flag records the group's indices (SMD-2127). A value that begins
   // with `[` is a placeholder — `[YOUR_API_KEY]`, `[redacted]`, the hook's
   // own marker — not a value: the marker must not be a hit on the second scan.
-  ["url with a password", /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4663: the rule starts at the `://` and reads the scheme back from there, so a long run of words joined by `.`,
+  // `-` or `+` is read once. Tried at each word, it read to the run's end each time, and 400 KB took seconds.
+  ["url with a password", /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
@@ -104,7 +106,14 @@ export const SECRET_PATTERNS = [
   // name — `your-api-key-goes-here`, `REPLACE_WITH_YOUR_KEY`, `********`,
   // `get_random_secret_key()` — each refused a whole session (thirteenth); a
   // real key without a digit is rare, and the entropy rule reads one of 32+.
-  ["credential assignment", /(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|(?:[A-Z0-9]+_)*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?)|(?:[A-Z0-9]+_)+token|bearer)\b["']?\s*[:=]\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
+  // SMD-4663: no unbounded loop over a name's prefix. The old loops only moved where a match began: tried after each
+  // `_` of a long run, they read to the run's end each time, and on 400 KB went past JSC's backtracking limit and found
+  // nothing, not even a key after the run. The lookbehind lets a name start after `_`, so `MY_API_KEY` is found from
+  // its `API_KEY`. A prefixed `token` reads at most eight words before it. A match can start at any of them, so any
+  // bound matches the same texts, but not within JSC's limit: with a bound of one (one word and `_token`) the rule
+  // passed it sooner than an unbounded chain did, after 56,000 lines of `X_TOKEN=a.b.c.d.e.f.g.h` (review pass 2),
+  // and two was enough. Eight leaves room above two.
+  ["credential assignment", /(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|(?:[A-Z0-9]+_){1,8}token|bearer)\b["']?\s*[:=]\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
   // A credential handed to a command by flag: `--api-key <value>` has no `=`
   // (twelfth review pass). Hyphenated compounds (`--client-secret`,
   // `--refresh-token`), `=` as well as a space; not a path, a `%VAR%`, or
@@ -173,9 +182,34 @@ export const SECRET_PATTERNS = [
 const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 /** The patterns that read where a line starts, left out of a soft-wrapped view's pass (SMD-4543). */
 const LINE_BOUND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
-/** Each pattern once more with the `g` flag, for matchAll — the table's own objects stay stateless for exec. */
-const GLOBAL = new Map();
-const globalOf = (re) => { let g = GLOBAL.get(re); if (!g) { g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`); GLOBAL.set(re, g); } return g; };
+/** What may follow a name in the rules: an assignment's `:` or `=`, after an optional quote and spaces, or a flag's or a
+ * bearer token's white space, a line break included. */
+const SEPARATOR = /["']?\s*[:=]|\s/y;
+/**
+ * A rule's every match, in order, but a value that ends in a name gives the name back to the next search (SMD-4713). A
+ * value runs to the next space or quote, so with nothing between it took in the next name, and the search went on after
+ * it: `api_key = MY_SVC_9_api_key= <it>` blanked the name and sent `<it>`, as `--api-key <v>(--token <it>` did. The name
+ * given back is the run of letters, digits, `_` and `-` at the value's end, before its final `:` or `=`, or before a
+ * quote, spaces and a `:` or `=`, or white space, after the value (`api_key=<v1>x_api_key = <v2>`). The next search
+ * starts at that run, and a name in it is found as anywhere else. The run is not read back past the value's start, and
+ * the next match's value starts after this one's end, so a value is read at most twice. Every rule's value starts after
+ * its match does, so the search always moves on; the check that it does keeps a rule added otherwise from looping.
+ */
+function* matchesOf(input, re) {
+  // A copy with the `g` flag for each scan: the table's own objects stay stateless for exec.
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (let m; (m = g.exec(input));) {
+    yield m;
+    const v = m.indices?.groups?.v;
+    if (!v) continue;
+    let name = -1;
+    if (input[v[1] - 1] === ":" || input[v[1] - 1] === "=") name = v[1] - 1;
+    else { SEPARATOR.lastIndex = v[1]; if (SEPARATOR.test(input)) name = v[1]; }
+    let start = name;
+    while (start > v[0] && /[A-Za-z0-9_-]/.test(input[start - 1])) start--;
+    if (start < name && start > m.index) g.lastIndex = start;
+  }
+}
 
 /**
  * Scan a text. Returns [] when clean, else one entry per finding: the pattern's
@@ -210,7 +244,7 @@ export function scanForSecrets(text, { every = false, skip = [], softWrap = fals
   // wants its digest at the start of a line, which a joined line no longer is.
   const named = (input, inputBlanked, view) => { for (const [name, re] of SECRET_PATTERNS) {
     if (view && LINE_BOUND.has(name)) continue;
-    for (const m of (URL_BLIND.has(name) ? inputBlanked : input).matchAll(globalOf(re))) {
+    for (const m of matchesOf(URL_BLIND.has(name) ? inputBlanked : input, re)) {
       // The span: the `v` group's indices where the rule names a value, else the match.
       let [at, end] = m.indices?.groups?.v ?? [m.index, m.index + m[0].length];
       if (m.groups?.q) {

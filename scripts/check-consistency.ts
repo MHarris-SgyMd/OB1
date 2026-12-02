@@ -679,6 +679,15 @@
  *      in a line that is no comment, so that a COPY fails its build for a
  *      file the rules keep out: this check reads no rule to tell
  *      (SMD-2435 PR 3c-3). Its probe pins what it refuses and passes
+ *  58. the Chrome capture extension's data/sensitivity-patterns.json is what
+ *      scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts,
+ *      and its lib/sensitivity.js reads each of the generator's probes (one
+ *      at least for every rule of the core) as sensitivityOf does (SMD-4721);
+ *      and gmail-smart-pull's tagger, which imports the core, gives
+ *      sensitivityOf's verdict, its contact rules adding personal reasons
+ *      alone. Its probes: the file with the core's first rule dropped, a
+ *      tagger that reads everything standard, and one that adds an email
+ *      where none is, each fail
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -3231,6 +3240,55 @@ async function checkToolsManifest() {
   }
 }
 await checkToolsManifest();
+
+// ── 58: the Chrome extension's and gmail-smart-pull's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
+/**
+ * The Chrome capture extension refuses a capture in the browser by the brain's
+ * own sensitivity patterns. Its data file is generated from db/sensitivity.ts,
+ * and is held to exactly what the generator renders; its reader,
+ * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
+ * probes, one at least for every rule of the core. gmail-smart-pull's tagger
+ * imports the core under Bun; it is held to sensitivityOf's verdict, its own
+ * contact rules (email, phone) adding personal reasons alone. Its probes: the
+ * rendered file with the core's first rule dropped must fail the reader's
+ * row, and a tagger reading everything standard, or adding an email where
+ * none is, the recipe's. Bun-only, as the tools.json round-trip is.
+ */
+async function checkSensitivityPatterns() {
+  let gen: typeof import("./gen-sensitivity-patterns.ts");
+  try {
+    gen = await import("./gen-sensitivity-patterns.ts");
+  } catch (e) {
+    if (typeof Bun !== "undefined") return fail("scripts/gen-sensitivity-patterns.ts", `does not import (${(e as Error).message.split("\n")[0]}) — the extension's sensitivity patterns cannot be held to the core (check 58, SMD-4721)`);
+    console.warn(`  (check 58 skipped — ${(e as Error).message.split("\n")[0]} — run under bun)`);
+    return;
+  }
+  const rendered = gen.renderSensitivityPatterns();
+  if (readFileSync(join(ROOT, gen.SENSITIVITY_PATTERNS_FILE), "utf8") !== rendered) {
+    fail(gen.SENSITIVITY_PATTERNS_FILE, "does not match what scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts — the extension would refuse otherwise than the brain; run `bun scripts/gen-sensitivity-patterns.ts` to regenerate (check 58, SMD-4721)");
+  }
+  const reader = readFileSync(join(ROOT, gen.SENSITIVITY_READER_FILE), "utf8");
+  for (const problem of await gen.sensitivityProblems(reader, rendered)) fail(gen.SENSITIVITY_READER_FILE, `${problem} (check 58, SMD-4721)`);
+  const dropped = JSON.parse(rendered) as { restricted: unknown[] };
+  dropped.restricted.shift();
+  if ((await gen.sensitivityProblems(reader, JSON.stringify(dropped))).length === 0) fail(SELF, "check 58 no longer catches its probe: the extension's file with the core's first rule dropped reads as the core does");
+  // gmail-smart-pull imports the core under Bun; its own contact rules add email or phone, as personal, and nothing else (SMD-4721 PR 3).
+  let recipe: { detectSensitivity?: unknown };
+  try {
+    recipe = await import(join(ROOT, gen.RECIPE_SENSITIVITY_FILE));
+  } catch (e) {
+    return fail(gen.RECIPE_SENSITIVITY_FILE, `does not import (${(e as Error).message.split("\n")[0]}) — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)`);
+  }
+  if (typeof recipe.detectSensitivity !== "function") return fail(gen.RECIPE_SENSITIVITY_FILE, "exports no detectSensitivity — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)");
+  const detect = recipe.detectSensitivity as (t: string) => { tier: string; reasons: string[] };
+  for (const problem of gen.recipeSensitivityProblems(detect)) fail(gen.RECIPE_SENSITIVITY_FILE, `${problem} (check 58, SMD-4721)`);
+  const mutants: [string, typeof detect][] = [
+    ["reads every text standard", () => ({ tier: "standard", reasons: [] })],
+    ["adds an email where none is", (t) => { const r = detect(t); return r.tier === "restricted" ? r : { tier: "personal", reasons: [...r.reasons, "email"] }; }],
+  ];
+  for (const [what, mutant] of mutants) if (gen.recipeSensitivityProblems(mutant).length === 0) fail(SELF, `check 58 no longer catches its probe: a tagger that ${what} passes the recipe's row`);
+}
+await checkSensitivityPatterns();
 
 /**
  * 14: every knob the server reads reaches the container (SMD-1843).
@@ -10531,7 +10589,7 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, and by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (not in its self-check)" },
+  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, and by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's)" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read" },
@@ -11862,8 +11920,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/entity-wiki/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/gmail-smart-pull/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
+  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/gmail-smart-pull/sql/001_merge_thought_metadata.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/google-activity-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],

@@ -24,7 +24,7 @@ import { visibleIn } from "./one-line.ts";
 import { PART_WORDS } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
-import type { ClaimBehind, ClaimStamp, ClaimWaiting } from "./store.ts";
+import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -34,6 +34,7 @@ import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.
 import { EVIDENCE_LIMITS, failure, META_KEYS_MAX, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
 import type { ClearPriorityCode, ClearPriorityResult, PriorityHistoryCode, PriorityHistoryResult, SetPriorityCode, SetPriorityResult } from "./core/priority.ts";
 import type { AgendaAnswer, AgendaCode } from "./core/agenda.ts";
+import type { ReviewListAnswer, ReviewListCode } from "./core/review.ts";
 import type { WeightsSet, WeightsSetCode } from "./core/weights.ts";
 import type { FindingReviewCode, FindingReviewed, FindingsListed } from "./core/findings.ts";
 import type { FindingItem, FindingStatement, PriorityFinding } from "./store.ts";
@@ -44,6 +45,7 @@ import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./d
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { ValidityFound, ValidityPart, ValidityRecord, ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
+import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
 import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/workers.ts";
 import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } from "./core/threads.ts";
 import { subjectKeyValid } from "./subject.ts";
@@ -117,6 +119,10 @@ function guard(v: unknown, key = ""): unknown {
   // A setting's setter (set_priority_weights, set_work_claim_cap, set_subject_repo): a key's name too (review pass 1 of
   // SMD-3887 PR 3b-2: the token rule nulled `claude-code@laptop` and an OAuth principal).
   if (typeof v === "string" && key === "setBy") return HOLDER.test(v) ? v : null;
+  // An order's maker and the caller it names (end_listen_streams, SMD-4493 PR 3a): each a key's name, held as a claim's
+  // holder is, to printable ASCII with no space, 200 characters at most. An order takes its caller's name as given, so
+  // any other name is nulled here; the text has it whole, in quotes.
+  if (typeof v === "string" && (key === "orderedBy" || key === "caller")) return HOLDER.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -2635,6 +2641,33 @@ export const setSubjectRepoHint = (msg: string): string =>
     ? " — the server's role needs the structure group's grants (subject_repo_settings, thought_facets and the lineage a mapping writes; db/README.md, Grants for a capturing role; migrate.ts --grant issues them)"
     : "";
 
+// ── end_listen_streams (SMD-4493 PR 3a, migration 160) ───────────────────────
+export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCode>): Reply {
+  return render(o, (v) =>
+    // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
+    // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
+    // most, by the schema). A zero-width character is not escaped, and stays unseen here.
+    `No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. Ordered: the listen streams held under ${JSON.stringify(v.order.name)} are ended at the MCP server's next pass, within about a minute (order ${v.order.id}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
+  (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+      ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
+    : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
+    : r.code === "LISTEN_ORDER_UNATTRIBUTED"
+      ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}. Until it does, the lever is restarting the MCP server.`
+    : r.code === "LISTEN_ORDER_TOO_SOON"
+      ? `Refused: an order on this name (${r.orderId}) was made at ${r.orderedAt}, and the least time between two is ${r.leastSeconds} seconds, since each order has every live client of the caller open its stream again. The next may be made after ${r.againAt}.`
+    : unknownRefusal(r),
+  // The order's id, its caller and its maker by name, and its time: the reason is its maker's own sentence, and stays out of the value.
+  (v) => ({ order: { id: v.order.id, caller: v.order.name, orderedBy: v.order.orderedBy, orderedAt: v.order.orderedAt }, leastSeconds: v.leastSeconds, againAt: v.againAt }));
+}
+
+/** end_listen_streams' fault: a database before 160 has neither the function nor its table, and a role without the server group's grant cannot write the order. */
+export const endListenStreamsHint = (msg: string): string =>
+  /order_listen_streams_end|listen_stream_orders/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 160 (db/migrations/160_listen_stream_orders.sql) is not applied"
+    : /permission denied for (table listen_stream_orders|function order_listen_streams_end)/i.test(msg)
+    ? " — the server's role needs the server group's grant on listen_stream_orders (db/README.md, Grants for a capturing role; migrate.ts --grant issues it)"
+    : "";
+
 /** release_holder_claims' fault: a database before 145 has no such function. */
 export const releaseHolderHint = (msg: string): string =>
   /release_holder_claims/.test(msg) && /does not exist|could not find/i.test(msg)
@@ -3571,6 +3604,74 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   : r.code === "ORDER_UNAVAILABLE" ? "Refused: order due needs migration 129 (db/migrations/129_agenda_order.sql), which this brain lacks; ask with the priority order meanwhile"
   : r.code === "REFUSED_WEIGHTS" ? weightsRefusal(r)
   : unknownRefusal(r), AS_JSON);
+
+// ── review_list (SMD-4596 PR 3, migration 159) ───────────────────────────────
+// A piece, a holder's name and a stamp's note are other keys' words: each quoted or cut to one line, never a
+// sentence of ours. A row's state is said in set_claim_waiting's words (waitingText), which always name the source, so
+// a state read from the lease never passes for a stamp.
+
+/** A wait in words, rounded down: under an hour, whole hours to two days, then whole days. */
+const waitedWords = (seconds: number): string => {
+  const h = Math.floor(seconds / 3600);
+  return h < 1 ? "under an hour" : h < 48 ? `${h} hour${h === 1 ? "" : "s"}` : `${Math.floor(h / 24)} days`;
+};
+/** The work a review-list row is on, or waits behind: the ticket (the database holds it to a key's shape), and the piece quoted. */
+const reviewWork = (ticket: string, piece: string | null) => `${oneLine(snipText(ticket, 40))}${piece ? ` piece ${quoted(piece, 100)}` : ""}`;
+/** Why a ranked row stands where it does: risen, its key and the item that gave it, where the row it waits behind stands, and its queue. The work it waits behind is in its state's words (waitingText), said once. */
+function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string[] {
+  // A level that is no whole number (an inherited one, or a call's own unknown weight) has no word.
+  const lv = (n: number) => (Number.isInteger(n) ? levelText(n) : String(n));
+  const g = i.gates, b = i.behind;
+  const due = g?.dueAt ? `, due ${dueText(g.dueAt)}` : "";
+  const front = b?.front ? places.get(b.front) : undefined;
+  return [
+    i.risen && i.waitedSeconds !== null ? (i.waitedSeconds < 3600 ? "risen within the hour" : `risen after ${waitedWords(i.waitedSeconds)}`) : null,
+    !g ? null
+      : g.from === "gated" ? `its ticket gates ${quoted(g.key, 80)}, ${lv(g.level)}${due}`
+      : `${reviewWork(g.key, g.piece)} is queued behind it, ${lv(g.level)}${due}`,
+    !b ? null
+      : b.ring ? `that work waits behind this row in turn, a ring: ranked on its own`
+      : b.deep ? `more than 10 links behind the front of its chain: ranked on its own`
+      : b.front === null ? `that work is not on this list: ranked on its own`
+      : `placed after ${front === undefined ? "its front" : `place ${front}`}`,
+    i.queued > 0 ? `${i.queued} queued behind it` : null,
+  ].filter((n): n is string => n !== null);
+}
+/** One ranked row: its place, the work and its holder, the level in the agenda's words, its state and wait, and why it stands there. */
+function reviewLine(i: ReviewItem, places: ReadonlyMap<string, number>): string {
+  const waited = i.waiting.source === "stamp" && i.waitedSeconds !== null ? `; it has waited ${waitedWords(i.waitedSeconds)}` : "; how long it has waited is not known";
+  const notes = reviewNotes(i, places);
+  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
+}
+/**
+ * The review list: a heading with the counts, a line a ranked row, the rows of unknown state under a heading of their
+ * own, and what was left out.
+ */
+export const renderReviewList = (o: Outcome<ReviewListAnswer, ReviewListCode>): Reply => render(o, (v) => {
+  const ranked = v.items.filter((i) => i.rank !== null), unknown = v.items.filter((i) => i.rank === null);
+  const places = new Map(ranked.map((i) => [i.id, i.rank as number]));
+  const rise = v.riseHours === null ? "no row rises" : `a stamped row that has waited ${v.riseHours} hour${v.riseHours === 1 ? "" : "s"} or more rises to the top of its level`;
+  const lines = v.ranked === 0
+    ? ["No claim waits on the maintainer."]
+    : [`${v.ranked} claim${v.ranked === 1 ? " waits" : "s wait"} on the maintainer${ranked.length < v.ranked ? `, the first ${ranked.length} shown` : ""}, in the order to take them (${rise}):`,
+       ...ranked.map((i) => reviewLine(i, places))];
+  if (v.unknown > 0) {
+    lines.push(`Of unknown state: ${v.unknown}${unknown.length < v.unknown ? `, ${unknown.length === 0 ? "none" : `the first ${unknown.length}`} shown` : ""}. Each has no stamp, and no week's lease to read one from; unranked, the oldest claim first${unknown.length ? ":" : "."}`,
+      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
+  }
+  // A call's own weights, as the agenda says them.
+  if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults).`);
+  lines.push(v.leftOut.inWork || v.leftOut.parked
+    ? `Left out: ${[v.leftOut.inWork ? `${v.leftOut.inWork} in work` : null, v.leftOut.parked ? `${v.leftOut.parked} parked` : null].filter(Boolean).join(", ")}.`
+    : "No live claim was left out: none is in work or parked.");
+  return lines.join("\n");
+}, (r) => r.code === "REFUSED_WEIGHTS" ? weightsRefusal(r) : unknownRefusal(r), AS_JSON);
+
+/** review_list's fault: a database before 159 has no such function; else the agenda's hint, since both read the operator's weights. */
+export const reviewListHint = (msg: string): string =>
+  /\breview_list\(/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 159 (db/migrations/159_review_list.sql) is not applied"
+    : weightSettingHint(msg);
 
 /** A similarity to three places, rounded down, so a value under a bar never prints as the bar (0.7399 is 0.739, not 0.740). */
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);
