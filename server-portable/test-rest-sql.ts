@@ -241,7 +241,7 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     // SMD-3248: one pass's proposals by its judge key (109), the key echoed in the value beside each row's.
     ["list_supersession_proposals", { status: "all", judge_key: "consolidate:stub@p2" }, "GET", "/v1/proposals?status=all&judge_key=consolidate%3Astub%40p2", undefined, (v) => say.renderSupersessionProposals(ok(v)),
       (v) => v.judgeKey === "consolidate:stub@p2" && Array.isArray(v.proposals) && v.proposals.length > 0 && (v.proposals as { judgeKey: string }[]).every((p) => p.judgeKey === "consolidate:stub@p2")],
-    // SMD-4446 PR 3a: the settled parts' listing (159), every status, and one pass's by its judge key, the key's + encoded.
+    // SMD-4446 PR 3a: the settled parts' listing (161), every status, and one pass's by its judge key, the key's + encoded.
     ["list_settled_parts", { status: "all" }, "GET", "/v1/settled-parts?status=all", undefined, (v) => say.renderSettledParts(ok(v)), has("parts")],
     ["list_settled_parts", { judge_key: "consolidate:stub+writer@p4d6" }, "GET", "/v1/settled-parts?judge_key=consolidate%3Astub%2Bwriter%40p4d6", undefined, (v) => say.renderSettledParts(ok(v)),
       (v) => v.judgeKey === "consolidate:stub+writer@p4d6" && Array.isArray(v.parts) && v.parts.length === 1 && (v.parts as { judgeKey: string }[])[0].judgeKey === "consolidate:stub+writer@p4d6"],
@@ -4196,7 +4196,7 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
   }
 }
 
-console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migration 149): GET /v1/validity?ids=… and MCP validity, a read key's — a thought under a pending proposal contested, the other side unchallenged, both review pending, the judge's number uncalibrated, an unknown id found false, a repeat answered once in the order given; the text names each thought's three states; an accepted settled part in its thought's mark beside a state that stands, under the pages' names through both doors, the text marking the state and naming the part (SMD-4446 PR 3c-3, migration 161); a review record's time in the API's form; over 100 ids refused by the input's rule (REST 400 REFUSED_INPUT, MCP isError); a malformed id refused 400 by the schema; a capture-only key refused 403");
+console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migration 149): GET /v1/validity?ids=… and MCP validity, a read key's — a thought under a pending proposal contested, the other side unchallenged, both review pending, the judge's number uncalibrated, an unknown id found false, a repeat answered once in the order given; the text names each thought's three states; an accepted settled part in its thought's mark beside a state that stands, under the pages' names through both doors, the text marking the state and naming the part (SMD-4446 PR 3c-3, migration 163); a review record's time in the API's form; over 100 ids refused by the input's rule (REST 400 REFUSED_INPUT, MCP isError); a malformed id refused 400 by the schema; a capture-only key refused 403");
 {
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
   const older = await ins("[28] validity: the deploy window is noon"), newer = await ins("[28] validity: the deploy window is nine");
@@ -4218,7 +4218,7 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
         && viaMcp.text.includes("uncalibrated") && /review: proposal [0-9a-f-]{36} pending/.test(viaMcp.text),
       `a read key reads both doors alike: the falling side contested, the other unchallenged, both pending, the judge's 0.83 uncalibrated, the unknown id found false, a repeat once in order (${viaRest.status} ${rt.map((t) => t.validity?.state ?? "missing").join("/")} ${JSON.stringify(judge)} ${viaMcp.isError})`);
 
-    // The partly settled mark (SMD-4446 PR 3c-3, migration 161): an accepted settled part stands on the contested
+    // The partly settled mark (SMD-4446 PR 3c-3, migration 163): an accepted settled part stands on the contested
     // thought. Both doors carry it beside the state, which stands, under the names the search and list pages give a
     // part; the other side of the pair carries an empty list, and an id that is no thought no validity at all. The
     // text marks the state, names the part and says once what the mark means.

@@ -625,12 +625,12 @@ const FUNCTIONS = [
   // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
   // thought_validity, named above.)
   "settle_stale_part(uuid, text, text)",
-  // 159 (SMD-4446): the settled parts' listing, where a text says a quote as whole words, and where a part's quote
+  // 161 (SMD-4446): the settled parts' listing, where a text says a quote as whole words, and where a part's quote
   // stands in its thought's text.
   "list_settled_parts(text, int, text, timestamptz, uuid, int)",
   "ob1_quote_place(text, text)",
   "ob1_part_quote_place(text, text, boolean)",
-  // 160 (SMD-4446): the accepted parts that stand on a thought.
+  // 162 (SMD-4446): the accepted parts that stand on a thought.
   "settled_parts_on(uuid[], int)",
 ];
 

@@ -21607,18 +21607,18 @@ if (want("16")) {
               `listParts gives a decided part as a value, its reviewer by name and kind with no agent id, the ingested side's trust, the thought that supersedes the other and the whole the pass settled, with the settle's note; a NULL status lists all 55 of the pass and no status the 53 pending (${statusesOf(everyValue.parts)}; ${JSON.stringify(v?.reviewer)})`);
             // An unrelated failure inside the listing is shown as itself; a brain without the listing names its file.
             // The unrelated failure is the listing itself, its body replaced under its own arguments and columns.
-            const the159 = String((await sql`SELECT name FROM schema_migrations WHERE name ~ '^[0-9]{3}_parts_listing[.]sql$'`)[0].name);
+            const the161 = String((await sql`SELECT name FROM schema_migrations WHERE name ~ '^[0-9]{3}_parts_listing[.]sql$'`)[0].name);
             await sql.unsafe(`DO $do$ DECLARE f regprocedure := 'list_settled_parts(text, int, text, timestamptz, uuid, int)'::regprocedure; BEGIN
               EXECUTE format('CREATE OR REPLACE FUNCTION list_settled_parts(%s) RETURNS %s LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION ''boom: an unrelated failure inside the listing''; END $f$',
                              pg_get_function_arguments(f), pg_get_function_result(f)); END $do$`);
             const partsBoom = await decide(denv, "--parts");
             await sql.unsafe(`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`);
             const partsShort = await decide(denv, "--parts");
-            await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the159 });
+            await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the161 });
             const partsBack = await decide(denv, "--parts", "stale");
             // The hint names the listing's file by the number and the name the tree gives it (review pass 2: the row
-            // pinned the hint's own "159", so a renumber would have shipped a hint naming another change's file).
-            assert(partsShort.code === 1 && partsShort.out.includes(`--parts: the settled parts' listing needs migration ${the159.slice(0, 3)} (db/migrations/${the159}), which this brain has not applied: cd db && bun migrate.ts --url <url>`) && !/PostgresError/.test(partsShort.out)
+            // pinned the hint's own "161", so a renumber would have shipped a hint naming another change's file).
+            assert(partsShort.code === 1 && partsShort.out.includes(`--parts: the settled parts' listing needs migration ${the161.slice(0, 3)} (db/migrations/${the161}), which this brain has not applied: cd db && bun migrate.ts --url <url>`) && !/PostgresError/.test(partsShort.out)
                 && partsBoom.code !== 0 && /boom: an unrelated failure inside the listing/.test(partsBoom.out) && !/needs migration \d{3}/.test(partsBoom.out)
                 && partsBack.code === 0 && partsBack.out.includes("  1 stale settled part(s), oldest judged first."),
               `on a brain without the listing --parts names its file, not a driver error; an unrelated error inside the listing is shown as itself; the file applied again, it lists (exit ${partsShort.code}, ${partsBoom.code}, ${partsBack.code}: ${partsShort.out.trim().split("\n").at(-1)?.slice(0, 120)})`);

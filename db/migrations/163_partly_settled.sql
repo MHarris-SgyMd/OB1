@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 161: the validity read's partly settled mark — thought_validity
+-- Migration 163: the validity read's partly settled mark — thought_validity
 --                carries the accepted settled parts standing on a thought
 --                beside its validity state (SMD-4446 PR 3c-3)
 -- =============================================================================
@@ -10,7 +10,7 @@
 --   accepted part says a statement in the thought no longer holds, while the
 --   thought stands. The store landed (151), a reviewer's accept makes a part
 --   stand, and fetch and the search and list pages show it on its thought
---   (160). The validity read said nothing of it: a thought with two settled
+--   (162). The validity read said nothing of it: a thought with two settled
 --   statements read `unchallenged` and no more.
 --
 -- WHAT
@@ -18,7 +18,7 @@
 --   with one read added before its loop, one key in its answer, and the answer
 --   gathered another way:
 --   * `validity.settled` is {total, parts}: the accepted settled parts that
---     stand on the thought, as 160's settled_parts_on reads them. Each part is
+--     stand on the thought, as 162's settled_parts_on reads them. Each part is
 --     {part, group, word, other, other_is, accepted_at, edited,
 --     shown_by_in_text}: its id, the group anything that acts on it reads and
 --     the writer's word, the other thought of its pair and which of the pair
@@ -29,17 +29,17 @@
 --     `total` counts them all, and fetch shows a thought's first twenty with
 --     their words. (Review pass 2: the read listed twenty, as fetch does.
 --     The tool's text prints three, a part here carries no statement, and at
---     the cap of a hundred thoughts twenty each had 160's read look into up
+--     the cap of a hundred thoughts twenty each had 162's read look into up
 --     to 2,000 other thoughts' texts: COST.)
 --   * It carries no word of either thought. The statement is fetch's to show.
 --   * With none it is {total: 0, parts: []}. Where the role may not read
 --     settled_parts it is null, and `part` is in unread, as it was. It is
---     null too, with `part` read, where 160's read could not be run: the
+--     null too, with `part` read, where 162's read could not be run: the
 --     function or the helper under it away, EXECUTE closed to the caller,
 --     or a lock not granted in the 200 ms that read waits. The envelope
 --     then carries `settled_unread`, {state, message}: the SQLSTATE and
 --     what Postgres said, so a reader names the remedy that fits, and none
---     for a lock. (Review pass 4. PR 3c-1's fourth pass gave 160's read its
+--     for a lock. (Review pass 4. PR 3c-1's fourth pass gave 162's read its
 --     lock bound, and this handler named two states: a lock held on
 --     settled_parts would have failed every validity call, where it waited
 --     before. And the three states answered alike, with no word of which.)
@@ -59,7 +59,7 @@
 --     never demotes a thought (docs/subject-anchored-claims.md, row 8).
 --   * One read for the call, of every id asked for, and the one read fetch and
 --     the pages make: a part stands on its thought while the text says the
---     statement (160: a text unmoved since the part was judged is not judged
+--     statement (162: a text unmoved since the part was judged is not judged
 --     again, and one that has moved is asked for whole words; PR 3c-1's
 --     review pass 3). So a statement edited out, or that an edit ran on into
 --     a letter or digit, is in no mark (one continued past a punctuation
@@ -87,13 +87,13 @@
 --   key is added under `validity`. MINOR under MAINTAINING.md's versioning.
 --   This file is thought_validity's last definer from here on: 149 or
 --   154 applied by hand over it puts back the read with no mark. Preflight's
---   by-hand remedy for 149 names this file alone where 160's read stands
+--   by-hand remedy for 149 names this file alone where 162's read stands
 --   (review pass 2: it named 149, 154 and this file in turn), and the one
 --   for 067, which passes through 154, names this file last.
---   test-schema [146], test-upgrade [20cx].
+--   test-schema [148], test-upgrade [20cz].
 --
 -- COST
---   One more read a call: 160's settled_parts_on, of every id asked for, by
+--   One more read a call: 162's settled_parts_on, of every id asked for, by
 --   its index on the holder for accepted rows. Measured on PostgreSQL 16, on
 --   30,000 parts over 3,000 thoughts of about 1,100 characters, 14,000 of
 --   them accepted, about five standing on each thought, against 154's
@@ -110,7 +110,7 @@
 --   file first did, it took 59 ms and answered 549 kB. That is one shape
 --   and no bound (review pass 3: this said "at the bound"): nothing caps
 --   the parts a thought holds or a text's length, and three listed do not
---   bound the read's own work, since 160 places every accepted part of a
+--   bound the read's own work, since 162 places every accepted part of a
 --   thought before it keeps the first few. The third code review ran a
 --   hundred thoughts of 6,000 characters with a hundred accepted parts
 --   each, on PGlite: 2.6 times 154's body (SMD-4643).
@@ -119,12 +119,12 @@
 --
 -- Prerequisites
 --   149 (thought_validity and everything it reads), 151 (settled_parts) and
---   160 (settled_parts_on). Applied by `bun db/migrate.ts`. Re-applied, the
+--   162 (settled_parts_on). Applied by `bun db/migrate.ts`. Re-applied, the
 --   function is replaced as it was.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not hold
--- (052's shape): 154's own probes, and 160's read.
+-- (052's shape): 154's own probes, and 162's read.
 DO $qc$
 DECLARE
   v_missing text;
@@ -160,7 +160,7 @@ BEGIN
   ) m;
   IF v_missing IS NOT NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 161 needs 016, 029, 042, 046, 050, 061, 063, 068, 114, 134, 139, 149, 151 and 160; this schema lacks ' || v_missing,
+      MESSAGE = 'migration 163 needs 016, 029, 042, 046, 050, 061, 063, 068, 114, 134, 139, 149, 151 and 162; this schema lacks ' || v_missing,
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
       HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
@@ -243,10 +243,10 @@ DECLARE
   v_kinds     jsonb;
   v_part_status text;
   v_part_unread boolean;
-  -- partly settled (161): how many parts of a thought the read lists, the
+  -- partly settled (163): how many parts of a thought the read lists, the
   -- accepted parts standing on each thought asked for, by the thought's id
   -- (null until read, and where no thought asked for holds one), and whether
-  -- 160's read of them answered: not for a role that may not read the parts,
+  -- 162's read of them answered: not for a role that may not read the parts,
   -- for whom it is not made, and not where it could not be run.
   c_parts     constant int := 3;
   v_settled   jsonb;
@@ -292,7 +292,7 @@ BEGIN
   -- accepted settled parts standing on each thought asked for: a statement
   -- of its text that the other thought of a pair shows no longer holds, or
   -- is done, while the thought stands (docs/claim-validity.md;
-  -- docs/subject-anchored-claims.md, row 8). One read for the call, 160's:
+  -- docs/subject-anchored-claims.md, row 8). One read for the call, 162's:
   -- the read fetch and the search and list pages make, so the mark here and
   -- the parts there cannot disagree. It is carried beside the validity state
   -- below and moves nothing: no state, no found level and no record of any
@@ -300,7 +300,7 @@ BEGIN
   -- not read settled_parts is never planned against it, gets null for the
   -- mark, and has `part` in unread.
   IF r_part THEN
-    -- A block of its own (review pass 2): 160's read, or 159's helper under
+    -- A block of its own (review pass 2): 162's read, or 161's helper under
     -- it, can be away or closed to the caller on a brain changed by hand, and
     -- since PR 3c-1's fourth pass it gives up on a lock after 200 ms (55P03:
     -- review pass 4). The mark is then not read, null with `part` still read,
@@ -663,7 +663,7 @@ BEGIN
       'validity', jsonb_build_object('state', v_state, 'found', (ARRAY['unchallenged', 'supported', 'unresolved', 'contested', 'superseded'])[v_level], 'records', v_vrecs,
                     -- Beside the state, never in place of it: the parts standing on this thought, none as an empty
                     -- list (the one place none is given its shape), and null where the role may not read them or
-                    -- 160's read could not be run.
+                    -- 162's read could not be run.
                     'settled', CASE WHEN v_mark_read THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
       'review', jsonb_build_object('state', v_rstate, 'records', v_rrecs),
       'freshness', jsonb_build_object('state', v_fstate, 'kinds', v_kinds, 'records', v_frecs),
@@ -680,4 +680,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION thought_validity(uuid[]) IS
-  'A thought''s state on three axes, read from the records that already exist (docs/claim-validity.md, rows 1 to 7 and 9 to 11; migration 149 / SMD-3887). Up to 100 distinct ids (a repeat answered once; over the cap refused whole, TOO_MANY; NULL NO_IDS), answered in the order first given (a list over ten times the cap refused before de-duplication; a role that cannot read thoughts NOT_READABLE): {ok, cap, thoughts:[{id, found:false, forgotten (true, false, or null when the ledger could not be read), forgotten_at, unread} | {id, found:true, version:{fingerprint (the stored key, else the text''s, as 061 and 067 read it), seq}, validity:{state, found, records, settled}, review:{state, records}, freshness:{state, kinds, records}, unread}]}. Validity: superseded (068''s ob1_superseded_by), contested (a pending proposal on it as the falling side, both texts as judged; a corrected verification whose checkpoint reads current or unmatched), unresolved (a pending proposal on it as the falling side with a text moved since judged, or a stale one; a corrected verification at an earlier checkpoint, a stale stored key among them; a checkpoint is current only at the text''s own key), supported (an active citation whose source stands and, one level deep, is not superseded or challenged), else unchallenged; unknown when a record kind the role could not read could have set a state above the one found, or a corrected checkpoint could not be placed without the log. Review: pending, decided, checked, unchecked, none; unknown when proposals or verifications were not read. Freshness: over the lineage rows naming it whose artifact still stands, the worst of stale, requested, legacy, current, or none; an orphaned row (067''s test) listed as orphaned and not read; a pass-settled rejection read, a key''s decision not; a source: pass''s extraction kept on a moved text, as 067''s entities arm keeps it; a kind''s moved from its stale rows; a relation''s judge number carried; no_pool on a stale or requested kind no pool re-runs; unknown when lineage, proposals or facets were not read. Judges'' numbers carry calibrated:false. STABLE, SECURITY INVOKER: it reads what the caller may, and names in unread what it may not. Labels only; ranks nothing. Migration 149 / SMD-3887. Since migration 154 (SMD-4446) a settled part''s lineage row (151) is read by its part''s status: pending or stale it stands, stale it reads requested, a reviewer''s decision is history and not read, and with no part it is listed as orphaned; a role that may not read settled_parts has part in unread, and freshness unknown for a thought such a row names. Since migration 161 (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (160) reads them, at most 3 in the order its text says them with total counting them all (fetch shows more of a thought''s, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope''s settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read''s 200 ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.';
+  'A thought''s state on three axes, read from the records that already exist (docs/claim-validity.md, rows 1 to 7 and 9 to 11; migration 149 / SMD-3887). Up to 100 distinct ids (a repeat answered once; over the cap refused whole, TOO_MANY; NULL NO_IDS), answered in the order first given (a list over ten times the cap refused before de-duplication; a role that cannot read thoughts NOT_READABLE): {ok, cap, thoughts:[{id, found:false, forgotten (true, false, or null when the ledger could not be read), forgotten_at, unread} | {id, found:true, version:{fingerprint (the stored key, else the text''s, as 061 and 067 read it), seq}, validity:{state, found, records, settled}, review:{state, records}, freshness:{state, kinds, records}, unread}]}. Validity: superseded (068''s ob1_superseded_by), contested (a pending proposal on it as the falling side, both texts as judged; a corrected verification whose checkpoint reads current or unmatched), unresolved (a pending proposal on it as the falling side with a text moved since judged, or a stale one; a corrected verification at an earlier checkpoint, a stale stored key among them; a checkpoint is current only at the text''s own key), supported (an active citation whose source stands and, one level deep, is not superseded or challenged), else unchallenged; unknown when a record kind the role could not read could have set a state above the one found, or a corrected checkpoint could not be placed without the log. Review: pending, decided, checked, unchecked, none; unknown when proposals or verifications were not read. Freshness: over the lineage rows naming it whose artifact still stands, the worst of stale, requested, legacy, current, or none; an orphaned row (067''s test) listed as orphaned and not read; a pass-settled rejection read, a key''s decision not; a source: pass''s extraction kept on a moved text, as 067''s entities arm keeps it; a kind''s moved from its stale rows; a relation''s judge number carried; no_pool on a stale or requested kind no pool re-runs; unknown when lineage, proposals or facets were not read. Judges'' numbers carry calibrated:false. STABLE, SECURITY INVOKER: it reads what the caller may, and names in unread what it may not. Labels only; ranks nothing. Migration 149 / SMD-3887. Since migration 154 (SMD-4446) a settled part''s lineage row (151) is read by its part''s status: pending or stale it stands, stale it reads requested, a reviewer''s decision is history and not read, and with no part it is listed as orphaned; a role that may not read settled_parts has part in unread, and freshness unknown for a thought such a row names. Since migration 163 (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (162) reads them, at most 3 in the order its text says them with total counting them all (fetch shows more of a thought''s, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope''s settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read''s 200 ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.';
