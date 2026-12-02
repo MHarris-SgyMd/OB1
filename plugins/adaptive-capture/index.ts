@@ -12,7 +12,8 @@
 // confidence when the two disagree. The type's learnt threshold gates whether
 // the caller may file it at once or should ask the person. complete records the
 // person's verdict: a confirmed text is captured, and the type's threshold moves
-// down a step (it may auto-classify sooner) or, declined, up a step.
+// down a step (it may auto-classify sooner) or, declined, up a step; a type the
+// caller named (hint_type) was never the classifier's choice, and moves none.
 
 import { definePlugin, ok, operation, refuse, restrictedIn, z, type PluginContext, type PluginOutcome } from "../../server-portable/plugin-sdk.ts";
 
@@ -209,54 +210,54 @@ export default definePlugin({
         const giveBack = () => ctx.db.tx((sql) => sql`UPDATE classification_outcomes SET claimed_at = NULL, claim_token = NULL WHERE id = ${outcome_id} AND claim_token = ${token}::uuid AND completed_at IS NULL`);
         let thoughtId: string | null = null;
         try {
-        if (accepted) {
-          const metadata: Record<string, string | number> = { classified_type: o.item_type, title: o.title.slice(0, 200), confidence: o.confidence };
-          if (o.tags.length) metadata.tags = o.tags.join(", ").slice(0, 200);
-          if (o.project) metadata.project = o.project.slice(0, 200);
-          if (o.due_date) metadata.due_date = o.due_date;
-          // The outcome's own random key, for a key that can read: a completion retried after its capture landed (its
-          // answer lost, or the server stopped before the outcome was marked) captures one thought.
-          const captured = await ctx.call("capture_thought", { content: o.text ?? "", source: "adaptive-capture", metadata, ...(o.trust ? { trust: o.trust } : {}), ...(ctx.caller.scope === "capture" ? {} : { client_key: o.capture_key }) });
-          if (!captured.ok) {
-            await giveBack();
-            return refuse(captured.refusal.retryable ? 503 : 422, "CORE_REFUSED", { refused: captured.refusal.code });
+          if (accepted) {
+            const metadata: Record<string, string | number> = { classified_type: o.item_type, title: o.title.slice(0, 200), confidence: o.confidence };
+            if (o.tags.length) metadata.tags = o.tags.join(", ").slice(0, 200);
+            if (o.project) metadata.project = o.project.slice(0, 200);
+            if (o.due_date) metadata.due_date = o.due_date;
+            // The outcome's own random key, for a key that can read: a completion retried after its capture landed (its
+            // answer lost, or the server stopped before the outcome was marked) captures one thought.
+            const captured = await ctx.call("capture_thought", { content: o.text ?? "", source: "adaptive-capture", metadata, ...(o.trust ? { trust: o.trust } : {}), ...(ctx.caller.scope === "capture" ? {} : { client_key: o.capture_key }) });
+            if (!captured.ok) {
+              await giveBack();
+              return refuse(captured.refusal.retryable ? 503 : 422, "CORE_REFUSED", { refused: captured.refusal.code });
+            }
+            thoughtId = captured.value.id;
           }
-          thoughtId = captured.value.id;
-        }
-        const step = accepted ? -THRESHOLD.step : THRESHOLD.step;
-        const done = await ctx.db.tx(async (sql) => {
-          const [won] = await sql<{ item_type: string; hinted: boolean }>`
-            UPDATE classification_outcomes
-               SET user_accepted = ${accepted}, user_correction = ${correction ?? null}, thought_id = ${thoughtId}, completed_at = now(), text = NULL, claimed_at = NULL, claim_token = NULL
-             WHERE id = ${outcome_id} AND completed_at IS NULL AND claim_token = ${token}::uuid
-            RETURNING item_type, hinted`;
-          if (!won) return null;
-          // A type the caller named was never the classifier's choice: its verdict moves no threshold.
-          if (won.hinted) {
-            const [held] = await sql<{ threshold: number }>`SELECT threshold FROM capture_thresholds WHERE item_type = ${won.item_type}`;
-            return held ? Number(held.threshold) : THRESHOLD.start;
+          const step = accepted ? -THRESHOLD.step : THRESHOLD.step;
+          const done = await ctx.db.tx(async (sql) => {
+            const [won] = await sql<{ item_type: string; hinted: boolean }>`
+              UPDATE classification_outcomes
+                 SET user_accepted = ${accepted}, user_correction = ${correction ?? null}, thought_id = ${thoughtId}, completed_at = now(), text = NULL, claimed_at = NULL, claim_token = NULL
+               WHERE id = ${outcome_id} AND completed_at IS NULL AND claim_token = ${token}::uuid
+              RETURNING item_type, hinted`;
+            if (!won) return null;
+            // A type the caller named was never the classifier's choice: its verdict moves no threshold.
+            if (won.hinted) {
+              const [held] = await sql<{ threshold: number }>`SELECT threshold FROM capture_thresholds WHERE item_type = ${won.item_type}`;
+              return held ? Number(held.threshold) : THRESHOLD.start;
+            }
+            // One statement, so completions of two outcomes at once each move the threshold.
+            const [t] = await sql<{ threshold: number }>`
+              INSERT INTO capture_thresholds (item_type, threshold, sample_count, updated_at)
+              VALUES (${won.item_type}, round(LEAST(${THRESHOLD.max}::float8, GREATEST(${THRESHOLD.min}::float8, ${THRESHOLD.start}::float8 + ${step}::float8))::numeric, 2)::float8, 1, now())
+              ON CONFLICT (item_type) DO UPDATE
+                 SET threshold = round(LEAST(${THRESHOLD.max}::float8, GREATEST(${THRESHOLD.min}::float8, capture_thresholds.threshold + ${step}::float8))::numeric, 2)::float8,
+                     sample_count = capture_thresholds.sample_count + 1, updated_at = now()
+              RETURNING threshold`;
+            return Number(t.threshold);
+          });
+          if (done === null) {
+            // The lease ran out under this call, and another completion took the outcome. A thought this call captured is
+            // said, not hidden: the outcome is the other's, unless it records that very thought.
+            const [now] = await read();
+            // The other completion captured the same thought (the core folds one text): this call's verdict is that one's.
+            if (thoughtId !== null && now && now.completed_at !== null && now.thought_id === thoughtId) return answered(now);
+            if (thoughtId !== null) return refuse(409, "OUTCOME_TAKEN", { outcome_id, thought_id: thoughtId, message: `the capture outlasted the ${LEASE_S} s lease and another completion took the outcome; the thought captured here is thought_id` });
+            if (now && now.completed_at !== null) return answered(now);
+            return refuse(409, "OUTCOME_BUSY", { outcome_id, message: "another completion of this outcome is running; ask again once it has answered" });
           }
-          // One statement, so completions of two outcomes at once each move the threshold.
-          const [t] = await sql<{ threshold: number }>`
-            INSERT INTO capture_thresholds (item_type, threshold, sample_count, updated_at)
-            VALUES (${won.item_type}, round(LEAST(${THRESHOLD.max}::float8, GREATEST(${THRESHOLD.min}::float8, ${THRESHOLD.start}::float8 + ${step}::float8))::numeric, 2)::float8, 1, now())
-            ON CONFLICT (item_type) DO UPDATE
-               SET threshold = round(LEAST(${THRESHOLD.max}::float8, GREATEST(${THRESHOLD.min}::float8, capture_thresholds.threshold + ${step}::float8))::numeric, 2)::float8,
-                   sample_count = capture_thresholds.sample_count + 1, updated_at = now()
-            RETURNING threshold`;
-          return Number(t.threshold);
-        });
-        if (done === null) {
-          // The lease ran out under this call, and another completion took the outcome. A thought this call captured is
-          // said, not hidden: the outcome is the other's, unless it records that very thought.
-          const [now] = await read();
-          // The other completion captured the same thought (the core folds one text): this call's verdict is that one's.
-          if (thoughtId !== null && now?.completed_at !== null && now?.thought_id === thoughtId) return answered(now);
-          if (thoughtId !== null) return refuse(409, "OUTCOME_TAKEN", { outcome_id, thought_id: thoughtId, message: `the capture outlasted the ${LEASE_S} s lease and another completion took the outcome; the thought captured here is thought_id` });
-          if (now?.completed_at !== null && now !== undefined) return answered(now);
-          return refuse(409, "OUTCOME_BUSY", { outcome_id, message: "another completion of this outcome is running; ask again once it has answered" });
-        }
-        return ok({ outcome_id, accepted, correction: correction ?? null, thought_id: thoughtId, threshold: done, already: false });
+          return ok({ outcome_id, accepted, correction: correction ?? null, thought_id: thoughtId, threshold: done, already: false });
         } catch (err) {
           // A fault (a throw from the core call or the database) gives the claim back, so a retry is not OUTCOME_BUSY for
           // the lease's length; the fault itself is the runtime's 500.
