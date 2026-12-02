@@ -2626,7 +2626,7 @@ export const ROLE_GRANTS = Object.freeze({
     // A settled part (SMD-4446) is listed and decided as a proposal is, by
     // 151's SECURITY INVOKER review_settled_part, which updates the row as
     // the caller. The server reads the table in four places: list_settled_parts,
-    // through 159's listing, which runs as the caller and reads thoughts and the
+    // through 161's listing, which runs as the caller and reads thoughts and the
     // proposals too (SMD-4446 PR 3a-2); preflight's lineage census and its
     // proposals row; and thought_validity (154). The decision arrives with the
     // ticket's later review surfaces, and 151 carries this grant to the roles
