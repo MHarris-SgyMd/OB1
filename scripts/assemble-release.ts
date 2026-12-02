@@ -5,7 +5,8 @@
  * Daemonic Brain's change counter used to be assigned by hand at PR time, so a
  * merge of `main` while a PR was in review renumbered a FORK.md section and its
  * cross-references. This is the other half of the fix: a PR ships a fragment
- * (changes/smd-NNNN.md) citing ticket and migration numbers, and the release step
+ * (changes/smd-NNNN.md, or changes/smd-NNNN-<piece>.md for one pull request of a
+ * ticket that lands as several) citing ticket and migration numbers, and the release step
  * assembles the accumulated fragments in merge order — assigning the change
  * numbers and the release version once, at assembly, with nothing able to land
  * between assembly and tag. Since SMD-1917 a numbered change is a file,
@@ -13,7 +14,7 @@
  * the next numbered file, removes the fragment, and re-renders the index in
  * changes/README.md (FORK.md's until SMD-3765) with scripts/changes-index.ts.
  * Everything a cut can refuse by reading — a directory that is not contiguous
- * or holds a stray or two fragments for one ticket, a fragment check 16 would
+ * or holds a stray, a fragment check 16 would
  * refuse (one function, fragments.ts) or one naming a migration outside the
  * range, an index file with no marker pair or a CHANGELOG.md with no
  * Unreleased section or a hand-written note under it, a half-applied earlier
@@ -53,9 +54,9 @@ import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BRAIN_VERSION, REPO_URL, UPSTREAM_PIN, migrationSha, readReleases, highestReleasedMigration, schemaVersionValue, type Release } from "../db/version.mjs";
-import { parseFragment, fragmentSection, fragmentRecord, fragmentProblems, type FragmentFrontMatter } from "./fragments.ts";
+import { parseFragment, fragmentSection, fragmentRecord, fragmentProblems, recordTitle, type FragmentFrontMatter } from "./fragments.ts";
 import { renderVersionTs } from "./gen-version.ts";
-import { CHANGES_DIR as CHANGES_REL, FIRST_FILED, INDEX_FILE, changeFileName, classifyChanges, pad3, readChangeEntries, renderIndex, spliceIndex, type FragmentChange } from "./changes-index.ts";
+import { CHANGES_DIR as CHANGES_REL, FIRST_FILED, INDEX_FILE, changeFileName, classifyChanges, fragmentOrder, pad3, readChangeEntries, renderIndex, spliceIndex, type FragmentChange } from "./changes-index.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CHANGES_ABS = join(ROOT, "changes");
@@ -102,7 +103,7 @@ export function highestChangeNumber(numbered: { n: number }[]): number {
  */
 export function renderChangeFile(number: number, forkBody: string): { name: string; title: string; text: string } {
   const lines = forkBody.trim().split("\n");
-  const title = lines[0].replace(/^#+\s*/, "").trim(); // check 16 refuses a heading here; the writer strips one anyway
+  const title = recordTitle(forkBody);
   const rest = lines.slice(1).join("\n").trim();
   return { name: changeFileName(number, title), title, text: `# ${number}. ${title}` + (rest ? `\n\n${rest}` : "") + "\n" };
 }
@@ -156,7 +157,8 @@ export function frozenShasForRange(lo: number, hi: number, readMig: (n: number) 
  * not when its author committed it on a branch; a fragment created in a merge
  * shows no diff without --first-parent, a renamed one is an R without
  * --no-renames; the newest add is the one that counts (a name a cut deleted and
- * a later PR re-created has two). Ticket number breaks a tie. A fragment git
+ * a later PR re-created has two). A tie goes by name (fragmentOrder): by ticket
+ * number, a ticket's `smd-NNNN.md` before its pieces (SMD-4630). A fragment git
  * does not track has no arrival and sorts last; the plan says so and --write
  * refuses it. Read
  * through changes-index's one reader, so a symlink or a pipe named like a fragment
@@ -175,11 +177,10 @@ function landedAt(name: string): number | null {
     return null; // untracked, or no repository (a copied tree)
   }
 }
-function orderedFragments(fragments: FragmentChange[]) {
-  const at = new Map(fragments.map((f) => [f.name, landedAt(f.name)])); // one child process per fragment, not per comparison
+function orderedFragments(fragments: FragmentChange[], arrival: (name: string) => number | null = landedAt) {
+  const at = new Map(fragments.map((f) => [f.name, arrival(f.name)])); // one child process per fragment, not per comparison
   const key = (f: FragmentChange) => at.get(f.name) ?? Number.MAX_SAFE_INTEGER;
-  const ticketNum = (f: FragmentChange) => Number(/\d+/.exec(f.name)![0]); // a fragment's name is smd-NNNN.md — classifyChanges matched it
-  return [...fragments].sort((a, b) => (key(a) - key(b)) || (ticketNum(a) - ticketNum(b))).map((f) => ({ ...f, landed: at.get(f.name) }));
+  return [...fragments].sort((a, b) => (key(a) - key(b)) || fragmentOrder(a, b)).map((f) => ({ ...f, landed: at.get(f.name) }));
 }
 
 /** number → file name under db/migrations, listed once when first asked (an import runs no I/O). */
@@ -206,11 +207,6 @@ function buildPlan() {
     if (existing[i].n !== want) throw new Error(`${CHANGES_REL}/ is not contiguous at ${existing[i].name} (expected change ${want}) — run check-consistency and fix the directory before cutting a release`);
   }
   if (pending.length === 0) throw new Error(`nothing to release — no ${CHANGES_REL}/smd-NNNN.md fragment has landed since the last cut`);
-  const byTicket = new Map<string, string>();
-  for (const f of pending) {
-    if (byTicket.has(f.ticket)) throw new Error(`${CHANGES_REL}/${f.name} is a second fragment for ${f.ticket} beside ${CHANGES_REL}/${byTicket.get(f.ticket)} — one PR, one fragment`);
-    byTicket.set(f.ticket, f.name);
-  }
   const fragments = orderedFragments(pending).map(({ name, text, landed }) => {
     // Check 16's rules, the same function: a cut refuses what CI would.
     const problems = fragmentProblems(text, name);
@@ -223,12 +219,14 @@ function buildPlan() {
   // run would number it again. The signature is the TITLE: an existing file's
   // heading, number off, equal to a pending fragment's title — which survives a
   // typo fixed in the body afterwards, and which a legitimate second change for
-  // the same ticket (SMD-1805's steps) never shares.
+  // the same ticket (SMD-1805's steps) never shares. Check 15 refuses such a
+  // title on every pull request (SMD-4630), so one met here is a cut that
+  // stopped, or a released record's own fragment that a merge brought back.
   for (const f of fragments) {
     const planned = renderChangeFile(0, f.fork).title;
     for (const e of existing) {
       if ((e.heading?.title ?? "") === planned) {
-        throw new Error(`${CHANGES_REL}/${e.name} already carries ${f.name}'s record (same title) — a previous --write stopped half-way; delete the numbered files it wrote, restore changes/README.md, CHANGELOG.md and releases.json from version control, and run again`);
+        throw new Error(`${CHANGES_REL}/${e.name} already carries ${f.name}'s record (same title) — a previous --write stopped half-way; delete the numbered files it wrote, restore changes/README.md, CHANGELOG.md and releases.json from version control, and run again (if that file is a released record instead, and this fragment is its own come back by a merge or a copy, delete the fragment)`);
       }
     }
   }
@@ -411,6 +409,10 @@ function selfCheck() {
   let clThrew = false;
   try { insertChangelogSection("# Changelog\n\nno unreleased\n", "x", "1.0.0", "u"); } catch { clThrew = true; }
   ok(clThrew, "insertChangelogSection throws when there is no Unreleased section");
+  // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
+  const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
+  const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
+  ok(orderedFragments(named(...Object.keys(arrived)).reverse(), (name) => arrived[name]).map((f) => f.name).join() === "smd-5.md,smd-6.md,smd-6-pr-1.md,smd-7.md,smd-9-pr-2.md,smd-9-pr-3.md,smd-9-pr-10.md,smd-9.md,smd-8.md", "the cut's order: by arrival first, a ticket's own file after its pieces when it arrived after them; one merge's by ticket, a ticket's own file, then its pieces as numbers; a fragment git does not track last");
   if (bad === 0) console.log("assemble-release.ts self-check PASS");
   return bad === 0 ? 0 : 1;
 }

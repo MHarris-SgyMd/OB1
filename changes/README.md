@@ -14,7 +14,9 @@ in one of two states:
   It has no change number yet; the release step assigns one when it assembles a
   release, turning the fragment into `NNN-<slug>.md` in merge order. So a merge of
   `main` while a PR is in review renumbers nothing, and two PRs never collide on a
-  number. A fragment needs no edit to the index: it lists numbered files
+  number. One pull request of a ticket that lands as several may name its own,
+  `smd-NNNN-<piece>.md` ([below](#a-ticket-that-lands-as-several-pull-requests)).
+  A fragment needs no edit to the index: it lists numbered files
   alone and says, in one fixed sentence, that the `smd-*.md` files here are
   what has landed since the last release — so two PRs that each add a fragment
   never conflict on it. The index is the release step's to move (SMD-2084).
@@ -62,8 +64,9 @@ tooling.
 **Name another change by its ticket, not its fragment's path** (SMD-2047). The
 cut numbers every fragment and rewrites no mention of one, so a
 `changes/smd-NNNN.md` path in a fragment points at nothing after it. Write
-"SMD-NNNN's record" instead; a path pinned to a commit
-(`<sha>:changes/smd-NNNN.md`) still resolves.
+"SMD-NNNN's record" instead, or "SMD-NNNN's record of PR 2" for one pull
+request's; a path pinned to a commit (`<sha>:changes/smd-NNNN.md`) still
+resolves.
 
 `CONTRIBUTING.md` says when a fragment is required. `check-consistency`
 validates every fragment (the six types, a bump the migrations allow, both bodies
@@ -72,6 +75,48 @@ no numbered heading in the record, no path to a fragment, the line cap below)
 — the same function the release step runs before it writes. The record's
 heading is `## Record`; a fragment written before SMD-3765 carries it as
 `## FORK`, which is read the same way, and one carrying both is refused.
+
+### A ticket that lands as several pull requests
+
+**Each pull request may ship a fragment of its own** (SMD-4630):
+`smd-NNNN-<piece>.md`. The piece is the pull request's name in the ticket's
+plan, in lower-case words joined by dashes, a letter first and no number with
+a leading zero: `smd-2435-pr-3c-2.md` for SMD-2435's PR 3c-2. It is a fragment
+like any other:
+
+- its own front matter: the type, the bump and the migrations of that pull
+  request;
+- a changelog line that says what that pull request ships;
+- its own title, which no other record has. The index shows the part before
+  the title's dash, so that part tells the records apart;
+- an opening line that names the piece ("PR 3c-2 of SMD-2435."), which the
+  numbered file's name will not;
+- the 150-line cap to itself;
+- a change number of its own at the cut. Fragments that arrive in one merge
+  are numbered by name, a run of digits read as its number: a ticket's
+  `smd-NNNN.md`, then `pr-2` before `pr-10`.
+
+A ticket that lands whole uses the plain `smd-NNNN.md`, and so may a ticket's
+first pull request. A later pull request may add its section to that file
+while it fits under the 150 lines, and brings the file's title and changelog
+line up to date.
+
+**A pull request whose section does not fit ships a fragment of its own.** It
+leaves the ticket's merged text as it is, the title and the changelog line
+too. It does not join lists into paragraphs, drop review rows or reword the
+earlier sections to get under the cap: a list stays a list, and the cap counts
+lines so that a record stays a size a reader can hold. It cites an earlier
+pull request's record as "PR 3c-1's record"; another ticket's record cites it
+as "SMD-2435's record of PR 3c-1".
+
+**A merged fragment is not renamed or split.** Its place in the order is the
+merge that brought its name, so a file renamed or split out later is numbered
+at that later merge, after the records that merged before it; and a split
+rewrites merged text. SMD-2435's record was split once, when this rule was
+made.
+
+Check 15 holds the name, the title and the cap, and check 16 that the name's
+ticket is one the front matter lists; the rest is held by review.
 
 ## The shape of the record
 
@@ -106,7 +151,8 @@ record, is the second.
 
 `bun scripts/assemble-release.ts` (dry run; `--write` applies) takes the
 fragments in merge order — when each arrived on the branch's first-parent line,
-the merge that brought it — writes each as the next `NNN-<slug>.md` with its
+the merge that brought it; those of one merge by ticket number, a ticket's
+`smd-NNNN.md` before its pieces — writes each as the next `NNN-<slug>.md` with its
 `# N. <title>` heading, removes the fragment, regenerates the index below with
 `scripts/changes-index.ts`, writes the `CHANGELOG.md` section and appends to
 `releases.json`, which freezes the shas of the migrations in the range and records
@@ -135,7 +181,8 @@ the split.
 
 ## Held by
 
-`scripts/check-consistency.ts` check 15: file names (numbered or fragment),
+`scripts/check-consistency.ts` check 15: file names (numbered, a fragment or a
+piece's fragment), no fragment with another record's title,
 contiguous numbers, the `# N.` heading matching the name, the line cap and its
 ratchet, MAINTAINING.md and FORK.md each under the byte ceiling and carrying
 neither a numbered section at any heading level nor the index's markers, the
