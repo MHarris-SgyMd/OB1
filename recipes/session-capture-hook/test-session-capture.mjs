@@ -1115,14 +1115,15 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // key's growth read the text back to its start at each step, read its whole line, and grew over the whole block or
   // line again; each key looked for its line's ends from its place; each grown span was read for a line break; and
   // each key's span was replaced in a copy of the whole text. At 80 KB, keys after 100 spaces on one line took 0.65 to
-  // 0.85 s, the base64 block below 2.2 s, keys with digits on one line 4.5 s. Now each shape is redacted, every key
-  // blanked, 400 KB in under 0.5 s and 4 MB in under 2 s: the ticket's keys after 100 spaces on one line, one key per
-  // line, keys with digits on one line (each grows over the line), keys joined by commas (each reads the same line),
-  // and a base64 block (one block, refused). The line read, the line's ends, the line-break read and the copies each
-  // cost little per key, so with any one of them put back 400 KB can still pass, and 4 MB fails (3.4 to 16.6 s, where
-  // the branch takes at most 0.4 s; review pass 1: at 2 MB and 1 s, three failed by as little as 1.1 times). 4 MB is
-  // read only once 400 KB passes, and stops at its first slow shape. A reading over its limit is taken once more and
-  // the faster kept, so one pause for garbage collection does not fail it.
+  // 0.85 s, keys with digits on one line 4.5 s, and the base64 block defined below 2.2 s. Now each shape is redacted,
+  // every key blanked, 400 KB in under 0.5 s and 4 MB in under 2 s: the ticket's keys after 100 spaces on one line, one
+  // key per line, keys with digits on one line (each grows over the line), keys joined by commas (each reads the same
+  // line), and a base64 block (one block, refused). The line read, the line's ends, the line-break read and the copies
+  // each cost little per key, so with any one of them put back 400 KB can still pass. At 4 MB each fails: its slowest
+  // shape takes 4.7 s or more, where the branch took at most 0.5 s under load (review pass 1: at 2 MB and 1 s, three
+  // failed by as little as 1.1 times). Each size stops at its first slow shape, and 4 MB is read only once 400 KB
+  // passes. A reading over its limit is taken once more and the faster kept, so one pause for garbage collection does
+  // not fail it.
   const b64_4781 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const long4781 = [];
   for (const [size, limit] of [[409_600, 500], [4_194_304, 2_000]]) {
