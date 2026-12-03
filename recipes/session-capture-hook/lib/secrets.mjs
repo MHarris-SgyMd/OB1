@@ -401,8 +401,8 @@ const textIndex = (text) => {
  * of findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
  * place, the direction, whether a block line has been met, whether the hit's line is hex — decides where it ends, so
  * a growth that reaches a place another has stood at ends where that one did. Before, each finding read its whole line
- * and grew over the whole block, and each step read the text back to its start: 1,113 keys in an 80 KB block took
- * 3.6 s.
+ * and grew over the whole block, and each step read the text back to its start: 1,113 keys in an 80 KB block of random
+ * base64 lines took 3.6 s.
  */
 function growBlock(text, at, end, index) {
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
@@ -471,8 +471,9 @@ export const redactionMarker = (reasons) => `[redacted:${reasons.join(", ")}]`;
 /**
  * Every span the scan finds, blanked in place. Overlapping and adjacent spans
  * are ONE — the live case was a credential assignment, a linear key and a
- * high-entropy token at one site — sorted by start and replaced RIGHT TO LEFT,
- * so an earlier offset stays true after a later span has changed the length.
+ * high-entropy token at one site — sorted by start, and the text is built once,
+ * left to right, each span read at the input's own offsets (SMD-4781; it was
+ * replaced right to left in copies of the whole text).
  * Returns { text, spans, blocks }: `spans` are the single-line redactions taken,
  * each its reasons and its offset in the text returned (where its marker sits);
  * `blocks` are the spans that cross a newline — a multi-line key blob the caller

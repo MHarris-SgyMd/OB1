@@ -1113,16 +1113,19 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
   // SMD-4781: the redaction did work per key over the whole text, though the scan found the keys in milliseconds. Each
   // key's growth read the text back to its start at each step, read its whole line, and grew over the whole block or
-  // line again; each grown span was read for a line break; and each key's span was replaced in a copy of the whole
-  // text. 500 keys on one line (80 KB) took 0.9 s, 1,113 lines of a base64 block 3.6 s. Now each shape is redacted,
-  // every key blanked, 400 KB in under 0.5 s and 2 MB in under 1 s: the ticket's keys after 100 spaces on one line,
-  // one key per line, keys with digits on one line (each grows over the line), keys joined by commas (each reads the
-  // same line), and a base64 block (one block, refused). With only the line read, the line-break read or the copies
-  // put back, 400 KB stays under 0.15 s, so 2 MB is what fails; it is read only once 400 KB passes, and stops at its
-  // first slow shape, so a regression fails in seconds, not minutes.
+  // line again; each key looked for its line's ends from its place; each grown span was read for a line break; and
+  // each key's span was replaced in a copy of the whole text. At 80 KB, keys after 100 spaces on one line took 0.65 to
+  // 0.85 s, the base64 block below 2.2 s, keys with digits on one line 4.5 s. Now each shape is redacted, every key
+  // blanked, 400 KB in under 0.5 s and 4 MB in under 2 s: the ticket's keys after 100 spaces on one line, one key per
+  // line, keys with digits on one line (each grows over the line), keys joined by commas (each reads the same line),
+  // and a base64 block (one block, refused). The line read, the line's ends, the line-break read and the copies each
+  // cost little per key, so with any one of them put back 400 KB can still pass, and 4 MB fails (3.4 to 16.6 s, where
+  // the branch takes at most 0.4 s; review pass 1: at 2 MB and 1 s, three failed by as little as 1.1 times). 4 MB is
+  // read only once 400 KB passes, and stops at its first slow shape. A reading over its limit is taken once more and
+  // the faster kept, so one pause for garbage collection does not fail it.
   const b64_4781 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const long4781 = [];
-  for (const [size, limit] of [[409_600, 500], [2_097_152, 1_000]]) {
+  for (const [size, limit] of [[409_600, 500], [4_194_304, 2_000]]) {
     if (long4781.some((x) => !x.ok || x.ms >= x.limit)) break;
     const fill = (unit) => { let t = ""; for (let i = 0; t.length < size; i++) t += unit(i); return t; };
     for (const [shape, unit, left] of [
@@ -1132,17 +1135,19 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
       ["keys joined by commas", () => "0123456789abcdef".repeat(4) + ",", /[0-9a-f]{64}/],
       ["a base64 block", (i) => b64_4781.slice(i % 64) + b64_4781.slice(0, i % 64) + "\n", null],
     ]) {
-      const t = fill(unit), t0 = performance.now(), r = redactSecrets(t, { softWrap: true }), ms = Math.round(performance.now() - t0);
+      const t = fill(unit), read = () => { const t0 = performance.now(), r = redactSecrets(t, { softWrap: true }); return { r, ms: Math.round(performance.now() - t0) }; };
+      let { r, ms } = read();
+      if (ms >= limit) ({ r, ms } = [{ r, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
       long4781.push({ shape, kb: size / 1024, ms, limit, ok: left ? r.blocks.length === 0 && r.spans.length > 0 && !left.test(r.text) : r.blocks.length === 1 });
       if (ms >= limit) break;
     }
   }
-  assert(long4781.length === 10 && long4781.every((x) => x.ok && x.ms < x.limit), `many keys are redacted, every key blanked or the block refused, 400 KB in under 0.5 s and 2 MB in under 1 s: after 100 spaces on one line, one per line, with digits on one line, joined by commas, and a base64 block (SMD-4781) (${JSON.stringify(long4781)})`);
+  assert(long4781.length === 10 && long4781.every((x) => x.ok && x.ms < x.limit), `many keys are redacted, every key blanked or the block refused, 400 KB in under 0.5 s and 4 MB in under 2 s: after 100 spaces on one line, one per line, with digits on one line, joined by commas, and a base64 block (SMD-4781) (${JSON.stringify(long4781)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
   assert(f.length === 1 && f[0].end === 53, `…and the span's end; an anthropic key is one finding — the openai rule steps off sk-ant- (SMD-2127; ${JSON.stringify(f)})`);
-  // Redaction (SMD-2127): the span is the VALUE where a rule names one, so the marker keeps the name; every match, not the first; overlapping spans are one marker; offsets stay true right to left.
+  // Redaction (SMD-2127): the span is the VALUE where a rule names one, so the marker keeps the name; every match, not the first; overlapping spans are one marker; each span is read at the input's own offsets, whatever an earlier marker's length.
   const live = "set LINEAR_API_KEY=lin_api_" + "a1b2c3d4e5f6g7h8i9j0k1l2" + " now";
   const v = scanForSecrets(live);
   assert(v.length === 3 && v.every((x) => x.at === 19 && x.end === 51) && v.map((x) => x.reason).join() === "linear key,credential assignment,high-entropy token",
@@ -1153,7 +1158,7 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   assert(redactionMarker(["a", "b"]) === "[redacted:a, b]", "the marker's shape");
   const two = redactSecrets("first sk-ant-api03-" + "Ab1".repeat(12) + " then POSTGRES_PASSWORD=hunter2 end");
   assert(two.text === "first [redacted:anthropic key] then POSTGRES_PASSWORD=[redacted:password assignment] end" && two.spans.map((s) => `${s.at}-${s.end}`).join() === "6-30,54-84" && two.spans.every((s) => /^\[redacted:[^\]]+\]$/.test(two.text.slice(s.at, s.end))),
-    `two secrets of different lengths: each its own marker, the second's offsets true after the first's marker changed the length — replaced right to left; the spans returned are the markers' places in the blanked text (${two.text})`);
+    `two secrets of different lengths: each its own marker, the second's offsets true after the first's marker changed the length; the spans returned are the markers' places in the blanked text (${two.text})`);
   const twice = redactSecrets("the key is sk-ant-api03-" + "Ab1".repeat(12) + " and again sk-ant-api03-" + "Ab1".repeat(12));
   assert(twice.spans.length === 2 && !/Ab1Ab1/.test(twice.text) && scanForSecrets(twice.text).length === 0, "the same key twice is blanked twice: every match of a pattern, where the report reads the first");
   assert(scanForSecrets("a sk-ant-api03-" + "Ab1".repeat(12) + " b sk-ant-api03-" + "Ab1".repeat(12)).length === 1 && scanForSecrets("a sk-ant-api03-" + "Ab1".repeat(12) + " b sk-ant-api03-" + "Ab1".repeat(12), { every: true }).length === 2, "…the report's scan stays one finding per pattern; `every` is the redaction's");
