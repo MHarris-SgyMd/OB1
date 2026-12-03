@@ -11,6 +11,8 @@
  * This generates the file instead, and check-consistency.ts check 58 holds the
  * committed copy to exactly what it renders, and holds the extension's reader
  * (lib/sensitivity.js) to sensitivityOf's verdict over a table of probes.
+ * gmail-smart-pull needs no file: it imports the core under Bun, and
+ * recipeSensitivityProblems holds its tagger to the same probes (PR 3).
  *
  * The file carries all that sensitivityOf does, so the reader can do the same:
  * the fold (NFKC, the hidden characters dropped), the URL blanking the hex-key
@@ -21,8 +23,9 @@
  *
  *   bun scripts/gen-sensitivity-patterns.ts   # rewrite the extension's file
  *
- * `renderSensitivityPatterns` and `sensitivityProblems` are exported so check 58
- * compares the file and runs the reader without writing.
+ * `renderSensitivityPatterns`, `sensitivityProblems` and
+ * `recipeSensitivityProblems` are exported so check 58 compares the file and
+ * runs both readers without writing.
  */
 import { writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -38,6 +41,8 @@ const NOTE =
 export const SENSITIVITY_PATTERNS_FILE = "integrations/chrome-capture-extension/data/sensitivity-patterns.json";
 /** The extension's reader, from the repository's root. */
 export const SENSITIVITY_READER_FILE = "integrations/chrome-capture-extension/lib/sensitivity.js";
+/** gmail-smart-pull's tagger, which imports the core under Bun (SMD-4721 PR 3), from the repository's root. */
+export const RECIPE_SENSITIVITY_FILE = "recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs";
 
 const flagsOf = (flags: string) => flags.replace("d", "");
 /** The hidden characters as a class of `\\u{…}` escapes: the core builds its class from the raw code points, which would put invisible and bidirectional characters into a tracked file. */
@@ -126,6 +131,41 @@ export async function sensitivityProblems(readerSource: string, json: string): P
     const got = await reader.detectSensitivity(probe);
     if (got.tier !== want.tier || JSON.stringify([...got.labels]) !== JSON.stringify(want.labels)) {
       problems.push(`${JSON.stringify(probe.slice(0, 40))}: the extension reads ${got.tier} (${[...got.labels].join(", ")}), the core ${want.tier} (${want.labels.join(", ")})`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Texts holding contact details, each with the contact reasons the recipe must
+ * add to the core's verdict: alone, beside a personal marker, and beside a key
+ * (restricted, which a contact never adds to). Every other probe holds none.
+ */
+export const CONTACT_PROBES: readonly (readonly [string, readonly string[]])[] = [
+  ["write to ana.b@example.com today", ["email"]], ["call 555-123-4567 after lunch", ["phone"]],
+  ["glucose was 110, write to ana.b@example.com", ["email"]], [`key sk-ant-api03-${"a".repeat(40)} from ana.b@example.com`, ["email"]],
+];
+
+type RecipeDetect = (text: string) => { tier: string; reasons: string[] };
+/**
+ * What keeps gmail-smart-pull's tagger from the core's verdict, as text. Each
+ * probe's answer is fixed: a text the core restricts is restricted with the
+ * core's labels alone; any other gives the core's personal labels and then the
+ * probe's own contact reasons (none but on CONTACT_PROBES), personal exactly
+ * when there are any. The contact reasons are the check's, not the module's,
+ * so a tagger that adds a marker of its own, or adds one where no contact is,
+ * fails.
+ */
+export function recipeSensitivityProblems(detect: RecipeDetect): string[] {
+  const problems: string[] = [];
+  const cases: (readonly [string, readonly string[]])[] = [...SENSITIVITY_PROBES.map((p) => [p, []] as const), ...CONTACT_PROBES];
+  for (const [probe, contacts] of cases) {
+    const core = sensitivityOf(probe);
+    const reasons = core.tier === "restricted" ? core.labels : [...core.labels, ...contacts];
+    const tier = core.tier === "restricted" ? "restricted" : reasons.length > 0 ? "personal" : "standard";
+    const got = detect(probe);
+    if (got.tier !== tier || JSON.stringify(got.reasons) !== JSON.stringify(reasons)) {
+      problems.push(`${JSON.stringify(probe.slice(0, 40))}: the recipe reads ${got.tier} (${got.reasons.join(", ")}), not ${tier} (${reasons.join(", ")})`);
     }
   }
   return problems;

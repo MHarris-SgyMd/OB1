@@ -369,8 +369,8 @@ const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 /** A clean one-line fragment of git's or an error's output, for a note. */
 const trunc = (s: string, n = 200): string => oneLine(s ?? "", n);
 
-/** Delete the clone and the review checkout (docs step 10); the bundle, the diff, the transcripts, the logs and the record stay. */
-function cleanup(dir: string): void {
+/** Delete the clone and the review checkout (docs step 10); the bundle, the diff, the transcripts, the logs and the record stay. Step 0's reconcile calls it for a run that died before it could (reconcile.ts). */
+export function cleanup(dir: string): void {
   rmSync(clonePath(dir), { recursive: true, force: true });
   rmSync(reviewCheckout(dir), { recursive: true, force: true });
 }

@@ -57,7 +57,8 @@ if (minted === "read") {
   console.log(`  the words the MCP server says them in, which REST withholds from the key alone.`);
   console.log(`  Alone in that header it asks one thing, whether callers still stand: a leak`);
   console.log(`  of this key lets its holder, inside the stack, learn of any key's digest`);
-  console.log(`  whether that key is revoked or still listed (SMD-4493).`);
+  console.log(`  whether that key is revoked or still listed, and of any caller's name whether`);
+  console.log(`  an operator has ordered its listen streams ended (SMD-4493).`);
   console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
 } else {
   console.log(`  Write scope: this key can capture and modify thoughts. Prefer --scope read`);
