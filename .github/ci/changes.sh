@@ -154,7 +154,7 @@ not_code() {
     # the full-stack job's release rehearsal reads changes/ whole, and db-schema
     # runs ingest-records.ts, which can.
     docs/subject-anchored-claims.md | integrations/telegram-capture/README.md | integrations/slack-capture/README.md | \
-      recipes/vercel-neon-telegram/README.md | recipes/schema-aware-routing/README.md | changes/*) return 1 ;;
+      recipes/vercel-neon-telegram/README.md | changes/*) return 1 ;;
     # Copied into an image, mounted into the stack, or CI's own: whatever the file.
     dashboard/* | plugins/* | server-portable/* | deploy/* | db/migrations/* | .github/*) return 1 ;;
     *.md) return 0 ;;
@@ -619,7 +619,7 @@ self_check() {
   CHARGED='db-schema:list deploy-stack' check partial pull_request changes/smd-1.md
   check true pull_request docs/a.md docs/subject-anchored-claims.md
   check true pull_request integrations/telegram-capture/README.md
-  check true pull_request recipes/schema-aware-routing/README.md
+  check true pull_request recipes/vercel-neon-telegram/README.md
   check true pull_request plugins/example/README.md
   check true pull_request server-portable/core/notes.md
   check true pull_request deploy/imports/README.md
