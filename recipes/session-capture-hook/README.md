@@ -454,7 +454,7 @@ Solution: Codex allows SessionEnd hooks at most 3 seconds; the foreground finish
 
 ## Relationship to the retired auto-capture adapter
 
-This recipe replaced `skills/auto-capture-claude-code/`, a Claude Code adapter vendored from upstream (by Alan Shurafa, for Jared Irish's [auto-capture](../../skills/auto-capture/) skill), which was retired for it (SMD-4734). Its Stop hook's parser read a `Human:`/`Assistant:` text format Claude Code does not write, so it captured nothing. Had it parsed a turn, it would have POSTed the **formatted transcript** to upstream's Supabase REST ingest endpoint with a full-access key — the shape this recipe declines: the transcript is a privacy problem at rest and a retrieval problem at query time (twenty chatty chunks); a summary is one thought with provenance. The prompt-only base skill, `skills/auto-capture/`, stays.
+This recipe replaced `skills/auto-capture-claude-code/`, a Claude Code adapter vendored from upstream (by Alan Shurafa, for Jared Irish's [auto-capture](../../skills/auto-capture/) skill), retired in SMD-4734. Its Stop hook's parser read a `Human:`/`Assistant:` text format Claude Code does not write, so it captured nothing. Had its parser worked, it would have POSTed the **formatted transcript** to upstream's Supabase REST ingest endpoint with a full-access key — the shape this recipe declines: the transcript is a privacy problem at rest and a retrieval problem at query time (twenty chatty chunks); a summary is one thought with provenance. The prompt-only base skill, `skills/auto-capture/`, stays.
 
 ## Testing
 
