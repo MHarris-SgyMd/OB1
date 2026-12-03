@@ -57,7 +57,7 @@ async function connect(b: Broker, key: string): Promise<Client> {
       return find(op, id)!;
     },
     seen: (op, id) => !!find(op, id),
-    // A socket the broker already ended is closed: its close() would wait forever for a close event it has had.
+    // Resolved at once on a socket the broker ended: its close() would wait forever for the close event it has had.
     close: () => ws.readyState === WebSocket.CLOSED ? Promise.resolve() : new Promise<void>((r) => { ws.onclose = () => r(); ws.close(); }),
   };
 }
@@ -741,8 +741,9 @@ await withBroker(registry({ slots: 2, reserve: 0 }), async (b) => {
 
 await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   // A grant kept at one close, taken back, and kept again at a later close is the later close's: the first close's
-  // timer leaves it. The keeping is 1 s here, the second close begun half of it after the first's (SMD-4715: 2 s, 1 s).
-  // Each time is taken before its close begins: the broker's timer starts after it, and a timer never fires early.
+  // timer leaves it. The keeping is 1 s here, the second close begun half of it after the first's (before SMD-4715,
+  // 2 s, and 1 s after the second socket's go). Each time is taken before its close begins: the broker's timer starts
+  // after it, and a timer never fires early.
   const s1 = await connect(b, KEYS.stable), c = await connect(b, KEYS.canary);
   ask(s1, "n1:g", "background"); await s1.next("go", "n1:g");
   ask(c, "c1", "background"); await c.next("queued", "c1");
@@ -751,10 +752,10 @@ await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   const s2 = await connect(b, KEYS.stable);
   s2.send({ op: "held", id: "n1:g", base: BASE, model: "qwen3:8b", cls: "background" }); await s2.next("go", "n1:g");
   await sleep(closing1 + 500 - performance.now());
-  const closing = performance.now();
+  const closing2 = performance.now();
   await s2.close();
-  ok(!(await c.next("go", "c1", closing + 800 - performance.now())), "the first close's timer, firing first, leaves the grant the second close kept");
-  ok(!!(await c.next("go", "c1", 2000)) && performance.now() - closing >= 1000, "the second close's own keeping gives it back", Math.round(performance.now() - closing));
+  ok(!(await c.next("go", "c1", closing2 + 800 - performance.now())), "the first close's timer, firing first, leaves the grant the second close kept");
+  ok(!!(await c.next("go", "c1", 2000)) && performance.now() - closing2 >= 1000, "the second close's own keeping gives it back", Math.round(performance.now() - closing2));
   await c.close();
 }, 1000);
 
@@ -824,7 +825,7 @@ await withBroker(registry({ slots: 2, reserve: 1 }), async (b) => {
   ask(s, "g", "background"); await s.next("go", "g");
   old.send({ op: "ask", id: "x", base: BASE, model: "qwen3:8b", cls: "background" });
   await until(() => pool(b).waiting.third === 1, 2000);
-  // Its last frame heard by now: silent past half its idle_s after this.
+  // Its last frame heard by now: silent past half its idle_s at the sleep's end.
   await sleep(IDLE_MS / 2 + 50);
   done(s, "g");
   await sleep(200);
@@ -836,8 +837,8 @@ await withBroker(registry({ slots: 2, reserve: 1 }), async (b) => {
 }, 0, undefined, { idleMs: IDLE_MS });
 
 await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
-  // The dead side of a link a brain replaces: pinged as its new socket opens, ended within PROBE_MS (PROBE here), not
-  // at idle_s (30 s).
+  // The dead side of a link a brain replaces: pinged as its new socket opens, ended once PROBE_MS (PROBE here) passes
+  // unanswered, not at idle_s (30 s).
   const old = await rawBrain(b, KEYS.third);
   old.send({ op: "ask", id: "g", base: BASE, model: "qwen3:8b", cls: "background" });
   await until(() => old.saw("go"), 2000);
@@ -926,7 +927,7 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
   const t1 = performance.now();
   const opened: Client[] = [];
   while (!dead.closed() && performance.now() - t1 < 3000) { opened.push(await connect(b, KEYS.third)); await sleep(300); }
-  ok(dead.closed() && performance.now() - t1 < 2000, `a pending probe is not reset by later opens: the dead socket ended within 2 s of the first, its probe PROBE (${Math.round(performance.now() - t1)} ms)`, performance.now() - t1);
+  ok(dead.closed() && performance.now() - t1 < 2000, `a pending probe is not reset by later opens: the dead socket ended within 2 s of the first, its probe ${PROBE} ms (${Math.round(performance.now() - t1)} ms)`, performance.now() - t1);
   for (const o of opened) await o.close();
   old.destroy(); dead.destroy(); await s.close(); await c.close();
 }, 5000, undefined, { probeMs: PROBE });
@@ -973,12 +974,12 @@ const askM = (c: Client, id: string, model: string, cls: "live" | "background", 
 const BIG = "qwen3.8:27b", SMALL = "qwen2.5:7b";
 type Res = ReturnType<Broker["residency"]>["ollama"];
 /** A broker whose `ollama` names the list, on a clock the row moves (`move` turns it too); the list read once before the row begins. */
-async function withResidency(models: string[], fn: (x: { b: Broker; ps: ReturnType<typeof fakeList>; lines: string[]; move(ms: number): void; res(): Res }) => Promise<void>, over: { slots?: number; reserve?: number; staleMs?: number; offSayMs?: number; psMs?: number; status?: number; stay?: number; lease?: number; idle?: number; keepMs?: number; idleMs?: number; psTimeoutMs?: number } = {}): Promise<void> {
+async function withResidency(models: string[], fn: (x: { b: Broker; ps: ReturnType<typeof fakeList>; lines: string[]; move(ms: number): void; res(): Res }) => Promise<void>, over: { slots?: number; reserve?: number; staleMs?: number; offSayMs?: number; psMs?: number; status?: number; stay?: number; lease?: number; keepMs?: number; idleMs?: number; psTimeoutMs?: number } = {}): Promise<void> {
   const ps = fakeList(models);
   if (over.status) ps.status = over.status;
   const lines: string[] = [];
   let t = 1_000_000;
-  const reg = registry({ slots: over.slots ?? 3, reserve: over.reserve ?? 1, lease: over.lease, idle: over.idle, extra: `    ps: ${ps.url}\n${over.stay === undefined ? "" : `    stay_s: ${over.stay}\n`}` });
+  const reg = registry({ slots: over.slots ?? 3, reserve: over.reserve ?? 1, lease: over.lease, extra: `    ps: ${ps.url}\n${over.stay === undefined ? "" : `    stay_s: ${over.stay}\n`}` });
   const b = startBroker(reg, { port: 0, log: (l) => lines.push(l), now: () => t, keepMs: over.keepMs ?? 0, psMs: over.psMs ?? 3_600_000, psStaleMs: over.staleMs ?? 10_000, ...(over.offSayMs === undefined ? {} : { psOffSayMs: over.offSayMs }), idleMs: over.idleMs, psTimeoutMs: over.psTimeoutMs });
   try { await b.refresh(); await fn({ b, ps, lines, move: (ms) => { t += ms; b.turn(); }, res: () => b.residency().ollama }); } finally { await b.stop(); ps.stop(); }
 }

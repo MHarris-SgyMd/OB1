@@ -510,10 +510,11 @@ export type Broker = {
   residency(): ResidencyView; turn(): void; refresh(): Promise<void>;
 };
 
-/** Starts serving the registry's brains. `port` 0 takes a free one (a test's). `idleMs`, `probeMs` and
- *  `psTimeoutMs` are a test's, as `keepMs` is: its own liveness clock in milliseconds, past the registry's whole
- *  seconds (8 at least), so a row proves a silent socket's end without waiting out 8 s; the hello still says the
- *  registry's idle_s, and Bun's own idle timeout keeps it (SMD-4715). */
+/** Starts serving the registry's brains. `port` 0 takes a free one (a test's). `idleMs`, `probeMs` and `psTimeoutMs`
+ *  are a test's, as `keepMs` is (SMD-4715). `idleMs` is its own liveness clock in milliseconds, past the registry's
+ *  whole seconds (8 at least), so a row proves a silent socket's end without waiting out 8 s; the hello still says the
+ *  registry's idle_s, and Bun's own idle timeout keeps it. `probeMs` and `psTimeoutMs` stand in for PROBE_MS and
+ *  PS_TIMEOUT_MS. */
 export function startBroker(reg: Registry, opts: { hostname?: string; port?: number; log?: (line: string) => void; now?: () => number; keepMs?: number; twinLapseMs?: number; psMs?: number; psStaleMs?: number; psOffSayMs?: number; idleMs?: number; probeMs?: number; psTimeoutMs?: number } = {}): Broker {
   const log = opts.log ?? ((line: string) => console.log(`slots: ${line}`));
   /** The broker's clock, in ms: performance.now() unless a test hands it one it moves itself. */
