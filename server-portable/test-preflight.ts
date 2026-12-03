@@ -4136,19 +4136,21 @@ else {
       // printed three of the six runs' rows and no remedy); the skip is asked here, beside a namesake; and this
       // suite's brain keeps no ledger of its own, so the one planted is the one read (`plantedLedger`).
       const partsFix = (r: { out: string }) => fix(r.out, "settled parts");
-      const RENAME_FIRST = "→ First look for the table under another name. If it still stands, rename it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts): ";
+      const RENAME_FIRST = "→ First look for the table under another name, and in another schema. If it still stands, put it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts, or ALTER TABLE <that schema>.settled_parts SET SCHEMA public): ";
       const partsOff = Object.entries({
         "the ledger read here is the one this section planted": plantedLedger,
         "refused the table, no ledger: the grant's warning": /^\s*!\s+settled parts\s+could not verify: permission denied for table settled_parts/m.test(noParts.out)
           && /^\s*→ Grant the server's role SELECT on settled_parts — the server group's row \(SMD-4446, migration 151\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture,server/.test(partsFix(noParts)),
         "no table, the ledger not read by this role: a warning that says so": /^\s*!\s+settled parts\s+settled_parts missing, and this role cannot read schema_migrations, so whether migration 151 is recorded is unknown; if it is, every read and write of a settled part faults\s*$/m.test(noFnNoParts.out),
         "…its remedy the rename, then the apply, or the re-run if the ledger records 151": partsFix(noFnNoParts).trimStart().startsWith(RENAME_FIRST)
-          && /If it stands under no name: Apply db\/migrations\/151_settled_parts\.sql and the migrations after it: .* — or, if the ledger already records 151 /.test(partsFix(noFnNoParts)),
+          // Review pass 6: the apply's sentence whole. The pattern spanned its command with `.*`, so the words after
+          // "the migrations after it:" could name another command with every row passing.
+          && partsFix(noFnNoParts).includes(" If it stands under no name and in no schema: Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record. — or, if the ledger already records 151 ("),
         "no table, 151 recorded, a namesake on the search path: a failure": /^\s*✗\s+settled parts\s+migration 151's settled_parts missing though the ledger records 151; every read and write of a settled part faults\s*$/m.test(noPartsRecorded.out),
         // Review pass 5: the rename leads the remedy. It stood after the re-run's sentence, which an operator ran first.
         "…its remedy the rename first, and the re-run after it": partsFix(noPartsRecorded).trimStart().startsWith(RENAME_FIRST)
-          && partsFix(noPartsRecorded).includes(" If it stands under no name: The ledger records that migration but the schema installed is older")
-          && partsFix(noPartsRecorded).indexOf("rename it back") < partsFix(noPartsRecorded).indexOf("re-apply the recorded migrations"),
+          && partsFix(noPartsRecorded).includes(" If it stands under no name and in no schema: The ledger records that migration but the schema installed is older")
+          && partsFix(noPartsRecorded).indexOf("put it back") < partsFix(noPartsRecorded).indexOf("re-apply the recorded migrations"),
         "no table, a ledger read that stops before 151, beside a namesake: the skip, with no remedy": /^\s*·\s+settled parts\s+not checked — settled_parts does not exist \(migration 151 not applied\)\s*$/m.test(noPartsUnrecorded.out) && partsFix(noPartsUnrecorded) === "",
         "refused the table beside a ledger this role reads, which records 151: the grant's warning, never missing": /^\s*!\s+settled parts\s+could not verify: permission denied for table settled_parts/m.test(refusedBesideLedger.out)
           && /Grant the server's role SELECT on settled_parts/.test(partsFix(refusedBesideLedger)) && !/settled parts\s+.*missing/.test(row(refusedBesideLedger.out, "settled parts"))
@@ -5134,6 +5136,12 @@ else {
           const barred = await run({ ...SQL_ENV, DATABASE_URL: readerUrl });
           const usageGrant = /→ (GRANT USAGE ON SCHEMA public TO pf_reader;)  then put public ahead of "pf_reader"/.exec(barred.out)?.[1];
           assert(!!usageGrant, `…and with no USAGE on public, the GRANT USAGE comes first (${fix(barred.out, "schema")})`);
+          // SMD-4446 PR 3a-3, review pass 6. The settled parts row asks the catalog in public, and for this role that
+          // question raises: the row is a warning with the message and the question's own remedy. Pass 5 wrote that arm
+          // and said no fixture makes the question fail. This run does, and no row read it: with the arm answering "no
+          // table" every suite passed, and the row told this role that migration 151 may not be recorded.
+          assert(/!\s+settled parts\s+could not verify: permission denied for schema public/.test(barred.out) && fix(barred.out, "settled parts").includes("asks the catalog whether settled_parts stands in public"),
+                 `…and the settled parts row is a warning with the question's own message, its remedy the question's (${row(barred.out, "settled parts")})`);
           if (usageGrant) await claims.unsafe(usageGrant);
           await claims.unsafe("ALTER ROLE pf_reader SET search_path = public, \"$user\"");
           const unshadowed = await run({ ...SQL_ENV, DATABASE_URL: readerUrl });

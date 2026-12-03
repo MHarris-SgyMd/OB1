@@ -64,8 +64,7 @@ import { blankProblem, commandLine, consoleWriter, flagList, numberProblem, type
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql } from "./connect.ts";
 import { shellWord } from "../server-portable/brain-info.ts";
 import { staleStandings, staleStandingsText, STALE_STANDING_ROWS_SQL, type StaleStandingRow } from "../server-portable/consolidate.ts";
-import { decideKeyModels, PARTS_STORE_SQL, PARTS_UNREAD, partsStanding, type PartsStanding } from "../server-portable/consolidate-decide.ts";
-import { PARTS_LISTING_HINT, PARTS_LISTING_SQL } from "../server-portable/part-listing.ts";
+import { decideKeyModels, PARTS_LISTING_HINT, PARTS_STORE_SQL, PARTS_UNREAD, partsStanding, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 
 // Every argument accounted for (db/cli.ts, SMD-2134): a flag this door does not
 // have is refused rather than ignored, and a blank --reason is refused as every
@@ -476,16 +475,16 @@ async function rebuildWith(sql: SQL, o: { INPUT: string | undefined; STATUS: boo
       // part, and its key is named, where a decide-mode pass's --status and preflight read the pass's key alone
       // (review pass 2; a judge-mode key's failed claim places none, since no decide run skips a thought for it:
       // review pass 3). A role that reads the proposals may not read the parts: it is told so, and the rest stands.
-      const [partsStore] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean }[];
+      const [partsStore] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean; lists: boolean }[];
       if (partsStore.has && !partsStore.reads) out(`  parts:       ${PARTS_UNREAD}`);
       else if (partsStore.has) {
         const standing = partsStanding("any");
         const [w] = (await sql.unsafe(standing.sql)) as PartsStanding[];
         const waits = standing.words(w);
         // Where any waits, the listing that shows them is named, as the proposals' line names --list stale (SMD-4446
-        // PR 3a-1, review pass 4), where the brain holds the listing; short of it, the file to apply (review pass 5).
-        const lists = waits ? ((await sql.unsafe(PARTS_LISTING_SQL)) as { lists: boolean }[])[0].lists : false;
-        out(`  parts:       ${w.stale} stale (a text moved under the settled part), ${w.moved} pending at a text that has moved since, which no rebuild has seen${waits ? ` — ${waits} (${lists ? "bun db/consolidate.ts --parts stale shows the stale ones, --parts the pending" : PARTS_LISTING_HINT})` : ""}`);
+        // PR 3a-1, review pass 4), where the brain holds the listing; short of it, the file to apply (review pass 5;
+        // read with the store's own question since review pass 6).
+        out(`  parts:       ${w.stale} stale (a text moved under the settled part), ${w.moved} pending at a text that has moved since, which no rebuild has seen${waits ? ` — ${waits} (${partsStore.lists ? "bun db/consolidate.ts --parts stale shows the stale ones, --parts the pending" : PARTS_LISTING_HINT})` : ""}`);
       }
       const pools = (await sql`SELECT work_type AS w, count(*)::int AS n FROM thought_work_claims WHERE status = 'pending' GROUP BY 1 ORDER BY 1`) as { w: string; n: number }[];
       // The named subject pool, read for the drainer: a role that cannot read ob1_config is told so on a subject

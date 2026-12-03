@@ -1122,16 +1122,26 @@ export const newProgress = (): ReadProgress => ({ facts: null, pending: new Set(
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0] || "no message";
 
-/** A failed read's reason, from the SQLSTATE Bun's PostgresError carries in `errno`. */
+/**
+ * The SQLSTATE an error carries: Bun's PostgresError gives it in `errno` as a string of five characters, as Postgres
+ * does. A socket's error number is a number, and no state (SMD-4446 PR 3a-3, review pass 6: `errno` was made a string
+ * first, so 10061 or 12345 read as a state; the three other readers of `errno` ask for a string, as this does).
+ */
+const sqlstateOf = (e: unknown): string | undefined => {
+  const n = (e as { errno?: unknown } | null | undefined)?.errno;
+  return typeof n === "string" && /^[0-9A-Z]{5}$/.test(n) ? n : undefined;
+};
+
+/** A failed read's reason, from its SQLSTATE. */
 export function unreadReason(e: unknown): UnreadReason {
-  const state = String((e as { errno?: unknown })?.errno ?? "");
+  const state = sqlstateOf(e);
   return state === "42501" ? "refused" : state === "57014" || state === "55P03" ? "timeout" : "error";
 }
 
-/** A failed read's entry: its reason, its message's first line, and the SQLSTATE where the error carries one (five characters, as Postgres gives them). */
+/** A failed read's entry: its reason, its message's first line, and the SQLSTATE where the error carries one. */
 export function unreadOf(e: unknown): Unread {
-  const state = String((e as { errno?: unknown })?.errno ?? "");
-  return { reason: unreadReason(e), message: message(e), ...(/^[0-9A-Z]{5}$/.test(state) ? { sqlstate: state } : {}) };
+  const sqlstate = sqlstateOf(e);
+  return { reason: unreadReason(e), message: message(e), ...(sqlstate ? { sqlstate } : {}) };
 }
 
 /** pgvector's HNSW `reloptions` (`m=24,ef_construction=100`) — its defaults where unset. */
@@ -1558,9 +1568,10 @@ const PARTS_CAPPED = "The count outran the statement cap: it reads every undecid
 const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration or a long transaction holds settled_parts, and preflight run again once it has finished reads it.";
 /**
  * The settled parts' queue, in one wording for brain_info's row and preflight's (SMD-4446 PR 3a-3): ok with the pending,
- * the oldest's age and the stale, and where each part is shown; a skip before 151; a warning when the read was refused
- * or did not answer. A queue, not a fault, so a pending or a stale part never warns. A function of the fact alone, as
- * priorityFindingsRow is.
+ * the oldest's age and the stale, and where each part is shown; a skip where the record holds no table; a warning when
+ * the read was refused or did not answer. A queue, not a fault, so a pending or a stale part never warns. A function
+ * of the fact alone, as priorityFindingsRow is: preflight's row asks the ledger before it takes this skip
+ * (settledPartsCheck), and fails or warns instead where 151 is recorded or the ledger was not read.
  *
  * A read that timed out is answered by what stopped it where its error says which: a lock's timeout with the wait for
  * the migration or the long transaction that holds it, and any other timeout with both things it can be, the statement
@@ -1601,8 +1612,19 @@ export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefin
  * Review pass 5: the sentence leads the remedy. It stood after the re-run's, so an operator who ran the remedy's first
  * sentence had made that table before reading this one. No row finds a parts' table that stands without its indexes,
  * which is what a re-run reached another way leaves: SMD-4805.
+ *
+ * Review pass 6: and a table moved to another schema (ALTER TABLE … SET SCHEMA, or a restore that lands it there),
+ * which the sentence did not name: no table stands under another name then, so its reader took the re-run. Run on
+ * PostgreSQL 16, index names being a schema's own, that re-run made a whole public.settled_parts with its key and its
+ * three indexes, empty, and exited 0; this row and brain_info's then read "none pending"; the parts stayed in the
+ * other schema; and the move back was refused (42P07, the new table's key holding the old one's name). The sentence
+ * names the schema and the move back beside the rename.
+ *
+ * SMD-4446 PR 3c-1's review pass 6: the sentence counts no index. It said "the three indexes 151 and the listing's
+ * file make", true of the cut that wrote it and one short at this one, whose migration makes a fourth; counted, it
+ * is short again at the next file that makes one. (The runs above are of their own cuts: three indexes then.)
  */
-const PARTS_RENAMED = "First look for the table under another name. If it still stands, rename it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts): a re-run beside it makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails. If it stands under no name:";
+const PARTS_RENAMED = "First look for the table under another name, and in another schema. If it still stands, put it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts, or ALTER TABLE <that schema>.settled_parts SET SCHEMA public): a re-run beside a renamed table makes a new, empty settled_parts, the indexes 151 and the files after it make keep their names on the old table, so the new one is made without them, and every part's write then fails; a re-run beside a table in another schema makes a whole one in public, empty, over which this row reads ok while the parts stay where they are, and the move back is then refused. If it stands under no name and in no schema:";
 
 /**
  * Preflight's settled parts row, every state of it decided here (SMD-4446 PR 3a-3, review pass 5). Three things are
@@ -1610,7 +1632,8 @@ const PARTS_RENAMED = "First look for the table under another name. If it still 
  * ledger; whether the ledger records 151; and the record's read of the queue.
  *
  * - The question failed: a warning with its message, as the validity and the subject repository rows answer theirs.
- * - No table, and the ledger records 151 (dropped by hand, lost in a restore, renamed): a failure. Where the ledger
+ * - No table, and the ledger records 151 (dropped by hand, lost in a restore, renamed, moved to another schema): a
+ *   failure. Where the ledger
  *   could not be read, a warning that says so. Else the skip: 151 is not applied, whatever another schema holds
  *   under the name.
  * - The table stands: the record's row (settledPartsRow), the queue or why its read did not answer. A record that
@@ -1622,8 +1645,10 @@ const PARTS_RENAMED = "First look for the table under another name. If it still 
  * in that branch, wrong or held by no row. They are one function so that test-server asks every cell of it;
  * preflight's own rows hold that it is called with what preflight read. brain_info's row decides none of this: with
  * no table it says so and names this row (settledPartsLine). One state the two still say differently: public's table
- * gone and a table of the name in another schema. This row fails or skips by the ledger; the record, by its rule for
- * every table it knows, calls the name not resolved for this role, and brain_info's row says that (SMD-4806).
+ * gone and a table of the name in another schema. This row fails or skips by the ledger. The record, by its rule for
+ * every table it knows, calls the name not resolved for this role where that schema is off the role's path, and
+ * brain_info's row says that; where it is on the path the record reads that other table, its counts or, where its
+ * shape differs, "not read" (review pass 6: this said the first of every such table; SMD-4806 has both).
  */
 export function settledPartsCheck(c: {
   /** Whether settled_parts stands in public, or the message of the question that failed. */
@@ -2271,7 +2296,8 @@ export async function readDatabaseFacts(client: SqlClient, opts: ReadOptions = {
       const refused = [g.table, ...(g.joins ?? [])].find((t): t is KnownTable => t !== undefined && lockRefused.has(t));
       if (refused) {
         progress.pending.delete(g.field);
-        facts.unread[g.field] = { reason: "timeout", message: `not tried — a lock on ${refused} (the table or one of its indexes) was refused to an earlier read here (lock timeout)` };
+        // A lock's, by construction: it carries the state the read it follows was refused with (review pass 6: it carried none).
+        facts.unread[g.field] = { reason: "timeout", message: `not tried — a lock on ${refused} (the table or one of its indexes) was refused to an earlier read here (lock timeout)`, sqlstate: "55P03" };
         continue;
       }
       try {
@@ -2288,8 +2314,9 @@ export async function readDatabaseFacts(client: SqlClient, opts: ReadOptions = {
       } catch (e) {
         progress.pending.delete(g.field);
         g.clear();
-        facts.unread[g.field] = unreadOf(e);
-        if (g.table && !g.joins?.length && String((e as { errno?: unknown })?.errno ?? "") === "55P03") lockRefused.add(g.table);
+        const entry = unreadOf(e);
+        facts.unread[g.field] = entry;
+        if (g.table && !g.joins?.length && entry.sqlstate === "55P03") lockRefused.add(g.table);
       }
     }
     settleBoardPairs(facts);
@@ -2490,7 +2517,7 @@ export async function brainInfo(
     // Every read answered and the transaction then failed (its COMMIT, the
     // connection dropping): nothing was pending to carry the error, so it is
     // named on its own rather than lost (review pass 4).
-    if (facts && !Object.values(facts.unread).some((u) => u.message === failure)) facts.unread.transaction = { reason: unreadReason(e), message: failure };
+    if (facts && !Object.values(facts.unread).some((u) => u.message === failure)) facts.unread.transaction = unreadOf(e);
   } finally {
     clearTimeout(timer);
   }

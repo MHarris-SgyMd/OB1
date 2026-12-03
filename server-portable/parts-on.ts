@@ -68,7 +68,7 @@ export type PartsUnread = "no_function" | "ungranted";
 /** Each reason as the log says it. */
 export const PARTS_UNREAD_WHY: Record<PartsUnread, string> = {
   no_function: "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
-  ungranted: "this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant",
+  ungranted: "this server's role holds no SELECT on the settled_parts table (a grant of its columns alone is not counted): preflight's settled parts row has the grant",
 };
 /**
  * A read of the parts standing on some thoughts, as a store answers it: the parts by thought, or `unread`, why the
@@ -82,19 +82,32 @@ export const PARTS_UNREAD_WHY: Record<PartsUnread, string> = {
 export type PartsRead = { unread: null; parts: Record<string, PartsOn> } | { unread: PartsUnread; parts: null };
 
 /**
- * Whether a statement's failure says the catalog's answer has changed since a store remembered "readable": the
- * function gone (42883), or the table's SELECT (42501). A store forgets what it remembered for these alone, as
- * store-sql.ts's withWaiting does for its two. PR 3c-1's review pass 5: it forgot at any failure, a lock's 55P03 among them,
- * so under a lock, or in a fault the catalog does not name, each read sent the catalog's question and then the
- * statement that fails.
+ * Whether a statement's failure may say the catalog's answer has changed since a store remembered "readable": a
+ * function not there (42883), or a privilege (42501). A store asks the catalog again for these alone. PR 3c-1's
+ * review pass 5: it forgot at any failure, a lock's 55P03 among them, so under a lock each read sent the catalog's question and
+ * then the statement that fails.
+ *
+ * PR 3c-1's review pass 6: the two codes are wider than the catalog's two answers. EXECUTE revoked on the read's function or
+ * on a helper under it, a helper gone, and a function of the read's name with other arguments beside none of its
+ * own, each fail with one of them, and the catalog's question, which asks after the function's name and the
+ * table's SELECT, still answers "readable": the store asked the catalog and sent the failing statement at every
+ * read (run on PostgreSQL 16 by the sixth review, four such states). So a store asks again once for a failure, by
+ * its code and its words (partsFailure), and where the catalog still answers "readable" the same failure does not
+ * ask it a second time: one question a minute while such a state lasts, as while nothing is wrong.
  */
 export const partsAnswerChanged = (e: unknown): boolean => ["42883", "42501"].includes(String((e as { errno?: unknown } | null | undefined)?.errno ?? ""));
+/** A failure's code and words, by which a store tells one failure from the next: "" where they cannot be read. */
+export const partsFailure = (e: unknown): string => {
+  try { return `${String((e as { errno?: unknown } | null | undefined)?.errno ?? "")}: ${e instanceof Error ? e.message : String(e)}`; } catch { return ""; }
+};
 
 /**
  * Null when the read can be made, else why not. Asked of the catalog: whether a function of the name is visible
  * along the search path (pg_proc, pg_function_is_visible), and whether this role may read the table (to_regclass,
  * has_table_privilege). Neither raises for a thing that is not there, and each finds its object as the statement
- * itself does. Neither waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at
+ * itself does. The privilege asked is the table's own SELECT, which the grant groups give. A role granted the
+ * read's columns alone, by hand, is answered "ungranted" though the statement would read (review pass 6, run on
+ * PostgreSQL 16 by the review: the question is stricter than the statement there, and the reason says so). Neither waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at
  * once). A table gone from under the function, which is made by hand and which preflight fails, is not told apart
  * here: the statement is sent and fails, as any other fault.
  *

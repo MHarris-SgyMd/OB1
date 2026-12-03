@@ -5914,9 +5914,9 @@ validity read, preflight's census and the two `--status` lines.
   follows a context (review pass 3): 12 parts on two texts of 215,000
   characters take 22.6 ms where they took 26.8. Those twelve and the first
   pass's twelve are two fixtures: where the quotes stand in a text moves a
-  page's time more than either change did (twelve spread through such texts
-  cost 2.0 to 2.6 times twelve near their start, by the fifth review's own
-  measure).
+  page's time more than review pass 3's change did (twelve spread through
+  such texts cost between two and three times twelve near their start, as
+  the fifth and the sixth review each measured it).
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
@@ -5938,10 +5938,16 @@ validity read, preflight's census and the two `--status` lines.
     a run; review pass 4: it said a run judges or removes a part once the
     pass sees it waiting, which is so of none of those three kinds).
   - **The status lines name it.** `consolidate.ts --status`, and each run's
-    closing summary, end their count of the parts with "`--parts` shows
-    them", as the queue's line names `--list`; `db/rebuild.ts --status`
-    names it where a part waits (review pass 4: no line any tool printed
-    said how to read a part, but the listing's own).
+    closing summary, end their count of the parts with "`--parts all` lists
+    them (`--parts` alone, the pending)", as the queue's line names
+    `--list`; `db/rebuild.ts --status` says "`--parts stale` shows the stale
+    ones, `--parts` the pending" where a part waits (review pass 4: no line
+    any tool printed said how to read a part, but the listing's own; review
+    pass 5: the words were "`--parts` shows them", which sent a reader of
+    "0 pending, 1 stale" to an empty listing). Each asks first whether the
+    brain holds the listing, in the one statement that asks after the
+    parts' store, and on a brain at 151 to 160 names this file to apply
+    instead.
   - **`WHOLE`, of a proposal the pass settled,** says that, and the settle's
     own note is printed under it, which says why (review pass 3: the line
     sent its reader to `--list` for the note, and `--list` reads no
