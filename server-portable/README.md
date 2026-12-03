@@ -1169,7 +1169,9 @@ supersedes whole shows its parts all the same, and `fetch` does not name what su
   moved is asked for whole words, with no letter or digit on either side of the statement. A statement
   edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
   continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
-  (SMD-4638). A pending, stale or rejected part never is.
+  (SMD-4638); so is one run on from an end of its own that is an emphasis mark, an opening bracket or a closing
+  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"; SMD-4529). A pending,
+  stale or rejected part never is.
   - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
     settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
     migration 151's open question, for the surface that decides a part. Nor is a part read against another: one
@@ -1193,6 +1195,10 @@ supersedes whole shows its parts all the same, and `fetch` does not name what su
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
 remembers for a minute that it could read, so neither sends a statement to fail at every fetch (review pass 4).
+It asks for the function by its name, so a brain whose later migration widened the read is still read; a read it
+rules out is the store's answer, not a fault of the store's operation; and it forgets what it remembered only
+where a statement's failure says the catalog's answer has changed, the function gone or the table's grant (review
+pass 5).
 
 ## Worker-queue write actions
 

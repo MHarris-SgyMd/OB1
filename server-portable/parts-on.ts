@@ -62,33 +62,49 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
 
 /** Why 162's read cannot be made on a brain, as its catalog says it: the function is not there, or this role holds no SELECT on the parts' table. */
 export type PartsUnread = "no_function" | "ungranted";
-const UNREAD_WHY: Record<PartsUnread, string> = {
-  no_function: "settled_parts_on(uuid[], integer) is not on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
+/** Each reason as the log says it. */
+export const PARTS_UNREAD_WHY: Record<PartsUnread, string> = {
+  no_function: "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
   ungranted: "this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant",
 };
 /**
- * The parts cannot be read, and the catalog said so before a statement was sent to fail (review pass 4). `code` is
- * the reason, where a statement that failed carries Postgres's `errno`: the label's reader logs whichever it is given.
+ * A read of the parts standing on some thoughts, as a store answers it: the parts by thought, or `unread`, why the
+ * brain cannot give them, as its catalog said before any statement was sent to fail (review pass 4).
+ *
+ * Review pass 5: that state is a value. The store threw an error of its own for it, from inside the traced store
+ * operation, so with a collector named each read on such a brain ended a span as an error and added a point the
+ * dashboard's faults series counts, for a state the reader takes as expected. A statement that fails is still
+ * thrown: that one is a fault.
  */
-export class SettledUnread extends Error {
-  readonly code: PartsUnread;
-  constructor(why: PartsUnread) {
-    super(UNREAD_WHY[why]);
-    this.name = "SettledUnread";
-    this.code = why;
-  }
-}
+export type PartsRead = { unread: null; parts: Record<string, PartsOn> } | { unread: PartsUnread; parts: null };
 
 /**
- * Null when the read can be made, else why not. Asked of the catalog through to_regprocedure and to_regclass, which
- * raise for nothing that is not there and find a name along the search path, as the statement itself does: the form
- * of store-sql.ts's waitingUnreadNow, which says why each is asked so. Neither waits on a lock held on the table
- * (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at once). A table gone from under the function, which is
- * made by hand and which preflight fails, is not told apart here: the statement is sent and fails, as any other fault.
+ * Whether a statement's failure says the catalog's answer has changed since a store remembered "readable": the
+ * function gone (42883), or the table's SELECT (42501). A store forgets what it remembered for these alone, as
+ * store-sql.ts's withWaiting does for its two. Review pass 5: it forgot at any failure, a lock's 55P03 among them,
+ * so under a lock, or in a fault the catalog does not name, each read sent the catalog's question and then the
+ * statement that fails.
+ */
+export const partsAnswerChanged = (e: unknown): boolean => ["42883", "42501"].includes(String((e as { errno?: unknown } | null | undefined)?.errno ?? ""));
+
+/**
+ * Null when the read can be made, else why not. Asked of the catalog: whether a function of the name is visible
+ * along the search path (pg_proc, pg_function_is_visible), and whether this role may read the table (to_regclass,
+ * has_table_privilege). Neither raises for a thing that is not there, and each finds its object as the statement
+ * itself does. Neither waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at
+ * once). A table gone from under the function, which is made by hand and which preflight fails, is not told apart
+ * here: the statement is sent and fails, as any other fault.
+ *
+ * Review pass 5: the function is asked for by its name. It was asked for by its exact signature (to_regprocedure),
+ * while the statement below is written to outlive a later file that widens it: two arguments given, columns by
+ * name. On a brain where a later file had dropped the short form for one with a defaulted argument, the question
+ * answered "not on this brain" at every fetch and the statement itself answered (the fifth code review ran it on
+ * PostgreSQL 16). A name that stands in two forms the call cannot choose between is the statement's own failure
+ * to say, as any other fault's.
  */
 export async function partsUnreadNow(sql: SQL): Promise<PartsUnread | null> {
   const [r] = (await sql`
-    SELECT to_regprocedure('settled_parts_on(uuid[], integer)') IS NOT NULL AS reader,
+    SELECT EXISTS (SELECT 1 FROM pg_proc p WHERE p.proname = 'settled_parts_on' AND pg_function_is_visible(p.oid)) AS reader,
            CASE WHEN to_regclass('settled_parts') IS NULL THEN NULL ELSE has_table_privilege('settled_parts', 'SELECT') END AS granted`) as { reader: boolean; granted: boolean | null }[];
   return !r?.reader ? "no_function" : r.granted === false ? "ungranted" : null;
 }

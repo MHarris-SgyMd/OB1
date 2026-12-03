@@ -14,7 +14,7 @@
  */
 
 import { SqlStore } from "./store-sql.ts";
-import { SettledUnread } from "./parts-on.ts";
+import { PARTS_UNREAD_WHY, partsUnreadNow } from "./parts-on.ts";
 import { createHash } from "node:crypto";
 import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
 import { HUNG_MARK, MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
@@ -1568,9 +1568,16 @@ try {
   const bill = await part("older", "we bill monthly", "we bill annually now", "revises");
   const pilot = await part("older", "the pilot is open", "the pilot closed", "resolves");
   const back = await part("newer", "the pilot closed", "the pilot is open", "corrects");
-  const none = await store.settledPartsAmong([older.id, newer.id, bare.id], 5);
+  // Review pass 5: the store answers the parts, or why its catalog rules the read out, as a value. A row that
+  // wants the parts reads them through this, and fails where the answer is "not read".
+  const partsOf = async (s: SqlStore, ids: string[], per: number) => {
+    const answer = await s.settledPartsAmong(ids, per);
+    if (answer.unread !== null) throw new Error(`the parts were not read: ${answer.unread}`);
+    return answer.parts;
+  };
+  const none = await partsOf(store, [older.id, newer.id, bare.id], 5);
   await accept(cap); await accept(bill); await accept(back);
-  const got = await store.settledPartsAmong([older.id, newer.id, bare.id], 5);
+  const got = await partsOf(store, [older.id, newer.id, bare.id], 5);
   const mine = got[older.id], row = mine?.parts[0];
   assert(Object.keys(none).length === 0 && Object.keys(got).sort().join() === [older.id, newer.id].sort().join() && mine !== undefined && mine.total === 2 && mine.parts.map((p) => p.id).join() === [bill, cap].join()
          && !mine.parts.some((p) => p.id === pilot) && got[newer.id]?.total === 1 && got[newer.id]?.parts[0]?.id === back && got[newer.id]?.parts[0]?.otherIs === "older" && got[newer.id]?.parts[0]?.other.id === older.id,
@@ -1588,7 +1595,7 @@ try {
   // As many of each thought as asked, the total whatever is shown; an id that is no uuid is passed over, and
   // nothing asked reads nothing.
   // A read that throws here is the row's failure, not the suite's end: the id that is no uuid must not reach Postgres.
-  const read = (ids: string[], per: number) => store.settledPartsAmong(ids, per).catch((e: Error) => ({ threw: { total: -1, parts: [] as { id: string }[], message: e.message } }) as Record<string, { total: number; parts: { id: string }[] }>);
+  const read = (ids: string[], per: number) => partsOf(store, ids, per).catch((e: Error) => ({ threw: { total: -1, parts: [] as { id: string }[], message: e.message } }) as Record<string, { total: number; parts: { id: string }[] }>);
   const one = await read(["not-a-uuid", older.id], 1);
   assert(one[older.id]?.parts.length === 1 && one[older.id]?.parts[0].id === bill && one[older.id]?.total === 2 && Object.keys(one).length === 1
          && Object.keys(await read([], 5)).length === 0 && Object.keys(await read(["not-a-uuid"], 5)).length === 0,
@@ -1598,9 +1605,12 @@ try {
   // own refusal, which drops what it remembered. Every read after that, and another store's first, is ruled out
   // from the catalog, with no statement sent to fail (fetch sent one at every call). The label's reader takes
   // either as not read (core/settled.ts). The function back, each store reads at its next read.
+  // Review pass 5: a read the catalog rules out is the store's answer, and only a statement that failed is thrown.
   const tried = async (s: SqlStore) => {
-    try { return `read ${(await s.settledPartsAmong([older.id], 5))[older.id]?.total ?? 0}`; }
-    catch (e) { return `${e instanceof SettledUnread ? `ruled out ${e.code}` : `failed ${String((e as { errno?: unknown }).errno ?? "no code")}`}: ${(e as Error).message}`; }
+    try {
+      const answer = await s.settledPartsAmong([older.id], 5);
+      return answer.unread !== null ? `ruled out ${answer.unread}: ${PARTS_UNREAD_WHY[answer.unread]}` : `read ${answer.parts[older.id]?.total ?? 0}`;
+    } catch (e) { return `failed ${String((e as { errno?: unknown }).errno ?? "no code")}: ${(e as Error).message}`; }
   };
   const late = new SqlStore(URL_, { max: 1 });
   let gone: string[] = [], lateGone = "";
@@ -1611,7 +1621,7 @@ try {
   } finally { await admin6`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`; }
   const backBoth = [await tried(store), await tried(late)];
   assert(/^failed 42883: .*settled_parts_on\(.*\) does not exist/.test(gone[0] ?? "") && gone[1] === gone[2] && gone[1] === lateGone
-         && /^ruled out no_function: settled_parts_on\(uuid\[\], integer\) is not on this brain: /.test(lateGone) && backBoth.join() === "read 2,read 2",
+         && /^ruled out no_function: no settled_parts_on is on this brain: /.test(lateGone) && backBoth.join() === "read 2,read 2",
     `on a brain without the read, a store that had just read gets Postgres's refusal once, naming the function; after that, and for a store that asks first, the catalog rules the read out and no statement is sent; the function back, both read at their next read (${gone.map((g) => g.slice(0, 28)).join(" | ")} | ${lateGone.slice(0, 28)} | ${backBoth.join()})`);
   // A role without the parts' table, as a server's role granted before the group held it: the same two steps.
   const { grantStatements } = await import("../db/config.mjs");
@@ -1659,6 +1669,71 @@ try {
   await asksFirst.close();
   assert(locked.length === 2 && locked.every((l) => l === "failed 55P03: canceling statement due to lock timeout") && lockedMs < 3000 && unlocked.join() === "read 2,read 2",
     `with ACCESS EXCLUSIVE held on the parts' table a read is refused at the function's lock bound and does not wait out the hold, from a store that had just read and from one whose catalog questions were asked under the lock; the lock gone, both read (${locked.map((l) => l.slice(0, 40)).join(" | ")}; ${lockedMs} ms; ${unlocked.join()})`);
+  // Review pass 5, three rows.
+  // The function is asked for by its name. A later file that widens it the house way, the short form dropped for
+  // one with one more argument and a default, leaves the store's statement answering, so a store that asks first
+  // reads. (Asked for by its exact signature, it was "not on this brain" at every fetch.)
+  const widenedFirst = new SqlStore(URL_, { max: 1 });
+  const rowType = String((await admin6`SELECT pg_get_function_result('settled_parts_on(uuid[], int)'::regprocedure) AS r`)[0].r);
+  let widened = "the widened form was not made";
+  await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_short`);
+  try {
+    await admin6.unsafe(`CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int DEFAULT 3, p_after uuid DEFAULT NULL) RETURNS ${rowType} LANGUAGE sql STABLE AS $f$ SELECT * FROM settled_parts_on_short(p_ids, p_per) $f$`);
+    try { widened = await tried(widenedFirst); } finally { await admin6.unsafe(`DROP FUNCTION settled_parts_on(uuid[], int, uuid)`); }
+  } finally { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_short(uuid[], int) RENAME TO settled_parts_on`); }
+  await widenedFirst.close();
+  assert(/^TABLE\(holder_id uuid, /.test(rowType) && widened === "read 2",
+    `a brain whose later file widened the read, the two-argument form dropped for one with a third, defaulted argument: a store that asks the catalog first reads, the function asked for by its name (${widened.slice(0, 90)})`);
+  // …and by a name the search path reaches. A function of the name in a schema off the path is not this read: with
+  // the brain's own taken away, a store that asks first is ruled out, and sends no statement to fail.
+  const offPathFirst = new SqlStore(URL_, { max: 1 });
+  let offPath = "the namesake was not made";
+  await admin6.unsafe(`CREATE SCHEMA IF NOT EXISTS off_path_10c`);
+  await admin6.unsafe(`CREATE FUNCTION off_path_10c.settled_parts_on() RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+  try {
+    await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_short`);
+    try { offPath = await tried(offPathFirst); } finally { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_short(uuid[], int) RENAME TO settled_parts_on`); }
+  } finally {
+    await admin6.unsafe(`DROP FUNCTION off_path_10c.settled_parts_on()`);
+    await admin6.unsafe(`DROP SCHEMA off_path_10c`);
+  }
+  await offPathFirst.close();
+  assert(offPath.startsWith("ruled out no_function: no settled_parts_on is on this brain: "),
+    `a function of the read's name in a schema the search path does not reach is not the read: with the brain's own gone, a store that asks first is ruled out by the catalog (${offPath.slice(0, 70)})`);
+  // A table gone from under the function is no missing grant: the catalog's question answers that the read can be
+  // made, and the statement's own failure says what is wrong, as any other fault's. (No row held that sentence: with
+  // a missing table read as a missing grant, every row passed.)
+  const tableFirst = new SqlStore(URL_, { max: 1 });
+  let askedOfCatalog: string | null = "not asked", tableGone = "";
+  await admin6.unsafe(`ALTER TABLE settled_parts RENAME TO settled_parts_away_10c`);
+  try { askedOfCatalog = await partsUnreadNow(admin6); tableGone = await tried(tableFirst); } finally { await admin6.unsafe(`ALTER TABLE settled_parts_away_10c RENAME TO settled_parts`); }
+  await tableFirst.close();
+  assert(askedOfCatalog === null && /^failed 42P01: relation "settled_parts" does not exist/.test(tableGone),
+    `with the parts' table gone from under the function the catalog's question does not call it a missing grant, and a store that asks first sends its statement, whose failure names the table (${String(askedOfCatalog)} | ${tableGone.slice(0, 70)})`);
+  // What a store remembered outlasts a failure that is not one of the catalog's two. A store that had just read is
+  // refused under a lock (55P03); the function is then taken away, still under the lock. Its next read sends the
+  // statement, with no catalog question before it, and gets Postgres's own refusal for the function: it still held
+  // "readable". (It forgot at every failure, so that read asked the catalog first and was ruled out there.) That
+  // refusal is one of the two, so the read after it asks again.
+  const kept = new SqlStore(URL_, { max: 1 });
+  const keptRead = await tried(kept);
+  const keptPool = new SQL({ url: URL_, max: 1 });
+  const keptHeld = await keptPool.reserve();
+  let underLock = "", afterLock = "";
+  try {
+    await keptHeld`BEGIN`;
+    await keptHeld`SET LOCAL lock_timeout = '15s'`;
+    await keptHeld`LOCK TABLE settled_parts IN ACCESS EXCLUSIVE MODE`;
+    underLock = await Promise.race([tried(kept), Bun.sleep(3000).then(() => "still waiting after 3 s")]);
+    await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`);
+    try { afterLock = await Promise.race([tried(kept), Bun.sleep(3000).then(() => "still waiting after 3 s")]); }
+    finally { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); }
+    await keptHeld`ROLLBACK`;
+  } finally { await keptHeld`ROLLBACK`.catch(() => {}); keptHeld.release(); await keptPool.close(); }
+  const keptAgain = await tried(kept);
+  await kept.close();
+  assert(keptRead === "read 2" && underLock === "failed 55P03: canceling statement due to lock timeout" && /^failed 42883: .*settled_parts_on\(.*\) does not exist/.test(afterLock) && keptAgain === "read 2",
+    `a lock's refusal leaves what a store remembered: its next read sends the statement and gets Postgres's refusal for a function taken away meanwhile, where a store that had forgotten would have been ruled out by the catalog; after that refusal it asks again, and reads (${keptRead} | ${underLock.slice(0, 22)} | ${afterLock.slice(0, 22)} | ${keptAgain})`);
   // Review pass 2: the other thought's first words are cut at the length the reads title a thought from, the store's
   // THREAD_HEAD_CHARS. The function's cut is its own literal, which nothing tied to the constant: this row holds the
   // two together, on a thought longer than the cut.
@@ -1668,7 +1743,7 @@ try {
   const gatePart = String(((await admin6`SELECT record_settled_part(${gate.id}::uuid, ${long.id}::uuid, 'older', 'the gate is shut', 'a long other thought', 'updates', 'a store row', ${KEY},
       (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${gate.id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${long.id}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   await accept(gatePart);
-  const head = (await store.settledPartsAmong([gate.id], 5))[gate.id]?.parts[0]?.other.head;
+  const head = (await partsOf(store, [gate.id], 5))[gate.id]?.parts[0]?.other.head;
   assert(LONG.length > THREAD_HEAD_CHARS && head === LONG.slice(0, THREAD_HEAD_CHARS),
     `the other thought's first words are cut at THREAD_HEAD_CHARS, the length the relation and thread reads title a thought from (${head?.length} of ${LONG.length}; ${THREAD_HEAD_CHARS})`);
   await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid, ${bare.id}::uuid, ${gate.id}::uuid, ${long.id}::uuid)`;

@@ -27,7 +27,7 @@ import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
-import { partsOn, partsUnreadNow, SettledUnread, type PartsOn, type PartsUnread } from "./parts-on.ts";
+import { partsAnswerChanged, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
@@ -105,7 +105,7 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
   return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
 }
 
-/** How long a store remembers that 158's state of a claim was readable, before it asks the catalog again. */
+/** How long a store remembers that 158's state of a claim was readable, and that 162's read of a thought's parts was, before it asks the catalog again. */
 const WAITING_READABLE_MS = 60_000;
 
 /**
@@ -1897,20 +1897,22 @@ export class SqlStore implements ThoughtStore {
     return unread;
   }
 
-  async settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>> {
+  async settledPartsAmong(ids: string[], per: number): Promise<PartsRead> {
     // Migration 162, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
-    // The catalog is asked first (settledUnreadNow), and a read it rules out is refused as SettledUnread with no
-    // statement sent. A statement that fails all the same, "readable" remembered from before a migration was undone
-    // or a grant revoked, or any other fault (a lock's 55P03 among them), drops the memory: the next read asks again.
+    // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
+    // sent (review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
+    // same is thrown. Where its failure says the catalog's answer has changed, "readable" remembered from before a
+    // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
+    // a lock's 55P03 among them, leaves it (review pass 5: every failure dropped it).
     const asked = idList(ids);
-    if (asked.length === 0) return {};
+    if (asked.length === 0) return { unread: null, parts: {} };
     const unread = await this.settledUnreadNow();
-    if (unread !== null) throw new SettledUnread(unread);
+    if (unread !== null) return { unread, parts: null };
     try {
-      return await partsOn(this.sql, asked, per);
+      return { unread: null, parts: await partsOn(this.sql, asked, per) };
     } catch (e) {
-      this.settledReadableAt = 0;
+      if (partsAnswerChanged(e)) this.settledReadableAt = 0;
       throw e;
     }
   }

@@ -17,7 +17,7 @@
 
 import type { ThoughtStore } from "../store.ts";
 import { PART_GROUP_WORDS, type PartGroup } from "../part-listing.ts";
-import { PARTS_ON_FETCH, type PartOn, type PartsOn } from "../parts-on.ts";
+import { PARTS_ON_FETCH, PARTS_UNREAD_WHY, type PartOn, type PartsOn } from "../parts-on.ts";
 import { otherThought, type RelatedThought } from "./relations.ts";
 
 /**
@@ -52,8 +52,9 @@ const shown = (p: PartOn, superseded: Record<string, string>): SettledShown => (
  * more. One read for the page, and one for the thoughts superseding the ones that show them. Best-effort, as the
  * relations label is: a brain before 162, a role without settled_parts, or a parts read that fails gives null: not
  * read, which the reply says, and the log says why; a result with none is absent. SqlStore tells the first two from
- * the catalog and throws its own SettledUnread, so no statement is sent to fail at each fetch (review pass 4); a
- * lock not granted in the function's 200 ms is one of the reads that fail. The superseding read is the
+ * the catalog and answers them `unread`, so no statement is sent to fail at each fetch (review pass 4) and no
+ * operation of the store ends as a fault for them (review pass 5); a lock not granted in the function's 200 ms is
+ * one of the reads that fail. The superseding read is the
  * store's own best-effort one: SqlStore's answers none where it fails, so there `supersededBy` reads null and
  * nothing is said (review pass 2: this said every failed read gives null; SMD-4639). A store whose read throws is
  * taken as not read, as the parts' is. It labels and never ranks.
@@ -64,7 +65,12 @@ export async function settledOf(store: Pick<ThoughtStore, "settledPartsAmong" | 
   if (ids.length === 0) return out;
   let read: Record<string, PartsOn>, superseded: Record<string, string>;
   try {
-    read = await store.settledPartsAmong(ids, per);
+    const answer = await store.settledPartsAmong(ids, per);
+    if (answer.unread !== null) {
+      console.error(`settled: the settled parts read failed (${answer.unread}): ${PARTS_UNREAD_WHY[answer.unread]}; results carry settled: null`);
+      return null;
+    }
+    read = answer.parts;
     const others = [...new Set(Object.values(read).flatMap((r) => r.parts.map((p) => p.other.id)))];
     superseded = others.length ? await store.supersededAmong(others) : {};
   } catch (e) {

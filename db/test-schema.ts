@@ -26560,14 +26560,29 @@ console.log("\n[147] Migration 162: the settled parts that stand on a thought â€
     const first = await on([O1, N1], 50);
     const mine = first.filter((r) => r.holder_id === O1), theirs = first.filter((r) => r.holder_id === N1);
     const [ship, count] = mine;
-    assert(none.length === 0 && mine.length === 2 && theirs.length === 1 && !first.some((r) => r.id === pReview || r.id === pBudget)
-        && ship.id === pShip && ship.statement === "The exporter ships on Friday" && ship.shown_by === "the exporter shipped on Thursday" && ship.word === "implements" && ship.word_group === "done_or_settled"
-        && ship.other_is === "newer" && ship.other_id === N1 && ship.other_trust === "ingested" && ship.other_head === "[147] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday; the budget went to 12k"
-        && ship.other_created_at !== null && ship.judged_at !== null && ship.accepted_at !== null && ship.holder_edited === false && ship.shown_by_in_text === true && Number(ship.total) === 2
-        && theirs[0].id === pNewer && theirs[0].other_is === "older" && theirs[0].other_id === O1 && theirs[0].other_trust === null && theirs[0].word_group === "no_longer_holds" && Number(theirs[0].total) === 1
-        // Review pass 1: whether a NEWER holder's text has moved is read against the newer fingerprint (no row read it).
-        && theirs[0].holder_edited === false && theirs[0].shown_by_in_text === true,
-      `with none accepted, none on any read; then the accepted parts alone, a pending and a rejected one on none: each with its own words, its word and group, the other thought of the pair (which it is, its trust, its first words), its times, and how many stand on its thought; a newer holder's part names the older as the other, and its own text is not said edited (${none.length} â†’ ${mine.length} + ${theirs.length})`);
+    // Review pass 5: a cell for each thing held, as the shape row above has them since review pass 4. One assert
+    // joined these twenty-seven conditions under a message that named none: a body wrong in any one column failed
+    // it with the passing run's words.
+    const newerPart = theirs[0];
+    const firstCells: [string, boolean][] = [
+      ["none on any read before an accept", none.length === 0],
+      ["two on the older thought and one on the newer", mine.length === 2 && theirs.length === 1],
+      ["a pending and a rejected part on none", !first.some((r) => r.id === pReview || r.id === pBudget)],
+      ["the first part its own words", ship !== undefined && ship.id === pShip && ship.statement === "The exporter ships on Friday" && ship.shown_by === "the exporter shipped on Thursday"],
+      ["its word and its group", ship !== undefined && ship.word === "implements" && ship.word_group === "done_or_settled"],
+      ["the other thought: which of the pair, its id and its trust", ship !== undefined && ship.other_is === "newer" && ship.other_id === N1 && ship.other_trust === "ingested"],
+      ["the other thought's first words", ship !== undefined && ship.other_head === "[147] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday; the budget went to 12k"],
+      ["its three times given", ship !== undefined && ship.other_created_at !== null && ship.judged_at !== null && ship.accepted_at !== null],
+      ["its two flags", ship !== undefined && ship.holder_edited === false && ship.shown_by_in_text === true],
+      ["how many stand on its thought", ship !== undefined && Number(ship.total) === 2],
+      ["a newer holder's part names the older thought, with no trust given", newerPart !== undefined && newerPart.id === pNewer && newerPart.other_is === "older" && newerPart.other_id === O1 && newerPart.other_trust === null],
+      ["â€¦its group and its total", newerPart !== undefined && newerPart.word_group === "no_longer_holds" && Number(newerPart.total) === 1],
+      // Review pass 1: whether a NEWER holder's text has moved is read against the newer fingerprint (no row read it).
+      ["â€¦and its own text is not said edited", newerPart !== undefined && newerPart.holder_edited === false && newerPart.shown_by_in_text === true],
+    ];
+    const firstBroken = firstCells.filter(([, held]) => !held).map(([name]) => name);
+    assert(firstBroken.length === 0,
+      `with none accepted, none on any read; then the accepted parts alone, a pending and a rejected one on none: each with its own words, its word and group, the other thought of the pair (which it is, its trust, its first words), its times, and how many stand on its thought; a newer holder's part names the older as the other, and its own text is not said edited (${firstBroken.length ? `NOT SO: ${firstBroken.join("; ")}` : "each holds"}; ${none.length} â†’ ${mine.length} + ${theirs.length})`);
 
     // The order is the text's: the exporter (said first) before the count, though the count's row is the older; a
     // statement the text says twice stands at its first place.
@@ -26807,18 +26822,21 @@ console.log("\n[147] Migration 162: the settled parts that stand on a thought â€
 
     // The cut's tie. Three later thoughts each show one statement settled: three parts at one place, a part being
     // one pair's judgement. Which of them the first `per` keeps is by the part's id, the order's last key, and not
-    // by the order the rows were written in, which here is largest id first.
+    // by the order the rows were written in. Review pass 5: they are written c2, c3, c1, in neither order of their
+    // ids. Written largest id first, the row passed with the id out of the window's order: this engine's plan hands
+    // a holder's parts over in the reverse of the order written, so they reached the window smallest first anyway.
     const KO = await cap("[147] tie: the door is open, as the plan says", 114);
     const KN = [await cap("[147] tie: the door was closed on Monday", 115), await cap("[147] tie: the door stayed closed on Tuesday", 116), await cap("[147] tie: the door is closed for good", 117)];
-    const TIE = ["00000000-0000-4000-8000-0000000142c3", "00000000-0000-4000-8000-0000000142c2", "00000000-0000-4000-8000-0000000142c1"];
-    for (const [i, id] of TIE.entries()) {
+    const TIE_WRITTEN = ["00000000-0000-4000-8000-0000000142c2", "00000000-0000-4000-8000-0000000142c3", "00000000-0000-4000-8000-0000000142c1"];
+    const TIE = [...TIE_WRITTEN].sort();
+    for (const [i, id] of TIE_WRITTEN.entries()) {
       await db.query(`INSERT INTO settled_parts (id, older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
                       VALUES ($1::uuid, $2::uuid, $3::uuid, 'older', 'the door is open', 'closed', 'updates', '[147] a tie', 'fp-o', 'fp-n', $4::text, timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00')`, [id, KO, KN[i], JUDGE]);
     }
     const tieOne = await on([KO], 1), tieTwo = await on([KO], 2), tieAll = await on([KO], 5);
-    assert(tieOne.length === 1 && tieOne[0].id === TIE[2] && Number(tieOne[0].total) === 3 && tieTwo.map((r) => r.id).join() === [TIE[2], TIE[1]].join()
-        && tieAll.map((r) => r.id).join() === [TIE[2], TIE[1], TIE[0]].join() && new Set(tieAll.map((r) => Number(r.place))).size === 1,
-      `parts at one place are cut by their ids: of three written largest id first, a read of one keeps the smallest and a read of two the two smallest (${tieOne[0]?.id.slice(-2)}; ${tieTwo.map((r) => r.id.slice(-2)).join()}; place ${tieAll[0]?.place})`);
+    assert(tieOne.length === 1 && tieOne[0].id === TIE[0] && Number(tieOne[0].total) === 3 && tieTwo.map((r) => r.id).join() === [TIE[0], TIE[1]].join()
+        && tieAll.map((r) => r.id).join() === TIE.join() && new Set(tieAll.map((r) => Number(r.place))).size === 1 && TIE_WRITTEN.join() !== TIE.join() && TIE_WRITTEN.join() !== [...TIE].reverse().join(),
+      `parts at one place are cut by their ids: of three written in neither order of their ids, a read of one keeps the smallest and a read of two the two smallest (${tieOne[0]?.id.slice(-2)}; ${tieTwo.map((r) => r.id.slice(-2)).join()}; place ${tieAll[0]?.place})`);
 
     // Which words the other thought is asked for: the words that show the part, never the statement. The other
     // thought here says the holder's statement itself, and once edited no longer says the showing words. And both
@@ -26839,8 +26857,38 @@ console.log("\n[147] Migration 162: the settled parts that stand on a thought â€
         && far?.id === pFar && Number(far.place) === `[147] far: ${FAR}`.length + 1 && far.shown_by_in_text === true && far.other_head.length === 500 && !far.other_head.includes("valve"),
       `the other thought is asked for the words that show the part, not for the statement: one that says the statement and no longer those words reads as not holding them; and both texts are read whole, a statement ${FAR.length} characters into its thought standing and showing words as far into the other found (${quoteHeld?.shown_by_in_text} -> ${quoteGone?.shown_by_in_text}; place ${far?.place}, ${far?.shown_by_in_text})`);
 
-    // The read's cost, held by counting calls, as [146] holds the listing's. (The shape row above counts names in
-    // the source: three bodies that undo review pass 1's cost fixes keep every count and every row. They read the
+    // Review pass 5. The first character. No fixture put a statement, or the words that show it, where its thought
+    // begins, so the read's three tests of a place (above 0) passed as "above 1" in every section: a thought that
+    // opens with its settled statement would have lost the part. Here the statement opens the older thought and
+    // the showing words the newer; then the newer is set in other capitals, so its text has moved, no longer holds
+    // the words as written, and the fold's arm finds them at its first character.
+    const ZO = await cap("[147] first: the hatch is shut. The rest follows.", 124), ZN = await cap("[147] first: the hatch was opened in May, and stays so", 125);
+    const pZ = await part(ZO, ZN, "older", "[147] first: the hatch is shut", "[147] first: the hatch was opened in May", "updates");
+    await decide(pZ, "accept");
+    const [zWritten] = await on([ZO], 5);
+    await edit(ZN, "[147] FIRST: THE HATCH WAS OPENED IN MAY, and stays so");
+    const [zFolded] = await on([ZO], 5);
+    assert(zWritten?.id === pZ && Number(zWritten.place) === 1 && zWritten.shown_by_in_text === true && Number(zWritten.total) === 1
+        && zFolded?.id === pZ && Number(zFolded.place) === 1 && zFolded.shown_by_in_text === true && zFolded.holder_edited === false,
+      `a statement that opens its thought stands at place 1, and showing words that open the other thought are found there, as written and, once that thought is set in other capitals, through the fold (${zWritten?.place}/${zWritten?.shown_by_in_text} -> ${zFolded?.place}/${zFolded?.shown_by_in_text})`);
+    // Review pass 5. An end the helper does not ask beside. The header, the function's comment and two READMEs said
+    // a statement an edit ran on into a letter or digit is on no read, and named no exception: 161's helper asks
+    // nothing beside a statement's own closing parenthesis (nor an opening bracket, nor an emphasis mark), so this
+    // one still stands, its holder said edited; the same edit after a digit takes the part off the read.
+    const EO = await cap("[147] mark: the cost (est.) is high, they said.", 126), EN = await cap("[147] mark: the cost came in under plan", 127);
+    const DO = await cap("[147] digit: the count is 5, they said.", 128), DN = await cap("[147] digit: the count went past fifty", 129);
+    const pE = await part(EO, EN, "older", "the cost (est.)", "the cost came in under plan", "updates");
+    const pD = await part(DO, DN, "older", "the count is 5", "the count went past fifty", "updates");
+    await decide(pE, "accept"); await decide(pD, "accept");
+    const ended = [(await on([EO], 5)).length, (await on([DO], 5)).length];
+    await edit(EO, "[147] mark: the cost (est.)imated is high, they said."); await edit(DO, "[147] digit: the count is 52, they said.");
+    const endRows = await on([EO], 5), digitRows = await on([DO], 5);
+    assert(ended.join() === "1,1" && endRows.length === 1 && endRows[0].id === pE && endRows[0].holder_edited === true && digitRows.length === 0,
+      `a statement an edit ran on into a letter from its own closing parenthesis still stands, its holder said edited, where one run on into a digit after a digit is on no read (${ended.join()} -> ${endRows.length}/${endRows[0]?.holder_edited}, ${digitRows.length})`);
+
+    // The read's cost, held by counting calls, as [146] holds the listing's. (No row's answer shows it: three bodies
+    // that undo review pass 1's cost fixes keep every row, and kept every count of names in the source that the
+    // shape row made until review pass 4 took those out. They read the
     // other thought before the cut, take the fingerprint once a part, or fold every thought of the brain.) Both
     // functions are replaced by copies that count their calls and answer as the shipped ones do, declared as those
     // are. A thought with twelve parts, three asked for: the helper once a part for the places and once a row

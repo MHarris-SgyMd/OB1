@@ -5971,7 +5971,11 @@ PR 3c): what a read of a thought shows of its accepted parts.
     the pass's). A statement edited out of its thought, or that
     an edit ran on into a letter or digit ("The count is 5" in "the count is
     52"), is on no read; its row stays, and the listing shows it with its
-    quote said gone. A mark is a boundary: a number or word an edit continued
+    quote said gone. (But for an end the helper does not ask beside, as the
+    listing's paragraph above says of a quote: a statement that begins on an
+    emphasis mark or `[`, or ends on an emphasis mark or `)`, still stands
+    when an edit runs on from that end; review pass 5, SMD-4529.) A mark is a
+    boundary: a number or word an edit continued
     past one ("$5" in "$5.50", "open" in "open-ended") is still said, and the
     part still shown, with `holder_edited` true (SMD-4638 is the rule for
     those). A pending, stale or rejected part is on no read.

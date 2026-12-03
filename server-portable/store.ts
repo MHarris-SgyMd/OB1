@@ -11,7 +11,7 @@
  */
 
 import type { PartPage, PartsQuery } from "./part-listing.ts";
-import type { PartsOn } from "./parts-on.ts";
+import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
 import type { DatabaseFacts, ReadOptions, ReadProgress, readHeartbeats } from "./brain-info.ts";
@@ -3700,12 +3700,13 @@ export interface ThoughtStore {
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
    * of each in the order its text says them and how many stand in all: migration 162's read (parts-on.ts; SMD-4446
    * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
-   * and ranks nothing. Empty when nothing is given or none holds a part. Throws on a schema before 162 or for a role
-   * that may not read the parts (SqlStore: SettledUnread, the catalog asked and no statement sent to fail; review
-   * pass 4), and for any other fault: the label's reader (core/settled.ts) takes each as not read, and the read it
-   * labels goes on.
+   * and ranks nothing. Its `parts` are empty when nothing is given or none holds a part. On a schema before 162, or for
+   * a role that may not read the parts, it answers `unread` with the reason and no parts (SqlStore: the catalog asked
+   * and no statement sent to fail, review pass 4; a value and not an error since review pass 5, PartsRead). It
+   * throws for any other fault. The label's reader (core/settled.ts) takes each as not read, and the read it labels
+   * goes on.
    */
-  settledPartsAmong(ids: string[], per: number): Promise<Record<string, PartsOn>>;
+  settledPartsAmong(ids: string[], per: number): Promise<PartsRead>;
 
   /**
    * Migration 052's change feed (SMD-1296): one page of thought_audit, oldest

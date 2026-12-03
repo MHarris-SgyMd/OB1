@@ -11242,7 +11242,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
 
   // The read (PR 3c-1): the accepted parts that stand on a thought, as fetch carries them. The row as a value; the
   // label, best-effort; the fields fetch gives; and the marks its reply adds.
-  const { normalisePartOn, PARTS_ON_FETCH, SettledUnread } = await import("./parts-on.ts");
+  const { normalisePartOn, PARTS_ON_FETCH, PARTS_UNREAD_WHY } = await import("./parts-on.ts");
   const { settledOf, settledResult } = await import("./core/settled.ts");
   const { renderFetch } = await import("./render.ts");
   // Review pass 3: a label that throws, a reply that does not parse and a row that reads past what a value holds
@@ -11268,8 +11268,14 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
 
   // The label: one read for the thoughts asked for and one for the thoughts superseding the ones that show a part.
   const asked: { ids: string[]; per: number }[] = [], supersededAsked: string[][] = [];
-  const partsStore = (read: Record<string, { total: number; parts: ReturnType<typeof normalisePartOn>[] }> | Error, superseded: Record<string, string> | Error = {}) => ({
-    settledPartsAmong: async (ids: string[], per: number) => { asked.push({ ids, per }); if (read instanceof Error) throw read; return read; },
+  // Review pass 5: a store answers the parts, or why its catalog says they cannot be read, as a value (PartsRead);
+  // a fault is what it throws. The fake answers each: parts, a reason by its word, or an error.
+  const partsStore = (read: Record<string, { total: number; parts: ReturnType<typeof normalisePartOn>[] }> | Error | "no_function" | "ungranted", superseded: Record<string, string> | Error = {}) => ({
+    settledPartsAmong: async (ids: string[], per: number) => {
+      asked.push({ ids, per });
+      if (read instanceof Error) throw read;
+      return typeof read === "string" ? { unread: read, parts: null } : { unread: null, parts: read };
+    },
     supersededAmong: async (ids: string[]) => { supersededAsked.push(ids); if (superseded instanceof Error) throw superseded; return superseded; },
   });
   const second = normalisePartOn(onRow({ id: W, statement: "the count stands at 40", word: "a word of a later brain", word_group: "another_group", other_trust: "ingested" }));
@@ -11300,18 +11306,22 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   console.error = (l: unknown) => { loggedParts.push(String(l)); };
   // A label that throws is this row's failure, not the suite's end (review pass 1: nothing caught it).
   let failed: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", failedAfter: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw", ruledOut: Awaited<ReturnType<typeof settledOf>> | "threw" = "threw";
+  let ruledOutAsked = -1;
   try {
     failed = await settledOf(partsStore(Object.assign(new Error("function settled_parts_on(uuid[], integer) does not exist"), { errno: "42883" })), [{ id: O }]);
     failedAfter = await settledOf(partsStore({ [O]: { total: 1, parts: [on] } }, Object.assign(new Error("permission denied for table thoughts"), { errno: "42501" })), [{ id: O }]);
-    // Review pass 4: the shipped store asks the catalog first, and refuses a read it rules out with its own error
-    // and no statement sent. The reader takes that as not read too, and the log names the reason by its word.
-    ruledOut = await settledOf(partsStore(new SettledUnread("ungranted")), [{ id: O }]);
+    // Review pass 4: the shipped store asks the catalog first, and sends no statement for a read it rules out.
+    // Review pass 5: it answers that read as a value, the reason by its word, where it threw an error of its own.
+    // The reader takes it as not read, the log names the reason, and nothing is asked about superseding thoughts.
+    ruledOutAsked = supersededAsked.length;
+    ruledOut = await settledOf(partsStore("ungranted"), [{ id: O }]);
+    ruledOutAsked = supersededAsked.length - ruledOutAsked;
   } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(failed === null && failedAfter === null && ruledOut === null && loggedParts.length === 3
       && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts")
       && loggedParts[2] === "settled: the settled parts read failed (ungranted): this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant; results carry settled: null"
-      && new SettledUnread("no_function").code === "no_function" && /^settled_parts_on\(uuid\[\], integer\) is not on this brain: /.test(new SettledUnread("no_function").message),
-    `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws, and one the store ruled out from the catalog; the log says why once a read, a ruled-out one by its reason (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
+      && ruledOutAsked === 0 && PARTS_UNREAD_WHY.no_function === "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
+    `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws, and one the store answered as ruled out from the catalog, with nothing asked after it; the log says why once a read, a ruled-out one by its reason (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
   // fetch's fields: only where the thought holds a part, the count of the rest only where there is one, and null when not read.
   reads(() => JSON.stringify(settledResult(null, O)) === '{"settled":null}' && JSON.stringify(settledResult(labelled, N)) === "{}" && JSON.stringify(settledResult({}, O)) === "{}"
       && settledResult(labelled, O).settled?.length === 2 && settledResult(labelled, O).settledMore === 3 && !("settledMore" in settledResult({ [O]: { settled: hit!.settled, settledMore: 0 } }, O)),
@@ -11327,7 +11337,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     getThought: async (id: string) => (id === O ? { id: O, content: "A thought of many items.", metadata: {}, created_at: "2026-11-20T10:00:00.000Z", updated_at: "2026-11-20T10:00:00.000Z" } : null),
     settledPartsAmong: async (ids: string[], per: number) => {
       fetchAsked.push({ ids, per });
-      return { [O]: { total: 23, parts: Array.from({ length: Math.min(per, 23) }, (_, i) => normalisePartOn(onRow({ id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, statement: `item ${i + 1} stands` }))) } };
+      return { unread: null, parts: { [O]: { total: 23, parts: Array.from({ length: Math.min(per, 23) }, (_, i) => normalisePartOn(onRow({ id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, statement: `item ${i + 1} stands` }))) } } };
     },
     supersededAmong: async () => ({}),
   };
