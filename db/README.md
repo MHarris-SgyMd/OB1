@@ -7227,7 +7227,7 @@ bun backfill-metadata.ts --pass type --apply  # one pass
 `backfill-sensitivity.mjs` (SMD-2139), one script (SMD-3318). Both passes write
 the metadata key through `update_thought`, and `schemas/enhanced-thoughts`'
 column too where a brain has it, for that schema's readers (its search and
-stats functions, the bio worker, ops views). A row's writes are one
+stats functions, ops views). A row's writes are one
 transaction: its keys in one `update_thought` call (one audit event,
 `actor_name` `backfill-metadata`; the row's own actor stamp kept), then its
 columns (a column's write alone records no audit event, as the old scripts' did
@@ -7333,6 +7333,58 @@ database outage waited out, an outage mid-pass waited out on its heartbeat
 read), and the backlog pooled again at every pass — no capture trigger feeds
 the pool. The sleep scheduler runs it as a pass beside consolidation since
 PR 4b-3 (db/sleep.ts). test-live [29] drives it against a stub chat endpoint.
+
+## The bio profile (SMD-3319)
+
+### `bio-profile.ts`
+
+```bash
+bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the profile printed, nothing written
+bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
+bun bio-profile.ts --url postgres://…                                  # subject "self": every person's notes are sources
+#   --name TEXT (matched in each source's text; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
+#   exits 0 written, or nothing to write from · 1 the synthesis failed (the egress gate held it, or the model did) or the write was refused · 2 usage, the URL, or the worker key
+```
+
+`integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
+2026-12-03): the same sources, prompt and profile, on the brain's own parts.
+Moving it to a plugin task once the coordinator has them (SMD-3215 step 4) is
+still the plan. One run writes one subject's profile:
+
+- **Sources**, each the newest 20 of its kind that no pass wrote
+  (`metadata.generated_by` unset), naming the subject when `--name` is given:
+  person notes (`metadata.type = 'person_note'`), decisions (the extractor's
+  `type_raw = 'decision'`, or an import's `type = 'decision'`; every one, the
+  recipe's importance gate gone with importance, SMD-3661), and the last 90
+  days' journals (`type_raw` or `type`). Newest first, once each, at most 50.
+- **Held back:** a row tiered restricted, by `metadata.sensitivity_tier`, the
+  `schemas/enhanced-thoughts` column where present, and the brain's own
+  sensitivity patterns over its whole text (`db/sensitivity.ts`), the previous
+  profile included. Restricted alone, as the recipe held back (the maintainer's
+  call, 2026-12-03): a personal note reaches the model, where `weekly-digest.ts`
+  holds it back.
+- **The model**, asked once through `providerCall`: the egress gate judges each
+  source row and the previous profile (kind `profile`, their own metadata, the
+  worker key as `actor`). Under the default deny nothing is sent without a term
+  that allows them, or the chat endpoint declared local. The text goes in two
+  envelopes the model is told to treat as data, a closing tag inside them
+  softened. A source's day is the store's date helper's: `undated` for none, a
+  sentinel (`infinity`) whole (SMD-2379).
+- **The profile** is the thought the recipe's discriminator names
+  (`metadata.generated_by = 'consolidation-bio'`, `artifact_type =
+  'biographical_profile'`, `subject`), so a profile the vendored worker wrote is
+  the one rewritten: through `update_thought` when there is one, else captured
+  through `upsert_thought`; `type: person_note`, `source: bio-profile`,
+  `source_type: system_profile`, `derived_from` its sources, trust `agent`
+  (capped at the worker key's kind, so null with no key), the worker key (or
+  `bio-profile`) as its actor and this script as the door. It carries a vector
+  from the brain's embedder, gated as any capture's; refused, it is written
+  without one and the vector mender fills it in once allowed.
+- **Its record:** the thought's own audit row, a summary on stdout, and, on a
+  brain that has `schemas/entity-extraction`'s `consolidation_log` (the
+  maintainer's call, 2026-12-03), a row there.
+
+test-live [52] drives it against a stub chat and embedding endpoint.
 
 ## Extensions
 

@@ -4,17 +4,17 @@
 
 **Created by [@alanshurafa](https://github.com/alanshurafa)**
 
-> Bio synthesis and metadata normalization workers for post-import thought quality improvement via LLM reclassification.
+> A metadata normalization worker for post-import thought quality improvement via LLM reclassification.
+>
+> **The bio worker is `db/bio-profile.ts` since SMD-3319**, a stopgap port onto the brain's own scripts ([db/README.md](../../db/README.md), "The bio profile"). This integration holds the metadata worker alone, until its own port (SMD-3319's next PR).
 
 ## What It Does
 
-This integration provides two workers, run under Bun against your Postgres, that improve thought quality after initial import:
-
-**Bio Worker** (`bio/index.ts`): Synthesizes a canonical biographical profile from person_note, decision, and journal thoughts. The profile is stored as a thought with `metadata.generated_by = "consolidation-bio"` and is rewritten through the database's `update_thought` on subsequent runs — embedded by the worker, so the row carries a vector and its model label and the content fingerprint follows the text; a re-embed pass's vector is replaced, not blanked (FORK.md change 69). The first run stores the profile through the 3-argument `upsert_thought`, embedded, with the enhanced columns following on the fresh row, and both paths name the key as 008's audit actor (FORK.md change 71, SMD-1524) — the raw insert it replaced computed its own fingerprint and stored no vector. In Daemonic Brain the worker's source and profile queries — filters on `metadata->>generated_by`, `->>artifact_type` and `->>subject` — run through the SQL shim's JSON-path columns (FORK.md change 73, SMD-1544); before that change the shim refused the column and the worker answered 500 at its first query, so nothing above had run. `integrations/test-writes.ts` drives both write paths against Postgres. Useful for generating "Who is X" summaries from scattered notes.
+This integration provides one worker, run under Bun against your Postgres, that improves thought quality after initial import:
 
 **Metadata Normalization Worker** (`metadata-norm/index.ts`): Finds thoughts with weak metadata (catch-all type="reference", default importance=3, low-confidence topics) and re-evaluates them via LLM. Only applies changes when the reclassification confidence exceeds 0.8 and the change is material (different type, importance shift >= 2, or new topics where none existed). Marks reviewed thoughts to prevent re-processing.
 
-Both workers:
+The worker:
 - Use three-tier LLM fallback: OpenRouter (primary) > OpenAI > Anthropic
 - Support dry-run mode for previewing changes without writing
 - Log all operations to the `consolidation_log` table for auditability
@@ -34,7 +34,7 @@ For the full tool and worker inventory, see `docs/05-tool-audit.md` in the repos
 ## Steps
 
 1. Check out this repository — the workers run from it, under Bun.
-2. Start `bio/index.ts` and `metadata-norm/index.ts` with the environment below.
+2. Start `metadata-norm/index.ts` with the environment below.
 3. Set the required environment variables and API keys.
 4. Run each worker in dry-run mode first, then apply changes.
 5. Verify the resulting rows in `consolidation_log` and `thoughts`.
@@ -45,10 +45,9 @@ The workers run from a checkout of this repository: each imports the repository'
 
 ### 2. Run the Workers
 
-> **Runs under Bun.** Both workers import the repository's SQL shim (`compat/supabase-sql`, which imports `bun`) and are Bun-native — `process.env` for their environment, a default-exported `{ port, fetch }` that `bun` serves (FORK.md change 74 moved `consolidation-bio`; SMD-1798 moved `consolidation-metadata`, whose two-group `.or()` over the candidates the shim did not read until then; SMD-1799 gave both the shape) — one HTTP process each, as every server here is; from a checkout of this repository each serves on `PORT` (8000 unset — podman's `gvproxy` holds that port on macOS, so set one):
+> **Runs under Bun.** The worker imports the repository's SQL shim (`compat/supabase-sql`, which imports `bun`) and is Bun-native — `process.env` for its environment, a default-exported `{ port, fetch }` that `bun` serves (FORK.md change 74 moved `consolidation-bio`; SMD-1798 moved `consolidation-metadata`, whose two-group `.or()` over the candidates the shim did not read until then; SMD-1799 gave both the shape) — one HTTP process each, as every server here is; from a checkout of this repository each serves on `PORT` (8000 unset — podman's `gvproxy` holds that port on macOS, so set one):
 >
 > ```bash
-> PORT=8787 SUPABASE_URL='postgres://user:password@host:5432/openbrain' MCP_ACCESS_KEYS='cron:write:<sha256-of-your-key>' OPENROUTER_API_KEY='…' bun integrations/consolidation-workers/bio/index.ts
 > PORT=8788 SUPABASE_URL='postgres://user:password@host:5432/openbrain' MCP_ACCESS_KEYS='cron:write:<sha256-of-your-key>' OPENROUTER_API_KEY='…' bun integrations/consolidation-workers/metadata-norm/index.ts
 > ```
 >
@@ -72,8 +71,6 @@ export \
   ANTHROPIC_API_KEY="your-anthropic-key"
 ```
 
-`consolidation-bio` embeds the profile it writes, and embeddings come from OpenRouter or OpenAI only — with `ANTHROPIC_API_KEY` alone the worker answers 503 before it spends an LLM call. The vectors these writers make are `openai/text-embedding-3-small`'s, 1536 wide, so the brain must be built at that model and width (`OB1_EMBEDDING_MODEL=openai/text-embedding-3-small`, `OB1_EMBEDDING_DIM=1536` — upstream's Supabase brain is); on Daemonic Brain's default, `qwen3-embedding:4b` at 1024, the function refuses the vector and the whole capture or edit fails — loudly, where the raw write failed the same way or had its error ignored.
-
 Optional tuning:
 
 ```bash
@@ -90,30 +87,7 @@ export \
   Defaults to 60000. On timeout the fallback chain advances to the
   next configured provider.
 
-### 4. Run the Bio Worker
-
-Generate a biographical profile (dry run first — the one thing a `read`-scoped key may do):
-
-```bash
-curl -X POST "http://localhost:8787/?dry_run=true" \
-  -H "x-brain-key: your-access-key"
-```
-
-Apply the profile:
-
-```bash
-curl -X POST "http://localhost:8787" \
-  -H "x-brain-key: your-access-key"
-```
-
-Optionally target a specific person:
-
-```bash
-curl -X POST "http://localhost:8787/?name=Sarah" \
-  -H "x-brain-key: your-access-key"
-```
-
-### 5. Run the Metadata Normalization Worker
+### 4. Run the Metadata Normalization Worker
 
 Preview what would change (dry run):
 
@@ -136,7 +110,7 @@ curl -X POST "http://localhost:8788/?limit=100" \
   -H "x-brain-key: your-access-key"
 ```
 
-### 6. Verify the Results
+### 5. Verify the Results
 
 Check the consolidation log for operations:
 
@@ -145,26 +119,6 @@ SELECT operation, survivor_id, details, created_at
 FROM consolidation_log
 ORDER BY created_at DESC
 LIMIT 10;
-```
-
-Verify the bio profile was created. Profiles are scoped by subject — `self` when no `?name=` is supplied, otherwise the name verbatim:
-
-```sql
-SELECT id, content, metadata->>'subject' AS subject, metadata
-FROM thoughts
-WHERE metadata->>'generated_by' = 'consolidation-bio'
-ORDER BY created_at DESC;
-```
-
-To look up one subject:
-
-```sql
-SELECT id, content
-FROM thoughts
-WHERE metadata->>'generated_by' = 'consolidation-bio'
-  AND metadata->>'subject' = 'self'
-ORDER BY created_at DESC
-LIMIT 1;
 ```
 
 Check metadata normalization results:
@@ -181,13 +135,9 @@ LIMIT 10;
 
 After running the workers:
 
-- **Bio worker**: One canonical biographical profile per subject exists (`self` when no `?name=` was supplied, otherwise the name verbatim). Running again with the same subject updates that profile in place. Running with a different `?name=` creates a new profile for that subject without touching the existing ones.
 - **Metadata normalization**: Thoughts previously stuck with generic type="reference" or default importance=3 are reclassified with higher confidence. Each change is logged with the reason and model used. Thoughts that were reviewed but not changed are marked `consolidation_reviewed: true` to avoid re-processing.
 
 ## Troubleshooting
-
-**Issue: Bio worker returns "No source thoughts found"**
-Solution: The worker needs at least one person_note, high-importance decision (>= 4), or recent journal entry. Check that your thoughts have the correct `type` column set. Run the enrichment recipe first if thoughts lack type metadata.
 
 **Issue: Metadata worker finds 0 candidates**
 Solution: Candidates must have `type = 'reference'` with confidence < 0.7, or `importance = 3` with confidence < 0.7, and must not already be marked `consolidation_reviewed`. Check your thoughts meet these criteria.
@@ -206,8 +156,6 @@ consolidation-workers/
     auth.ts          # Access keys — a copy of server-portable/auth.ts
     config.ts        # Constants, models, prompt, patterns
     helpers.ts       # Type coercion, embedding, metadata extraction
-  bio/
-    index.ts         # Biographical profile synthesis worker
   metadata-norm/
     index.ts         # Metadata quality improvement worker
   metadata.json      # Daemonic Brain contribution metadata
