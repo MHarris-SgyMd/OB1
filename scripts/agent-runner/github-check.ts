@@ -678,8 +678,10 @@ export async function selfCheck(): Promise<number> {
     ok(superseded.ok && superseded.finished && superseded.failed.length === 0 && superseded.runs === 1, "a run cancelled when a newer one started on the same commit was superseded: each workflow's newest run alone is judged");
     const rerunning = await runsOf([wf("Brain Checks", "success", 7, 41), wf("Brain Checks", null, 7, 42, "in_progress")]);
     ok(rerunning.ok && !rerunning.finished, "the newest still running: not finished");
-    const oldRerun = await runsOf([wf("Brain Checks", null, 7, 41, "in_progress"), wf("Brain Checks", "success", 7, 42)]);
+    const oldRerun = await runsOf([{ ...wf("Brain Checks", null, 7, 41, "in_progress"), run_attempt: 2 }, wf("Brain Checks", "success", 7, 42)]);
     ok(oldRerun.ok && !oldRerun.finished, "an older run re-run, its attempt still going: CI is still running on the commit");
+    const oldWaiting = await runsOf([wf("Brain Checks", null, 7, 41, "waiting"), wf("Brain Checks", "success", 7, 42)]);
+    ok(oldWaiting.ok && oldWaiting.finished && oldWaiting.failed.length === 0, "an older run left waiting on its first attempt (superseded, an approval never given) doesn't hold CI open");
     for (const [what, conclusion] of [["awaiting approval", "action_required"], ["stale", "stale"], ["with no conclusion", null]] as const) {
       const r2 = await runsOf([wf("Brain Checks", conclusion, 7, 41)]);
       ok(r2.ok && !r2.finished && r2.failed.length === 0, `a completed run ${what}: not finished, not failed`);

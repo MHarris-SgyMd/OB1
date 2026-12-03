@@ -666,17 +666,17 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
     },
     async ci(sha) {
       if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
-      const runs: { name: string; status: string; conclusion: string | null; workflow: string; order: number }[] = [];
+      const runs: { name: string; status: string; conclusion: string | null; workflow: string; order: number; attempt: number }[] = [];
       for (let page = 1; ; page++) {
         const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
         if (!r.ok) return r;
         const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
         if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
-        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown }[]) {
+        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown }[]) {
           if (w?.head_sha !== sha) continue;
           const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
           const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
-          runs.push({ name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order });
+          runs.push({ name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1 });
         }
         if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
         if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
@@ -688,8 +688,9 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       const judged = [...latest.values()];
       // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
       const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
-      // A re-run of an older run (its attempt still going) is still CI running on the commit.
-      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed");
+      // A re-run of an older run (a later attempt, still going) is still CI running on the commit; an older run left
+      // waiting or queued on its first attempt (superseded, an approval never given) is not (review pass 3).
+      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || w.attempt <= 1);
       return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
     },
   };

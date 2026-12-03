@@ -314,7 +314,12 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       // publish.ts owes its PR link's comment in the record itself, written with the PR's number: not twice.
       // The PR's number too, if publish.ts's own record write failed: else step 0 would find the PR again and owe its
       // link once more.
-      settle(result.dir, (r) => { if (r.pr === null && res.prNumber !== null) r.pr = res.prNumber; r.owed.push(...recordOwed.filter((o) => !(o.kind === "comment" && o.about === "pr-link" && r.owed.some((x) => x.kind === "comment" && x.about === "pr-link")))); });
+      settle(result.dir, (r) => {
+        if (r.pr === null && res.prNumber !== null) r.pr = res.prNumber;
+        // Said already (publish.ts's own removal of it may not have landed): not owed again (review pass 3).
+        if (res.commented) r.owed = r.owed.filter((o) => !(o.kind === "comment" && o.about === "pr-link"));
+        r.owed.push(...recordOwed.filter((o) => !(o.kind === "comment" && o.about === "pr-link" && r.owed.some((x) => x.kind === "comment" && x.about === "pr-link"))));
+      });
       return { stage: "published", claimId, outcome: "published", ran: true, handedBack: false, commented: res.commented, released: "held", owed, notes, prUrl: res.prUrl, detail: `published: draft PR #${res.prNumber}` };
     }
     if (res.handToPerson && res.closed) {

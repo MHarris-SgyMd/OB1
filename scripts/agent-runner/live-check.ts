@@ -550,6 +550,14 @@ export async function selfCheck(): Promise<number> {
       };
       await liveRun(q.input);
       ok(readRecord(q.run.dir).owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "a link's comment publish owed in the record is owed once, not again from its result");
+      const said = publishing("link-said", { published: true, pushed: true, prNumber: 80, prUrl: "u", commented: true, step: "done", reason: "published draft PR #80" });
+      const inner2 = said.input.deps.publish!.publish!;
+      said.input.deps.publish!.publish = async (input, deps) => {
+        updateRecord(input.dir, (rec) => { rec.pr = 80; rec.owed.push({ kind: "comment", why: "comment the PR link on SMD-9", at: "t0", about: "pr-link" }); });
+        return inner2(input, deps);
+      };
+      await liveRun(said.input);
+      ok(!readRecord(said.run.dir).owed.some((o) => o.kind === "comment" && o.about === "pr-link"), "a link publish said, its removal from the record not landed: not owed again");
     });
 
     await section("a failed In Progress move tells the check before publishing that the ticket's state is unknown (cut 3b-2b)", async () => {

@@ -133,8 +133,14 @@ export type RunRecord = {
    * field reads its run's start plus a day (step 8's lease), a bound the real end is never before.
    */
   leaseEnd?: string;
-  /** How a settled run's claim came to end (cut 3b-3b review pass 1): the runner released it, the brain had already ended it (board-sync, an operator, a take-over), or the brain had no such claim (review pass 2). A published run's comment says which. */
-  claimEnd?: "released" | "ended" | "gone";
+  /** How a settled run's claim came to end (cut 3b-3b review pass 1): the runner released it, the brain had already ended it (board-sync, an operator, a take-over), the brain had no such claim (review pass 2), or its token was gone so it couldn't be released (`lost`, review pass 3). A published run's comment says which. */
+  claimEnd?: "released" | "ended" | "gone" | "lost";
+  /**
+   * A renewal of a run that stopped during its publish said its claim is no longer the runner's (taken over, revived
+   * with another claim made meanwhile, its ticket closed), in the runner's words (cut 3b-3b review pass 3): said once,
+   * so kept here; the claim is renewed no more. A record without the field never had one say so.
+   */
+  claimLost?: { at: string; why: string };
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

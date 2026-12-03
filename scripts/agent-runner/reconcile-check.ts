@@ -25,6 +25,9 @@ const CLAUDE = "/opt/claude/2.1.319/claude";
 
 type FetchScenario = {
   brain?: "stable" | "down";
+  /** Run after the brain answers a release, or a renewal (review pass 3: a record write that fails just then). */
+  onRelease?: () => void;
+  onRenew?: () => void;
   release?: "released" | "already" | "already-own" | "already-closed" | "ended" | "unattributed" | "unattributed-final" | "refused" | "notfound" | "error";
   /** The renewal's answer (cut 3b-3b): renewed, renewed on a closed ticket, revived with another claim made meanwhile or with those unreadable, ended (by board-sync on a closed ticket), the work claimed, the registry unable to attribute the key, or a broken transport. */
   renew?: "renewed" | "closed" | "revived" | "unreadable" | "ended" | "ended-closed" | "claimed" | "unattributed" | "refused" | "notfound" | "error";
@@ -43,6 +46,7 @@ function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { ur
     }
     if (url.includes("/renew")) {
       seq.push("renew");
+      s.onRenew?.();
       const r = s.renew ?? "renewed";
       const row = { id: "claim-1", issue: "SMD-9", piece: null, holder: "agent-runner", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: "t", expiresAt: "2026-12-09T00:00:00.000Z", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" };
       if (r === "error") throw new Error("ETIMEDOUT");
@@ -67,6 +71,7 @@ function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { ur
     }
     if (url.includes("/release")) {
       seq.push("release");
+      s.onRelease?.();
       const r = s.release ?? "released";
       if (r === "error") throw new Error("ETIMEDOUT");
       if (r === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, message: "retry shortly" });
@@ -821,7 +826,7 @@ export async function selfCheck(): Promise<number> {
       const nfx = deps(nf, { renew: "notfound" }, {}, [], {}, { pr: "open", head: H });
       await reconcile(nfx.d);
       const rnf = readRecord(nf.dir);
-      ok(rnf.prEnd?.state === "taken" && isFinished(rnf) && rnf.claimEnd === undefined && !nfx.seq.includes("release") && !hasToken(claimsDir(nf.runnerDir), "claim-1") && updates(nfx.seq).join() === "update:-:labels", "the brain has no such claim: taken, its token deleted, no release sent, the ticket labelled for a person");
+      ok(rnf.prEnd?.state === "taken" && isFinished(rnf) && rnf.claimEnd === "gone" && !nfx.seq.includes("release") && !hasToken(claimsDir(nf.runnerDir), "claim-1") && updates(nfx.seq).join() === "update:-:labels", "the brain has no such claim: taken, its token deleted, no release sent, the ticket labelled for a person");
       const ny = pubWorld();
       const nyx = deps(ny, { renew: "refused" }, {}, [], {}, { pr: "open", head: H });
       const rny = await reconcile(nyx.d);
@@ -830,7 +835,7 @@ export async function selfCheck(): Promise<number> {
       rmSync(join(claimsDir(gone.runnerDir), "claim-1.json"));
       const g = deps(gone, {}, {}, [], {}, { pr: "open", head: H });
       await reconcile(g.d);
-      ok(readRecord(gone.dir).prEnd?.state === "taken" && readRecord(gone.dir).claimEnd === undefined && !g.seq.includes("renew") && !g.seq.includes("release"), "its token gone: it can't be renewed, so it is taken, with no release owed or said to have landed");
+      ok(readRecord(gone.dir).prEnd?.state === "taken" && readRecord(gone.dir).claimEnd === "lost" && !g.seq.includes("renew") && !g.seq.includes("release"), "its token gone: it can't be renewed, so it is taken, no release owed, the claim said lost (not released)");
     });
 
     await section("CI on the head the runner pushed, said once: a failure labels the ticket for a person", async () => {
@@ -1071,7 +1076,7 @@ export async function selfCheck(): Promise<number> {
       writeToken(claimsDir(orphanGone.runnerDir), { id: "claim-9", token: `wc_${"c".repeat(64)}`, ticket: "SMD-7", piece: null, lease_seconds: 86400 });
       const og = deps(orphanGone, { release: "notfound" }, {}, [], {}, null);
       await reconcile(og.d);
-      ok(tokenState(claimsDir(orphanGone.runnerDir), "claim-9") === "none" && updates(og.seq).length === 0, "an orphan token whose claim the brain has no more: deleted, its ticket left alone");
+      ok(tokenState(claimsDir(orphanGone.runnerDir), "claim-9") === "none" && updates(og.seq).join() === "update:st-bl:-" && commentBody(og.gqlCalls).includes("found the claim gone from the brain"), "an orphan token whose claim the brain has no more: let go as a released one is, its ticket moved back to Backlog and told");
     });
 
     await section("a closed PR's hand-back after the runner's own relabel (CI failed) says it whole", async () => {
@@ -1090,6 +1095,93 @@ export async function selfCheck(): Promise<number> {
       const y = deps(odd, { list: "own" }, {}, [], {}, { pr: "open", head: H });
       await reconcile(y.d);
       ok(y.seq.includes("list"), "a start that can't be read: listed all the same");
+    });
+
+    await section("the token is kept until the record says how the claim ended", async () => {
+      const w = world(work);
+      const x = deps(w, { release: "ended", onRelease: () => chmodSync(w.dir, 0o500) });
+      await reconcile(x.d);
+      chmodSync(w.dir, 0o700);
+      ok(hasToken(claimsDir(w.runnerDir), "claim-1") && updates(x.seq).length === 0, "the record write after an ended release failing: the token kept, nothing written to Linear");
+      const y = deps(w, { release: "ended" });
+      await reconcile(y.d);
+      ok(updates(y.seq).length === 0 && comments(y.gqlCalls) === 0 && !hasToken(claimsDir(w.runnerDir), "claim-1") && readRecord(w.dir).claimEnd === "ended", "the next tick releases again, finds it ended, and leaves the ticket alone: never read as its own release landing");
+      const v = pubWorld();
+      const z = deps(v, { renew: "notfound", onRenew: () => chmodSync(v.dir, 0o500) }, {}, [], {}, { pr: "open", head: H });
+      await reconcile(z.d);
+      chmodSync(v.dir, 0o700);
+      ok(hasToken(claimsDir(v.runnerDir), "claim-1") && readRecord(v.dir).outcome === null, "a renewal answering no such claim, its settle's write failing: the token kept");
+      const z2 = deps(v, { renew: "notfound" }, {}, [], {}, { pr: "open", head: H });
+      await reconcile(z2.d);
+      ok(readRecord(v.dir).claimEnd === "gone" && !commentBody(z2.gqlCalls).includes("token for the claim is gone"), "the next tick settles it as gone, not as a lost token");
+    });
+
+    await section("a release only a person could mend, then ended by an operator: the hand-back under way stands", async () => {
+      const w = world(work);
+      const x = deps(w, { release: "refused" });
+      await reconcile(x.d);
+      ok(updates(x.seq).join() === "update:st-bl:labels" && readRecord(w.dir).owed.find((o) => o.kind === "release")?.stands === true, "stuck: handed back, and its release now stands");
+      const y = deps(w, { release: "ended" });
+      await reconcile(y.d);
+      const rec = readRecord(w.dir);
+      ok(isFinished(rec) && rec.claimEnd === "ended" && !rec.notes.some((n) => n.includes("hand-back was dropped")) && !hasToken(claimsDir(w.runnerDir), "claim-1"), "the operator's release: settled, its token deleted, no note claiming a hand-back was dropped");
+    });
+
+    await section("a run stopped during its publish whose renewal says its claim is lost: recorded, renewed no more, and taken once its PR is found", async () => {
+      const w = world((r) => { r.step = "publish"; r.head = H; });
+      const x = deps(w, { renew: "claimed" }, {}, [], {}, { prs: [] });
+      await reconcile(x.d);
+      ok(readRecord(w.dir).claimLost?.why.includes("another claim now holds its work") === true && readRecord(w.dir).outcome === null, "recorded in the run's record");
+      const y = deps(w, {}, {}, [], {}, { prs: [] });
+      await reconcile(y.d);
+      ok(!y.seq.includes("renew"), "renewed no more");
+      const z = deps(w, {}, {}, [], {}, { prs: [{ number: 15, url: "https://github.com/owner/name/pull/15", createdAt: "2099-01-01T00:00:00Z" }], pr: "open", head: H });
+      await reconcile(z.d);
+      const rec = readRecord(w.dir);
+      ok(rec.prEnd?.state === "taken" && rec.prEnd.why?.includes("another claim now holds its work") && !z.seq.includes("renew") && updates(z.seq).join() === "update:-:labels", "its PR found: taken, for that reason, without renewing");
+    });
+
+    await section("a merged PR whose token is gone, and a hand-over whose claim board-sync ended: said truly", async () => {
+      const w = pubWorld();
+      rmSync(join(claimsDir(w.runnerDir), "claim-1.json"));
+      const x = deps(w, {}, {}, [], {}, { pr: "merged", head: H });
+      await reconcile(x.d);
+      ok(readRecord(w.dir).claimEnd === "lost" && commentBody(x.gqlCalls).includes("token for its claim was gone") && !commentBody(x.gqlCalls).includes("The runner released"), "merged, its token gone: no release owed, the comment saying the claim was lost, not released");
+      const v = pubWorld();
+      const y = deps(v, { release: "already-closed" }, { assignee: "Carol" }, [], {}, { pr: "open", head: H });
+      await reconcile(y.d);
+      ok(isFinished(readRecord(v.dir)) && readRecord(v.dir).claimEnd === "ended" && !readRecord(v.dir).notes.some((n) => n.includes("hand-back was dropped")), "handed over, its claim found ended: no note of a hand-back dropped where none was owed");
+    });
+
+    await section("a hand-over keeps an owed PR link; a hand-back that lands whole clears an earlier partial", async () => {
+      const w = pubWorld((r) => { r.owed = [{ kind: "comment", why: "link", at: "t", about: "pr-link" }]; });
+      const x = deps(w, {}, { assignee: "Carol" }, [], {}, { pr: "open", head: H });
+      await reconcile(x.d);
+      ok(readRecord(w.dir).prEnd?.state === "handed" && comments(x.gqlCalls) === 1 && commentBody(x.gqlCalls).includes("pull/12") && isFinished(readRecord(w.dir)), "handed over with its link owed: the link said, not dropped");
+      const v = pubWorld((r) => { r.handed = "left"; });
+      const y = deps(v, {}, {}, [], {}, { pr: "closed", head: H });
+      await reconcile(y.d);
+      ok(readRecord(v.dir).handed === undefined && commentBody(y.gqlCalls).includes("back in Backlog, labelled for a person"), "a closed PR's whole hand-back after a CI relabel the ticket had left: said whole");
+    });
+
+    await section("past the lease's end, nothing is written to the ticket until the check completes", async () => {
+      const owing = (r: RunRecord) => { r.leaseEnd = "2026-11-15T00:00:00Z"; r.owed = [{ kind: "move", why: "m", at: "t", to: "In Progress" }, { kind: "comment", why: "c", at: "t", about: "pr-link" }]; };
+      const w = pubWorld(owing);
+      const x = deps(w, { list: "fail" }, { state: { name: "Todo", type: "unstarted" } }, [], {}, { pr: "open", head: H });
+      await reconcile(x.d);
+      ok(updates(x.seq).length === 0 && comments(x.gqlCalls) === 0 && readRecord(w.dir).owed.length === 2, "a listing that fails: the owed move and link held back");
+      const v = pubWorld(owing);
+      const y = deps(v, { renew: "error" }, { state: { name: "Todo", type: "unstarted" } }, [], {}, { pr: "open", head: H });
+      await reconcile(y.d);
+      ok(updates(y.seq).length === 0 && comments(y.gqlCalls) === 0, "a renewal that can't land: held back too");
+      const u = pubWorld((r) => { r.owed = [{ kind: "comment", why: "c", at: "t", about: "pr-link" }]; });
+      const z = deps(u, { renew: "error" }, {}, [], {}, { pr: "open", head: H });
+      await reconcile(z.d);
+      ok(comments(z.gqlCalls) === 1, "within the lease, a renewal that can't land holds nothing back");
+      const odd = pubWorld((r) => { r.startedAt = "not a time"; });
+      const q = deps(odd, { list: "other" }, {}, [], {}, { pr: "open", head: H });
+      await reconcile(q.d);
+      ok(readRecord(odd.dir).prEnd?.state === "taken", "a bound that can't be read: every other claim counts");
     });
 
     await section("ticketNow: whom a ticket is assigned or delegated to, as Linear names them", async () => {
