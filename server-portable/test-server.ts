@@ -10446,7 +10446,8 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
 
 console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the listing's row as a value, its cursor, a quote in its thought's text and the block every listing prints");
 {
-  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES, PARTS_LISTING_HINT } = await import("./part-listing.ts");
+  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES } = await import("./part-listing.ts");
+  const { PARTS_LISTING_HINT } = await import("./consolidate-decide.ts");
   const { parsePartsCursor, partsCursor, samePartSelection, PART_SELECTION_WORDS, proposalCursor: proposalsCur, listCursor: thoughtsCur } = await import("./core/list-cursor.ts");
   const { partBlock, partQuoteText, partWaits, PARTS_WAIT_KEY, INGESTED_NOTICE } = await import("./render.ts");
   const { visibleIn } = await import("./one-line.ts");
@@ -10735,7 +10736,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       // With an agent recorded, such a name is an agent with no name, as before; a name of its own is printed.
       && SHOW_NOTHING.every((n) => decidedBy({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" }) === "   decided by: an agent with no name, agent"
         && JSON.stringify(decider({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" })) === JSON.stringify({ name: null, agentRecorded: true, kind: "agent", kindNow: null }))
-      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }).startsWith("   decided by: op-key, no agent id recorded") && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
+      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }) === "   decided by: op-key, no agent id recorded" && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
     `a reviewer's name that shows nothing, with no agent, is nobody to the row and to the block, which says no actor was recorded in the part's own sentence; with an agent it is an agent with no name (${decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).slice(0, 70)})`);
   // The rule reads the name as recorded, and the block prints it through the replies' cleaner: the two agree on every
   // character, since the cleaner drops and folds only what the rule does not count.
@@ -10743,6 +10744,35 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   for (let c = 0; c <= 0xffff; c++) { const ch = String.fromCodePoint(c); if (visibleIn(cleanedLine(ch)) !== visibleIn(ch)) unlike++; }
   assert(unlike === 0 && visibleIn("a") && visibleIn(` ${UNSEEN}a`) && !visibleIn("") && !visibleIn(UNSEEN) && !visibleIn(` \n\t${BEL}`) && visibleIn(String.fromCodePoint(0x1f600)),
     `a text shows something exactly when its cleaned line does, for every character of the Basic Multilingual Plane (${unlike} differ)`);
+  // Review pass 6. Who decided is asked by one question at every reader, of the name as the row holds it (nameShown).
+  // The replies' sentence asked whether the cleaned name was empty, and the cleaner keeps a zero-width space: a
+  // proposal decided under one was nobody to --list and a name to the tool's text. And a part's line was the
+  // proposals': a name with no agent named the CLI and a worker, and neither decides a part. The sentence in its
+  // three forms, a proposal's listing, a decision's reply and a part's line, for a row that names nobody, a name
+  // that shows nothing with and without an agent, and a name with no agent.
+  const { reviewerText, nameShown } = await import("./render.ts");
+  const NOBODY_SAID = "not recorded — no actor named the decision";
+  const listedBy = (name: string | null, agentRecorded: boolean) => ({ name, agentRecorded, kind: agentRecorded ? "agent" : null, kindNow: null });
+  const UNSEEN_NAMES = [...SHOW_NOTHING, String.fromCodePoint(0xad), UNSEEN.repeat(40)];
+  assert(UNSEEN_NAMES.every((n) => nameShown(n) === ""
+        && reviewerText(listedBy(n, false)) === `${NOBODY_SAID} (a raw call)` && reviewerText(listedBy(n, false), "me") === NOBODY_SAID && reviewerText(listedBy(n, false), undefined, "part") === NOBODY_SAID
+        && reviewerText(listedBy(n, true)) === "an agent with no name, agent" && reviewerText(listedBy(n, true), undefined, "part") === "an agent with no name, agent")
+      && nameShown(null) === "" && nameShown(undefined) === "" && nameShown(" op\nkey ") === "op key"
+      && reviewerText(null) === `${NOBODY_SAID} (a raw call), or it was made before migration 114 and wrote no pointer` && reviewerText(null, "me") === NOBODY_SAID && reviewerText(null, undefined, "part") === NOBODY_SAID
+      && reviewerText(listedBy("op-key", false)) === "op-key, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)"
+      && reviewerText(listedBy("op-key", false), "me") === "op-key, no agent id recorded (the key did not resolve in the registry)"
+      && reviewerText(listedBy("op-key", false), undefined, "part") === "op-key, no agent id recorded"
+      && reviewerText(listedBy("op-key", true), "op-key") === "op-key (your key), agent" && reviewerText(listedBy("op-key", true), undefined, "part") === "op-key, agent",
+    `who decided, in the sentence's three forms: a name that shows nothing is none in each (${UNSEEN_NAMES.length} names), with an agent it is an agent with no name; a row that names nobody says so, the proposals' listing adding the cause a part cannot have; a name with no agent says why in a proposal's listing and in a decision's reply, and no more than the row does on a part's line (${reviewerText(listedBy("op-key", false), undefined, "part")})`);
+  // The name is asked whole, as the row asks it, and printed cut. One whose first 80 characters show nothing and a
+  // later one something is a reviewer to the row and a name to the line, which prints its cut; one of unseen
+  // characters alone, however long, is nobody to both (its cut's own ellipsis is not asked).
+  const cutOf = (n: string) => { const l = cleanedLine(n), k = [...l].slice(0, 80).join(""); return k === l ? l : `${k}…`; };
+  const lateName = `${UNSEEN.repeat(27)}k`, longUnseen = UNSEEN.repeat(30);
+  assert(cutOf(lateName).endsWith("…") && !cutOf(lateName).includes("k") && nameShown(lateName) === cutOf(lateName)
+      && decider({ reviewed_by: lateName, reviewed_by_agent: false })?.name === lateName && decidedBy({ reviewed_by: lateName, reviewed_by_agent: false }) === `   decided by: ${cutOf(lateName)}, no agent id recorded`
+      && [...cleanedLine(longUnseen)].length > 80 && nameShown(longUnseen) === "" && decider({ reviewed_by: longUnseen, reviewed_by_agent: false }) === null && decidedBy({ reviewed_by: longUnseen, reviewed_by_agent: false }) === NOBODY,
+    `a name is asked whole and printed cut: one that shows a letter past its 80th character is a reviewer to the row and to the line, and one of ${[...cleanedLine(longUnseen)].length} unseen characters is nobody to both`);
   // Review pass 4, what no row held of the block's first line and of a whole's verdict. A status is cut at twenty
   // code points and says so (the row above reads one that fits); a whole with no direction is worded as neither
   // direction (the second phrase in place of the third printed a direction no judge gave).

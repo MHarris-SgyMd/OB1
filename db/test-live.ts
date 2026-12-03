@@ -51,7 +51,7 @@ import { hashKey } from "../server-portable/auth.ts";
 import { MENDER_ACTOR } from "../server-portable/core/mend.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { reviewProposal } from "../server-portable/proposal-review.ts";
-import { PARTS_WAIT_KEY, reviewHint } from "../server-portable/render.ts";
+import { PARTS_WAIT_KEY, renderSupersessionProposals, reviewHint } from "../server-portable/render.ts";
 import { run as runMigrate, type MigrateOptions } from "./migrate.ts";
 import { abortedNote, run as runExtract, type ExtractOptions } from "./extract-entities.ts";
 import { currentSubjectSql, DOOR_GRANTS, filedTicketSql, heldSince, HUNG_MARK, JUDGE_ALARM, JUDGE_WINDOW_KEY, judgeHeld, judgeTrips, LEASE_MARGIN_S, MAX_ATTEMPTS, NAMING_WAIT, namedSince, POOL_GRANTS, PROBE_CAP, readJudgeWindow, recordSubject, RELEASE_WAIT, suspectWindowMs, sweepSubjects, type JudgeWindow, type SubjectSweepOptions, type SubjectWrite } from "./subject-sweep.ts";
@@ -17700,15 +17700,32 @@ if (want("16")) {
   // SMD-4446 PR 3a-1, review pass 5: a name that shows nothing names nobody on this line, as on the replies' since
   // that change's fourth pass (this door alone still tested the raw name and printed "decided by: , no agent id
   // recorded"). 114's trigger stamps the envelope's name as given, so the row is re-stamped under one of white space.
-  await sql.begin(async (tx) => {
-    await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "   ", via: "test-live" })}, true)`;
-    await tx`UPDATE supersession_proposals SET review_note = review_note WHERE id = ${undirected.id}::uuid`;
-  });
-  const blankNamed = await reviewerOf(undirected.id);
-  const listBlank = decidedBy((await consolidate("--list", "rejected")).out);
-  assert(blankNamed.by === "   " && blankNamed.agent === null && listBlank.length === 2
-      && listBlank.includes("decided by: not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer") && !listBlank.some((l) => /decided by: *,/.test(l)),
-    `a decision recorded under a name of white space alone names nobody on --list (${JSON.stringify(blankNamed.by)}: ${listBlank.join(" | ")})`);
+  // Review pass 6: and under a zero-width space, and under a word joiner and a soft hyphen, which the replies' cleaner
+  // keeps. Of white space alone the row passed with the rule taken out of this line; and the replies' line and the
+  // store's value each asked another question, so one decided row was nobody to --list, a name to the tool's text
+  // and a reviewer to its value. Every reader is asked here, of each name.
+  const NOBODY_LISTED = "decided by: not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
+  const UNSEEN_NAMES = ["   ", String.fromCodePoint(0x200b), ` ${String.fromCodePoint(0x2060, 0xad)} `];
+  const unseenRead: string[] = [];
+  for (const unseen of UNSEEN_NAMES) {
+    await sql.begin(async (tx) => {
+      await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: unseen, via: "test-live" })}, true)`;
+      await tx`UPDATE supersession_proposals SET review_note = review_note WHERE id = ${undirected.id}::uuid`;
+    });
+    const blankNamed = await reviewerOf(undirected.id);
+    const listBlank = decidedBy((await consolidate("--list", "rejected")).out);
+    const unseenStore = new SqlStore(URL_!, { max: 1 });
+    let unseenPage: Awaited<ReturnType<SqlStore["listSupersessionProposals"]>>;
+    try { unseenPage = await unseenStore.listSupersessionProposals({ status: "rejected" }); } finally { await unseenStore.close(); }
+    const valued = unseenPage.proposals.find((x) => x.id === undirected.id);
+    const told = decidedBy(renderSupersessionProposals({ ok: true, value: { status: "rejected", proposals: unseenPage.proposals, cursor: null, remaining: 0, pastCursor: false, reviewersRead: unseenPage.reviewersRead } } as never).content[0].text);
+    unseenRead.push([blankNamed.by === unseen && blankNamed.agent === null,
+      listBlank.length === 2 && listBlank.includes(NOBODY_LISTED) && listBlank.includes("decided by: consolidator (a key the registry has not classified)"),
+      unseenPage.reviewersRead === true && valued !== undefined && valued.reviewer === null,
+      told.length === 2 && told.includes(NOBODY_LISTED) && told.includes("decided by: consolidator, a key the registry has not classified")].map((ok) => (ok ? "y" : "n")).join(""));
+  }
+  assert(unseenRead.join() === "yyyy,yyyy,yyyy",
+    `a decision recorded under a name that shows nothing — white space, a zero-width space, a word joiner and a soft hyphen — names nobody at every reader: --list, the store's value and the tool's text (the row as stamped, --list, the value, the text, a name each: ${unseenRead.join()})`);
   const reAccepted = await consolidate("--accept", undirected.id, "--direction", "newer");
   assert(reAccepted.code === 0 && (await supersedesOf(green)) === blue && (await reviewerOf(undirected.id)).by === "consolidator",
     "…and accepted again under the key, the reviewer replaced and the pointer back as the cells below expect it");
@@ -21631,6 +21648,14 @@ if (want("16")) {
             const statusShort = (await decide(denv, "--status")).out.split("\n").find((l) => /^ {2}settled parts: /.test(l))?.trim() ?? "no settled parts line";
             const rebuildShort = (await runScript(["bun", join(HERE, "rebuild.ts"), "--url", URL_!, "--status"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, cwd: HERE }))
               .out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim() ?? "no parts line";
+            // Review pass 6: the question names the listing by its six arguments. A function of that name with others
+            // is no listing, and --parts answers the same hint there: asked by name alone, both lines named --parts.
+            await sql.unsafe(`CREATE FUNCTION list_settled_parts(text) RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+            const statusOther = (await decide(denv, "--status")).out.split("\n").find((l) => /^ {2}settled parts: /.test(l))?.trim() ?? "no settled parts line";
+            const rebuildOther = (await runScript(["bun", join(HERE, "rebuild.ts"), "--url", URL_!, "--status"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, cwd: HERE }))
+              .out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim() ?? "no parts line";
+            const partsOther = await decide(denv, "--parts");
+            await sql.unsafe(`DROP FUNCTION list_settled_parts(text)`);
             await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the161 });
             const partsBack = await decide(denv, "--parts", "stale");
             // The hint names the listing's file by the number and the name the tree gives it (review pass 2: the row
@@ -21641,6 +21666,8 @@ if (want("16")) {
               `on a brain without the listing --parts names its file, not a driver error; an unrelated error inside the listing is shown as itself; the file applied again, it lists (exit ${partsShort.code}, ${partsBoom.code}, ${partsBack.code}: ${partsShort.out.trim().split("\n").at(-1)?.slice(0, 120)})`);
             assert(statusShort.includes(` — ${LISTING_HINT}`) && !statusShort.includes("--parts all") && rebuildShort.endsWith(` (${LISTING_HINT})`) && !rebuildShort.includes("--parts stale"),
               `on a brain without the listing both status lines count the parts and give the listing's file, where each names --parts once the brain holds it (${statusShort.slice(0, 60)} … ${statusShort.slice(-70)}; rebuild: … ${rebuildShort.slice(-70)})`);
+            assert(statusOther === statusShort && rebuildOther === rebuildShort && partsOther.code === 1 && partsOther.out.includes(`--parts: ${LISTING_HINT}`),
+              `…and with a function of the listing's name that takes other arguments, each still gives the file: the listing is asked for by its six arguments (${statusOther.slice(-60)}; rebuild: … ${rebuildOther.slice(-60)}; --parts exit ${partsOther.code})`);
           }
           const lifeStatus = await decide(denv, "--status");
           const lifeDry = await decide(denv, "--dry-run");
