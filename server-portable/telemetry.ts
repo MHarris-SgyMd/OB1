@@ -929,11 +929,14 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
  * - `server`: the server ended it itself: a listen that asks for nothing this server sends is acknowledged and
  *   closed at once;
  * - `revoked`: the server ended it because its caller no longer stands (SMD-4493). Written first; the stream is
- *   then sent a closing frame and ended.
+ *   then sent a closing frame and ended;
+ * - `ordered`: the server ended it because an operator ordered its caller's streams ended (SMD-4493,
+ *   `end_listen_streams`). Written first, and the stream then ended, as a `revoked` one is. It is the one record
+ *   that an order was applied.
  * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
  */
-export type ListenEnd = "client" | "stop" | "server" | "revoked";
-const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked"]);
+export type ListenEnd = "client" | "stop" | "server" | "revoked" | "ordered";
+const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked", "ordered"]);
 
 /** A listen stream's end, as the route knows it: whose stream, how it ended, how long it was held, and its opening request's trace id. */
 export interface ListenEndRecord {
@@ -1012,26 +1015,30 @@ export function endListenStream(r: ListenEndRecord): void {
 /**
  * What a line of the MCP server's pass says (mcp-server/listen-pass.ts, SMD-4493), as fields: an outage as it
  * begins, with its cause in the line's own words and how many of the pass's requests had no answer; a pass answered
- * again, with the seconds since the pass that first was not; streams held for callers that cannot be asked of; and
- * a pass that threw, by its error's name.
+ * again, with the seconds since the pass that first was not; streams held for callers that cannot be asked of;
+ * a pass that threw, by its error's name; and, of an operator's orders to end a caller's streams, that an answer
+ * did not give them, with its cause and how many of the pass's answers gave none, and that they are read again.
  */
 export type ListenPassSaid =
   | { state: "unanswered"; cause: string; requests: number; unanswered: number }
   | { state: "answered"; after_s: number }
   | { state: "unasked"; streams: number }
-  | { state: "failed"; error: string };
+  | { state: "failed"; error: string }
+  | { state: "orders_unread"; cause: string; requests: number; unread: number }
+  | { state: "orders_read"; after_s: number };
 
 /**
- * A line of the pass as a log record, where log records are sent (SMD-4493, the maintainer's word of 2026-11-29):
- * named `ob1.listen_pass`, at WARN, or at INFO for the line that says a pass was answered again; its body the line
- * itself as `message` and what it says as fields; under no span. The line goes to the server's stderr all the same,
- * which the entry writes: this adds the record and nothing else, and throws nothing. A line carries no caller's
- * name and no digest, and neither does a record.
+ * A line of the pass as a log record, where log records are sent (SMD-4493; the maintainer's word of 2026-11-29
+ * for the four kinds of line there were then, and the author's for the two of orders unread): named
+ * `ob1.listen_pass`, at WARN, or at INFO for the lines that say a pass was answered again and that the orders are
+ * read again; its body the line itself as `message` and what it says as fields; under no span. The line goes to the
+ * server's stderr all the same, which the entry writes: this adds the record and nothing else, and throws nothing.
+ * A line carries no caller's name and no digest, and neither does a record.
  */
 export function sayListenPass(line: string, said: ListenPassSaid): void {
   try {
     if (!sdk) return;
-    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
+    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" || said.state === "orders_read" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
   } catch {}
 }
 
