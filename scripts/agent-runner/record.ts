@@ -45,7 +45,7 @@ export type OwedStep = {
   stands?: true;
   /** For a `branch`: the run's branch on GitHub is deleted only while it is still at this commit, the PR's head when it closed (cut 3b-3b). */
   sha?: string;
-  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or a published run's PR link. */
+  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or, on a record from before cut 3b-3b, a published run's PR link. */
   about?: CommentAbout;
 };
 
@@ -118,7 +118,7 @@ export type RunRecord = {
   /**
    * How a published run's PR ended for the runner, as step 0's reconcile read it (cut 3b-3b): merged, closed without
    * merging, handed to a person (`to`: who asked for changes, or whom the ticket was assigned or delegated to), or its
-   * claim taken while the PR was open (`why`, in the runner's words). Its comment is said from it. A record without
+   * claim taken while the PR was open; `why`, in the runner's words, for a hand-over and a take-over. Its comment is said from it. A record without
    * the field had no PR, or its PR is still open.
    */
   prEnd?: { state: "merged" | "closed" | "handed" | "taken"; at: string; to?: string; why?: string };

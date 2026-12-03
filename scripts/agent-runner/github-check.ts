@@ -529,7 +529,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("deleteOutcome: deleted, refused (read where it is), or failed (retry)", () => {
       const ref = `refs/heads/${BRANCH}`;
-      ok("deleted" in deleteOutcome({ code: 0, stdout: `To x\n-\t:${ref}\t[deleted]\nDone\n`, stderr: "" }, BRANCH) && deleteOutcome({ code: 0, stdout: `-\t:${ref}\t[deleted]\n`, stderr: "" }, BRANCH).deleted, "a `-` line is deleted");
+      ok(deleteOutcome({ code: 0, stdout: `To x\n-\t:${ref}\t[deleted]\nDone\n`, stderr: "" }, BRANCH).deleted && deleteOutcome({ code: 0, stdout: `-\t:${ref}\t[deleted]\n`, stderr: "" }, BRANCH).deleted, "a `-` line is deleted");
       const stale = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[rejected] (stale info)\n`, stderr: "" }, BRANCH);
       ok(!stale.deleted && stale.refused && stale.passing && stale.detail.includes("stale info"), "a `!` line is refused, with git's words; git's own lease check may be mended by a retry");
       const ruled = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[remote rejected] (protected branch hook declined)\n`, stderr: "" }, BRANCH);
@@ -581,7 +581,7 @@ export async function selfCheck(): Promise<number> {
       ok(!unread.ok && !unread.left && unread.detail.includes("500") && !unread.detail.includes(TOKEN.slice(4, 30)), "where it is can't be read: retried, GitHub's words scrubbed of the token");
     });
 
-    await section("deleteBranch: refused before a token is minted — another prefix, no full commit, a tampered config", async () => {
+    await section("deleteBranch: refused, or failing, before anything is pushed — another prefix, no full commit, a tampered config, no token, a throwing git", async () => {
       const f = refRoute(target);
       const c = deleter(target, f);
       const other = await c.deleteBranch("main", tip);

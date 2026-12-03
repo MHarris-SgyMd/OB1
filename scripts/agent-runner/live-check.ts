@@ -31,7 +31,7 @@ type FetchScenario = {
   brain?: "stable" | "canary" | "down";
   claim?: "claimed" | "closed" | "held" | "error";
   release?: "released" | "unattributed" | "error" | "closed-meanwhile";
-  /** Run once the brain has answered a release (cut 3b-3b review pass 4: the record write after it failing). */
+  /** Run when a release reaches the brain, before its answer reaches the runner (cut 3b-3b review pass 4: the record write after it failing). */
   onRelease?: () => void;
   /** The renewal before a publish (cut 3b-2b), answered for publish.ts's real sequence; the week's renewal after it is always clean. */
   renew?: "clean" | "taken-over" | "refused";
@@ -479,7 +479,7 @@ export async function selfCheck(): Promise<number> {
       const relRun = runOf("released-says-run", "work-failure");
       relM.input.deps.run = async () => relRun;
       await liveRun(relM.input);
-      ok(readRecord(relRun.dir).claimEnd === "released" && !existsSync(tokenPath(relDir)), "a release that lands: the record says so (claimEnd) before the token is deleted");
+      ok(readRecord(relRun.dir).claimEnd === "released" && !existsSync(tokenPath(relDir)), "a release that lands: the record says so (claimEnd), and the token is deleted");
       if (process.getuid?.() !== 0) {
         // The record write that says the claim had ended fails: the token is kept for step 0, which then releases again
         // and finds it ended, rather than reading a token gone as its own release landing (cut 3b-3b review pass 4).
@@ -496,7 +496,7 @@ export async function selfCheck(): Promise<number> {
         relRo.input.deps.run = async () => relRoRun;
         await liveRun(relRo.input);
         chmodSync(relRoRun.dir, 0o700);
-        ok(existsSync(tokenPath(relRoDir)) && readRecord(relRoRun.dir).owed.some((o) => o.kind === "release"), "a release that lands, its record write failing: the token kept too, so step 0 releases again and reads its own reason");
+        ok(existsSync(tokenPath(relRoDir)) && readRecord(relRoRun.dir).owed.some((o) => o.kind === "release"), "a release that lands, its record write failing: the token kept too, its release still owed for step 0");
         const mark = publishing("mark-fails", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
         chmodSync(mark.run.dir, 0o500);
         await liveRun(mark.input);

@@ -353,7 +353,7 @@ export function pushCommand(opts: { bareRepo: string; remote: string; branch: st
 /** git push's fixed words: GIT_SAFE, hooks off, no tags, no signing, from the bare repository, porcelain output. */
 const PUSH_ARGS = (bareRepo: string): string[] => [...GIT_SAFE, "-c", "core.hooksPath=/dev/null", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-C", bareRepo, "push", "--porcelain", "--no-verify", "--no-follow-tags"];
 
-/** git's environment with the token as an `http.extraheader` scoped to `https://github.com/` (pushCommand). */
+/** git's environment with the token as an `http.extraheader` scoped to `https://github.com/` (pushCommand, deleteCommand). */
 const tokenEnv = (home: string, token: string): Record<string, string> => ({
   ...gitEnv(home),
   GIT_CONFIG_COUNT: "1",
@@ -591,7 +591,7 @@ const READ_PAGES = 5;
 
 /**
  * The reads step 0's reconcile makes of a published run (cut 3b-3b, reconcile.ts `PublishedGitHub`): the run's PR, who
- * asked for changes on it, the App's PRs from its branch, and CI's runs on a commit. They read a public repository as the
+ * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, and CI's runs on a commit. They read a public repository as the
  * dry run does (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else
  * unauthenticated; never with the App's token, which holds no read of CI (decision 13). Nothing they return is the
  * agent's text: GitHub's words go through `said`, and a login only when it is shaped like one. None throws.

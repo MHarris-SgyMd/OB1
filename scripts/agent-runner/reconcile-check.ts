@@ -25,13 +25,13 @@ const CLAUDE = "/opt/claude/2.1.319/claude";
 
 type FetchScenario = {
   brain?: "stable" | "down";
-  /** Run after the brain answers a release, or a renewal (review pass 3: a record write that fails just then). */
+  /** Run when a release, or a renewal, reaches the brain, before its answer reaches the runner (review pass 3: a record write failing just then). */
   onRelease?: () => void;
   onRenew?: () => void;
   release?: "released" | "already" | "already-own" | "already-closed" | "ended" | "unattributed" | "unattributed-final" | "refused" | "notfound" | "error";
-  /** The renewal's answer (cut 3b-3b): renewed, renewed on a closed ticket, revived with another claim made meanwhile or with those unreadable, ended (by board-sync on a closed ticket), the work claimed, the registry unable to attribute the key, or a broken transport. */
+  /** The renewal's answer (cut 3b-3b): renewed, renewed on a closed ticket, revived with another claim made meanwhile or with those unreadable, ended (by board-sync on a closed ticket), the work claimed, the registry unable to attribute the key, a refusal of the key (CLAIM_NOT_YOURS), no such claim, or a broken transport. */
   renew?: "renewed" | "closed" | "revived" | "unreadable" | "ended" | "ended-closed" | "claimed" | "unattributed" | "refused" | "notfound" | "error";
-  /** The ticket's claims, listed (cut 3b-3b review pass 1): only the run's own, another renewed after the lease's end, or a list that fails. */
+  /** The ticket's claims, listed (cut 3b-3b review passes 1-5): the run's own and an older one, another made after the lease's end, a list that fails, the other behind a second page, another without the run's own, or the run's own released with its record's reason or another's. */
   list?: "own" | "other" | "fail" | "paged" | "noown" | "released-own" | "released-other";
 };
 function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { url: string; body: string }[] } {
@@ -694,7 +694,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     // Published runs (cut 3b-3b): a record whose draft PR was open, its claim's token at a week's lease.
-    const H = "c".repeat(40);
+    const H = PR_HEAD;
     const pubWorld = (more: (r: RunRecord) => void = () => {}) => {
       const w = world((r) => { r.step = "publish"; r.pr = 12; r.head = H; more(r); });
       writeToken(claimsDir(w.runnerDir), { id: "claim-1", token: `wc_${"a".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 604800 });

@@ -469,9 +469,8 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
 
   // Step 9 / CLAUDE.md step 5 — the PR is open, so bump the claim to a week. Write the token to the week lease regardless
   // of the renewal below landing: a transport failure here must not leave the token at the day lease, which step 0 would
-  // then keep renewing with and let an open-PR claim lapse over a weekend (the runner ticks only in business hours). The
-  // brain is live at the day lease the step-8 renewal set, so the renewal here is a best-effort immediate bump. Written
-  // before the record names the PR, so a stop between the two leaves no published run at the day's lease.
+  // then keep renewing with and let an open-PR claim lapse over a weekend (the runner ticks only in business hours).
+  // Written before the record names the PR, so a stop between the two leaves no published run at the day's lease.
   try {
     writeToken(claimsDir(deps.runnerDir), { id: input.claimId, token: input.token, ticket: input.ticket, piece: input.piece ?? null, lease_seconds: input.leaseWeekSeconds });
   } catch {
@@ -489,6 +488,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   } catch {
     // The PR is open; don't unpublish over a record-write failure.
   }
+  // The brain is live at the day lease the step-8 renewal set, so this renewal is a best-effort immediate bump.
   try {
     await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds });
   } catch {

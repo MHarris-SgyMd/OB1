@@ -310,15 +310,15 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       }
       owed.push(...recordOwed.map((o) => `${o.kind}: ${o.why}`));
       // The outcome stays unset: the run isn't settled until step 0's reconcile reads its PR (a record with an outcome
-      // and nothing owed is finished, and a finished record is never reconciled).
-      // publish.ts owes its PR link's comment in the record itself, written with the PR's number: not twice.
-      // The PR's number too, if publish.ts's own record write failed: else step 0 would find the PR again and owe its
-      // link once more.
+      // and nothing owed is finished, and a finished record is never reconciled). The PR's number is written too, if
+      // publish.ts's own write of it failed (else step 0 would find the PR again and owe its link once more). publish.ts
+      // owes the link's comment in the record itself, so it isn't owed twice; once said, its owing comes off, though
+      // publish.ts's own removal didn't land (review pass 3).
+      const isLink = (o: OwedStep): boolean => o.kind === "comment" && o.about === "pr-link";
       settle(result.dir, (r) => {
         if (r.pr === null && res.prNumber !== null) r.pr = res.prNumber;
-        // Said already (publish.ts's own removal of it may not have landed): not owed again (review pass 3).
-        if (res.commented) r.owed = r.owed.filter((o) => !(o.kind === "comment" && o.about === "pr-link"));
-        r.owed.push(...recordOwed.filter((o) => !(o.kind === "comment" && o.about === "pr-link" && r.owed.some((x) => x.kind === "comment" && x.about === "pr-link"))));
+        if (res.commented) r.owed = r.owed.filter((o) => !isLink(o));
+        r.owed.push(...recordOwed.filter((o) => !(isLink(o) && r.owed.some(isLink))));
       });
       return { stage: "published", claimId, outcome: "published", ran: true, handedBack: false, commented: res.commented, released: "held", owed, notes, prUrl: res.prUrl, detail: `published: draft PR #${res.prNumber}` };
     }

@@ -102,15 +102,15 @@ export function entityNotFound(message: string): boolean {
   return /^Linear GraphQL error: .*\bEntity not found\b/i.test(message) || (/^Linear returned HTTP 400\b/.test(message) && /"message"\s*:\s*"Entity not found/i.test(message));
 }
 
-/**
- * A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an
- * owed move or relabel, so a late retry never undoes what a person did meanwhile. `gone` when Linear has no such ticket
- * (deleted), or answers it under another identifier (moved to another team): a person's act, so what was owed on it is
- * dropped.
- */
-export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true };
 /** Someone a ticket is assigned or delegated to (cut 3b-3b): Linear's name for them, when it gave one. */
 export type Person = { name: string | null };
+/**
+ * A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an
+ * owed move or relabel, so a late retry never undoes what a person did meanwhile, and whom it is assigned or delegated
+ * to, a published run's hand-over (cut 3b-3b). `gone` when Linear has no such ticket (deleted), or answers it under
+ * another identifier (moved to another team): a person's act, so what was owed on it is dropped.
+ */
+export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true };
 const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds assignee { id name } delegate { id name } } }`;
 export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow> {
   try {

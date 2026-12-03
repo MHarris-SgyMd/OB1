@@ -217,7 +217,8 @@ const LIST_PAGES = 10;
 /**
  * A ticket's claims, lapsed and released ones among them (GET /v1/claims, `include_ended`, paged to the end): CLAUDE.md
  * step 4's check when a claim may have lapsed, for a claim made or renewed on its work after its lease ran out (cut 3b-3b
- * review pass 1). A claim row that can't be read, or a page past the tenth, is a problem, never a shorter list.
+ * review pass 1), and the read of a claim whose token is gone while its release is owed (review pass 5). A claim row
+ * that can't be read, or a page past the tenth, is a problem, never a shorter list.
  */
 export async function listClaims(fetchImpl: Fetch, base: string, key: string, ticket: string): Promise<{ ok: true; claims: ClaimRow[] } | { ok: false; detail: string }> {
   const claims: ClaimRow[] = [];
