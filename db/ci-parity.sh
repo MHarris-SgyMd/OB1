@@ -435,6 +435,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/live-check.ts --self-check
   nodb .                 scripts/agent-runner/publish-check.ts --self-check
   nodb .                 scripts/agent-runner/precheck-check.ts --self-check
+  nodb .                 scripts/agent-runner/reconcile-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts
@@ -472,6 +473,7 @@ free_rows() {
   nodb db                 claim-report.ts --self-check
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
+  nodb .                 recipes/_shared/test-atomize-text.mjs
   at_row ''
   printf '%s %s\n' "$WALKED" "$RAN" > "$NOW_FILE.rows"
   return "$FAILED"

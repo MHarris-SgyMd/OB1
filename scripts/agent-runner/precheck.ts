@@ -19,7 +19,7 @@
 
 import { strict, type Gql } from "../../db/linear-api.ts";
 import { readBoard, readBranchPrs, readBranches, readClaims, readOpenPrs, type Config, type Fetch, type Runner } from "./facts.ts";
-import { BACKLOG, IN_PROGRESS } from "./board.ts";
+import { BACKLOG, IN_PROGRESS, entityNotFound } from "./board.ts";
 import { botLogin, scrubToken } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { maskTokens } from "./text.ts";
@@ -195,13 +195,7 @@ export function sayReasons(reasons: string[]): string {
   return `${said.join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
 
-/**
- * Linear's answer for an issue that doesn't exist (deleted), in both forms db/linear-api.ts throws it: as a GraphQL
- * error (`strict`), or with HTTP 400 and the error in the body, as db/board-findings.ts reads it.
- */
-export function entityNotFound(message: string): boolean {
-  return /^Linear GraphQL error: .*\bEntity not found\b/i.test(message) || (/^Linear returned HTTP 400\b/.test(message) && /"message"\s*:\s*"Entity not found/i.test(message));
-}
+export { entityNotFound } from "./board.ts";
 
 /** The ticket's title, description and state, read fresh by its identifier. */
 const ISSUE_TEXT_QUERY = `query($id: String!) { issue(id: $id) { identifier title description trashed archivedAt state { name type } } }`;

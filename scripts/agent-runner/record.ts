@@ -1,25 +1,31 @@
 /**
  * record.ts — a run's record (SMD-4087 cut 2b; docs/agent-runner.md, "Secrets and records", "A run, step by step").
  * Each run has a directory under the runner's state (`runs/<run>/`) holding the run's facts as JSON (`record.json`),
- * the session artefacts (settings, guard logs, streams, written there by session.ts), the bundle and the diff. The
- * agent never writes the record: it sits outside the clone, and the record file is written owner-only, never through a
- * link. SMD-4091's report reads these records; cut 3's reconcile reads the outcome and the steps still owed.
+ * the bundle and the diff, and in a `record/` directory beside them the session artefacts (settings, guard logs,
+ * streams, written there by session.ts; live-run.ts sessionPaths). A session's command line names its settings there,
+ * which is how step 0 finds a dead run's leftover sessions (reconcile.ts strayProcesses). The agent never writes the
+ * record: it sits outside the clone, and the record file is written owner-only, never through a link, whole or not at
+ * all (writeRecord). SMD-4091's report reads these records; step 0's reconcile reads the outcome and the steps owed.
  *
  * This module is the record's shape and its I/O. It starts no session and runs no git; cut 2b's run orchestration
  * (2b-2) and the gate (gate.ts) fill the fields.
  */
 
-import { mkdirSync, readdirSync } from "node:fs";
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { readNoFollow, writeNoFollow } from "./session.ts";
+import { readNoFollow } from "./session.ts";
 import type { Bound } from "./size.ts";
 
 /** The steps a run passes through, in order. Cut 2b reaches `gate`; the claim, publish and end are cuts 2c and 3. */
 export const STEPS = ["lock", "gates", "select", "claim", "prepare", "work", "review", "gate", "publish", "end"] as const;
 export type Step = (typeof STEPS)[number];
 
-/** How a run ended, or null while it runs. A work failure hands the ticket to a person; an environment failure keeps the label (docs, "On a failure"). */
-export const OUTCOMES = ["published", "work-failure", "env-failure", "handed-over", "no-op"] as const;
+/**
+ * How a run ended, or null while it runs. A work failure hands the ticket to a person; an environment failure keeps the
+ * label (docs, "On a failure"). `passed`: the run passed its gate, was not asked to publish, and was handed back for a
+ * person to publish from its bundle (cut 3b-3a; before it, such a record kept no outcome and never read finished).
+ */
+export const OUTCOMES = ["published", "work-failure", "env-failure", "handed-over", "no-op", "passed"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before publishing): step 0 retries it each tick (cut 3). */
@@ -78,8 +84,21 @@ export type RunRecord = {
    * from it in the runner's own words (live.ts `stopWords`). A record without the field never stopped a publish.
    */
   stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean };
-  /** The worker session's process group, for the signal handling and reconcile (step 0). */
+  /** The worker session's process group, for the signal handling and reconcile (step 0). Nothing writes it yet: step 0's reconcile finds a dead run's processes by its run directory instead (reconcile.ts `strayProcesses`). */
   pgid: number | null;
+  /**
+   * Set by step 0's reconcile (cut 3b-3a) when it found the run dead, its record still open: the step it had reached,
+   * and when it was found. Its hand-back comment, retried if owed, is said from it. A record without the field was
+   * never found dead.
+   */
+  died?: { step: Step; at: string };
+  /**
+   * What step 0's reconcile's guarded hand-back came to when the ticket allowed only part of it, or none (cut 3b-3a):
+   * moved to Backlog alone (it was no longer labelled `agent-ready`), relabelled alone (it was no longer In Progress),
+   * or left as a person left it. A retried comment says it (live.ts Relabelled). A record without the field had its
+   * hand-back land whole, or still owes it.
+   */
+  handed?: "moved" | "labelled" | "left";
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */
@@ -166,9 +185,44 @@ export function startRecord(state: string, fields: { run: string; ticket: string
   return record;
 }
 
-/** Writes a record to its directory's `record.json`, pretty and newline-terminated, owner-only and never through a link. */
+/**
+ * Writes a record to its directory's `record.json`, pretty and newline-terminated, owner-only and never through a link,
+ * whole or not at all (cut 3b-3a review pass 2): the text goes to a temp file beside it, created new (never through a
+ * link), written in full and synced, then renamed over `record.json`. A runner that stops mid-write, or a disk that
+ * fills, leaves the old record whole, never a torn one step 0 can't read.
+ */
 export function writeRecord(dir: string, record: RunRecord): void {
-  writeNoFollow(recordFile(dir), `${JSON.stringify(record, null, 2)}\n`);
+  const file = recordFile(dir);
+  const tmp = `${file}.${process.pid}.tmp`;
+  const text = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    for (let at = 0; at < text.length; ) at += writeSync(fd, text, at, text.length - at);
+    fsyncSync(fd);
+  } catch (e) {
+    closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  closeSync(fd);
+  try {
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  // The rename itself is made durable: the directory synced, where the system allows it.
+  try {
+    const dfd = openSync(dir, constants.O_RDONLY);
+    try {
+      fsyncSync(dfd);
+    } finally {
+      closeSync(dfd);
+    }
+  } catch {
+    // A directory that can't be opened or synced here: the rename stands, as the system keeps it.
+  }
 }
 
 /** Reads a run's record. Throws if it isn't there or isn't a record. */
@@ -186,25 +240,41 @@ export function updateRecord(dir: string, change: (r: RunRecord) => void): RunRe
   return record;
 }
 
-/** Every run directory under a state, newest first (the names sort by time). A record that won't parse is skipped, its name returned for the caller to note. */
-export function listRuns(state: string): { runs: string[]; unreadable: string[] } {
+/**
+ * Every run directory under a state, newest first (the names sort by time). A record that won't parse is skipped, its
+ * name returned for the caller to note. What isn't a run (a file such as `.DS_Store`, or a directory with no
+ * `record.json`, as a run that stopped between making its directory and writing its first record leaves) is neither.
+ * Only a path that isn't there is passed over: one that can't be read (permissions, an I/O error) is unreadable, never
+ * taken for absent. `exists` is false when the runs directory isn't there or can't be read: a caller that acts on a
+ * run's absence (step 0's orphan sweep) must not take either for an empty directory.
+ */
+export function listRuns(state: string): { runs: string[]; unreadable: string[]; exists: boolean } {
   let names: string[];
   try {
     names = readdirSync(runsDir(state)).sort().reverse();
   } catch {
-    return { runs: [], unreadable: [] };
+    return { runs: [], unreadable: [], exists: false };
   }
   const runs: string[] = [];
   const unreadable: string[] = [];
   for (const name of names) {
+    const dir = runDir(state, name);
     try {
-      readRecord(runDir(state, name));
+      // A link is never a run: step 0 deletes a dead run's clone, and must not follow one out of `runs/`.
+      if (!lstatSync(dir).isDirectory()) continue;
+      lstatSync(recordFile(dir));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable.push(name);
+      continue;
+    }
+    try {
+      readRecord(dir);
       runs.push(name);
     } catch {
       unreadable.push(name);
     }
   }
-  return { runs, unreadable };
+  return { runs, unreadable, exists: true };
 }
 
 /** A record is finished when it ended (an outcome is set) and nothing is owed; step 0 reconciles the rest (cut 3). */
