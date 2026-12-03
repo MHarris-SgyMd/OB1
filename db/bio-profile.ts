@@ -21,10 +21,12 @@
  *   2. Asks the brain's chat model (`--model`, else OB1_BIO_MODEL, else OB1_METADATA_MODEL) once, through the core's
  *      providerCall: the egress gate judges each source row and the previous profile, as the worker key, before
  *      anything is sent. The previous profile goes only when its tier, the patterns and the gate allow it and none of
- *      the sources it was written from (`derived_from`) is now restricted or gone. The text goes in two envelopes the
- *      model is told to treat as data.
- *   3. Writes the profile: the subject's existing one (`metadata.generated_by = 'consolidation-bio'`, `artifact_type =
- *      'biographical_profile'`, `subject`) rewritten through update_thought, else a new thought through upsert_thought,
+ *      the sources it was written from (`derived_from`) is now restricted or gone. Held back as restricted, it is
+ *      rewritten from the sources alone (with none left, the run fails, saying it still carries them); held back by the
+ *      gate alone, it is kept and the run fails. The text goes in two envelopes the model is told to treat as data.
+ *   3. Writes the profile, under a transaction lock on the subject: the subject's existing one, looked up again under
+ *      the lock (`metadata.generated_by = 'consolidation-bio'`, `artifact_type = 'biographical_profile'`, `subject` in
+ *      any case), rewritten through update_thought, else a new thought through upsert_thought,
  *      each with its vector (the core's embedder, gated; refused, the row is written without one and the run says so),
  *      `derived_from` its sources, trust agent, the worker key as its actor. Then, on a brain that has
  *      `schemas/entity-extraction`'s `consolidation_log` (the maintainer's call, 2026-12-03), a row there too.
@@ -55,6 +57,12 @@ export const ARTIFACT_TYPE = "biographical_profile";
 /** The door this script writes through (thought_audit.origin) and its source label. */
 export const VIA = "db/bio-profile.ts";
 export const SOURCE = "bio-profile";
+/**
+ * What lets the rows out, said where a run is refused (review pass 2: the advice steered to source and type terms, which
+ * read each row's own metadata.source and metadata.type — and the extractor's decisions and journals are typed
+ * `observation`, so `type:decision` does not reach them, and a profile the vendored worker wrote has neither).
+ */
+export const ALLOW_ADVICE = "set OB1_WORKER_KEY and allow actor:<its name> in OB1_EGRESS_ALLOW, which lets every source and the profile out, or declare the chat endpoint local (OB1_LLM_LOCAL=1). A source: or type: term reads each row's own metadata.source and metadata.type: the extractor's decisions and journals are typed observation, and a profile the vendored worker wrote has neither.";
 
 export type SourceKind = "person_note" | "decision" | "journal";
 export type SourceThought = { id: string; content: string; kind: SourceKind; created_at: unknown; metadata: Record<string, unknown> | null; bytes?: number };
@@ -149,30 +157,37 @@ export async function readSources(sql: SQL, opts: { name: string | null; hasColu
 
 export type Profile = { id: string; content: string; metadata: Record<string, unknown> | null; bytes: number; tier_held: boolean; derived_from: unknown };
 
-/** The subject's profile, the newest the recipe's discriminator names, and whether its own tier (key or column) holds it back. */
-export async function existingProfile(sql: SQL, subject: string, hasColumn: boolean): Promise<Profile | null> {
+/**
+ * The subject's profile, the newest the recipe's discriminator names, its subject matched in any case (review pass 2:
+ * `--name "sarah chen"` wrote a second profile beside "Sarah Chen"'s), and whether its own tier (key or column) holds it
+ * back.
+ */
+export async function existingProfile(sql: Pick<SQL, "unsafe" | "array">, subject: string, hasColumn: boolean): Promise<Profile | null> {
   const [row] = (await sql.unsafe(
     `SELECT id::text AS id, content, metadata, octet_length(content) AS bytes, derived_from,
             NOT (true${tierExcluded(hasColumn, "$4")}) AS tier_held
        FROM thoughts
-      WHERE metadata->>'generated_by' = $1 AND metadata->>'artifact_type' = $2 AND metadata->>'subject' = $3
+      WHERE metadata->>'generated_by' = $1 AND metadata->>'artifact_type' = $2 AND lower(metadata->>'subject') = lower($3)
       ORDER BY created_at DESC, id LIMIT 1`,
     [GENERATED_BY, ARTIFACT_TYPE, subject, sql.array([...HELD_TIERS], "TEXT")],
   )) as Profile[];
   return row ?? null;
 }
 
+/** The transaction lock a write takes on its subject, so two runs at once write one profile (review pass 2). */
+export const subjectLock = (subject: string) => `db/bio-profile.ts:${subject.toLowerCase()}`;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * How many of a profile's sources (its `derived_from`) are now held back — tiered restricted by key or column, rated
+ * The ids of a profile's sources (its `derived_from`) now held back — tiered restricted by key or column, rated
  * restricted by the patterns over their text — or gone: the profile summarizes them, so its text carries what they said,
  * and sending it would send that (review pass 1). A profile the vendored worker wrote names no sources, and is judged on
  * its own tier and text alone.
  */
-export async function taintedSources(sql: SQL, derivedFrom: unknown, hasColumn: boolean): Promise<number> {
+export async function taintedSources(sql: SQL, derivedFrom: unknown, hasColumn: boolean): Promise<string[]> {
   const ids = [...new Set((Array.isArray(derivedFrom) ? derivedFrom : []).filter((v): v is string => typeof v === "string" && UUID.test(v)))];
-  if (ids.length === 0) return 0;
+  if (ids.length === 0) return [];
   const rows = (await sql.unsafe(
     `SELECT id::text AS id, octet_length(content) AS bytes, NOT (true${tierExcluded(hasColumn, "$2")}) AS tier_held
        FROM thoughts WHERE id = ANY($1::uuid[])`,
@@ -180,7 +195,8 @@ export async function taintedSources(sql: SQL, derivedFrom: unknown, hasColumn: 
   )) as { id: string; bytes: number; tier_held: boolean }[];
   const standing = rows.filter((r) => !r.tier_held);
   const patterned = await heldByPatterns(sql, standing.map((r) => ({ id: r.id, sent: "", bytes: r.bytes })), HELD_TIERS);
-  return ids.length - standing.length + patterned.size;
+  const fine = new Set(standing.filter((r) => !patterned.has(r.id)).map((r) => r.id));
+  return ids.filter((i) => !fine.has(i.toLowerCase()));
 }
 
 /** The gate's subject for a row the prompt sends: the row's own metadata (its source, type and topics), the worker key, the text. */
@@ -256,7 +272,9 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   const subjectName = args.name ?? "self";
 
   const id = await workerIdentity(url, process.env, {
-    noKeyWarning: `  note: OB1_WORKER_KEY is not set — the profile is written as "${SOURCE}", with no key as its actor; allow it by source or type, not actor:<key>.`,
+    noKeyWarning: cfg.chat.local
+      ? `  note: OB1_WORKER_KEY is not set — the profile is written as "${SOURCE}", with no key as its actor.`
+      : `  note: OB1_WORKER_KEY is not set — the profile is written as "${SOURCE}", with no key as its actor. Under the default deny, ${ALLOW_ADVICE}`,
   });
   if (!id.ok) {
     console.error(id.message);
@@ -281,28 +299,39 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     ...(previous && !previous.tier_held ? [{ id: previous.id, sent: previousSent, metadata: previous.metadata, bytes: previous.bytes }] : []),
   ], leaves, keyName);
   const sources = read.filter((r) => verdicts.get(r.id) === "send");
-  const sensitive = read.filter((r) => verdicts.get(r.id) === "sensitive").length;
-  const refused = read.filter((r) => verdicts.get(r.id) === "egress").length;
-  if (sensitive > 0) console.error(`  left out ${sensitive} source(s) the sensitivity patterns rate restricted`);
-  if (refused > 0) console.error(`  left out ${refused} source(s) the egress policy keeps on the box`);
-  // The previous profile goes only when it, and every source it was written from, may (review pass 1): held back, the
-  // profile is rewritten in place from the sources alone.
+  const kinds = (rows: readonly SourceThought[]) =>
+    `${rows.filter((s) => s.kind === "person_note").length} person notes, ${rows.filter((s) => s.kind === "decision").length} decisions, ${rows.filter((s) => s.kind === "journal").length} journals`;
+  const sensitive = read.filter((r) => verdicts.get(r.id) === "sensitive");
+  const refused = read.filter((r) => verdicts.get(r.id) === "egress");
+  if (sensitive.length > 0) console.error(`  left out ${sensitive.length} source(s) the sensitivity patterns rate restricted (${kinds(sensitive)})`);
+  if (refused.length > 0) console.error(`  left out ${refused.length} source(s) the egress policy keeps on the box (${kinds(refused)})`);
+  console.log(`  sources: ${sources.length} (${kinds(sources)})${previous ? `; previous profile ${previous.id}` : "; no previous profile"}`);
+  // The previous profile goes only when it, and every source it was written from, may (review pass 1). Held back as
+  // restricted, the profile is rewritten from the sources alone, which takes the restricted text out of it. Held back by
+  // the egress policy alone, it is kept: a rewrite without it would drop what it holds (review pass 2: a narrow allow
+  // term rewrote a seven-source profile from one).
   let previousText: string | null = null;
+  let restrictedWhy: string | null = null;
   if (previous) {
-    const tainted = previous.tier_held ? 0 : await taintedSources(sql, previous.derived_from, hasColumn);
-    const why = previous.tier_held ? "its own tier is restricted"
+    const tainted = previous.tier_held ? [] : await taintedSources(sql, previous.derived_from, hasColumn);
+    restrictedWhy = previous.tier_held ? "its own tier is restricted"
       : verdicts.get(previous.id) === "sensitive" ? "the sensitivity patterns rate it restricted"
-      : verdicts.get(previous.id) === "egress" ? "the egress policy keeps it on the box"
-      : tainted > 0 ? `${tainted} of the sources it was written from are now restricted or gone`
+      : tainted.length > 0 ? `${tainted.length} of the sources it was written from ${tainted.length === 1 ? "is" : "are"} now restricted or gone: ${tainted.join(", ")}`
       : null;
-    if (why) console.error(`  the previous profile ${previous.id} is not sent (${why}): it is rewritten from the sources alone`);
+    if (!restrictedWhy && verdicts.get(previous.id) === "egress") {
+      console.error(`  the previous profile ${previous.id} is kept: the egress policy keeps it on the box, and a rewrite without it would drop what it holds. Nothing was sent. To rewrite it, ${ALLOW_ADVICE}`);
+      return 1;
+    }
+    if (restrictedWhy) console.error(`  the previous profile ${previous.id} is not sent (${restrictedWhy})${sources.length > 0 ? ": it is rewritten from the sources alone" : ""}`);
     else previousText = previousSent;
   }
-  const count = (k: SourceKind) => sources.filter((s) => s.kind === k).length;
-  console.log(`  sources: ${sources.length} (${count("person_note")} person notes, ${count("decision")} decisions, ${count("journal")} journals)${previous ? `; previous profile ${previous.id}` : "; no previous profile"}`);
   if (sources.length === 0) {
-    if (refused > 0) {
-      console.error(`  the egress policy refuses every source: nothing was sent. Declare the chat endpoint local (OB1_LLM_LOCAL=1), or allow the rows in OB1_EGRESS_ALLOW (${keyName ? `actor:${keyName}, or ` : ""}by source or type).`);
+    if (previous && restrictedWhy && !previous.tier_held) {
+      console.error(`  nothing was written: no source is left to rewrite the profile ${previous.id} from, and it still carries what it was written from. Mark it restricted (its metadata.sensitivity_tier), or delete it.`);
+      return 1;
+    }
+    if (refused.length > 0) {
+      console.error(`  the egress policy refuses every source: nothing was sent. To send them, ${ALLOW_ADVICE}`);
       return 1;
     }
     console.log("  no source thoughts: nothing to write a profile from (person notes, decisions, or the last 90 days' journals)");
@@ -318,7 +347,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   } catch (e) {
     const kind = classifyError(e);
     console.error(`  synthesis ${kind === "transient" ? "failed (transient, gave up)" : "failed"}: ${(e as Error).message}`);
-    if ((e as { kind?: string }).kind === "egress") console.error("  nothing was sent. Declare the chat endpoint local (OB1_LLM_LOCAL=1), or allow the rows in OB1_EGRESS_ALLOW.");
+    if ((e as { kind?: string }).kind === "egress") console.error(`  nothing was sent. To send it, ${ALLOW_ADVICE}`);
     return 1;
   }
   console.log(`  synthesized ${profile.length} chars from ${sent.length} source(s)`);
@@ -341,33 +370,42 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   const embedded = gate.embeddings.allowed ? await createEmbedder(() => cfg, { rememberRefusal: false }).embedCapture(profile, embedSubject) : undefined;
   const derivedFrom = sent.map((s) => s.id);
   const store = new SqlStore(url, { max: 1 });
-  let thoughtId: string;
-  let action: "created" | "updated";
+  let thoughtId = "";
+  let action: "created" | "updated" = "updated";
+  let refusal: string | null = null;
   try {
-    if (previous) {
-      const r = await store.updateThought({
-        // Trust declared in the patch, as the capture declares it in its event: an edit sends no event, and a new text
-        // with no declaration is stamped the key's own kind (review pass 1: an operator key's rewrite read operator).
-        id: previous.id, content: profile, metadataPatch: { ...metadata, trust: "agent" }, actor,
-        ...(embedded ? { embedding: embedded.embedding, chunks: embedded.chunks, embeddingModel: embedded.model } : {}),
-        provenance: { derivedFrom },
-      });
-      if (!r.ok) {
-        console.error(`  the profile ${previous.id} was not rewritten: update_thought refused (${r.error})`);
-        return 1;
+    // The write under a transaction lock on the subject, the profile looked up again inside it: two runs at once write
+    // one profile, the second rewriting what the first wrote (review pass 2: both captured, two canonical profiles). The
+    // store writes on its own connection, and commits before this lock is let go.
+    await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${subjectLock(subjectName)}, 0))`;
+      const target = await existingProfile(tx as unknown as SQL, subjectName, hasColumn);
+      if (target && target.id !== previous?.id) console.error(`  the profile ${target.id} was written meanwhile: it is the one rewritten`);
+      if (target) {
+        const r = await store.updateThought({
+          // Trust declared in the patch, as the capture declares it in its event: an edit sends no event, and a new
+          // text with no declaration is stamped the key's own kind (review pass 1: an operator key's rewrite read operator).
+          id: target.id, content: profile, metadataPatch: { ...metadata, trust: "agent" }, actor,
+          ...(embedded ? { embedding: embedded.embedding, chunks: embedded.chunks, embeddingModel: embedded.model } : {}),
+          provenance: { derivedFrom },
+        });
+        if (!r.ok) refusal = `  the profile ${target.id} was not rewritten: update_thought refused (${r.error})`;
+        thoughtId = target.id;
+      } else {
+        const c = await store.captureThought({
+          content: profile, payload: { metadata }, embedding: embedded?.embedding ?? null, chunks: embedded?.chunks ?? [],
+          embeddingModel: embedded?.model, actor, derivedFrom, event: { trust: "agent" },
+        });
+        thoughtId = c.id;
+        action = c.existed === true ? "updated" : "created";
       }
-      thoughtId = previous.id;
-      action = "updated";
-    } else {
-      const c = await store.captureThought({
-        content: profile, payload: { metadata }, embedding: embedded?.embedding ?? null, chunks: embedded?.chunks ?? [],
-        embeddingModel: embedded?.model, actor, derivedFrom, event: { trust: "agent" },
-      });
-      thoughtId = c.id;
-      action = c.existed === true ? "updated" : "created";
-    }
+    });
   } finally {
     await store.close();
+  }
+  if (refusal) {
+    console.error(refusal);
+    return 1;
   }
   console.log(`  ${action} the profile ${thoughtId}${embedded ? "" : " WITHOUT a vector (the egress gate refused the embedding; the vector mender fills it in once allowed)"}`);
 

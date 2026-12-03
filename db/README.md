@@ -7342,12 +7342,12 @@ PR 4b-3 (db/sleep.ts). test-live [29] drives it against a stub chat endpoint.
 bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the profile printed, nothing written
 bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
 bun bio-profile.ts --url postgres://…                                  # subject "self": every person's notes are sources
-#   --name TEXT (matched in each source's text; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 written, or nothing to write from · 1 the synthesis failed (the egress gate refused every source, or the model failed) or the write was refused · 2 usage, the URL, or the worker key
+#   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
+#   exits 0 written, or nothing to write from · 1 nothing written: the egress gate refused every source or the previous profile, a profile is left with no source to rewrite it from, the model failed, or the write was refused · 2 usage, the URL, or the worker key
 ```
 
 `integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
-2026-12-03): the same sources, prompt and profile, on the brain's own parts.
+2026-12-03): the recipe's kinds of source, prompt and profile, on the brain's own parts.
 Moving it to a plugin task once the coordinator has them (SMD-3215 step 4) is
 still the plan. One run writes one subject's profile:
 
@@ -7366,12 +7366,22 @@ still the plan. One run writes one subject's profile:
 - **Left out by the gate:** a row the egress gate refuses, on what the prompt
   carries of it or on its whole text (a writer's marker anywhere in a thought is
   the thought's), as lint-sweep's Tier 3 judges its rows. The rest go; with
-  every source refused nothing is sent and the run exits 1.
+  every source refused nothing is sent and the run exits 1. `actor:<the worker
+  key's name>` in `OB1_EGRESS_ALLOW` lets every source and the profile out. A
+  `source:` or `type:` term reads each row's own `metadata.source` and
+  `metadata.type`: the extractor's decisions and journals are typed
+  `observation`, so `type:decision` reaches an import's decisions alone, and a
+  profile the vendored worker wrote has neither.
 - **The previous profile** goes only when its own tier, the patterns and the gate
   allow it, and none of the sources it was written from (`derived_from`) is now
-  restricted or gone: it summarizes them. Held back, the profile is rewritten
-  from the sources alone. A profile the vendored worker wrote names no sources,
-  and is judged on its own tier and text.
+  restricted or gone: it summarizes them. Held back as restricted, the profile
+  is rewritten from the sources alone, which takes the restricted text out of it;
+  with no source left to rewrite it from, nothing is written and the run exits 1,
+  saying it still carries what it was written from (mark it restricted, or
+  delete it). Held back by the egress gate alone, it is kept: nothing is sent and
+  the run exits 1, since a rewrite without it would drop what it holds. A profile
+  the vendored worker wrote names no sources, and is judged on its own tier and
+  text.
 - **The model**, asked once through `providerCall`: the egress gate judges each
   source row and the previous profile (kind `profile`, their own metadata, the
   worker key as `actor`). Under the default deny a row goes only when a term
@@ -7381,18 +7391,24 @@ still the plan. One run writes one subject's profile:
   sentinel (`infinity`) whole (SMD-2379).
 - **The profile** is the thought the recipe's discriminator names
   (`metadata.generated_by = 'consolidation-bio'`, `artifact_type =
-  'biographical_profile'`, `subject`), so a profile the vendored worker wrote is
-  the one rewritten: through `update_thought` when there is one, else captured
+  'biographical_profile'`, `subject` in any case), so a profile the vendored
+  worker wrote is the one rewritten. The write looks the profile up again under a
+  transaction lock on the subject, so two runs at once write one profile, the
+  second rewriting the first's: through `update_thought` when there is one, else captured
   through `upsert_thought`; `type: person_note`, `source: bio-profile`,
   `source_type: system_profile`, `derived_from` its sources, trust `agent`
   (declared on a rewrite too; capped at the worker key's kind, so null with no
-  key), the worker key (or
+  key or one never classified: `SELECT set_agent_kind('<key name>', 'agent')`),
+  the worker key (or
   `bio-profile`) as its actor and this script as the door. It carries a vector
   from the brain's embedder, gated as any capture's; refused, it is written
   without one and the vector mender fills it in once allowed. On a brain with
-  `schemas/enhanced-thoughts`, its `type` and `source_type` columns are left to
-  `backfill_thought_types()`, as every core write leaves them; the vendored
-  worker set them, and `importance`, by a raw write.
+  `schemas/enhanced-thoughts`, its `type` column is left to
+  `backfill_thought_types()` and its `source_type` column unset, as every core
+  write leaves them; the vendored worker set them, and `importance`, by a raw
+  write. The database URL is the authority, as for every `db/` script: the
+  worker key names the writer, and a read-scoped one writes too, where the
+  vendored worker took only a dry run from it.
 - **Its record:** the thought's own audit row, a summary on stdout, and, on a
   brain that has `schemas/entity-extraction`'s `consolidation_log` (the
   maintainer's call, 2026-12-03), a row there.
