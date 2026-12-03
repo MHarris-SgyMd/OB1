@@ -27,7 +27,7 @@ import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
-import { partsAnswerChanged, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
+import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
@@ -283,6 +283,8 @@ export class SqlStore implements ThoughtStore {
   private waitingReadableAt = 0;
   /** The same for migration 162's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
   private settledReadableAt = 0;
+  /** The failure after which the catalog was last asked again about the parts' read, by its code and words (parts-on.ts's partsFailure): null once a read has answered or the catalog has ruled the read out. */
+  private settledFailedAs: string | null = null;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
   constructor(url: string, opts: { max?: number; pluginPassword?: string } = {}) {
@@ -1899,6 +1901,8 @@ export class SqlStore implements ThoughtStore {
     if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
     const unread = await partsUnreadNow(this.sql);
     if (unread === null) this.settledReadableAt = Date.now();
+    // The catalog names the cause now: a failure after this is another one, and asks again.
+    else this.settledFailedAs = null;
     return unread;
   }
 
@@ -1907,17 +1911,25 @@ export class SqlStore implements ThoughtStore {
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
     // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
     // sent (review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
-    // same is thrown. Where its failure says the catalog's answer has changed, "readable" remembered from before a
+    // same is thrown. Where its failure may say the catalog's answer has changed, "readable" remembered from before a
     // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
-    // a lock's 55P03 among them, leaves it (review pass 5: every failure dropped it).
+    // a lock's 55P03 among them, leaves it (review pass 5: every failure dropped it). And the same failure drops it
+    // once: where the catalog, asked again, still answers "readable", it does not name that failure, and asking at
+    // every read bought the question and the failing statement each time (review pass 6: EXECUTE revoked on the
+    // function or a helper, a helper gone, a namesake of other arguments).
     const asked = idList(ids);
     if (asked.length === 0) return { unread: null, parts: {} };
     const unread = await this.settledUnreadNow();
     if (unread !== null) return { unread, parts: null };
     try {
-      return { unread: null, parts: await partsOn(this.sql, asked, per) };
+      const parts = await partsOn(this.sql, asked, per);
+      this.settledFailedAs = null;
+      return { unread: null, parts };
     } catch (e) {
-      if (partsAnswerChanged(e)) this.settledReadableAt = 0;
+      if (partsAnswerChanged(e)) {
+        const failed = partsFailure(e);
+        if (failed !== this.settledFailedAs) { this.settledFailedAs = failed; this.settledReadableAt = 0; }
+      }
       throw e;
     }
   }

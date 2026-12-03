@@ -1638,8 +1638,37 @@ try {
     await admin6.unsafe(`GRANT SELECT ON settled_parts TO smd4446_no_parts`);
     const again = [await tried(granted), await tried(grantedLate)];
     assert(stood === "read 2" && revoked[0] === "failed 42501: permission denied for table settled_parts" && revoked[1] === lateRevoked
-           && lateRevoked === "ruled out ungranted: this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant" && again.join() === "read 2,read 2",
+           && lateRevoked === "ruled out ungranted: this server's role holds no SELECT on the settled_parts table (a grant of its columns alone is not counted): preflight's settled parts row has the grant" && again.join() === "read 2,read 2",
       `a role whose grant on the parts' table is gone gets Postgres's refusal once, from a store that had just read, and is ruled out from the catalog after that and at another store's first read; the grant given again, both read at their next read (${stood} | ${revoked.map((g) => g.slice(0, 30)).join(" | ")} | ${lateRevoked.slice(0, 30)} | ${again.join()})`);
+    // Review pass 6. A failure the catalog does not name asks the catalog once, not at every read. EXECUTE on the
+    // read's function is taken from the role: the catalog's question, which asks after the function's name and the
+    // table's grant, still answers "readable", and the statement fails 42501. The store that had just read asks the
+    // catalog again at its next read, as for a grant revoked; told "readable" again and refused in the same words,
+    // it keeps what it remembers. (It forgot at each such failure, so it sent the catalog's question and the failing
+    // statement at every read: the sixth review ran four such states on PostgreSQL 16.) What it remembers is shown
+    // by its third read, made once the table's grant is gone too: it sends the statement and gets the function's
+    // refusal, where a store that had forgotten is ruled out by the catalog, as one that asks first is.
+    // A failure is told from the next by its code and its words. EXECUTE given back, the same store is refused the
+    // table, the same code in other words: that is another failure, so it asks again, and is ruled out.
+    const SIG = "settled_parts_on(uuid[], int)";
+    let sameFailure: string[] = [], asksFirstNow = "", afterBoth = "", otherWords: string[] = [];
+    await admin6.unsafe(`REVOKE EXECUTE ON FUNCTION ${SIG} FROM PUBLIC, smd4446_no_parts`);
+    try {
+      sameFailure = [await tried(granted), await tried(granted)];
+      await admin6.unsafe(`REVOKE ALL ON settled_parts FROM smd4446_no_parts`);
+      const first = new SqlStore(roleUrl, { max: 1 });
+      try { sameFailure.push(await tried(granted)); asksFirstNow = await tried(first); } finally { await first.close(); }
+      await admin6.unsafe(`GRANT EXECUTE ON FUNCTION ${SIG} TO PUBLIC`);
+      otherWords = [await tried(granted), await tried(granted)];
+    } finally {
+      await admin6.unsafe(`GRANT SELECT ON settled_parts TO smd4446_no_parts`);
+      await admin6.unsafe(`GRANT EXECUTE ON FUNCTION ${SIG} TO PUBLIC`);
+    }
+    afterBoth = await tried(granted);
+    const REFUSED_FN = "failed 42501: permission denied for function settled_parts_on";
+    assert(sameFailure.length === 3 && sameFailure.every((g) => g === REFUSED_FN) && asksFirstNow.startsWith("ruled out ungranted: ")
+           && otherWords[0] === "failed 42501: permission denied for table settled_parts" && otherWords[1] === asksFirstNow && afterBoth === "read 2",
+      `a failure the catalog does not name asks the catalog once: with EXECUTE on the read's function taken from the role, a store that had just read is refused, asks again and is refused in the same words, and then keeps what it remembers, so its third read sends the statement though the table's grant has gone too, where a store that asks first is ruled out; EXECUTE given back, it is refused the table, the same code in other words, asks again and is ruled out too; both given back, it reads (${sameFailure.map((g) => g.slice(0, 44)).join(" | ")} | ${asksFirstNow.slice(0, 30)} | ${otherWords.map((g) => g.slice(0, 44)).join(" | ")} | ${afterBoth})`);
   } finally {
     await granted.close(); await grantedLate.close();
     await admin6.unsafe(`DROP OWNED BY smd4446_no_parts`);

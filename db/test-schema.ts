@@ -26902,19 +26902,23 @@ console.log("\n[147] Migration 162: the settled parts that stand on a thought â€
       `the other thought is asked for the words that show the part, not for the statement: one that says the statement and no longer those words reads as not holding them; and both texts are read whole, a statement ${FAR.length} characters into its thought standing and showing words as far into the other found (${quoteHeld?.shown_by_in_text} -> ${quoteGone?.shown_by_in_text}; place ${far?.place}, ${far?.shown_by_in_text})`);
 
     // Review pass 5. The first character. No fixture put a statement, or the words that show it, where its thought
-    // begins, so the read's three tests of a place (above 0) passed as "above 1" in every section: a thought that
+    // begins, so the read's tests of a place (above 0) passed as "above 1" in every section: a thought that
     // opens with its settled statement would have lost the part. Here the statement opens the older thought and
-    // the showing words the newer; then the newer is set in other capitals, so its text has moved, no longer holds
-    // the words as written, and the fold's arm finds them at its first character.
+    // the showing words the newer; then the newer is set in other capitals and given words more, so its text has
+    // moved, no longer holds the words as written, and the fold's arm finds them at its first character.
+    // Review pass 6: the edit changed capitals alone, which 016's fingerprint folds, so the text had not moved, and no
+    // row in any suite held the fold's arm for a text that has: a body that answered "not shown" for every moved
+    // text passed. (And of the read's three tests of a place this row holds two: the as-written arm's stands at
+    // "above 1", as pass 5's own tag says.)
     const ZO = await cap("[147] first: the hatch is shut. The rest follows.", 124), ZN = await cap("[147] first: the hatch was opened in May, and stays so", 125);
     const pZ = await part(ZO, ZN, "older", "[147] first: the hatch is shut", "[147] first: the hatch was opened in May", "updates");
     await decide(pZ, "accept");
     const [zWritten] = await on([ZO], 5);
-    await edit(ZN, "[147] FIRST: THE HATCH WAS OPENED IN MAY, and stays so");
+    await edit(ZN, "[147] FIRST: THE HATCH WAS OPENED IN MAY, and stays so, as of June");
     const [zFolded] = await on([ZO], 5);
     assert(zWritten?.id === pZ && Number(zWritten.place) === 1 && zWritten.shown_by_in_text === true && Number(zWritten.total) === 1
         && zFolded?.id === pZ && Number(zFolded.place) === 1 && zFolded.shown_by_in_text === true && zFolded.holder_edited === false,
-      `a statement that opens its thought stands at place 1, and showing words that open the other thought are found there, as written and, once that thought is set in other capitals, through the fold (${zWritten?.place}/${zWritten?.shown_by_in_text} -> ${zFolded?.place}/${zFolded?.shown_by_in_text})`);
+      `a statement that opens its thought stands at place 1, and showing words that open the other thought are found there, as written and, once that thought is edited into other capitals and words more, through the fold (${zWritten?.place}/${zWritten?.shown_by_in_text} -> ${zFolded?.place}/${zFolded?.shown_by_in_text})`);
     // Review pass 5. An end the helper does not ask beside. The header, the function's comment and two READMEs said
     // a statement an edit ran on into a letter or digit is on no read, and named no exception: 161's helper asks
     // nothing beside a statement's own closing parenthesis (nor an opening bracket, nor an emphasis mark), so this
