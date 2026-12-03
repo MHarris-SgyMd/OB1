@@ -682,6 +682,8 @@ export async function selfCheck(): Promise<number> {
     ok(oldRerun.ok && !oldRerun.finished, "an older run re-run, its attempt still going: CI is still running on the commit");
     const oldWaiting = await runsOf([wf("Brain Checks", null, 7, 41, "waiting"), wf("Brain Checks", "success", 7, 42)]);
     ok(oldWaiting.ok && oldWaiting.finished && oldWaiting.failed.length === 0, "an older run left waiting on its first attempt (superseded, an approval never given) doesn't hold CI open");
+    const oldGoing = await runsOf([wf("Brain Checks", null, 7, 41, "in_progress"), wf("Brain Checks", "success", 7, 42)]);
+    ok(oldGoing.ok && !oldGoing.finished, "an older run still in progress on its first attempt: CI is still running on the commit");
     for (const [what, conclusion] of [["awaiting approval", "action_required"], ["stale", "stale"], ["with no conclusion", null]] as const) {
       const r2 = await runsOf([wf("Brain Checks", conclusion, 7, 41)]);
       ok(r2.ok && !r2.finished && r2.failed.length === 0, `a completed run ${what}: not finished, not failed`);

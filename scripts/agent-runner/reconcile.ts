@@ -116,7 +116,9 @@ export type Kind = "published" | "publishing" | "died" | "stranded" | "unclaimed
 
 /** A record's kind (see Kind), with `token` what is at its claim's token path (`none` for a record with no claim). */
 export function classify(r: RunRecord, token: "file" | "none" | "odd"): Kind {
-  const held = r.claimId !== null && token !== "none";
+  // A record that says how its claim ended (`claimEnd`) holds it no more, whatever token is left: deleting it may have
+  // failed after the write that said so (cut 3b-3b review pass 4).
+  const held = r.claimId !== null && token !== "none" && r.claimEnd === undefined;
   if (r.pr !== null && r.outcome === null) return "published";
   if (r.outcome !== null) {
     if (held && r.pr === null && !r.owed.some((o) => o.kind === "release")) return "stranded";
@@ -316,7 +318,7 @@ function labelledSentence(r: RunRecord): string {
  */
 export function publishedComment(r: RunRecord, repo: string, about: Exclude<CommentAbout, "pr-link">): string {
   const link = `[PR #${r.pr}](https://github.com/${repo}/pull/${r.pr})`;
-  const released = r.owed.some((o) => o.kind === "release") ? "Releasing its claim is owed, and retried." : r.claimEnd === "ended" ? "Its claim had already been ended (by board-sync once the ticket closed, an operator, or a take-over after it lapsed)." : r.claimEnd === "gone" ? "The brain had no such claim to release." : r.claimEnd === "lost" ? "The runner's token for its claim was gone, so it couldn't release it: the claim ends when its lease does." : "The runner released its claim.";
+  const released = r.owed.some((o) => o.kind === "release") ? "Releasing its claim is owed, and retried." : r.claimEnd === "ended" ? "Its claim had already been ended (by board-sync once the ticket closed, an operator, or a take-over after it lapsed)." : r.claimEnd === "gone" ? "The brain had no such claim to release." : r.claimEnd === "lost" ? "The runner's token for its claim was gone, so it couldn't release it: the claim ends when its lease does, unless someone else's already." : "The runner released its claim.";
   const branch = r.branchEnd === "deleted" ? `Its branch \`${r.branch}\` is deleted.` : r.branchEnd === "left" ? `Its branch \`${r.branch}\` is left on GitHub: it moved after the PR closed, or GitHub wouldn't delete it (the run's record says which).` : `Deleting its branch \`${r.branch}\` is owed, and retried.`;
   let lines: string[];
   if (about === "merged") {
@@ -418,6 +420,11 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
     }
     if (r.claimId !== null) named.add(r.claimId);
     try {
+      // A token left behind after its record said how the claim ended (its delete failed, or a stop): deleted now.
+      if (r.claimId !== null && r.claimEnd !== undefined && tokenState(tokens, r.claimId) === "file") {
+        deleteToken(tokens, r.claimId);
+        did.push("deleted a token left after its claim's end was recorded");
+      }
       kind = classify(r, r.claimId === null ? "none" : tokenState(tokens, r.claimId));
       if (kind === "finished") continue;
       const unsettled = kind === "died" || kind === "unclaimed" || kind === "released";
@@ -428,7 +435,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
         else if (await adopt(d, dir, r, did)) {
           kind = "published";
           await publishedRun(d, dir, readRecord(dir), brain, now, did);
-        } else await keepHeld(d, dir, r, brain, did);
+        } else await keepHeld(d, dir, r, brain, now, did);
       } else if (kind === "published" && d.github) {
         // Its PR read first (docs): what it owed before (its PR link, its move to In Progress) is retried after, so a
         // PR that merged or was handed over meanwhile drops a move it no longer wants.
@@ -509,16 +516,19 @@ function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: str
  * with `keepToken`, for the caller to delete).
  * `released`: it landed now, or had before (its token gone); `ended`: the brain had ended it already (taken over after
  * it lapsed, or released because its ticket closed), so the work may be someone else's now; `gone`: the brain has no
- * such claim, so there is nothing to release (its token deleted); `owed`: not now, and a retry may land it (the brain
+ * such claim, so there is nothing to release (its token deleted); `lost`: its token is gone (a person's delete, review
+ * pass 4), so it can't be released and the claim may be someone else's: read as `ended`; `owed`: not now, and a retry may land it (the brain
  * down, the registry not yet able to attribute the key); `stuck`: not until a person acts (a refusal no retry mends, a
  * token that can't be read), so it stays owed, retried each tick, but holds nothing else back (cut 3b-3b review pass 2).
  */
-type Released = "released" | "ended" | "gone" | "owed" | "stuck";
+type Released = "released" | "ended" | "gone" | "lost" | "owed" | "stuck";
 async function release(d: ReconcileDeps, claimId: string, reason: string, brain: Brain, did: string[], keepToken = false): Promise<Released> {
   const dir = claimsDir(d.runnerDir);
+  // The runner deletes a token only once the record says how its claim ended (review passes 3 and 4): a token gone
+  // while its release is still owed was deleted by a person, so the claim may still be held, or someone else's.
   if (tokenState(dir, claimId) === "none") {
-    did.push("its claim's token is gone, so its release had landed");
-    return "released";
+    did.push("its claim's token is gone (deleted by a person), so the runner can't release it");
+    return "lost";
   }
   let token: string;
   try {
@@ -624,28 +634,29 @@ async function retryOwed(d: ReconcileDeps, dir: string, r: RunRecord, brain: Bra
       r = drop((x) => x.kind === "release", (rec) => { rec.claimEnd = got; });
       if (id !== null && tokenState(claimsDir(d.runnerDir), id) !== "none") deleteToken(claimsDir(d.runnerDir), id);
     }
-    // One only a person can mend lets the hand-back go on now, so it stands: an operator's later release of the claim
-    // (CLAUDE.md's way to mend it) doesn't then drop a hand-back already under way (review pass 3).
-    if (got === "stuck" && !rel.stands) r = updateRecord(dir, (rec) => { for (const o of rec.owed) if (o.kind === "release") o.stands = true; });
     // A release a retry may land holds the Linear writes back (below); one only a person can mend doesn't.
     pending = got === "owed" && !rel.stands;
     // The brain had ended the claim: the work may be someone else's now (taken over after the claim lapsed), or its
     // ticket closed. Nothing more is written to its ticket, unless the hand-back was decided from what ended it (a
     // merged PR's, which board-sync may close the ticket after; a claim taken while its PR was open: `stands`). A
     // closed PR's branch is deleted all the same.
-    if (got === "ended" && !rel.stands && r.owed.some((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment")) {
+    // A claim ended after its release was stuck drops only what is still owed: what had landed has landed, and whether
+    // the end was an operator's or a take-over can't be told (review pass 4).
+    if ((got === "ended" || got === "lost") && !rel.stands && r.owed.some((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment")) {
       const ticket = r.ticket;
-      r = drop((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment", (rec) => { rec.notes.push(`step 0: ${ticket}'s claim had already been ended (board-sync after the ticket closed, an operator, or a take-over), so its hand-back was dropped: the ticket is left as it is`); });
+      const why = got === "lost" ? "its claim's token was gone, so the runner couldn't tell the claim was still its own" : `${ticket}'s claim had already been ended (board-sync after the ticket closed, an operator, or a take-over)`;
+      r = drop((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment", (rec) => { rec.notes.push(`step 0: ${why}, so what was still owed of its hand-back was dropped: the ticket is left as it is`); });
       did.push("its hand-back dropped: the ticket is left as it is");
     }
   }
   // A release a retry may land, whose hand-back doesn't stand, holds the Linear writes back: whether the claim is still
   // the runner's to hand back (and not board-sync's, an operator's or another holder's) is known only once it lands (cut
   // 3b-3b review pass 1). One only a person can mend (a refusal, a token that can't be read) holds nothing back: the
-  // guarded writes go on, as they always did (review pass 2). `hold`: the caller knows the claim is no longer the
-  // runner's, but not yet what became of its PR. A branch's deletion, GitHub's, goes on either way.
+  // guarded writes go on, as they always did (review pass 2). `hold`: the caller can't yet tell the claim is still the
+  // runner's (its PR unread with the claim lost, or past the lease's end with the check unfinished). A branch's
+  // deletion, GitHub's, goes on either way.
   const waiting = pending || hold;
-  if (waiting && r.owed.some((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment")) did.push(hold ? "its Linear writes wait until its PR can be read" : "its Linear writes wait for its claim's release");
+  if (waiting && r.owed.some((o) => o.kind === "move" || o.kind === "label" || o.kind === "comment")) did.push(hold ? "its Linear writes wait until its claim and PR can be read" : "its Linear writes wait for its claim's release");
   const move = !waiting && r.owed.some((o) => o.kind === "move" && o.to !== "In Progress");
   const label = !waiting && r.owed.some((o) => o.kind === "label");
   if (move || label) {
@@ -760,7 +771,7 @@ async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[])
  * claim made meanwhile, its ticket closed) is kept in the record (`claimLost`), and the claim renewed no more: the
  * owed-publish retry (cut 3b-3c) reads it, and so does the published-run read if its PR turns up (review pass 3).
  */
-async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, did: string[]): Promise<void> {
+async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<void> {
   if (r.claimId === null) return;
   if (r.claimLost) {
     did.push(`its claim is no longer the runner's to hold (${r.claimLost.why}): not renewed, left for the owed-publish retry`);
@@ -784,8 +795,8 @@ async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brai
     // Its answer is said once (a revival names the claims made meanwhile only in that reply): kept in the record, and
     // the claim renewed no more, so the owed-publish retry (cut 3b-3c), or its PR if one turns up, reads it (review
     // pass 3).
-    const why = v.taken;
-    updateRecord(dir, (rec) => { rec.claimLost = { at: new Date().toISOString(), why }; rec.notes.push(`step 0: ${why}; its claim is renewed no more`); });
+    const why = v.closed ? "The ticket closed before its PR was found" : v.taken;
+    updateRecord(dir, (rec) => { rec.claimLost = { at: now().toISOString(), why }; rec.notes.push(`step 0: ${why}; its claim is renewed no more`); });
     did.push(`${why}: recorded, its claim renewed no more`);
     return;
   }
@@ -856,12 +867,14 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
   const at = now().toISOString();
   const tokens = claimsDir(d.runnerDir);
   // A token gone (a person's delete; the runner deletes one only once its record says how the claim ended) can't
-  // release anything: no release is owed, and the record says the claim was lost (review pass 3).
+  // release anything: the record says the claim was lost (review pass 3).
   const lost = r.claimId !== null && tokenState(tokens, r.claimId) === "none";
-  const release = (reason: string, stands: boolean): OwedStep[] => (r.claimId === null || lost ? [] : [owedStep("release", `release claim ${r.claimId}`, stands ? { reason: cut(reason), stands: true } : { reason: cut(reason) })]);
+  // A gone token still owes the release: retried, it reads as `lost` (an ended claim's way), so a closed PR's ticket is
+  // left as it is, as when the token goes after the settle (review pass 4).
+  const release = (reason: string, stands: boolean): OwedStep[] => (r.claimId === null ? [] : [owedStep("release", `release claim ${r.claimId}`, stands ? { reason: cut(reason), stands: true } : { reason: cut(reason) })]);
   // A settle writes ahead its outcome, how the PR ended and what it owes; a move to In Progress still owed is wanted no
   // more, the PR no longer the runner's open one.
-  const settleAs = (outcome: Outcome, prEnd: NonNullable<RunRecord["prEnd"]>, steps: OwedStep[], said: string): void => {
+  const settleAs = (outcome: Outcome, prEnd: NonNullable<RunRecord["prEnd"]>, steps: OwedStep[], said: string, also: (rec: RunRecord) => void = () => {}): void => {
     updateRecord(dir, (rec) => {
       // What the open PR owed is wanted no more: its move to In Progress, and its link's comment when the settle's own
       // comment carries the link (review pass 2); a hand-over, which says nothing, keeps its link owed (review pass 3).
@@ -877,20 +890,24 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
       rec.endedAt = at;
       rec.prEnd = prEnd;
       rec.owed.push(...steps);
+      also(rec);
     });
     did.push(said);
   };
   const closedPr = (state: "merged" | "closed", head: string): void => {
     const merged = state === "merged";
+    // A claim a renewal said was lost (claimLost): the ticket may be someone else's now, so a closed PR doesn't move or
+    // relabel it (review pass 4).
+    const leave = !merged && r.claimLost !== undefined;
     settleAs("published", { state, at }, [
       // A merged PR's hand-back stands even if board-sync closed the ticket and ended the claim first.
       ...release(`agent-runner run ${r.run}: PR #${n} ${merged ? "merged" : "closed without merging"}`, merged),
       owedStep("branch", `delete ${r.branch} on GitHub`, { sha: head }),
-      ...(merged ? [] : [owedStep("move", `hand ${r.ticket} back (PR #${n} closed)`, { to: "Backlog" }), owedStep("label", `hand ${r.ticket} back (PR #${n} closed): relabel for a person`)]),
+      ...(merged || leave ? [] : [owedStep("move", `hand ${r.ticket} back (PR #${n} closed)`, { to: "Backlog" }), owedStep("label", `hand ${r.ticket} back (PR #${n} closed): relabel for a person`)]),
       owedStep("comment", `comment on ${r.ticket}: PR #${n} ${state}`, { about: state }),
-    ], merged ? `PR #${n} merged: settled published` : `PR #${n} was closed without merging: settled published, and handed back`);
+    ], merged ? `PR #${n} merged: settled published` : leave ? `PR #${n} was closed without merging: settled published, the ticket left as it is (its claim was lost)` : `PR #${n} was closed without merging: settled published, and handed back`, (rec) => { if (leave) rec.handed = "left"; });
   };
-  const taken = (why: string, noRelease = false): void =>
+  const taken = (why: string, noRelease = false, claimEnd?: "gone"): void =>
     settleAs("handed-over", { state: "taken", at, why }, [
       // The claim ended, or holds work someone else may have built on: released, or found ended, its token then
       // deleted; the label and the comment stand either way. A claim the runner can't release (its token gone, or the
@@ -898,14 +915,21 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
       ...(noRelease ? [] : release(`agent-runner run ${r.run}: stopped while PR #${n} was open: ${why}`, true)),
       owedStep("label", `label ${r.ticket} for a person: ${why}`),
       owedStep("comment", `comment on ${r.ticket}: the runner stopped while PR #${n} was open`, { about: "taken" }),
-    ], `${why}: settled handed-over, the ticket labelled for a person`);
+    ], `${why}: settled handed-over, the ticket labelled for a person`, (rec) => { if (claimEnd) rec.claimEnd = claimEnd; });
 
   const pr = await gh.pr(n, r.branch);
   if (pr.ok && pr.state !== "open") return closedPr(pr.state, pr.head);
   if (!pr.ok) did.push(`its PR couldn't be read (${pr.detail}): read again next tick, its claim renewed meanwhile`);
 
-  // A claim a renewal while its PR wasn't found said was no longer the runner's (keepHeld): taken, now its PR is read.
-  if (pr.ok && r.claimLost) return taken(r.claimLost.why);
+  // A claim a renewal while its PR wasn't found said was no longer the runner's (keepHeld): taken, now its PR is read,
+  // and not renewed while it can't be (review pass 4).
+  if (r.claimLost) {
+    if (!pr.ok) {
+      did.push(`${r.claimLost.why}: left until its PR can be read, its claim renewed no more`);
+      return "hold";
+    }
+    return taken(r.claimLost.why);
+  }
 
   if (pr.ok) {
     // Handed to a person: someone asks for changes, or the ticket is assigned or delegated (the runner takes only
@@ -927,8 +951,15 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
 
   // Renew with the token's own lease (a week once the PR opened), and read the reply as step 8 does.
   if (r.claimId === null) return;
+  // Past the lease's end as last known, the claim may have lapsed. Never known, the bound is the run's start plus a day:
+  // step 8's renewal holds the claim a day, and the week's renewal after the PR opens may not have landed (review pass
+  // 2). A bound that can't be read lists all the same. Until the check completes, nothing is written to the ticket
+  // (`hold`), on every way it can stop short (review pass 4).
+  const bound = Date.parse(r.leaseEnd ?? "") || Date.parse(r.startedAt) + LEASE_DAY * 1000;
+  const mayHaveLapsed = !Number.isFinite(bound) || now().getTime() > bound;
+  const short = (): "hold" | void => (mayHaveLapsed ? "hold" : undefined);
   if (lost) {
-    if (!pr.ok) return;
+    if (!pr.ok) return short();
     return taken("The runner's token for the claim is gone, so it can't renew or release it: the claim stays held until its lease ends", true);
   }
   let stored;
@@ -937,7 +968,7 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     if (stored.id !== r.claimId) throw new Error(`it holds claim ${stored.id}'s token`);
   } catch (e) {
     did.push(`renewal owed: its token can't be read (${maskTokens(String((e as Error)?.message ?? e)).slice(0, 120)})`);
-    return;
+    return short();
   }
   // A PR is open, so the claim's lease is a week (CLAUDE.md step 5): a token left at a day (publish.ts's write of it
   // failed) is raised, or the claim would lapse over every weekend (review pass 2).
@@ -952,13 +983,8 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
   const b = await brain();
   if (!b.ok) {
     did.push(`renewal owed: the brain isn't ready (${b.detail})`);
-    return;
+    return short();
   }
-  // Past the lease's end as last known, the claim may have lapsed. Never known, the bound is the run's start plus a day:
-  // step 8's renewal holds the claim a day, and the week's renewal after the PR opens may not have landed (review pass
-  // 2). A bound that can't be read lists all the same.
-  const bound = Date.parse(r.leaseEnd ?? "") || Date.parse(r.startedAt) + LEASE_DAY * 1000;
-  const mayHaveLapsed = !Number.isFinite(bound) || now().getTime() > bound;
   const reply = await renewClaim(d.fetch, b.base, d.brainKey, { id: r.claimId, token: stored.token, lease_seconds: stored.lease_seconds });
   const v = renewalOf(reply);
   if ("taken" in v) {
@@ -976,19 +1002,16 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
       }
       if (again.state !== "open") return closedPr(again.state, again.head);
     }
-    // The token deleted only once the record says the claim is gone (review pass 3).
-    taken(v.taken, v.gone === true);
-    if (v.gone) {
-      updateRecord(dir, (rec) => { rec.claimEnd = "gone"; });
-      deleteToken(tokens, r.claimId);
-    }
+    // The token deleted only once the record says the claim is gone, in the settle's own write (review passes 3, 4).
+    taken(v.taken, v.gone === true, v.gone ? "gone" : undefined);
+    if (v.gone) deleteToken(tokens, r.claimId);
     return;
   }
   if ("retry" in v) {
     did.push(`renewal owed: ${v.retry}`);
     // Past the lease's end, the claim may be someone else's: nothing written to its ticket until a renewal says (review
     // pass 3).
-    return mayHaveLapsed ? "hold" : undefined;
+    return short();
   }
   // A renewal that revived a lapsed claim says so; one past the lease's end that doesn't may follow a reviving renewal
   // whose answer was lost, which alone named the claims made meanwhile: they are listed (CLAUDE.md step 4).
@@ -999,8 +1022,11 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
       did.push(`its claim may have lapsed, and the ticket's claims couldn't be listed (${listed.detail}): listed again next tick, nothing written meanwhile`);
       return "hold";
     }
-    // With no bound that can be read, every other claim counts (review pass 3).
-    const since = (x: string | null): boolean => x !== null && (!Number.isFinite(bound) || Date.parse(x) > bound);
+    // With no bound that can be read, the runner's own claim's making is the bound, from the same listing; without
+    // that either, every other claim counts (review passes 3, 4).
+    const own = listed.claims.find((c) => c.id === r.claimId);
+    const from = Number.isFinite(bound) ? bound : own ? Date.parse(own.claimedAt) : NaN;
+    const since = (x: string | null): boolean => x !== null && (!Number.isFinite(from) || Date.parse(x) > from);
     const others = listed.claims.filter((c) => c.id !== r.claimId && (since(c.claimedAt) || since(c.renewedAt)));
     if (others.length > 0) {
       if (!pr.ok) {

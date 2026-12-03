@@ -688,9 +688,11 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       const judged = [...latest.values()];
       // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
       const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
-      // A re-run of an older run (a later attempt, still going) is still CI running on the commit; an older run left
-      // waiting or queued on its first attempt (superseded, an approval never given) is not (review pass 3).
-      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || w.attempt <= 1);
+      // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
+      // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
+      // is not (review passes 3, 4).
+      const parked = (w: (typeof runs)[number]): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
+      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
       return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
     },
   };

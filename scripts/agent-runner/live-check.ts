@@ -31,6 +31,8 @@ type FetchScenario = {
   brain?: "stable" | "canary" | "down";
   claim?: "claimed" | "closed" | "held" | "error";
   release?: "released" | "unattributed" | "error" | "closed-meanwhile";
+  /** Run once the brain has answered a release (cut 3b-3b review pass 4: the record write after it failing). */
+  onRelease?: () => void;
   /** The renewal before a publish (cut 3b-2b), answered for publish.ts's real sequence; the week's renewal after it is always clean. */
   renew?: "clean" | "taken-over" | "refused";
 };
@@ -55,6 +57,7 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
       return resp(403, { code: "FORBIDDEN", message: "no" });
     }
     if (url.includes("/release") && method === "POST") {
+      s.onRelease?.();
       if (s.release === "error") throw new Error("ETIMEDOUT");
       if (s.release === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, message: "retry shortly" });
       if (s.release === "closed-meanwhile") return resp(200, { outcome: "already_released", claim: { id: "claim-1", issue: "SMD-9", piece: null, holder: "board-sync", holderKind: "operator", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t", releasedAt: "t", releasedBy: "board-sync", releasedByKind: "operator", releaseReason: "SMD-9 closed: Done", state: "released" }, message: "already released" });
@@ -470,8 +473,23 @@ export async function selfCheck(): Promise<number> {
       m.input.deps.run = async () => run;
       const r = await liveRun(m.input);
       const rec = readRecord(run.dir);
-      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(tokenPath(dir)) && !r.handedBack, "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why");
+      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(tokenPath(dir)) && !r.handedBack && rec.claimEnd === "ended", "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why (claimEnd)");
+      const relDir = join(root, "released-says");
+      const relM = makeInput(relDir, { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const relRun = runOf("released-says-run", "work-failure");
+      relM.input.deps.run = async () => relRun;
+      await liveRun(relM.input);
+      ok(readRecord(relRun.dir).claimEnd === "released" && !existsSync(tokenPath(relDir)), "a release that lands: the record says so (claimEnd) before the token is deleted");
       if (process.getuid?.() !== 0) {
+        // The record write that says the claim had ended fails: the token is kept for step 0, which then releases again
+        // and finds it ended, rather than reading a token gone as its own release landing (cut 3b-3b review pass 4).
+        const roDir = join(root, "ended-ro");
+        const ro = makeInput(roDir, { brain: "stable", claim: "claimed", release: "closed-meanwhile", onRelease: () => chmodSync(roRun.dir, 0o500) }, {}, null, { claimId: undefined });
+        const roRun = runOf("ended-ro-run", "work-failure");
+        ro.input.deps.run = async () => roRun;
+        await liveRun(ro.input);
+        chmodSync(roRun.dir, 0o700);
+        ok(existsSync(tokenPath(roDir)) && readRecord(roRun.dir).owed.some((o) => o.kind === "release"), "an ended release whose record write fails: the token kept, the release still owed in the record");
         const mark = publishing("mark-fails", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
         chmodSync(mark.run.dir, 0o500);
         await liveRun(mark.input);

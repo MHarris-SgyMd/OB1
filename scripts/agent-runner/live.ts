@@ -35,7 +35,7 @@ import type { Gql } from "../../db/linear-api.ts";
 import { existsSync } from "node:fs";
 import type { Briefed, LeftIn, OwnWork, PrecheckAnswer } from "./precheck.ts";
 import { buildPrBody, prTitle, publish, unreviewedLine, type GitHubClient, type PublishDeps, type PublishInput, type PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, listRuns, readRecord, runDir, updateRecord, type OwedStep, type Outcome } from "./record.ts";
+import { bundleFile, diffFile, listRuns, readRecord, runDir, updateRecord, type OwedStep, type Outcome, type RunRecord } from "./record.ts";
 import { BOUND_WORDS } from "./size.ts";
 import type { RunInput, RunResult } from "./run.ts";
 import { maskTokens } from "./text.ts";
@@ -410,35 +410,42 @@ function handBackAhead(claimId: string, ident: string, kind: "work" | "env" | "l
  * operator, a take-over: claims.ts releaseOf) takes the rest of the hand-back with it, the ticket left as it is.
  */
 async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, claimId: string, token: string, ident: string, kind: "work" | "env" | "label" | null, ahead: OwedStep[], body: ((relabelled: boolean, released: boolean) => string) | null, owed: string[]): Promise<{ released: "released" | "owed"; handedBack: boolean; commented: boolean }> {
-  const landed = (...ks: OwedStep["kind"][]): void => {
-    settle(dir, (r) => { r.owed = r.owed.filter((o) => !(ks.includes(o.kind) && ahead.some((a) => a.kind === o.kind && a.why === o.why && a.at === o.at))); });
-  };
+  const landed = (ks: OwedStep["kind"][], also: (r: RunRecord) => void = () => {}): boolean =>
+    settle(dir, (r) => {
+      r.owed = r.owed.filter((o) => !(ks.includes(o.kind) && ahead.some((a) => a.kind === o.kind && a.why === o.why && a.at === o.at)));
+      also(r);
+    });
   const step = ahead.find((a) => a.kind === "release");
   const reason = step?.reason ?? `agent-runner run on ${ident}`;
   const rel = await releaseClaim(d.fetch, base, d.brainKey, { id: claimId, token, reason });
   const whose = releaseOf(rel, reason);
-  if (whose !== null) deleteToken(claimsDir(d.runnerDir), claimId);
+  // The token is deleted only once the record says how the claim ended (cut 3b-3b review pass 4, as step 0's own
+  // releases): deleted first, a record write that failed would read in step 0 as the runner's release landing.
   if (whose === "ended") {
-    landed("release", "move", "label", "comment");
-    settle(dir, (r) => { r.notes.push(`the claim had already been ended (board-sync after ${ident} closed, an operator, or a take-over), so the hand-back was dropped: the ticket is left as it is`); });
+    const wrote = landed(["release", "move", "label", "comment"], (r) => {
+      r.claimEnd = "ended";
+      r.notes.push(`the claim had already been ended (board-sync after ${ident} closed, an operator, or a take-over), so the hand-back was dropped: the ticket is left as it is`);
+    });
+    if (wrote) deleteToken(claimsDir(d.runnerDir), claimId);
     owed.push(`the claim had already been ended, so ${ident} is left as it is`);
     return { released: "released", handedBack: false, commented: false };
   }
   const released: "released" | "owed" = whose === "released" ? "released" : "owed";
-  if (released === "released") landed("release");
-  else owed.push(`release claim ${claimId}: ${claimWhy(rel)}`);
+  if (released === "released") {
+    if (landed(["release"], (r) => { r.claimEnd = "released"; })) deleteToken(claimsDir(d.runnerDir), claimId);
+  } else owed.push(`release claim ${claimId}: ${claimWhy(rel)}`);
   let back: { ok: boolean } = { ok: true };
   if (kind !== null) {
     const b = await handBack(d.gql, cfg, { identifier: ident, kind, readyLabelId: d.readyLabelId, handedBackLabelId: d.handedBackLabelId });
     back = b;
-    if (b.ok) landed("move", "label");
+    if (b.ok) landed(["move", "label"]);
     else owed.push(`hand ${ident} back (${kind}): ${b.detail}`);
   }
   let commented = false;
   if (body !== null) {
     const cm = await comment(d.gql, ident, body(back.ok, released === "released"));
     commented = cm.ok;
-    if (cm.ok) landed("comment");
+    if (cm.ok) landed(["comment"]);
     else owed.push(`comment on ${ident}: ${cm.detail}`);
   }
   return { released, handedBack: kind !== null && back.ok, commented };
