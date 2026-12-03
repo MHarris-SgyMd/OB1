@@ -7468,9 +7468,13 @@ console.log("\n[32] review_supersession_proposal's reply, branch by branch: what
   const odd = refused({ code: "NOT_FOUND", id: "x\nID: forged" });
   assert(odd.startsWith('No proposal with id "x ID: forged"') && !odd.includes("\n"), `no such proposal: the id quoted, on one line (${odd.slice(0, 60)})`);
   // The grant's hint: the server group alone, added — not every group.
+  // SMD-4446 PR 3a-2, review pass 6: the hint whole, since pass 5 made it of the parts' hints' one command and left
+  // this row reading it from its group's word on; and a table whose name only begins as the proposals' gets none.
   const hint = reviewHint("permission denied for table supersession_proposals");
-  assert(hint.includes("--grant <role> --groups server") && reviewHint("function review_supersession_proposal(uuid) does not exist").includes("migration 029") && reviewHint("connection refused") === "",
-    `the grant's hint adds the server group alone; 029 missing is named; anything else nothing (${hint})`);
+  assert(hint === " — this server's database role may not decide a proposal: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds UPDATE on supersession_proposals since SMD-3338"
+      && reviewHint("permission denied for relation supersession_proposals") === hint && reviewHint("permission denied for table supersession_proposals_old") === ""
+      && reviewHint("function review_supersession_proposal(uuid) does not exist").includes("migration 029") && reviewHint("connection refused") === "",
+    `the grant's hint adds the server group alone, in the one command every grant hint gives; a table whose name only begins as the proposals' gets none; 029 missing is named; anything else nothing (${hint})`);
 }
 
 console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's token in its `claimed` reply, text and value, and in no other reply or refusal; each refusal said with its holder, its rule or its end; another key's piece kept to one line");
@@ -10575,7 +10579,8 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
 
 console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the listing's row as a value, its cursor, a quote in its thought's text and the block every listing prints");
 {
-  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES, PARTS_LISTING_HINT } = await import("./part-listing.ts");
+  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES } = await import("./part-listing.ts");
+  const { PARTS_LISTING_HINT } = await import("./consolidate-decide.ts");
   const { parsePartsCursor, partsCursor, samePartSelection, PART_SELECTION_WORDS, proposalCursor: proposalsCur, listCursor: thoughtsCur } = await import("./core/list-cursor.ts");
   const { partBlock, partQuoteText, partWaits, PARTS_WAIT_KEY, INGESTED_NOTICE } = await import("./render.ts");
   const { visibleIn } = await import("./one-line.ts");
@@ -10864,7 +10869,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       // With an agent recorded, such a name is an agent with no name, as before; a name of its own is printed.
       && SHOW_NOTHING.every((n) => decidedBy({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" }) === "   decided by: an agent with no name, agent"
         && JSON.stringify(decider({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" })) === JSON.stringify({ name: null, agentRecorded: true, kind: "agent", kindNow: null }))
-      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }).startsWith("   decided by: op-key, no agent id recorded") && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
+      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }) === "   decided by: op-key, no agent id recorded" && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
     `a reviewer's name that shows nothing, with no agent, is nobody to the row and to the block, which says no actor was recorded in the part's own sentence; with an agent it is an agent with no name (${decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).slice(0, 70)})`);
   // The rule reads the name as recorded, and the block prints it through the replies' cleaner: the two agree on every
   // character, since the cleaner drops and folds only what the rule does not count.
@@ -10872,6 +10877,35 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   for (let c = 0; c <= 0xffff; c++) { const ch = String.fromCodePoint(c); if (visibleIn(cleanedLine(ch)) !== visibleIn(ch)) unlike++; }
   assert(unlike === 0 && visibleIn("a") && visibleIn(` ${UNSEEN}a`) && !visibleIn("") && !visibleIn(UNSEEN) && !visibleIn(` \n\t${BEL}`) && visibleIn(String.fromCodePoint(0x1f600)),
     `a text shows something exactly when its cleaned line does, for every character of the Basic Multilingual Plane (${unlike} differ)`);
+  // Review pass 6. Who decided is asked by one question at every reader, of the name as the row holds it (nameShown).
+  // The replies' sentence asked whether the cleaned name was empty, and the cleaner keeps a zero-width space: a
+  // proposal decided under one was nobody to --list and a name to the tool's text. And a part's line was the
+  // proposals': a name with no agent named the CLI and a worker, and neither decides a part. The sentence in its
+  // three forms, a proposal's listing, a decision's reply and a part's line, for a row that names nobody, a name
+  // that shows nothing with and without an agent, and a name with no agent.
+  const { reviewerText, nameShown } = await import("./render.ts");
+  const NOBODY_SAID = "not recorded — no actor named the decision";
+  const listedBy = (name: string | null, agentRecorded: boolean) => ({ name, agentRecorded, kind: agentRecorded ? "agent" : null, kindNow: null });
+  const UNSEEN_NAMES = [...SHOW_NOTHING, String.fromCodePoint(0xad), UNSEEN.repeat(40)];
+  assert(UNSEEN_NAMES.every((n) => nameShown(n) === ""
+        && reviewerText(listedBy(n, false)) === `${NOBODY_SAID} (a raw call)` && reviewerText(listedBy(n, false), "me") === NOBODY_SAID && reviewerText(listedBy(n, false), undefined, "part") === NOBODY_SAID
+        && reviewerText(listedBy(n, true)) === "an agent with no name, agent" && reviewerText(listedBy(n, true), undefined, "part") === "an agent with no name, agent")
+      && nameShown(null) === "" && nameShown(undefined) === "" && nameShown(" op\nkey ") === "op key"
+      && reviewerText(null) === `${NOBODY_SAID} (a raw call), or it was made before migration 114 and wrote no pointer` && reviewerText(null, "me") === NOBODY_SAID && reviewerText(null, undefined, "part") === NOBODY_SAID
+      && reviewerText(listedBy("op-key", false)) === "op-key, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)"
+      && reviewerText(listedBy("op-key", false), "me") === "op-key, no agent id recorded (the key did not resolve in the registry)"
+      && reviewerText(listedBy("op-key", false), undefined, "part") === "op-key, no agent id recorded"
+      && reviewerText(listedBy("op-key", true), "op-key") === "op-key (your key), agent" && reviewerText(listedBy("op-key", true), undefined, "part") === "op-key, agent",
+    `who decided, in the sentence's three forms: a name that shows nothing is none in each (${UNSEEN_NAMES.length} names), with an agent it is an agent with no name; a row that names nobody says so, the proposals' listing adding the cause a part cannot have; a name with no agent says why in a proposal's listing and in a decision's reply, and no more than the row does on a part's line (${reviewerText(listedBy("op-key", false), undefined, "part")})`);
+  // The name is asked whole, as the row asks it, and printed cut. One whose first 80 characters show nothing and a
+  // later one something is a reviewer to the row and a name to the line, which prints its cut; one of unseen
+  // characters alone, however long, is nobody to both (its cut's own ellipsis is not asked).
+  const cutOf = (n: string) => { const l = cleanedLine(n), k = [...l].slice(0, 80).join(""); return k === l ? l : `${k}…`; };
+  const lateName = `${UNSEEN.repeat(27)}k`, longUnseen = UNSEEN.repeat(30);
+  assert(cutOf(lateName).endsWith("…") && !cutOf(lateName).includes("k") && nameShown(lateName) === cutOf(lateName)
+      && decider({ reviewed_by: lateName, reviewed_by_agent: false })?.name === lateName && decidedBy({ reviewed_by: lateName, reviewed_by_agent: false }) === `   decided by: ${cutOf(lateName)}, no agent id recorded`
+      && [...cleanedLine(longUnseen)].length > 80 && nameShown(longUnseen) === "" && decider({ reviewed_by: longUnseen, reviewed_by_agent: false }) === null && decidedBy({ reviewed_by: longUnseen, reviewed_by_agent: false }) === NOBODY,
+    `a name is asked whole and printed cut: one that shows a letter past its 80th character is a reviewer to the row and to the line, and one of ${[...cleanedLine(longUnseen)].length} unseen characters is nobody to both`);
   // Review pass 4, what no row held of the block's first line and of a whole's verdict. A status is cut at twenty
   // code points and says so (the row above reads one that fits); a whole with no direction is worded as neither
   // direction (the second phrase in place of the third printed a direction no judge gave).
@@ -10927,6 +10961,20 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   await guardedAwaited(hear)((async () => "yes") as never, "answers a word");
   assert(JSON.stringify(heard) === JSON.stringify([[false, "throws [threw: boom at a read]"], [true, "holds"], [false, "a promise"], [false, "a word"], [false, "rejects [threw: gone]"], [false, "answers false"], [true, "answers true"], [false, "answers a word"]]),
     `the guarded form fails a row whose condition throws, saying what was thrown, and one that answers anything but true; its awaited form reads a rejection and a false answer so (${heard.map(([c]) => String(c)).join(" ")})`);
+  // Review pass 6. The form's own words cannot throw. A thrown value with no prototype, one whose toString throws and
+  // an Error whose message is no string each fail the row: each made the form throw after its catch, with no row
+  // and no tally. What was thrown is cut at 300 characters, and a throw of nothing is said as that.
+  const heard6: [unknown, string][] = [];
+  const hear6 = (cond: unknown, label: string) => { heard6.push([cond, label]); };
+  const noProto = Object.create(null) as object, noWords = { toString() { throw new Error("no words"); } };
+  const noMessage = Object.assign(new Error("x"), { message: noWords });
+  for (const thrown of [noProto, noWords, noMessage, undefined, null, new Error("m".repeat(400))]) guarded(hear6)(() => { throw thrown; }, "row");
+  await guardedAwaited(hear6)(async () => { throw noProto; }, "awaited");
+  const UNPRINTED = "[threw: a thrown object that cannot be printed]";
+  assert(heard6.length === 7 && heard6.every(([c]) => c === false)
+      && heard6.slice(0, 3).every(([, l]) => l === `row ${UNPRINTED}`) && heard6[3][1] === "row [threw: nothing]" && heard6[4][1] === "row [threw: nothing]"
+      && heard6[5][1] === `row [threw: ${"m".repeat(300)}]` && heard6[6][1] === `awaited ${UNPRINTED}`,
+    `the guarded form fails its row whatever was thrown: a value that cannot be printed is said to be one, nothing is said as nothing, and a long message is cut at 300 (${heard6.map(([, l]) => l.length).join(" ")})`);
   const page = (over: Record<string, unknown> = {}) => ({ ok: true, value: { status: "pending", parts: [plain, normalisePart(row({ id: W, statement: "the count stands at 40", reason: "a later count" }))], cursor: null, remaining: 0, pastCursor: false, ...over } }) as never;
   const said = renderSettledParts(page());
   const next = renderSettledParts(page({ cursor: cur, remaining: 3, judgeKey: "consolidate:h2o+writer@p4d6", status: "all" }));
@@ -11056,7 +11104,16 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && !unknownWords.content[0].text.includes("WAITS") && unknownPart?.status === null && unknownPart.whole?.verdict === null && unknownPart.whole?.status === "pending"
       && partWaits(normalisePart(row({ status: "pending", older_edited: true }))) && partWaits(normalisePart(row({ status: "stale" }))) && !partWaits(normalisePart(row({ status: "pending" })))
       && !partWaits(normalisePart(row({ status: "accepted", older_edited: true }))) && !partWaits(normalisePart(row({ status: "frozen", newer_edited: true }))),
-    `a verdict this server does not know is said to be one, where it read as the conflict with no direction, and a part in a status that is none waits for nothing the reply can say (${unknownWords.content[0].text.split("\n").find((l) => l.includes("WHOLE"))?.trim().slice(0, 90)})`);
+    `a verdict this server does not know is said to be one, where it read as the conflict with no direction, and a part in a status that is none waits for nothing the reply can say (${unknownWords.content?.[0]?.text?.split("\n").find((l) => l.includes("WHOLE"))?.trim().slice(0, 90)})`);
+  // Review pass 6. The text takes a verdict by the value's own picker. A verdict that is a list of one known word, as a
+  // core of another build could send it, read as that word in the text and as no verdict in the value (the row above
+  // read its label's line outside the form, too: a label is an argument, read before the form runs).
+  const listed6 = (verdict: unknown) => { const p = normalisePart(row({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older" })); return renderSettledParts(page({ status: "all", parts: [{ ...p, whole: { ...p.whole, verdict } }] })); };
+  const wholeLine = (o: ReturnType<typeof listed6>) => o.content?.[0]?.text?.split("\n").find((l) => l.includes("WHOLE")) ?? "no WHOLE line";
+  const verdictOf = (o: ReturnType<typeof listed6>) => (o.structuredContent as { parts?: { whole?: { verdict?: unknown } }[] }).parts?.[0]?.whole?.verdict;
+  reads(() => [["newer_supersedes_older"], "constructor", "toString", 7, null].every((v) => wholeLine(listed6(v)).includes("pending (a verdict this server does not know)") && verdictOf(listed6(v)) === null)
+      && wholeLine(listed6("newer_supersedes_older")).includes("pending (the newer thought supersedes the older)") && verdictOf(listed6("newer_supersedes_older")) === "newer_supersedes_older",
+    `a verdict's words and its value come from one picker: a list of a known word, a name every object has, a number and null are each no verdict in both, and a known one is itself in both (${wholeLine(listed6(["newer_supersedes_older"])).trim().slice(0, 90)})`);
   // Review pass 2. What WAITS means is said once a page that shows a waiting part, after what a part is, and each
   // part's block carries its short line alone; a page with no waiting part says nothing of it (the row above).
   const waiting = normalisePart(row({ newer_edited: true })), staleOne = normalisePart(row({ id: W, status: "stale" }));
@@ -11082,12 +11139,26 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const whole1 = normalisePart(row({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older" }));
   // Review pass 5: read in this operation's own answer. The whole document was searched, where another operation's
   // words named seven of a part's sixteen keys, and a field added under a name any description has read as named.
+  // Review pass 6: and in the part's own clause, as a set. The answer names four of a part's keys a second time
+  // further on (`status`, `reason`, `judgeKey`, `reviewNote`), so one of those dropped from the part's list passed,
+  // and so did a name the list gives that the value has not. And the page's own six names were held by nothing.
   const answer = String((openApiDocument() as { paths: Record<string, { get?: { responses?: Record<string, { description?: unknown }> } }> }).paths["/v1/settled-parts"]?.get?.responses?.["200"]?.description ?? "");
-  const unnamed = Object.keys(whole1).filter((k) => !answer.includes(`\`${k}\``));
+  const namesIn = (clause: string) => [...clause.matchAll(/`([A-Za-z_]+)`/g)].map((m) => m[1]);
+  const between = (from: string, to: string) => { const at = answer.indexOf(from), end = answer.indexOf(to, at); return at < 0 || end < 0 ? "" : answer.slice(at, end); };
+  const sameNames = (x: string[], y: string[]) => x.length === y.length && [...x].sort().join() === [...y].sort().join();
+  // A part's five fields that are shapes of their own, each named by the clause that opens its shape; the rest are the part's own.
+  const PART_SHAPES = ["statement", "shownBy", "older", "newer", "whole"];
+  const partOwn = Object.keys(whole1).filter((k) => !PART_SHAPES.includes(k));
+  const partNamed = namesIn(between("each with its", "; `statement` and `shownBy`"));
+  const pageNamed = [...namesIn(between("A page (SMD-4446):", "each with its")), ...between("never directions. ", " A cursor that is none").split("; ").flatMap((c) => namesIn(c).slice(0, 1))];
   reads(() => described.includes(GROUPS_SAID) && PART_WORDS.length === 8 && Object.keys(PART_GROUP_WORDS).length === 2
-      && documented.includes(`each ${fieldsOf(whole1.statement)}`) && documented.includes(`each ${fieldsOf(whole1.older)}`) && documented.includes(`${fieldsOf(whole1.whole as object)} or null`) && unnamed.length === 0
-      && answer.includes(fieldsOf(decidedRow.reviewer as object)) && answer.includes("`judgeKey` and a reviewer's `name` are given as recorded"),
-    `the tool's description names the two groups and the eight words as the lists have them, and the REST document a part's own fields, a quote's, a side's and a whole's as the value has them (${GROUPS_SAID}; a side: ${fieldsOf(whole1.older)}; not named: ${unnamed.join(", ") || "none"})`);
+      && documented.includes(`each ${fieldsOf(whole1.statement)}`) && documented.includes(`each ${fieldsOf(whole1.older)}`) && documented.includes(`${fieldsOf(whole1.whole as object)} or null`)
+      && sameNames(partNamed, partOwn) && partOwn.length === 11 && sameNames(Object.keys(whole1), [...partOwn, ...PART_SHAPES])
+      && answer.includes("; `statement` and `shownBy`, its two quotes, each `{") && answer.includes("; `older` and `newer`, the pair's thoughts as they are now, each `{") && answer.includes("; and `whole`, the whole-thought proposal on the same pair, `{")
+      && pageNamed.join() === "status,judgeKey,parts,cursor,remaining,pastCursor"
+      && answer.includes(fieldsOf(decidedRow.reviewer as object)) && answer.includes("`judgeKey` and a reviewer's `name` are given as recorded")
+      && answer.includes("`created_at` its capture time, or null where its row has none") && answer.includes("`trust` its `metadata.trust` as stored, or null"),
+    `the tool's description names the two groups and the eight words as the lists have them, and the REST document a part's own fields as a set, a quote's, a side's and a whole's as the value has them, and the page's six (${GROUPS_SAID}; a side: ${fieldsOf(whole1.older)}; a part's own: ${partNamed.join(", ")}; the page's: ${pageNamed.join(", ")})`);
   // The refusals, each in the listing's own words, and the hint a brain without the listing gets.
   const refusal = (r: Record<string, unknown>) => renderSettledParts({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "x", ...r } } as never);
   const shape = refusal({ reason: "shape" }), filters = refusal({ reason: "filters", made: KEYED }), plainFilters = refusal({ reason: "filters", made: SEL });
@@ -11104,13 +11175,13 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       // and a name was matched with nothing after it).
       // Review pass 5: each hint whole (they were read from the group's word on, so the command before it and what
       // the hint says was denied were held by nothing).
-      && partsHint("permission denied for table settled_parts") === " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
+      && partsHint("permission denied for table settled_parts") === " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
       && partsHint("permission denied for table supersession_proposals") === partsHint("permission denied for table settled_parts")
       // Review pass 3: the denial's table is read by brain-info.ts's deniedObject. A denial that names a function, or
       // says it in other words, gets no hint.
       && partsHint("ERROR: permission denied for table settled_parts") === partsHint("permission denied for table settled_parts") && partsHint("permission denied for function list_settled_parts") === "" && partsHint("permission denied for function thoughts") === "" && partsHint("no permission on settled_parts") === ""
-      && partsHint("permission denied for table thoughts") === " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups capture)"
-      && partsHint("permission denied for table ob1_agents") === " — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on it, as the capture group does"
+      && partsHint("permission denied for table thoughts") === " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture)"
+      && partsHint("permission denied for table ob1_agents") === " — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds SELECT on it, as the capture group does"
       && ["thoughts_archive", "settled_parts_old", "supersession_proposals2", "ob1_agents_log", "thought_audit"].every((t) => partsHint(`permission denied for table ${t}`) === ""),
     "a cursor that is none of this listing's, and one made under other filters, with a key or without, are refused in the listing's own words with the filters in the value; an error that names the missing listing gets the hint the CLI gives, naming its file as the tree numbers it; a permission denied on the parts, the proposals, the thoughts or the agents names a group that grants it; no other error gets a hint, a table whose name only begins as one of those among them");
   // Review pass 4. The group each hint names is one that holds SELECT on the denied table in the grants themselves

@@ -30,6 +30,7 @@ import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
+import { visibleIn } from "./one-line.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
@@ -1868,8 +1869,12 @@ export class SqlStore implements ThoughtStore {
     if (reviewers !== "no-114") {
       for (const p of proposals) {
         const r = reviewers.get(p.id);
-        // An empty name is none, as the reply reads it (pass 2); the agent's id stays out (pass 3, ListedReviewer).
-        p.reviewer = r && (r.name || r.agentId) ? { name: r.name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
+        // A name that shows nothing is none, as the reply reads it (pass 2: an empty one; SMD-4446 PR 3a-1's review
+        // pass 6: any that shows nothing, by the question the reply's nameShown asks, one-line.ts's, so the value
+        // names nobody exactly where the text does, and gives no name where the text prints none, as the settled
+        // parts' row does). The agent's id stays out (pass 3, ListedReviewer).
+        const name = r && r.name !== null && visibleIn(r.name) ? r.name : null;
+        p.reviewer = r && (name !== null || r.agentId) ? { name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
       }
     }
     return { proposals, next, remaining, reviewersRead: reviewers !== "no-114" };
