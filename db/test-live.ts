@@ -39689,6 +39689,8 @@ if (want("52")) {
     let answer = PROFILE_1;
     /** Run once, before the stub's next chat answer: a write made while a run waits on its model. */
     let beforeAnswer: (() => Promise<void>) | null = null;
+    /** The embedding endpoint answering 400, a fault no retry mends. */
+    let embedFails = false;
     const stub = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -39704,6 +39706,7 @@ if (want("52")) {
         }
         if (p.endsWith("/embeddings")) {
           embedReqs++;
+          if (embedFails) return new Response("bad request", { status: 400 });
           const v = new Array(EMBEDDING_DIM).fill(0);
           v[3] = 1;
           return Response.json({ data: [{ embedding: v }] });
@@ -39867,38 +39870,80 @@ if (want("52")) {
              (await profileRows())[0]?.content === PROFILE_2,
         `a profile the gate refuses is kept, not rewritten from the sources without it, nothing sent, and the run says how to allow it (review pass 2; exit ${keptRun.code}, ${chatReqs} request(s): ${keptRun.stderr.trim().slice(-200)})`);
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${ids.escaped}::uuid`;
-      await withheld(new RegExp(`is not sent \\(1 of the sources it was written from is now restricted or gone: ${ids.escaped}\\): it is rewritten`), "a source tiered restricted since");
+      await withheld(new RegExp(`is not sent \\(1 of the sources it was written from is now restricted, deleted or forgotten: ${ids.escaped}\\): a write would rewrite it`), "a source tiered restricted since");
       await sql`UPDATE thoughts SET metadata = metadata - 'sensitivity_tier' WHERE id = ${ids.escaped}::uuid`;
       await sql`SELECT delete_thought(${ids.undated}::uuid, NULL::jsonb)`;
-      await withheld(new RegExp(`is not sent \\(1 of the sources it was written from is now restricted or gone: ${ids.undated}\\)`), "a source deleted since");
+      await withheld(new RegExp(`is not sent \\(1 of the sources it was written from is now restricted, deleted or forgotten: ${ids.undated}\\)`), "a source deleted since");
 
-      // ── The embedding refused: the rewrite is written without a vector (review pass 1) ──
+      // ── The embedding refused: the rewrite is written without a vector (review passes 1, 3) ──
+      // A deny marker the model's new text carries and nothing sent to it does: the chat goes, the embedding does not.
+      const PROFILE_3 = "Canonical Profile: Zora Quell leads the zq orchard; zqnovector.";
+      answer = PROFILE_3;
       embedReqs = 0;
-      const unembedded = await bio({ OB1_EGRESS_ALLOW: "type:decision" }, "--name", NAME);
-      assert(unembedded.code === 0 && embedReqs === 0 && /WITHOUT a vector/.test(unembedded.stdout) && (await profileRows())[0]?.content === PROFILE_2,
-        `with the decisions allowed out and the profile (a person note) not, the profile is rewritten without a vector and says so (exit ${unembedded.code}, ${embedReqs} embedding request(s): ${unembedded.stdout.trim().slice(-160)})`);
+      const unembedded = await bio({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqnovector" }, "--name", NAME);
+      const [p3] = await profileRows();
+      assert(unembedded.code === 0 && embedReqs === 0 && /WITHOUT a vector \(the egress gate refused the embedding/.test(unembedded.stdout) && p3?.content === PROFILE_3 && p3.embedded === false,
+        `a profile text the gate keeps from the embedder is rewritten without a vector, the old one not left describing the old text, and the run says so (exit ${unembedded.code}, ${embedReqs} embedding request(s), embedded ${p3?.embedded}: ${unembedded.stdout.trim().slice(-160)})`);
 
-      // ── Two runs at once, and a profile left with no source (review pass 2) ──
-      // A profile written while a run waits on its model: the run rewrites it, rather than capture a second.
+      // The embedder failing: the profile is still written, without a vector, and the run says why (review pass 3).
+      const PROFILE_4 = "Canonical Profile: Zora Quell leads the zq orchard and keeps the north hives.";
+      answer = PROFILE_4;
+      embedFails = true;
+      const failedEmbed = await bio(local, "--name", NAME);
+      embedFails = false;
+      const [p4] = await profileRows();
+      assert(failedEmbed.code === 0 && /WITHOUT a vector \(the embedding failed/.test(failedEmbed.stdout) && p4?.content === PROFILE_4 && p4.embedded === false,
+        `an embedding that fails leaves the profile written without a vector, rather than the synthesis lost to a stack trace (review pass 3; exit ${failedEmbed.code}: ${(failedEmbed.stdout + failedEmbed.stderr).trim().slice(-200)})`);
+
+      // ── Two runs at once, a source forgotten, and a profile left with no source (review passes 2, 3) ──
+      // A profile written while a run waits on its model: never judged by this run, so nothing is written, and the
+      // subject keeps the one profile (pass 2 rewrote it; pass 3: unjudged, a narrow term's run could overwrite it).
       const QUINN = "Quinn Ashe";
-      const quinnRows = async () => (await sql`SELECT id::text AS id, content FROM thoughts WHERE metadata->>'generated_by' = ${GENERATED_BY} AND metadata->>'subject' = ${QUINN}`) as { id: string; content: string }[];
+      const quinnRows = async () => (await sql`SELECT id::text AS id, content, derived_from FROM thoughts WHERE metadata->>'generated_by' = ${GENERATED_BY} AND metadata->>'subject' = ${QUINN}`) as { id: string; content: string; derived_from: string[] | null }[];
       const lone = await plant(`zqbio lone note — ${QUINN} sells honey at the market`, { type: "person_note" }, 1);
+      const passing = await plant(`zqbio passing note — ${QUINN} once mentioned a cousin in Lyon`, { type: "person_note" }, 2);
       let rival = "";
+      const RIVAL = "zqbio rival profile — written by another run";
       answer = "Canonical Profile: Quinn Ashe sells honey at the market."; // its own text: Zora's would be a duplicate
       beforeAnswer = async () => {
-        rival = await plant("zqbio rival profile — written by another run", { generated_by: GENERATED_BY, artifact_type: "biographical_profile", subject: QUINN }, 0);
+        rival = await plant(RIVAL, { generated_by: GENERATED_BY, artifact_type: "biographical_profile", subject: QUINN }, 0);
       };
       const raced = await bio(local, "--name", QUINN);
       const afterRace = await quinnRows();
-      assert(raced.code === 0 && rival !== "" && afterRace.length === 1 && afterRace[0].id === rival && afterRace[0].content === answer && /was written meanwhile: it is the one rewritten/.test(raced.stderr),
-        `a profile written while the run waited on its model is the one rewritten, so the subject keeps one profile (review pass 2; exit ${raced.code}, ${afterRace.length} profile(s): ${raced.stderr.trim().slice(-160)})`);
-      // Its one source restricted since: nothing left to rewrite it from, so the run says it still carries it and fails.
+      assert(raced.code === 1 && rival !== "" && afterRace.length === 1 && afterRace[0].id === rival && afterRace[0].content === RIVAL && /was written while this run waited on its model\. Run it again/.test(raced.stderr),
+        `a profile written while the run waited on its model is left as written, the subject keeping one profile, and the run asks to be run again (review passes 2, 3; exit ${raced.code}, ${afterRace.length} profile(s): ${raced.stderr.trim().slice(-160)})`);
+      const again = await bio(local, "--name", QUINN);
+      const [q1] = await quinnRows();
+      assert(again.code === 0 && q1?.id === rival && q1.content === answer && sorted(q1.derived_from) === sorted([lone, passing]),
+        `…run again, it judges that profile and rewrites it (exit ${again.code}: ${again.stderr.trim().slice(-160)})`);
+      // The profile changed while a run waits on its model (another run's rewrite, an edit): nothing is written.
+      beforeAnswer = async () => {
+        await sql`UPDATE thoughts SET metadata = metadata || '{"zq_touched": true}'::jsonb WHERE id = ${rival}::uuid`;
+      };
+      const touched = await bio(local, "--name", QUINN);
+      assert(touched.code === 1 && /was rewritten while this run waited on its model\. Run it again/.test(touched.stderr) && (await quinnRows())[0]?.content === answer,
+        `a profile changed while the run waited on its model is not overwritten (review pass 3; exit ${touched.code}: ${touched.stderr.trim().slice(-160)})`);
+
+      // A source forgotten since: forget_thought strips it from derived_from and lists the profile in its ledger.
+      await sql`SELECT forget_thought(${passing}::uuid)`;
+      chatReqs = 0; chatPrompts = [];
+      const forgot = await bio(local, "--name", QUINN, "--dry-run");
+      assert(forgot.code === 0 && chatReqs === 1 && !(chatPrompts[0] ?? "").includes(answer) && new RegExp(`is now restricted, deleted or forgotten: ${passing}`).test(forgot.stderr),
+        `a source forgotten since holds the previous profile back, though forget took it out of derived_from (review pass 3; exit ${forgot.code}: ${forgot.stderr.trim().slice(-200)})`);
+      // Its one source left restricted since: nothing left to rewrite it from, so the run says it still carries it and fails.
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${lone}::uuid`;
       chatReqs = 0;
       const stranded = await bio(local, "--name", QUINN);
       assert(stranded.code === 1 && chatReqs === 0 && /no source is left to rewrite the profile .* still carries what it was written from/.test(stranded.stderr) &&
              !/rewritten from the sources alone/.test(stranded.stderr) && (await quinnRows())[0]?.content === answer,
         `a profile whose only source is restricted since is not said to be rewritten: the run fails and says it still carries it (review pass 2; exit ${stranded.code}: ${stranded.stderr.trim().slice(-200)})`);
+
+      // ── A model text another thought already holds: no capture merges into that row (review pass 3) ──
+      answer = String(textOf.get(ids.otherPerson));
+      const twinRun = await bio(local, "--name", "Ilse Varn");
+      const [ilse] = (await sql`SELECT metadata FROM thoughts WHERE id = ${ids.otherPerson}::uuid`) as { metadata: Record<string, unknown> }[];
+      assert(twinRun.code === 1 && new RegExp(`already thought ${ids.otherPerson}`).test(twinRun.stderr) && ilse?.metadata?.generated_by === undefined,
+        `a profile text another thought holds is refused, rather than captured into that thought (review pass 3; exit ${twinRun.code}: ${twinRun.stderr.trim().slice(-160)})`);
 
       // ── "self": no name, every subject's notes ──
       const selfRun = await bio(local, "--dry-run");
