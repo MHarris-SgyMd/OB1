@@ -100,7 +100,7 @@ forwarding_after_up() {
   [ -z "${3:-}" ] || [ -z "${4:-}" ] || probe+=(--image "$3" --reach "$4")
   [ -z "${5:-}" ] || probe+=(--port "$5")
   echo "whether $2's outward networks forward (scripts/podman-forwarding.ts after-up):"
-  # An array that is empty is no word at all under `set -u` in bash 3.2 only when it is expanded so.
+  # Expanded so, an empty array is no word and no error: under `set -u`, bash 3.2 calls a bare "${probe[@]}" unbound.
   _forwarding_run after-up --project "$2" --podman "$podman" ${probe[@]+"${probe[@]}"} || rc=$?
   [ "$rc" != 3 ] || return 1
   [ "$rc" = 0 ] || echo "(after-up: exit $rc, so the check was not made. Going on.)" >&2

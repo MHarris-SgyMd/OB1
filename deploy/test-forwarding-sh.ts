@@ -11,11 +11,12 @@
  * and links to bash, dirname, cat, rm and bun, and nothing else: the runner's own docker and podman in /usr/bin are
  * not on it. The runs' working directory, `cwd`, holds a `.env`, which the script must not be handed.
  *
- * So what is read is: when the script is run and with what, when it is not, what each function returns for each
- * of the script's statuses, and what it says. Two rows run the real script, in a second tree, against the stub
+ * So what is read is: when the script is run and with what, when it is not, what it is handed for its probe, what
+ * each function returns for each of the script's statuses, and what it says. Two rows run the real script, in a second tree, against the stub
  * podman, which has no machine. The rest are of canary.sh: where its `up` makes the two calls, by whole lines
- * and the lines beside them; the block after the second, run with stubs for what it calls; and canary.sh itself,
- * run where forwarding.sh is not beside it or does not parse.
+ * and the lines beside them; the block after the second, run with stubs for what it calls; its lines that say
+ * what to probe, run on configurations of the suite's making; and canary.sh itself, run where forwarding.sh is
+ * not beside it or does not parse.
  *
  *   bun deploy/test-forwarding-sh.ts
  */
@@ -189,9 +190,9 @@ fi
   r = call(["forwarding_after_up", "podman", "ob1x-canary", "ob1x-canary-server", "host.containers.internal:11434", ""]);
   ok(scriptCalls(r).join() === "script after-up --project ob1x-canary --podman podman --image ob1x-canary-server --reach host.containers.internal:11434", "…and with no port, the containers alone");
   r = call(["forwarding_after_up", "docker", "ob1x-canary", "ob1x-canary-server", "host.containers.internal:11434", "8011"], { lists: true, server: "down" });
-  ok(scriptCalls(r).join() === "script after-up --project ob1x-canary --podman docker --image ob1x-canary-server --reach host.containers.internal:11434 --port 8011", "…the same for a podman under another name");
+  ok(scriptCalls(r).join() === "script after-up --project ob1x-canary --podman docker --image ob1x-canary-server --reach host.containers.internal:11434 --port 8011", "a podman under another name is handed all three as podman is, under the name the launcher gave");
   r = call(["forwarding_after_up", "podman", "ob1x-canary"], { exit: 3 });
-  ok(r.code === 1 && r.out.includes("a line of the script's") && !r.err.includes("Going on"), `after-up exit 3, no check after the clean passed: the function returns 1, the script's lines shown (${JSON.stringify(r)})`);
+  ok(r.code === 1 && r.out.includes("a line of the script's") && !r.err.includes("Going on"), `after-up exit 3, the script's stop (no check passed after its clean, or a probe failed): the function returns 1, the script's lines shown (${JSON.stringify(r)})`);
   for (const exit of [1, 2, 4, 127, 137]) {
     r = call(["forwarding_after_up", "podman", "ob1x-canary"], { exit });
     ok(r.code === 0 && r.err.includes(`(after-up: exit ${exit}, so the check was not made. Going on.)`), `after-up exit ${exit} is a check that was not made: said, and no stop (${JSON.stringify(r)})`);

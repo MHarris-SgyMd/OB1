@@ -7803,8 +7803,10 @@ after the script's clean passed, or a probe failed: the lines above its
 error name the network or the port, or say that check could not be made. A
 first check that was not made, and a probe that could not be made, are
 said, and `--up` goes on. If `--up` fails so all the
-same: `--down`, run `bun ../scripts/podman-forwarding.ts clean` (from
-`evals/`, as the kit is run), then `--up` again.
+same, where a line above names a bridge that does not forward: `--down`,
+run `bun ../scripts/podman-forwarding.ts clean` (from `evals/`, as the kit
+is run), then `--up` again. A probe that failed on a network that reads as
+forwarding is not mended by a clean.
 `bun ../scripts/podman-forwarding.ts check --project ob1-orch-<tool>` (the
 kit's project, `ob1-orch-n8n` for n8n) reads whether that project's outward
 networks forward (`deploy/README.md`, "A fresh network that forwards

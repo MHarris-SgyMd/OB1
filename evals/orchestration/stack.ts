@@ -199,7 +199,7 @@ export function forwardingCommand(verb: "before-up" | "after-up", projectName: s
   const after = ["--project", projectName, "--image", `${projectName}-server`, "--reach", PROBE_REACH, "--port", BRAIN_PORT];
   return [process.execPath, "--no-env-file", join(REPO, "scripts", "podman-forwarding.ts"), verb, ...(verb === "after-up" ? after : []), ...podman];
 }
-/** The host as the kit's brain dials it, and the port the brain is published on: as `ensureEnv` writes them. */
+/** The host as the kit's brain dials it, and the port the brain is published on: as `ensureEnv` first writes them, and the port as the kit's own health check has it. */
 const PROBE_REACH = "host.docker.internal:11434", BRAIN_PORT = "8012";
 
 /**
