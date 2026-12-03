@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { hashKey, parseRegistry, startBroker, type Broker, type Registry } from "../deploy/federated/broker.ts";
 import { RELAY_PATH, serveRelay, startRelay, type Relay, type RelayPort } from "./slot-relay.ts";
-import { RELAY_URL } from "../server-portable/slots.ts";
+import { RELAY_URL, type RelayTimes } from "../server-portable/slots.ts";
 
 let pass = 0;
 let fail = 0;
@@ -48,7 +48,8 @@ writeFileSync(CHILD, `
 import { installBackgroundSlots } from ${JSON.stringify(join(SP, "slots.ts"))};
 import { asPass, modelCall, withCallWaits } from ${JSON.stringify(join(SP, "model-call.ts"))};
 const send = (m) => process.send?.(m);
-installBackgroundSlots({ url: "postgres://nobody@127.0.0.1:1/none", raw: process.argv[3] ?? "chat=1", connectS: 1, log: (l) => send({ ev: "log", line: l }), relaySocket: true });
+// The api socket's clocks a row asks for (SMD-4715): TEST_RELAY_TIMES, JSON, the production ones where it names none.
+installBackgroundSlots({ url: "postgres://nobody@127.0.0.1:1/none", raw: process.argv[3] ?? "chat=1", connectS: 1, log: (l) => send({ ev: "log", line: l }), relaySocket: true, relayTimes: process.env.TEST_RELAY_TIMES ? JSON.parse(process.env.TEST_RELAY_TIMES) : undefined });
 const ends = new Map();
 async function call(m) {
   const stop = m.abortAfter ? AbortSignal.timeout(m.abortAfter) : undefined;
@@ -713,14 +714,16 @@ section("[12] the api's calls through the coordinator's socket (SMD-3379 PR 3b-2
 ok(RELAY_URL === `ws://coordinator:8096${RELAY_PATH}`, "the api's default URL is the listener's port and path on the brain's network", RELAY_URL);
 const RKEY = "relay-key-of-this-brain-0123";
 /** An api, as far as its model calls go: the pass's child, with no relay channel, and the coordinator's socket's key and URL. */
-const startApi = (port: number, over: Record<string, string> = {}) => startPass(null, { relayEnv: false, env: { OB1_SLOT_RELAY_KEY: RKEY, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${port}${RELAY_PATH}`, ...over } });
+const startApi = (port: number, over: Record<string, string> = {}, times?: Partial<RelayTimes>) => startPass(null, { relayEnv: false, env: { OB1_SLOT_RELAY_KEY: RKEY, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${port}${RELAY_PATH}`, ...(times ? { TEST_RELAY_TIMES: JSON.stringify(times) } : {}), ...over } });
 const logsOf = (p: Pass) => p.evs.filter((e) => e.ev === "log").map((e) => e.line ?? "");
 await withBroker(registry({ slots: 1 }), async (b) => {
   const relay = relayTo(b, KEYS.stable);
   await upOf(relay);
   const llogs: string[] = [];
   let changes = 0;
-  let listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: (l) => llogs.push(l), onChange: () => changes++ });
+  // The api's grace and the listener's keeping at half their length (SMD-4715: 2 s and 5 s).
+  const GRACE_MS = 1000, KEEP_MS = 2500;
+  let listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: (l) => llogs.push(l), onChange: () => changes++, keepMs: KEEP_MS });
   const lport = listener.port;
   const url = (path = RELAY_PATH) => `http://127.0.0.1:${lport}${path}`;
   const statuses = [
@@ -732,7 +735,7 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   ok(statuses.join() === "401,401,426,404", "the listener refuses a socket with no key or another (401), a plain request with the key (426), another path (404)", statuses);
   ok(llogs.filter((l) => /refused for its key/.test(l)).length === 1, "and says a refused key once", llogs);
   const link = linkTo(lport);
-  const api = await startApi(link.port);
+  const api = await startApi(link.port, {}, { graceMs: GRACE_MS });
   ok(await until(() => listener.sockets() === 1) && changes >= 1, "the api dials the coordinator with the key, and the coordinator's row is told", { sockets: listener.sockets(), changes });
   ok(await until(() => logsOf(api).some((l) => /asks the host's slot broker through the coordinator/.test(l))), "and says it asks through the coordinator", logsOf(api));
   api.cmd({ cmd: "call", id: "a1" });
@@ -761,17 +764,18 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   await sleep(300);
   ok(!pass1.saw("run", "p1") && !api.saw("run", "a4") && pool(b).live === 1 && pool(b).background === 1 && relay.state().grants === 2 && relay.state().own === 0,
     "nothing handed on: the api's running calls counted once throughout, its waiting call never on its own share", { pool: pool(b), relay: relay.state() });
-  // The coordinator away longer (its links refused): the waiting call takes the api's own share past the 2 s grace, and
-  // the coordinator gives back the api's calls past its 5 s keeping, the pass's call then taking the slot.
+  // The coordinator away longer (its links refused): the waiting call takes the api's own share past the grace, and
+  // the coordinator gives back the api's calls past its keeping, the pass's call then taking the slot. `away` is taken
+  // before the cut, so the lower bounds hold whatever the load: the loss, and the timers it starts, come after it.
   link.refuse(true);
-  link.cut();
   const away = performance.now();
+  link.cut();
   api.cmd({ cmd: "call", id: "a5" });
-  await sleep(1000);
+  await sleep(GRACE_MS / 2);
   ok(!api.saw("run", "a5") && !api.saw("run", "a4"), "within the grace, a new call waits for the next socket too");
-  ok(await api.wait("run", "a4", 4000) && performance.now() - away >= 1500 && await api.wait("run", "a5", 1000), "past the grace, the waiting calls take the api's own share", Math.round(performance.now() - away));
+  ok(await api.wait("run", "a4", 4000) && performance.now() - away >= GRACE_MS * 0.75 && await api.wait("run", "a5", 1000), "past the grace, the waiting calls take the api's own share", Math.round(performance.now() - away));
   ok(!pass1.saw("run", "p1") && pool(b).background === 1, "the api's calls still kept counted meanwhile", b.snapshot());
-  ok(await pass1.wait("run", "p1", 6000) && performance.now() - away >= 4500 && await until(() => pool(b).live === 0 && relay.state().grants === 1 && relay.state().own === 0),
+  ok(await pass1.wait("run", "p1", 6000) && performance.now() - away >= KEEP_MS * 0.9 && await until(() => pool(b).live === 0 && relay.state().grants === 1 && relay.state().own === 0),
     "past the keeping, the coordinator gives back what the api held, and the pass's call takes the slot", { ms: Math.round(performance.now() - away), pool: pool(b), relay: relay.state() });
   const at = performance.now();
   api.cmd({ cmd: "call", id: "a3" });
@@ -859,22 +863,26 @@ await withBroker(registry({ slots: 1 }), async (b) => {
 });
 await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  ollama:\n    bases: [${BASE}]\n    slots: 1\n    reserve: 0\nbrains:\n  stable:\n    key: "${hashKey(KEYS.stable)}"\n`).registry!, async (b) => {
   // A grant the broker took back past its lease is not counted again at the api's next socket (review pass 1 of 3b-2),
-  // and an api away a few seconds dials again within its 1 s bound.
+  // and an api away past its grace and its doubling dials again within its bound. Its grace 1 s and its dials 100 ms
+  // doubling to 400 here (SMD-4715: 2 s, and 250 ms to 1 s).
+  const times = { graceMs: 1000, reconnectMs: { first: 100, max: 400 } };
   const relay = relayTo(b, KEYS.stable);
   await upOf(relay);
   let listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {} });
   const port = listener.port;
-  const api = await startApi(port);
+  const api = await startApi(port, {}, times);
   await until(() => listener.sockets() === 1);
   api.cmd({ cmd: "call", id: "k1" });
   ok(await api.wait("run", "k1") && await until(() => pool(b).background === 1), "a grant, counted", b.snapshot());
   ok(await until(() => pool(b).background === 0 && relay.state().grants === 0, 4000), "taken back at the broker's lease, and by the relay", b.snapshot());
   await sleep(200);
   listener.stop({ detach: true });
-  await sleep(4000);
+  // Away its grace and 2 s of dials 100, 200 and then 400 ms apart. Uncapped, they would be 800 and then 1600 ms apart,
+  // the next past the bound below.
+  await sleep(3000);
   listener = serveRelay(relay, { key: RKEY, port, hostname: "127.0.0.1", log: () => {} });
   const back = performance.now();
-  ok(await until(() => listener.sockets() === 1, 3000) && performance.now() - back < 1500, "after 4 s away, the api dials again within its 1 s bound", Math.round(performance.now() - back));
+  ok(await until(() => listener.sockets() === 1, 3000) && performance.now() - back < times.reconnectMs.max + 500, "after 3 s away, the api dials again within its bound", Math.round(performance.now() - back));
   await sleep(300);
   ok(pool(b).background === 0 && relay.state().own === 0, "and the lapsed call is not counted again", { pool: pool(b), relay: relay.state() });
   api.cmd({ cmd: "end", id: "k1" });
@@ -1085,24 +1093,26 @@ await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  
   await relay.stop();
 });
 {
-  // A coordinator that takes the connection and never opens the socket: dropped at 3 s and dialled again (review pass 3 of 3b-2).
+  // A coordinator that takes the connection and never opens the socket: dropped at the dial's bound and dialled again
+  // (review pass 3 of 3b-2). The bound 1 s here (SMD-4715: 3 s).
   const sink = Bun.listen({ port: 0, hostname: "127.0.0.1", socket: { data() {} } });
-  const api = await startApi(sink.port);
-  ok(await until(() => logsOf(api).some((l) => /did not open the socket within 3 s/.test(l)), 5000), "a dial not open within 3 s is dropped, said", logsOf(api));
+  const api = await startApi(sink.port, {}, { dialMs: 1000 });
+  ok(await until(() => logsOf(api).some((l) => /did not open the socket within 1 s/.test(l)), 3000), "a dial not open within its bound is dropped, said", logsOf(api));
   await kill(api);
   sink.stop(true);
 }
 await withBroker(registry({ slots: 1 }), async (b) => {
   // At the api's start, and within a grace after a loss (review pass 3 of 3b-2): a call made before the socket opens waits
-  // for it, and a coordinator back within the grace is found by a dial every 100 ms, its parked asks not on the own share.
+  // for it, and a coordinator back late in the grace is found by the grace's quick dials, its parked asks not on the own
+  // share. The grace 1.5 s and its dials 50 ms apart here, back 200 ms before its end as before (SMD-4715: 2 s, 100 ms).
   const relay = relayTo(b, KEYS.stable);
   await upOf(relay);
   const listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {} });
   const link = linkTo(listener.port);
   link.refuse(true);
-  const api = await startApi(link.port);
+  const api = await startApi(link.port, {}, { graceMs: 1500, graceRetryMs: 50 });
   api.cmd({ cmd: "call", id: "s1" });
-  await sleep(700);
+  await sleep(500);
   link.refuse(false);
   ok(await api.wait("run", "s1", 2000) && await until(() => relay.state().grants === 1 && relay.state().own === 0),
     "a call made before the api's first socket opens waits for it, and runs on a grant", relay.state());
@@ -1110,10 +1120,10 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   ok(await api.wait("waiting", "s2"), "a second waits at the broker");
   link.refuse(true);
   link.cut();
-  await sleep(1800);
+  await sleep(1300);
   link.refuse(false);
-  await sleep(600);
-  ok(!api.saw("run", "s2") && relay.state().own === 0 && pool(b).waiting.stable === 1, "back 1.8 s into the grace: found before it ends, the parked call asked again, not on the own share", { pool: pool(b), relay: relay.state() });
+  await sleep(300);
+  ok(!api.saw("run", "s2") && relay.state().own === 0 && pool(b).waiting.stable === 1, "back 1.3 s into its 1.5 s grace: found before it ends, the parked call asked again, not on the own share", { pool: pool(b), relay: relay.state() });
   api.cmd({ cmd: "end", id: "s1" });
   ok(await api.wait("run", "s2", 3000), "and granted as the first ends");
   api.cmd({ cmd: "end", id: "s2" });
@@ -1143,7 +1153,7 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   let bk = startBroker(registry({ slots: 2 }), { port: bport, log: () => {} });
   const relay = startRelay({ url: `ws://127.0.0.1:${bport}/v1/slots`, key: KEYS.stable, log: () => {}, reconnectMs: { first: 50, max: 200 } });
   await upOf(relay);
-  const listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {}, idleS: 4, keepMs: 1000 });
+  const listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {}, idleS: 2, keepMs: 1000 });
   let upgraded = false;
   const raw = await Bun.connect({ hostname: "127.0.0.1", port: listener.port, socket: { data(_s, d) { if (/^HTTP\/1\.1 101/.test(String(d))) upgraded = true; } } });
   raw.write(`GET ${RELAY_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nx-brain-key: ${RKEY}\r\nx-relay-client: dead-api-0001\r\n\r\n`);
@@ -1160,17 +1170,19 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   };
   raw.write(frame(JSON.stringify({ slot: "running", id: "d1", base: BASE, model: "m", cls: "background" })));
   ok(await until(() => pool(bk).background === 1), "its call counted", bk.snapshot());
-  // Then nothing from it, while the broker restarts every 1.5 s: each new socket's hello says `back` to every port.
+  // Then nothing from it, while the broker restarts every second: each new socket's hello says `back` to every port, and
+  // Bun's own idle clock, reset by each, would never drop it. Until it is dropped, 7.5 s at most; its bound 2 s here
+  // (SMD-4715: restarts every 1.5 s for 7.5 s, a bound of 4 s).
   const t0 = performance.now();
   let dropped = 0;
-  while (performance.now() - t0 < 7500) {
-    await sleep(1500);
+  while (!dropped && performance.now() - t0 < 7500) {
+    await sleep(1000);
     await bk.stop();
     bk = startBroker(registry({ slots: 2 }), { port: bport, log: () => {} });
     await upOf(relay);
     if (!dropped && listener.sockets() === 0) dropped = performance.now() - t0;
   }
-  ok(dropped > 0 && dropped < 6500, "the silent socket dropped near its 4 s bound, the relay's frames to it notwithstanding", Math.round(dropped));
+  ok(dropped > 0 && dropped < 5000, "the silent socket dropped near its 2 s bound, the relay's frames to it notwithstanding", Math.round(dropped));
   ok(await until(() => (pool(bk).background ?? 0) === 0 && relay.state().own === 0, 3000), "and its call given back past the keeping", { pool: pool(bk), relay: relay.state() });
   raw.end();
   listener.stop({ detach: true });
@@ -1251,7 +1263,7 @@ await withBroker(registry({ slots: 2 }), async (b) => {
   raw.send(JSON.stringify({ slot: "running", id: "big", base: `http://h/${"é".repeat(2030)}`, model: "m", cls: "background" }));
   ok(await until(() => relayless.state().own === 1, 1000) && !rawClosed, "a frame past 4096 bytes, of a base within its 2048-character bound and mostly non-ASCII, is taken, the socket kept", { own: relayless.state().own, rawClosed });
   raw.close();
-  const wrong = await startApi(listener.port, { OB1_SLOT_RELAY_KEY: "relay-key-of-another-brain" });
+  const wrong = await startApi(listener.port, { OB1_SLOT_RELAY_KEY: "relay-key-of-another-brain" }, { graceMs: 1000 });
   ok(await until(() => logsOf(wrong).some((l) => /refused OB1_SLOT_RELAY_KEY \(401\)/.test(l)), 5000), "an api with another key names it (401)", logsOf(wrong));
   wrong.cmd({ cmd: "call", id: "w1" });
   ok(await wrong.wait("run", "w1", 3000), "and its calls take its own share, past its start's grace");
@@ -1266,23 +1278,26 @@ await withBroker(registry({ slots: 2 }), async (b) => {
 }
 {
   // A coordinator that takes the socket and then says nothing: the api drops it, and dials again.
-  // Beside it, an api idle on a real listener the same 10 s and more: its pings answered, never dropped.
+  // Beside it, an api idle on a real listener as long and more: its pings answered, never dropped. Both apis' silence
+  // bound is SILENT_MS here, the half-open listener's idle bound as long (SMD-4715: 10 s each).
+  const SILENT_MS = 3000;
   const fake = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no", { status: 400 })), websocket: { message() {}, sendPings: false } });
   const relayless = startRelay({ url: "ws://127.0.0.1:1/v1/slots", key: KEYS.stable, log: () => {}, graceMs: 0 });
   const listener = serveRelay(relayless, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {} });
   // And a half-open one: a socket upgraded with the key that then sends nothing, not even a pong (review pass 1 of 3b-2).
-  const halfOpen = serveRelay(relayless, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {} });
+  const halfOpen = serveRelay(relayless, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {}, idleS: SILENT_MS / 1000 });
   let upgraded = false;
   const rawSock = await Bun.connect({ hostname: "127.0.0.1", port: halfOpen.port, socket: { data(_s, d) { if (/^HTTP\/1\.1 101/.test(String(d))) upgraded = true; } } });
   rawSock.write(`GET ${RELAY_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nx-brain-key: ${RKEY}\r\n\r\n`);
-  const [api, idle] = [await startApi(fake.port as number), await startApi(listener.port)];
+  const [api, idle] = [await startApi(fake.port as number, {}, { silenceMs: SILENT_MS }), await startApi(listener.port, {}, { silenceMs: SILENT_MS })];
   ok(upgraded && halfOpen.sockets() === 1, "the half-open socket is taken", { upgraded, sockets: halfOpen.sockets() });
   ok(await until(() => [api, idle].every((p) => logsOf(p).some((l) => /asks the host's slot broker through the coordinator/.test(l))), 3000), "the api's socket opens", logsOf(api));
-  ok(await until(() => logsOf(api).some((l) => /lost \(silent for 10 s\)/.test(l)), 14_000), "a socket silent 10 s is dropped, said", logsOf(api));
-  // A tick past the silent one's drop (the api's pings are 3.3 s apart): an idle socket unanswered would be dropped by now.
-  await sleep(4000);
+  ok(await until(() => logsOf(api).some((l) => /lost \(silent for 3 s\)/.test(l)), SILENT_MS + 4000), "a socket silent its bound is dropped, said", logsOf(api));
+  // A tick past the silent one's drop (the api's pings are a third of the bound apart): an idle socket unanswered would
+  // be dropped by now.
+  await sleep(SILENT_MS / 3 + 500);
   ok(!logsOf(idle).some((l) => /lost/.test(l)) && listener.sockets() === 1, "an idle socket the coordinator answers is kept as long", logsOf(idle));
-  ok(halfOpen.sockets() === 0, "a socket that says nothing at all is dropped by the listener at its 10 s bound, its calls with it", halfOpen.sockets());
+  ok(halfOpen.sockets() === 0, "a socket that says nothing at all is dropped by the listener at its idle bound, its calls with it", halfOpen.sockets());
   halfOpen.stop({ detach: true });
   await kill(api); await kill(idle);
   listener.stop({ detach: true }); await relayless.stop();
