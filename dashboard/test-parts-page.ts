@@ -48,13 +48,19 @@ const core: { asked: { op: string; input: unknown }[]; answer: unknown } = { ask
 const inLib = (code: string): string =>
 	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, _q: string, rest: string) =>
 		`${lead}${JSON.stringify(rest === 'server/rest' ? CORE : join(LIB, /\.[a-z]+$/.test(rest) ? rest : `${rest}.ts`))}`);
+/**
+ * How the page is compiled here: for the server, and in runes mode, as the build compiles the GUI's own files
+ * (svelte.config.js forces `runes: true` for them). Review pass 5: the option was not passed, so a component written
+ * in the legacy syntax compiled here and failed only in the image's build.
+ */
+const COMPILE = { generate: 'server', dev: false, runes: true } as const;
 /** What the plugin gave Bun for each file it loaded, by the file's path under the dashboard. */
 const loaded: Record<string, string> = {};
 const keep = (path: string, code: string): string => (loaded[path.slice(import.meta.dir.length + 1)] = code);
 Bun.plugin({
 	name: 'the-page-compiled-for-the-server',
 	setup: (build) => {
-		build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({ contents: keep(path, inLib(compile(await Bun.file(path).text(), { generate: 'server', filename: path, dev: false }).js.code)), loader: 'js' }));
+		build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({ contents: keep(path, inLib(compile(await Bun.file(path).text(), { ...COMPILE, filename: path }).js.code)), loader: 'js' }));
 		build.onLoad({ filter: /\+page\.server\.ts$/ }, async ({ path }) => ({ contents: keep(path, inLib(await Bun.file(path).text())), loader: 'ts' }));
 		build.module('$app/paths', () => ({ exports: { base: '/dashboard' }, loader: 'object' }));
 		build.module(CORE, () => ({ exports: { read: async (_event: unknown, _session: unknown, op: string, input: unknown) => { core.asked.push({ op, input }); return core.answer; } }, loader: 'object' }));
@@ -119,10 +125,20 @@ console.log('▸ the suite itself');
 	const files = Object.keys(loaded).sort();
 	const aliased = readdirSync(LIB).filter((f) => f.endsWith('.ts') && /['"]\$lib\//.test(readFileSync(join(LIB, f), 'utf8')));
 	assert(files.join() === 'src/routes/parts/+page.server.ts,src/routes/parts/+page.svelte' && Object.values(loaded).every((code) => !/['"]\$lib\//.test(code))
-			&& files.every((f) => loaded[f].includes(join(LIB, 'parts.ts'))) && loaded['src/routes/parts/+page.server.ts'].includes(JSON.stringify(CORE)) && aliased.length === 0
+			// The path as the rewrite writes it, a string literal (review pass 5: the row looked for the raw path, which a
+			// checkout under a path holding a quote or a backslash does not contain once it is written as a literal).
+			&& files.every((f) => loaded[f].includes(JSON.stringify(join(LIB, 'parts.ts')))) && loaded['src/routes/parts/+page.server.ts'].includes(JSON.stringify(CORE)) && aliased.length === 0
 			&& inLib("import a from '$lib/parts';") === `import a from ${JSON.stringify(join(LIB, 'parts.ts'))};` && inLib('import N from "$lib/Note.svelte";') === `import N from ${JSON.stringify(join(LIB, 'Note.svelte'))};`
 			&& inLib("await import('$lib/format.ts')") === `await import(${JSON.stringify(join(LIB, 'format.ts'))})` && inLib("import { read } from '$lib/server/rest';") === `import { read } from ${JSON.stringify(CORE)};`,
 		`the page and its server load are loaded with \`$lib\` written as the library's own path, a string literal of its own, and the core's reader as this suite's stand-in; no module of the library imports through \`$lib\`; so the suite needs no generated file (${files.length} files loaded, ${aliased.length} of the library's through the alias)`);
+	// Review pass 5: the page is compiled as the build compiles the GUI's own files, in runes mode (svelte.config.js).
+	// The option was not passed here, so a component written in the legacy syntax compiled in this suite and was
+	// refused only by the image's build, in CI's stack job.
+	const legacy = (() => {
+		try { compile('<script>export let a = 1;</script>{a}', { ...COMPILE, filename: 'Legacy.svelte' }); return 'compiled'; } catch (e) { return String((e as Error).message ?? e).split('\n')[0]; }
+	})();
+	assert(COMPILE.runes === true && /runes mode/.test(legacy),
+		`the suite compiles a component as the build does, in runes mode: one in the legacy syntax is refused here (${legacy.slice(0, 90)})`);
 }
 
 console.log('▸ a part, each side under its own label');
@@ -181,6 +197,15 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 		'newer · 2026-11-24 10:00 UTC · edited since judged · shows it', NOTICE, 'No longer in its text: «the exporter shipped on Thursday»', NEWER_BEGINS, `Superseded by ${W}`,
 		part('stale'), 'Waits: a rebuild marked this part stale, a text having moved since it was judged.'];
 	assert(same(listed(stale), want), `a stale part at a moved text: a quote its text holds only in other capitals or spacing and one it no longer holds are each said so, with the part's own words; the ingested side's notice stands before its quote; a third thought that supersedes a side is named as itself; and the part says why it waits (${diff(listed(stale), want)})`);
+	// Review pass 5: every quote is set with a hanging indent, in each of its states: a line of it after the first
+	// stands a step in from the page's own lines of the side, so a text that pads its words onto a line of their own
+	// (the cleaner keeps blank glyphs that are no white space) starts no line where a page line starts. Measured in a
+	// browser by the review and by the pass; this row holds that no quote is set without it. The indent is an element
+	// around the quote's own, whose tag the readers here and in the smoke match as written.
+	const indented = page([{}, STALE]);
+	const INDENTED = '<div class="pl-4 -indent-4"><div data-testid="quote" data-state="';
+	assert(count(indented, 'data-testid="quote"') === 4 && count(indented, INDENTED) === 4 && quotesOf(indented).length === 4,
+		`every quote is set with a hanging indent, in place or not, and is read by its own tag as before (${count(indented, INDENTED)} of ${count(indented, 'data-testid="quote"')})`);
 	const states = quotesOf(stale);
 	assert(states.length === 2 && /^folded <span[^>]*>In other capitals or spacing than the part recorded:<\/span> <bdi>«We ship the exporter by Friday»<\/bdi>$/.test(states[0]) && /^gone <span[^>]*>No longer in its text:<\/span> <bdi>«the exporter shipped on Thursday»<\/bdi>$/.test(states[1])
 			&& /<div [^>]*role="note"[^>]*data-testid="ingested">/.test(stale) && count(stale, 'data-testid="ingested"') === 1
@@ -331,6 +356,13 @@ console.log('▸ a thought that goes on beyond its first words');
 	assert(goesOn.join('|') === `${OLDER_BEGINS}…|${NEWER_BEGINS}` && padded.join('|') === `The thought begins: Plan for the exporter.…|${NEWER_BEGINS}…`
 			&& long[0] === `The thought begins: ${'x'.repeat(99)}…` && blank[0] === `The thought begins: ${O}` && begun({}).join('|') === `${OLDER_BEGINS}|${NEWER_BEGINS}`,
 		`a thought that goes on beyond its first words is marked, each side by its own flag: a head the thought goes on beyond, a padded one that cleans short, and one the page cuts; a whole short thought is not marked, and a head of white space alone is named by its id (${goesOn[0]?.slice(-24)} | ${padded[0]} | ${blank[0]?.slice(0, 40)})`);
+	// Review pass 5: what is asked of a head is what is printed of it. A head of 99 or more characters nobody can see
+	// and then words was a link of an ellipsis alone: the whole head was asked whether it shows anything, and its first
+	// 99 code points were printed. It is named by its id; with a word inside the cut, by that word.
+	const ZWSP = String.fromCodePoint(0x200b);
+	const pastCut = begun({ older_head: `${ZWSP.repeat(150)}Release notes`, older_head_more: true }), inCut = begun({ older_head: `${ZWSP.repeat(98)}Release notes` });
+	assert(pastCut[0] === `The thought begins: ${O}` && inCut[0] === `The thought begins: ${ZWSP.repeat(98)}R…`,
+		`a head whose words lie past the page's cut, behind characters nobody can see, names the thought by its id, and one with a word inside the cut by that word (${pastCut[0]?.slice(0, 44)} | ${inCut[0]?.slice(-3)})`);
 }
 
 console.log('▸ the page around the list');

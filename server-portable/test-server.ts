@@ -8178,6 +8178,19 @@ console.log("\n[34] list_supersession_proposals names who decided each decided r
   assert(keyless.includes("\n   decided by: consolidate, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)")
       && nameless.includes("\n   decided by: an agent with no name, operator"),
     "the listing: a keyless run's decision and an agent with no name, each in the listing's words");
+  // SMD-4446 PR 3d-1, review pass 5. A row that names nobody says what that row can be. A name recorded that shows
+  // nothing, with no agent, was written by 114's own trigger, the only writer of the column, so it cannot be "made
+  // before migration 114": the listing said that of it, one sentence for every such row. A row that records nothing
+  // keeps both causes (the row above). And a name of more unseen characters than the line prints is none either: it
+  // was cut first, and the cut's own ellipsis is a character a reader can see, so it printed as a name of "…".
+  const ZW = String.fromCodePoint(0x200b);
+  const lastLine = (reviewer: unknown) => page(true, [row("00000000-0000-4000-8000-0000000033c7", "rejected", reviewer)]).content[0].text.split("\n").pop();
+  const shownNothing = ["   ", ZW, ZW.repeat(81), ZW.repeat(200)].map((name) => lastLine({ name, agentRecorded: false, kind: null, kindNow: null }));
+  assert(shownNothing.every((l) => l === "   decided by: not recorded — no actor named the decision (a raw call)")
+      && lastLine({ name: ZW.repeat(200), agentRecorded: true, kind: "operator", kindNow: "operator" }) === "   decided by: an agent with no name, operator"
+      && lastLine({ name: `op ${"k".repeat(200)}`, agentRecorded: true, kind: "operator", kindNow: "operator" }) === `   decided by: ${`op ${"k".repeat(200)}`.slice(0, 80)}…, operator`
+      && lastLine({ name: `${ZW.repeat(79)}k${"x".repeat(40)}`, agentRecorded: true, kind: "operator", kindNow: "operator" }) === `   decided by: ${ZW.repeat(79)}k…, operator`,
+    `a decided row whose recorded name shows nothing, with no agent, is a raw call's and never "made before migration 114"; a name of more unseen characters than the line prints is none, and a name is cut at 80 with the cut's mark (${shownNothing[0]})`);
   // A stale row (reopened, 067) names none though the page read them; a page from a REST core before PR 2 (no
   // reviewersRead) says neither a line nor the short-of-114 note (review pass 1 of PR 2).
   const stale = page(true, [row("00000000-0000-4000-8000-0000000033c4", "stale", null)]).content[0].text;
@@ -9638,6 +9651,32 @@ console.log("\n[36h] The dashboard's build stage copies every module the dashboa
   const missing = [...reached].filter((p) => !copied(p)).sort();
   assert(sources.includes("server-portable/brain-info.ts") && reached.has("server-portable/brain-info.ts") && reached.has("server-portable/priority-kinds.ts") && missing.length === 0,
     `every module the dashboard reaches through the server's and the REST client's files is copied into the dashboard-build stage (${reached.size} reached; missing: ${missing.join(", ") || "none"})`);
+  // SMD-4446 PR 3d-1, review pass 5. CI's stack job runs the GUI's smoke with nothing installed for dashboard/, so
+  // every module a smoke reaches must load with no package and no alias. The job's comment gave that as its reason
+  // and named two modules that import nothing; the smoke reaches seven, and no check walked from it: a package
+  // imported by any of them passed every offline suite and failed in the stack job alone.
+  const NAMED = /(?:^|[\n;])\s*(?:import|export)\s+(?!type\s)(?:[^'"]*?\sfrom\s+)?['"]([^.'"][^'"]*)['"]/g;
+  const NAMED_DYNAMIC = /\bimport\s*\(\s*['"]([^.'"][^'"]*)['"]\s*\)/g;
+  const namedIn = (text: string): string[] => [...text.matchAll(NAMED), ...text.matchAll(NAMED_DYNAMIC)].map((m) => m[1]).filter((n) => !/^(?:node:|bun(?::|$))/.test(n));
+  assert(JSON.stringify(namedIn('import { a } from "svelte";\nimport type { B } from "kit";\nimport { c } from "$lib/c";\nimport { d } from "node:fs";\nimport { e } from "bun";\nconst f = await import("pkg");\nimport { g } from "./g.ts";')) === JSON.stringify(["svelte", "$lib/c", "pkg"]),
+    "the matcher for a package or an alias reads a static and a dynamic import of one, and passes over a type's import, a relative path and the runtime's own modules");
+  const smokes = readdirSync(join(ROOT, "dashboard")).filter((f) => /^smoke.*\.ts$/.test(f)).map((f) => join(ROOT, "dashboard", f));
+  const smokeQueue = [...smokes], smokeReached = new Set<string>(), unloadable: string[] = [];
+  for (let i = 0; i < smokeQueue.length; i++) {
+    const file = smokeQueue[i], source = readFileSync(file, "utf8");
+    unloadable.push(...namedIn(source).map((n) => `${relative(ROOT, file)} imports ${n}`));
+    for (const spec of importsOf(source)) {
+      const base = resolve(dirname(file), spec);
+      const target = [base, `${base}.ts`].find((t) => existsSync(t) && /\.(ts|mjs|js)$/.test(t));
+      if (!target) { unloadable.push(`${relative(ROOT, file)} imports ${spec}, which is no file`); continue; }
+      const rel = relative(ROOT, target);
+      if (smokeReached.has(rel)) continue;
+      smokeReached.add(rel);
+      smokeQueue.push(target);
+    }
+  }
+  assert(smokes.length >= 1 && smokeReached.has("dashboard/src/lib/parts.ts") && smokeReached.has("dashboard/src/lib/browse.ts") && smokeReached.has("server-portable/one-line.ts") && unloadable.length === 0,
+    `the GUI's smoke loads with nothing installed: no module it reaches imports a package or an alias (${smokes.length} smoke file(s), ${smokeReached.size} modules reached: ${[...smokeReached].sort().join(", ")}; ${unloadable.join("; ") || "none unloadable"})`);
 }
 
 console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pending stale finding's statements read leniently, its age, level and maker from the newest; the first read beside the priorities, a second only for what 122 named that it did not ask, a level's source among them; a failed read every mark null and the priorities as read; past the reach counted apart; the agenda's items and plan_context's board marked under the deadline, the knowledge's marks reused, their order unchanged; the words, the source's mark, one day and today; the compact value and the notes once");
@@ -10928,7 +10967,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       // With an agent recorded, such a name is an agent with no name, as before; a name of its own is printed.
       && SHOW_NOTHING.every((n) => decidedBy({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" }) === "   decided by: an agent with no name, agent"
         && JSON.stringify(decider({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" })) === JSON.stringify({ name: null, agentRecorded: true, kind: "agent", kindNow: null }))
-      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }).startsWith("   decided by: op-key, no agent id recorded") && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
+      // PR 3d-1's review pass 5: the line whole. It was read by its first words, and its tail was the proposals' cause,
+      // "(run with no key — the CLI's or a worker's — …)", of a part, which neither decides.
+      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }) === "   decided by: op-key, no agent id recorded" && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
     `a reviewer's name that shows nothing, with no agent, is nobody to the row and to the block, which says no actor was recorded in the part's own sentence; with an agent it is an agent with no name (${decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).slice(0, 70)})`);
   // The rule reads the name as recorded, and the block prints it through the replies' cleaner: the two agree on every
   // character, since the cleaner drops and folds only what the rule does not count.
@@ -12435,7 +12476,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       // Review pass 4: of a part the listing's block says it in the parts' own sentence, whole, as the page does: the
       // proposals' second cause, a decision from before migration 114, is none a part can have.
       && blockLines({ ...DECIDED, reviewed_by: "  \n ", reviewed_by_agent: false }).includes("   decided by: not recorded — no actor named the decision")
-      && reviewerText(part({ ...DECIDED, reviewed_by: "  \n ", reviewed_by_agent: false }).reviewer, undefined, true) === "not recorded — no actor named the decision"
+      && reviewerText(part({ ...DECIDED, reviewed_by: "  \n ", reviewed_by_agent: false }).reviewer, undefined, "part") === "not recorded — no actor named the decision"
       // …and a name nobody can see is no name, on the page and in the listing's own line, by one rule (one-line.ts's
       // visibleIn): a zero-width space, a word joiner or a soft hyphen alone. A name with a letter among them is one.
       && [ch(0x200b), `${ch(0x2060)}${ch(0xad)}`, `${ch(0x200b)} ${ch(0x200b)}`].every((unseen) => by({ reviewed_by: unseen, reviewed_by_agent: false }) === "not recorded: no actor named the decision"
@@ -12443,7 +12484,11 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
         && blockLines({ ...DECIDED, reviewed_by: unseen, reviewed_by_agent: false }).includes("   decided by: not recorded — no actor named the decision")
         && reviewerText(part({ ...DECIDED, reviewed_by: unseen, reviewed_by_agent: true, reviewed_by_kind: "agent" }).reviewer) === "an agent with no name, agent")
       && by({ reviewed_by: `${ch(0x200b)}k`, reviewed_by_agent: false }) === `${ch(0x200b)}k, no agent id recorded`
-      && reviewerText(part({ ...DECIDED, reviewed_by: `${ch(0x200b)}k`, reviewed_by_agent: false }).reviewer, undefined, true).endsWith("k, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)")
+      // Review pass 5: a part's line says no more of a name with no agent than the page does. It named the CLI and a
+      // worker, the proposals' cause, and neither decides a part; the proposals' own line keeps it.
+      && reviewerText(part({ ...DECIDED, reviewed_by: `${ch(0x200b)}k`, reviewed_by_agent: false }).reviewer, undefined, "part") === `${ch(0x200b)}k, no agent id recorded`
+      && blockLines({ ...DECIDED, reviewed_by: `${ch(0x200b)}k`, reviewed_by_agent: false }).includes(`   decided by: ${by({ reviewed_by: `${ch(0x200b)}k`, reviewed_by_agent: false })}`)
+      && reviewerText(part({ ...DECIDED, reviewed_by: `${ch(0x200b)}k`, reviewed_by_agent: false }).reviewer).endsWith("k, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)")
       && reviewerText(part({ ...DECIDED, reviewed_by: "  \n ", reviewed_by_agent: true, reviewed_by_kind: "agent" }).reviewer) === "an agent with no name, agent"
       && reviewerText(part({ ...DECIDED, reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" }).reviewer) === "op-key, operator"
       // A name's own guillemets are shown as single ones, as every text on the page is.
@@ -12542,6 +12587,36 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   assert(emptyPage("").empty === "No pending settled part." && emptyPage("status=all").empty === "No settled part." && emptyPage("status=rejected").empty === "No rejected settled part."
       && emptyPage(`status=accepted&after=${cursor}`).empty === "No more accepted settled parts past this page." && emptyPage(`status=all&after=${cursor}`).empty === "No more settled parts past this page.",
     `an empty page says which empty it is: none in the status asked, or the walk's end past a cursor (${emptyPage("").empty} | ${emptyPage(`status=accepted&after=${cursor}`).empty})`);
+
+  // Review pass 5. What is asked of a text is what is printed of it. A thought's whole cleaned head was asked whether
+  // it shows anything and its first 99 code points printed: a head of 99 or more unseen characters followed by words
+  // was a link of an ellipsis alone, which names nothing. A decider's name was cut at 80 and then asked, and the
+  // cut's own ellipsis is a character a reader can see: a name of 81 or more unseen characters was a name of "…".
+  // The row's own rule (PR 3a-1's) now gives the page no reviewer for such a name, so the page's rule is asked with
+  // a reviewer handed to it, as a core before that pass gives one.
+  const ZWSP = ch(0x200b);
+  const begins = (n: number, more = false) => gui.beginsShown(`${ZWSP.repeat(n)}Release notes`, more);
+  const handed = (name: string) => gui.partRow({ ...part(DECIDED), reviewer: { name, agentRecorded: false, kind: null, kindNow: null } } as never).decidedBy;
+  assert(begins(97) === `${ZWSP.repeat(97)}Re…` && begins(98) === `${ZWSP.repeat(98)}R…` && [99, 100, 150, 199].every((n) => begins(n) === "" && begins(n, true) === "")
+      && gui.beginsShown(`${ZWSP.repeat(98)}R`, false) === `${ZWSP.repeat(98)}R` && gui.beginsShown(`${ZWSP.repeat(98)}R`, true) === `${ZWSP.repeat(98)}R…`
+      && [1, 79, 80, 81, 200].every((n) => handed(ZWSP.repeat(n)) === "not recorded: no actor named the decision")
+      && handed(`${ZWSP.repeat(78)}k${"x".repeat(40)}`) === `${ZWSP.repeat(78)}k…, no agent id recorded` && handed(`${ZWSP.repeat(79)}k`) === `${ZWSP.repeat(79)}k, no agent id recorded`
+      && handed(`${ZWSP.repeat(79)}k${"x".repeat(40)}`) === "not recorded: no actor named the decision"
+      && gui.seenLine("  a  b ", 80) === "a b" && gui.seenLine(null, 80) === "" && gui.seenLine("abcdef", 4) === "abc…" && gui.seenLine(`${ZWSP.repeat(3)}abc`, 4) === "",
+    `a thought's first words and a decider's name are asked whether they show anything on what is printed of them: unseen characters to the cut and words past it are no first words and no name, and the cut's own mark is not a character of the text (${JSON.stringify([97, 98, 99].map((n) => begins(n).replace(/\u200b/g, "")))}; ${handed(ZWSP.repeat(81))})`);
+  // One reader of a cursor off an address for both lists, trimmed as the core's reader trims one. The thoughts page
+  // read `after` and each entry of its trail untrimmed, under a comment that called the two pages' rule one: white
+  // space at a cursor's edge opened page one with the damaged address kept, and a trail entry so damaged was dropped,
+  // so Previous skipped a page.
+  const browse = await import("../dashboard/src/lib/browse.ts");
+  const readThoughts = (query: string) => browse.readBrowse(new URLSearchParams(query));
+  assert(readThoughts(`after=%20${cursor}`).after === cursor && readThoughts(`after=${cursor}%0A`).after === cursor && readThoughts(`after=+${cursor}`).after === cursor
+      && readThoughts("after=not%20a%20cursor").after === undefined && readThoughts("after=%20").after === undefined
+      && JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail) === JSON.stringify(["c0", "c1"]) && JSON.stringify(readThoughts(`after=${cursor}&back=c0.%20.c2%0A`).trail) === JSON.stringify(["c0", "c2"])
+      && JSON.stringify(readThoughts(`after=${cursor}&back=c0.not%20one.c2`).trail) === JSON.stringify(["c0", "c2"])
+      && browse.cursorIn(` ${cursor}\n`) === cursor && browse.cursorIn("") === undefined && browse.cursorIn(null) === undefined && browse.cursorIn("a b") === undefined
+      && read(`after=%20${cursor}%0A`).after === cursor && read("after=a%20b").after === undefined,
+    `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
 }
 
 report();

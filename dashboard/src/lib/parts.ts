@@ -6,14 +6,15 @@
 // Every text a thought, a judge or a reviewer wrote, and every sentence that says what a part's state means, is made
 // here, so a suite holds it by value (review pass 1: the page's own tables and wording were held by nothing). The
 // page's markup adds its labels, and test-parts-page.ts renders the page for each state and holds what it prints
-// (review pass 2: nothing read the markup). A text is one line, cleaned by the listing's own cleaner and cut; a word
-// is printed only where it is one this page knows.
+// (review pass 2: nothing read the markup). A text is one line, cleaned by the listing's own cleaner and cut; a
+// status, a group, a kind and a verdict are printed only where each is a word this page knows; and the writer's word,
+// which is data, is printed as a text is (review pass 5: this said every word, and a row holds the writer's printed).
 //
 // Pure, and shared by the server's load and the suites: nothing here reads the session or the environment. Beside the
 // dashboard's own pure modules it imports three of the server's, each of which imports nothing (the pass key's rule,
 // the listing's line cleaner and the core's notice for outside text), and the core's types, which are erased.
 
-import { cursorShaped, TRUST_WORDS } from './browse';
+import { cursorIn, TRUST_WORDS } from './browse';
 import { addressOf, wholeIn, wordIn, wordOf } from './params';
 import type { PartsResult } from './types';
 import { INGESTED_NOTICE } from '../../../server-portable/core/filter.ts';
@@ -122,6 +123,17 @@ export function shownLine(text: string | null | undefined, max: number): string 
 }
 
 /**
+ * shownLine, or nothing where what it would print of the text shows nothing a reader can see (one-line.ts's
+ * visibleIn). The cut's own ellipsis is the page's mark and no character of the text. Review pass 5: a decider's name
+ * was cut and then asked, so one of 81 or more unseen characters was printed as a name of "…".
+ */
+export function seenLine(text: string | null | undefined, max: number): string {
+	const points = [...oneLine(text ?? '')];
+	const kept = (points.length <= max ? points : points.slice(0, max - 1)).join('');
+	return visibleIn(kept) ? (points.length <= max ? kept : `${kept}…`) : '';
+}
+
+/**
  * A text's own guillemets, shown as single ones, as the listing's reply shows them: the page marks a part's quote
  * with « and », and a text that holds either mark would close the quote early or open one of its own. On every line
  * that prints a thought's, a judge's or a reviewer's words, as the listing's block has it since its own second
@@ -133,18 +145,21 @@ const ownMarks = (s: string): string => s.replace(/«/g, '‹').replace(/»/g, '
  * A thought's first words as the page says where it begins: the head the listing gave, on one line and cut as
  * shownLine cuts, its own guillemets single, and marked with an ellipsis wherever text follows what is shown: where
  * the cut dropped some, and where the thought goes on beyond the head (`more`, the listing's `headMore`). Empty where
- * the head cleans to nothing a reader can see (one-line.ts's visibleIn; review pass 4: a head of zero-width
- * characters alone printed as a link of nothing): the page then names the thought by its id, and a link of an
- * ellipsis alone names nothing. PR 3a-1's review pass 4 gave the listing the fact and its reply the mark (render.ts's headShown, which
+ * what is shown of the head shows nothing a reader can see (one-line.ts's visibleIn; review pass 4: a head of
+ * zero-width characters alone printed as a link of nothing): the page then names the thought by its id, and a link
+ * of an ellipsis alone names nothing. What is asked is what is printed (review pass 5: the whole cleaned head was
+ * asked and its first 99 code points printed, so a head of 99 or more unseen characters followed by words was that
+ * link of an ellipsis). PR 3a-1's review pass 4 gave the listing the fact and its reply the mark (render.ts's headShown, which
  * test-server [40] holds this to); the page marked its own cut alone, so a long thought whose head cleans short, one
  * that opens on padding or blank lines, read as a whole short one (review pass 4).
  */
 export function beginsShown(head: string | null | undefined, more: boolean): string {
 	const line = oneLine(head ?? '');
 	const points = [...line];
-	if (!visibleIn(line)) return '';
 	const cut = points.length > 100;
-	return ownMarks(`${cut ? points.slice(0, 99).join('') : line}${cut || more ? '…' : ''}`);
+	const shown = cut ? points.slice(0, 99).join('') : line;
+	if (!visibleIn(shown)) return '';
+	return ownMarks(`${shown}${cut || more ? '…' : ''}`);
 }
 
 /**
@@ -181,9 +196,9 @@ export function quoteShown(q: Part['statement']): QuoteShown {
  * with no name").
  */
 function decidedBy(r: Part['reviewer']): string {
-	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line.
-	const cleaned = shownLine(r?.name, 80);
-	const name = visibleIn(cleaned) ? ownMarks(cleaned) : '';
+	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line: asked
+	// of what will be printed of it (seenLine, review pass 5).
+	const name = ownMarks(seenLine(r?.name, 80));
 	if (!r || (!name && !r.agentRecorded)) return 'not recorded: no actor named the decision';
 	const UNKNOWN = 'a kind this page does not know';
 	const then = wordOf(TRUST_WORDS, r.kind);
@@ -279,15 +294,14 @@ export type PartsQuery = { status: (typeof PART_STATUSES)[number]; limit: number
  * cursor of the right shape that is none of this listing's, or was made under other filters, is the core's to refuse.
  */
 export function readParts(params: URLSearchParams): PartsQuery {
-	// Trimmed, as the core's reader trims a cursor (list-cursor.ts). Review pass 4: white space at a cursor's edge, as a
-	// link pasted through a dialog or a template carries it, made the cursor "of another shape" here, and the page
-	// answered the first page with the damaged address in the bar, where the core reads the same text to its page.
-	const after = (params.get('after') ?? '').trim();
 	return {
 		status: wordIn(params, 'status', PART_STATUSES, PARTS_DEFAULTS.status),
 		limit: wholeIn(params, 'limit', 1, PARTS_LIMIT_MAX, PARTS_DEFAULTS.limit),
-		// The cursor of the page before, carried by Next alone.
-		after: cursorShaped(after) ? after : undefined,
+		// The cursor of the page before, carried by Next alone. Trimmed, as the core's reader trims a cursor (review pass
+		// 4: white space at its edge, as a link pasted through a dialog or a template carries it, made the cursor "of
+		// another shape" here, and the page answered the first page with the damaged address in the bar), by the one
+		// reader both lists use (browse.ts's cursorIn, review pass 5).
+		after: cursorIn(params.get('after')),
 	};
 }
 

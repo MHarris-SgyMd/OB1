@@ -2931,9 +2931,13 @@ jobs:
       # written and cleared under that key. The smoke reads its
       # keys from this job's environment, off its command line. Here, not after the
       # next step: that one configures the authorization server, and the GUI
-      # then offers no key sign-in (review pass 1). The smoke imports only
-      # dashboard/src/lib/browse.ts and format.ts, which import nothing, so
-      # nothing is installed.
+      # then offers no key sign-in (review pass 1). Nothing is installed for
+      # it: the smoke imports three modules of the GUI's library (browse.ts,
+      # format.ts, parts.ts) and through them reaches one more of the
+      # library's and three of the server's, and none of the seven names a
+      # package or an alias. test-server [36h] walks from the smoke and
+      # holds that (SMD-4446 PR 3d-1, review pass 5: this said two modules,
+      # and nothing held it).
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |

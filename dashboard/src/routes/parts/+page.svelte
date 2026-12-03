@@ -58,14 +58,19 @@
 								     one thought, laid out by its own letters and apart from the page's. Review pass 2: each piece was a
 								     run of its own, so a right-to-left text's pieces stood in reverse order; no piece holds a direction
 								     control, which the library drops (review pass 1). The line's first words are the page's own in every
-								     state, outside the run: a text that reads as one of them cannot stand first (review pass 3). -->
-								<div data-testid="quote" data-state={s.quote.state}>
+								     state, outside the run: a text that reads as one of them cannot stand first (review pass 3).
+								     A hanging indent, on an element around the quote's own (review pass 5): every line after the first
+								     stands a step in from the page's own lines of this side, the label above and "The thought begins"
+								     below. A text can pad its words onto a line of their own, since the cleaner keeps blank glyphs that
+								     are no white space (U+3164, U+2800); that line began where a page line begins, in a label's size and
+								     colour. It starts no such line now. The quote's own tag is as it was: the suites read it as written. -->
+								<div class="pl-4 -indent-4"><div data-testid="quote" data-state={s.quote.state}>
 									{#if s.quote.state === 'in'}
 										<span>{s.quote.said}</span> <bdi><span class="text-text-muted">{s.quote.lead}</span><mark class="bg-transparent text-inherit font-semibold">«{s.quote.words}»</mark><span class="text-text-muted">{s.quote.trail}</span></bdi>
 									{:else}
 										<span class="text-amber-300">{s.quote.said}</span> <bdi>«{s.quote.words}»</bdi>
 									{/if}
-								</div>
+								</div></div>
 								<!-- The thought itself, by its first words (the listing's "begins"): its page has its whole text and its trust. -->
 								<div class="text-xs text-text-muted">The thought begins: <a class="hover:text-primary-light underline" href="{base}/thoughts/{s.id}"><bdi>{s.begins || s.id}</bdi></a></div>
 								{#if s.supersededBy}

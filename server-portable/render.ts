@@ -19,8 +19,8 @@
 
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
-import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, snipText, UNSHOWN } from "./consolidate.ts";
-import { visibleIn } from "./one-line.ts";
+import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
+import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
@@ -804,10 +804,10 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     `${indent}   part ${p.id} — judged by ${judgeKeyText(p.judgeKey)} on ${day(p.judgedAt)}`,
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
-    // A part's decision that names nobody says so in the parts' own words, whether the row has no reviewer or one whose
-    // name cleans to nothing: the proposals' sentence adds "or it was made before migration 114", which no part can be
-    // (PR 3d-1's review pass 4: since the name is cleaned before it is tested, a blank name took that sentence).
-    ...(decided ? [`${indent}   decided by: ${p.reviewer ? ownMarks(reviewerText(p.reviewer, undefined, true)) : NO_ACTOR}`] : []),
+    // A part's decision is said in the parts' own words (reviewerText's "part"): one that names nobody adds no cause
+    // a part cannot have, and one under a name with no agent names no CLI and no worker, which decide no part (PR
+    // 3d-1's review pass 4 for the first, pass 5 for the second, and for the two arms that stood here saying one thing).
+    ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
     // takes one up while it waits for a vector, for a rebuild or behind a failed claim, which this row does not read.
@@ -2811,10 +2811,11 @@ export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain i
  * a decision with no agent id said so, none recorded said so. The name
  * through the replies' cleaner, on one line; yours said so.
  */
-export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: string, since114 = false): string {
+export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: string, of: "proposal" | "part" = "proposal"): string {
   // Two readers (PR 2 review pass 2): the decision's reply, which passes its caller — a decision through this server,
   // always under a key's name — and the listing, which reaches rows the CLI and the workers decided and rows from
-  // before 114, and passes none. Each says what can be true of its own rows.
+  // before 114, and passes none. Each says what can be true of its own rows. And a third since the settled parts'
+  // listing (`of`): no part predates 114, and no CLI and no worker decides one.
   const decision = caller !== undefined;
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
@@ -2824,13 +2825,23 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // parts page, which cleans the name first since its second review, says no actor was recorded).
   // A name nobody can see is none too (PR 3d-1's review pass 4: a zero-width space or a soft hyphen alone was a name of
   // nothing here, once the page said nobody of it). The rule is one-line.ts's, which the page reads.
-  const cleaned = r?.name ? snipText(r.name, 80) : "";
-  const said = visibleIn(cleaned) ? cleaned : "";
-  // `since114`: a listing whose every row is from after 114, the settled parts', where the second cause cannot hold.
-  if (!r || (!said && !agent)) return decision || since114 ? NO_ACTOR : `${NO_ACTOR} (a raw call), or it was made before migration 114 and wrote no pointer`;
+  // What is printed of it is what is asked (review pass 5: the name was cut first, and the cut's own ellipsis is a
+  // character a reader can see, so a name of 81 or more unseen characters was printed as a name of "…").
+  const line = r?.name ? oneLine(r.name) : "", kept = cutByCodePoint(line, 80);
+  const said = visibleIn(kept) ? (kept === line ? line : `${kept}…`) : "";
+  // What a row that names nobody can be is the row's to say, not the listing's (review pass 5: one flag for the
+  // listing chose the sentence). Nothing recorded: in the proposals' listing the row may be from before 114. A name
+  // recorded that shows nothing, with no agent: 114's own trigger wrote it, so that cause cannot hold, and it was
+  // printed. A part's row is never from before 114.
+  const listed = !decision && of === "proposal";
+  if (!r) return listed ? `${NO_ACTOR} (a raw call), or it was made before migration 114 and wrote no pointer` : NO_ACTOR;
+  if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
-  return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded (${decision ? "the key did not resolve in the registry" : "run with no key — the CLI's or a worker's — or a key that did not resolve"})` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
+  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (review pass 5: a
+  // part's line named both), so a part's says no more than the row does.
+  const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
+  return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
 
 /**

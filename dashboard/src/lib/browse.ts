@@ -69,6 +69,18 @@ const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as reado
  * change feed's cursor is an audit row's id, read by a pattern of its own).
  */
 export const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
+/**
+ * A cursor as an address gives it: trimmed, as the core's reader trims one (list-cursor.ts), then asked for a
+ * cursor's shape; undefined where it has none. One reader for both lists (review pass 5 of SMD-4446 PR 3d-1: the
+ * settled parts page trimmed since its fourth pass and this one did not, under the comment above that calls the rule
+ * one. White space at a cursor's edge, as a pasted or templated link carries it, opened page one here with the
+ * damaged address kept, where the core reads the same text to its page; and an entry of the trail so damaged was
+ * dropped, so Previous skipped a page).
+ */
+export const cursorIn = (v: string | null | undefined): string | undefined => {
+	const t = (v ?? '').trim();
+	return cursorShaped(t) ? t : undefined;
+};
 
 /**
  * The view's state from the address. Nothing unreadable reaches the core: a
@@ -80,9 +92,8 @@ export const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 export function readBrowse(params: URLSearchParams): BrowseQuery {
 	const days = Number(params.get('days'));
 	const limit = Number(params.get('limit'));
-	const rawAfter = params.get('after') ?? '';
-	const after = cursorShaped(rawAfter) ? rawAfter : undefined;
-	const given = (params.get('back') ?? '').split('.').filter(cursorShaped);
+	const after = cursorIn(params.get('after'));
+	const given = (params.get('back') ?? '').split('.').map(cursorIn).filter((c): c is string => c !== undefined);
 	const trail = given.slice(-TRAIL_MAX);
 	return {
 		type: text(params.get('type')),
