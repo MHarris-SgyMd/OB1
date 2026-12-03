@@ -1111,6 +1111,33 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   });
   assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and redacted whole, unchanged, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
   assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
+  // SMD-4781: the redaction did work per key over the whole text, though the scan found the keys in milliseconds. Each
+  // key's growth read the text back to its start at each step, read its whole line, and grew over the whole block or
+  // line again; each grown span was read for a line break; and each key's span was replaced in a copy of the whole
+  // text. 500 keys on one line (80 KB) took 0.9 s, 1,113 lines of a base64 block 3.6 s. Now each shape is redacted,
+  // every key blanked, 400 KB in under 0.5 s and 2 MB in under 1 s: the ticket's keys after 100 spaces on one line,
+  // one key per line, keys with digits on one line (each grows over the line), keys joined by commas (each reads the
+  // same line), and a base64 block (one block, refused). With only the line read, the line-break read or the copies
+  // put back, 400 KB stays under 0.15 s, so 2 MB is what fails; it is read only once 400 KB passes, and stops at its
+  // first slow shape, so a regression fails in seconds, not minutes.
+  const b64_4781 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const long4781 = [];
+  for (const [size, limit] of [[409_600, 500], [2_097_152, 1_000]]) {
+    if (long4781.some((x) => !x.ok || x.ms >= x.limit)) break;
+    const fill = (unit) => { let t = ""; for (let i = 0; t.length < size; i++) t += unit(i); return t; };
+    for (const [shape, unit, left] of [
+      ["100 spaces, a key", () => " ".repeat(100) + "c".repeat(64), /c{64}/],
+      ["a key per line", () => "c".repeat(64) + "\n", /c{64}/],
+      ["keys with digits on one line", () => " " + "0123456789abcdef".repeat(4), /[0-9a-f]{64}/],
+      ["keys joined by commas", () => "0123456789abcdef".repeat(4) + ",", /[0-9a-f]{64}/],
+      ["a base64 block", (i) => b64_4781.slice(i % 64) + b64_4781.slice(0, i % 64) + "\n", null],
+    ]) {
+      const t = fill(unit), t0 = performance.now(), r = redactSecrets(t, { softWrap: true }), ms = Math.round(performance.now() - t0);
+      long4781.push({ shape, kb: size / 1024, ms, limit, ok: left ? r.blocks.length === 0 && r.spans.length > 0 && !left.test(r.text) : r.blocks.length === 1 });
+      if (ms >= limit) break;
+    }
+  }
+  assert(long4781.length === 10 && long4781.every((x) => x.ok && x.ms < x.limit), `many keys are redacted, every key blanked or the block refused, 400 KB in under 0.5 s and 2 MB in under 1 s: after 100 spaces on one line, one per line, with digits on one line, joined by commas, and a base64 block (SMD-4781) (${JSON.stringify(long4781)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
