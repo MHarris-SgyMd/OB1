@@ -90,7 +90,7 @@ const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: 
 const SETTLED_LABEL = "settled";
 
 /**
- * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
+ * The read both labels make: per thought asked for, the accepted parts standing on it, the first of them in its text's
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 162, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
@@ -120,12 +120,15 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
     labelReadAgain(SETTLED_LABEL);
   } catch (e) {
     // A rejection that is no object has no code and no message of its own (review pass 4: the read of `errno` threw
-    // on one that was undefined or null, inside the catch, and the label rejected where it answers null).
-    const err = (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
-    // Nor has one that cannot be made text (review pass 5: String() of an object with no prototype, or of a code
-    // whose toString is no function, threw here, inside the catch, and the label rejected where it answers null).
-    const said = (v: unknown): string => { try { return String(v); } catch { return "a value that cannot be made text"; } };
-    const code = said(err.errno ?? err.code ?? "no code"), message = said(err.message ?? e);
+    // on one that was undefined or null, inside the catch, and the label rejected where it answers null). Nor has one
+    // that cannot be made text (review pass 5: String() of an object with no prototype, or of a code whose toString
+    // is no function, threw here). Nor one whose field throws as it is read (review pass 6: the two fields were read
+    // outside the guard that makes them text, so a getter that throws, or a revoked proxy, made the label reject from
+    // inside its catch: the third of one family in three passes). Each half is read and made text inside one guard,
+    // so the family is closed by its shape.
+    const said = (read: () => unknown): string => { try { return String(read()); } catch { return "a value that cannot be made text"; } };
+    const err = () => (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
+    const code = said(() => err().errno ?? err().code ?? "no code"), message = said(() => err().message ?? e);
     // A reason is the code and the head of the message (review pass 3: the code alone, so a second cause under one
     // SQLSTATE, another missing function or a second table refused, and every failure with no code after the first,
     // was never said while no read succeeded: the log's one line named a cause already mended).

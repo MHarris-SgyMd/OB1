@@ -84,6 +84,8 @@ function render<T extends object>(o: Outcome<T>, value: (v: T) => string, refusa
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** An id as a core writes one, Postgres's text of a uuid: lower case alone. A reader that looks an id up as written asks this. */
+const UUID_AS_SENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** store.ts's isoTimestamp forms: toISOString (an extended year included) and Postgres's infinities. */
 const TIME = /^(?:[+-]?\d{4,6}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?|-?infinity)$/;
 /** An enum word or code: one token, no space, no punctuation a sentence needs. */
@@ -289,20 +291,30 @@ const relationsFields = (h: { relations?: readonly RelationShown[] | null; relat
   ({ relations: relationsField(h.relations), relationsMore: h.relationsMore ?? 0 });
 /**
  * A part as a page reads one off the wire: everything its line, its marks and the notes read of it. Its statement a
- * text, its two flags booleans, and the thought that shows it an object with a text for its id and, for the thought
- * superseding it, a text or none. Review pass 4: a part was taken on its statement and its `by` alone. The line read
+ * text, its two flags booleans, and the thought that shows it an object with an id for its id and, for the thought
+ * superseding it, an id or none. Review pass 4: a part was taken on its statement and its `by` alone. The line read
  * the flags by truth and printed the ids as they came, so a part of another core's shape printed a mark it does not
  * have ("its text no longer holds the words", for a part with no such flag), "shown by ID undefined" with no note,
  * or threw for the whole page; the note and the value read the same flags by `=== true` and disagreed with the line.
  */
 const isSettledMark = (p: unknown): p is SettledMark => {
-  const m = p as { statement?: unknown; editedSince?: unknown; shownByInText?: unknown; by?: unknown } | null;
+  const m = p as { id?: unknown; statement?: unknown; otherIs?: unknown; acceptedAt?: unknown; editedSince?: unknown; shownByInText?: unknown; by?: unknown } | null;
   if (typeof m !== "object" || m === null || typeof m.statement !== "string" || typeof m.editedSince !== "boolean" || typeof m.shownByInText !== "boolean") return false;
-  const by = m.by as { id?: unknown; supersededBy?: unknown } | null | undefined;
+  const by = m.by as { id?: unknown; supersededBy?: unknown; trust?: unknown; created_at?: unknown } | null | undefined;
   // Review pass 5: each id is asked to be an id. A text was enough, and the line prints both as they come: an id
   // of another core's shape that held a line break began lines of its own in the reply, and an empty one printed
   // "shown by ID " with no note, while the value's guard gave null for the same field.
-  return typeof by === "object" && by !== null && typeof by.id === "string" && UUID.test(by.id) && (by.supersededBy == null || (typeof by.supersededBy === "string" && UUID.test(by.supersededBy)));
+  // Review pass 6: an id as the core writes one, in lower case. The pattern took capitals, and the line looks an id
+  // up as written, so a showing thought that is Result 2 was named by its id, and one this very result supersedes
+  // read as superseded by an id.
+  const id = (v: unknown): v is string => typeof v === "string" && UUID_AS_SENT.test(v);
+  if (typeof by !== "object" || by === null || !id(by.id) || !(by.supersededBy == null || id(by.supersededBy))) return false;
+  // …and the half the value gives without the line reading it: the part's own id, which of the pair the showing
+  // thought is, and the two times and the trust as texts or none. They rode into the value as sent, where the reply's
+  // guard holds a text by its key's name and lets a number or an object through (a part's `id: 5`; `otherIs` of a
+  // third word).
+  const textOrNone = (v: unknown) => v == null || typeof v === "string";
+  return id(m.id) && (m.otherIs === "older" || m.otherIs === "newer") && textOrNone(m.acceptedAt) && textOrNone(by.created_at) && textOrNone(by.trust);
 };
 /**
  * How many more parts stand than a result shows, as the reply reads it: a whole number from none up, and none where
@@ -318,17 +330,21 @@ const settledMoreRead = (more: unknown): number | null => (more === undefined ? 
  * the whole page failed for every result on it. And a value that was neither array nor null printed no note while
  * the value said null (review pass 3; a core of this version sends none of these).
  *
- * Review pass 5: one reading, made from the result and handed whole to each reader. The line, the notes and the
+ * Review pass 5: one reading, which each reader makes from the result by this function. The line, the notes and the
  * value were each given the two fields apart, and the line was given the count with a null already made 0: for a
  * count of null one reply printed the line, said the parts could not be read, and gave null in its value.
  * plan_context's value counted the field as it came and read neither: 1 of a list holding a null, 3.5 of a count
  * of 2.5, beside a text that said not read. The count of the rest rides the reading, so no reader takes it twice.
+ *
+ * Review pass 6: a count beside no part is not read. `settled: []` with `settledMore: 2` was read as no part and two
+ * more: the line printed nothing and no note was said, while the value and plan_context's count said two. A core of
+ * this build sends a count of the rest only beside the parts it shows.
  */
 type SettledReading = { parts: readonly SettledMark[]; more: number };
 const settledRead = (h: { settled?: unknown; settledMore?: unknown }): SettledReading | null | undefined => {
   if (h.settled === undefined) return undefined;
   const more = settledMoreRead(h.settledMore);
-  return Array.isArray(h.settled) && h.settled.every(isSettledMark) && more !== null ? { parts: h.settled, more } : null;
+  return Array.isArray(h.settled) && h.settled.every(isSettledMark) && more !== null && !(h.settled.length === 0 && more > 0) ? { parts: h.settled, more } : null;
 };
 /**
  * A result's settled parts as a typed field (SMD-4446 PR 3c-2): each part's id, group and word, which of its pair the
@@ -343,7 +359,7 @@ const settledFields = (h: { settled?: unknown; settledMore?: unknown }) => {
   // so a result whose parts were refused still carried the count the core sent).
   return {
     settled: read ? read.parts.map((p) => ({ id: p.id, group: partGroupOf(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
-      by: { id: p.by.id, trust: p.by.trust, created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince, shownByInText: p.shownByInText })) : null,
+      by: { id: p.by.id, trust: oneOf(TRUST, p.by.trust), created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince, shownByInText: p.shownByInText })) : null,
     settledMore: read ? read.more : 0,
   };
 };
@@ -1081,7 +1097,7 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
       // SMD-1724: outside text says so, in the block, before the text.
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
-      // SMD-4446 PR 3c-2: the statements of its text a later record settled, each named with the thought that shows
+      // SMD-4446 PR 3c-2: the accepted parts that stand on it, each named with the thought that shows
       // it by its place on the page or its id: a label, so the rank above is unchanged. After who wrote the text and
       // the notice, where the keyword and list pages print it: the line quotes the result's own text (review pass 1:
       // it stood above both, so an outside text's words came before the notice that they are outside text).
@@ -1225,7 +1241,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (by) parts.push(by);
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
-      // SMD-4446 PR 3c-2: the statements of its text a later record settled, the line search_thoughts prints.
+      // SMD-4446 PR 3c-2: the accepted parts that stand on it, the line search_thoughts prints.
       const settled = settledWords(t, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
       // SMD-3599: who holds a ticket it names, the line search_thoughts prints.
@@ -1274,7 +1290,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const prio = priorityWords(t.priority, t.priorityMore ?? 0, t.priorityNotRead ?? 0, false, t.unreviewedUnchecked?.length ?? 0);
         // SMD-2726: its judged relations, after the claims.
         const related = relationsWords(t.relations, t.relationsMore ?? 0, t.id, onPage);
-        // SMD-4446 PR 3c-2: the statements of its text a later record settled, after the superseded mark.
+        // SMD-4446 PR 3c-2: the accepted parts that stand on it, after the superseded mark.
         const settled = settledWords(t, onPage);
         const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
@@ -1347,7 +1363,7 @@ const RELATIONS_UNREAD = "Judged relations could not be read: a result without a
  * named no cause, where fetch's does and the claims' and the priorities' page notes do). The value carries none, and
  * the log says a reason once until a read succeeds, so the line may be an earlier read's.
  */
-const SETTLED_UNREAD_WHY = "The server's log says why, in a line it writes once for each cause until a read succeeds, so the line may be from an earlier read (a brain before migration 162 and a server role without SELECT on settled_parts are the two lasting causes).";
+const SETTLED_UNREAD_WHY = "The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration 162 and a server role without SELECT on settled_parts are the two lasting causes).";
 /**
  * The page's note where the settled parts were not read (SMD-4446 PR 3c-2). "A settled statement", and not one "a
  * later record settled": a part can stand on the newer thought of a pair, shown by the older (review pass 4).

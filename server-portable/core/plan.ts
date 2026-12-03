@@ -107,8 +107,8 @@ export function headOf(s: string, n: number): string {
 const shortTitle = (t: string): { title: string; cut: boolean } =>
   t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
 /**
- * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own two steps
- * (oneLine, then a cut by code point, as render.ts's snipText), the cut shown by the ellipsis after HIT_STATEMENT
+ * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own function
+ * (consolidate.ts's snipText: one line, then a cut by code point), the cut shown by the ellipsis after HIT_STATEMENT
  * characters. Review pass 2 folded before it cut, where the cut was of the raw characters and a statement wrapped
  * over indented lines lost words its line had room for. Review pass 3: that fold was `\s+` and the cut in UTF-16
  * units, so it held for spaces alone. A statement wrapped by a next-line mark or a control, which a line reads as a
