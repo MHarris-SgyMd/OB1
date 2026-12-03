@@ -130,11 +130,11 @@ export type RunRecord = {
    * When a published run's claim's lease ends, as the brain last said at a renewal step 0's reconcile read (cut 3b-3b
    * review pass 1). Past it, the claim may have lapsed, and a renewal that doesn't say it revived the claim (its reply
    * lost) has the ticket's claims listed for one made or renewed meanwhile (CLAUDE.md step 4). A record without the
-   * field reads its run's start plus its token's lease, a bound the real end is never before.
+   * field reads its run's start plus a day (step 8's lease), a bound the real end is never before.
    */
   leaseEnd?: string;
-  /** How a settled published run's claim came to end (cut 3b-3b review pass 1): the runner released it, or the brain had already ended it (board-sync, an operator, a take-over). Its comment says which. */
-  claimEnd?: "released" | "ended";
+  /** How a settled run's claim came to end (cut 3b-3b review pass 1): the runner released it, the brain had already ended it (board-sync, an operator, a take-over), or the brain had no such claim (review pass 2). A published run's comment says which. */
+  claimEnd?: "released" | "ended" | "gone";
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

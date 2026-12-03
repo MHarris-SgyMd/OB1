@@ -540,6 +540,7 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("owed-comment", { published: true, pushed: true, prNumber: 78, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t" }], reason: "published draft PR #78" });
       const r = await liveRun(p.input);
       ok(r.stage === "published" && r.owed.some((o) => o.startsWith("comment:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "comment"), "the comment is owed in the result and the record, for step 0");
+      ok(readRecord(p.run.dir).pr === 78, "the PR's number is in the record though the publish's own write of it didn't land: step 0 won't find the PR again and owe its link twice");
       // publish.ts owes the link's comment in the record itself, with the PR's number (cut 3b-3b review pass 1): not twice.
       const q = publishing("owed-link-once", { published: true, pushed: true, prNumber: 79, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t", about: "pr-link" }], reason: "published draft PR #79" });
       const inner = q.input.deps.publish!.publish!;

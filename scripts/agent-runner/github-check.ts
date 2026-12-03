@@ -536,6 +536,8 @@ export async function selfCheck(): Promise<number> {
       ok(!ruled.deleted && ruled.refused && !ruled.passing, "GitHub's own refusal isn't passing");
       const busy = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[remote rejected] (Internal Server Error)\n`, stderr: "" }, BRANCH);
       ok(!busy.deleted && busy.passing, "GitHub's passing error is");
+      const locked = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[remote rejected] (cannot lock ref 'refs/heads/x': is at abc but expected def)\n`, stderr: "" }, BRANCH);
+      ok(!locked.deleted && locked.passing, "a ref-lock race on GitHub's side is passing too");
       const other = deleteOutcome({ code: 1, stdout: `-\t:refs/heads/other\t[deleted]\n`, stderr: "" }, BRANCH);
       ok(!other.deleted && !other.refused, "another ref's line isn't this branch's");
       const broke = deleteOutcome({ code: 128, stdout: "", stderr: "fatal: unable to access" }, BRANCH);
@@ -676,6 +678,8 @@ export async function selfCheck(): Promise<number> {
     ok(superseded.ok && superseded.finished && superseded.failed.length === 0 && superseded.runs === 1, "a run cancelled when a newer one started on the same commit was superseded: each workflow's newest run alone is judged");
     const rerunning = await runsOf([wf("Brain Checks", "success", 7, 41), wf("Brain Checks", null, 7, 42, "in_progress")]);
     ok(rerunning.ok && !rerunning.finished, "the newest still running: not finished");
+    const oldRerun = await runsOf([wf("Brain Checks", null, 7, 41, "in_progress"), wf("Brain Checks", "success", 7, 42)]);
+    ok(oldRerun.ok && !oldRerun.finished, "an older run re-run, its attempt still going: CI is still running on the commit");
     for (const [what, conclusion] of [["awaiting approval", "action_required"], ["stale", "stale"], ["with no conclusion", null]] as const) {
       const r2 = await runsOf([wf("Brain Checks", conclusion, 7, 41)]);
       ok(r2.ok && !r2.finished && r2.failed.length === 0, `a completed run ${what}: not finished, not failed`);

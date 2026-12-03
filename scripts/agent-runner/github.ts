@@ -386,7 +386,7 @@ export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | 
     const why = said(line?.split("\t")[2] ?? "rejected", 160);
     // GitHub's passing errors, as pushOutcome reads them, and git's own lease check (`stale info`: the branch wasn't
     // where it was expected when git looked): a retry may mend those.
-    const passing = /^\[rejected\] \(stale info\)/.test(why) || /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
+    const passing = /^\[rejected\] \(stale info\)/.test(why) || /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable|cannot lock ref/i.test(why);
     return { deleted: false, refused: true, passing, detail: `the delete of ${branch} was refused: ${why}` };
   }
   return { deleted: false, refused: false, passing: true, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
@@ -688,7 +688,8 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       const judged = [...latest.values()];
       // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
       const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
-      const finished = judged.length > 0 && judged.every(done);
+      // A re-run of an older run (its attempt still going) is still CI running on the commit.
+      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed");
       return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
     },
   };
