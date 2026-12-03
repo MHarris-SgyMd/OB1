@@ -501,19 +501,26 @@ export function stripQuotedReplies(text) {
   return cleaned.join("\n").trim();
 }
 
-/** Cut a `--` signature, or a sign-off or "Sent from my iPhone" in the last seven lines. */
+/**
+ * Cut a `--` signature, and in the last seven lines a phone's footer or what
+ * follows a sign-off. A line starting "Sent from my iPhone" or "Sent from my
+ * iPad", in any case, ends the text and goes, the lines above it kept; a
+ * sign-off line (Regards, Thanks, another "Sent from …") is kept and ends it.
+ */
 export function stripSignature(text) {
   const lines = text.split("\n");
   const cleaned = [];
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].trim() === "--" || lines[i].trim() === "-- ") break;
     if (i > lines.length - 8) {
-      const remaining = lines.slice(i).join("\n").toLowerCase();
+      // Before the sign-off rule, which would keep the footer as a "Sent from"
+      // line. Until SMD-4812 this cut at the first of the last seven lines with
+      // the footer anywhere below it, dropping up to six lines of the email.
+      if (/^sent from my (iphone|ipad)/i.test(lines[i].trim())) break;
       if (/^(regards|best|thanks|cheers|sincerely|sent from)/i.test(lines[i].trim())) {
         cleaned.push(lines[i]);
         break;
       }
-      if (remaining.includes("sent from my iphone") || remaining.includes("sent from my ipad")) break;
     }
     cleaned.push(lines[i]);
   }
