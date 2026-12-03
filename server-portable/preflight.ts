@@ -33,7 +33,7 @@ import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding } from "./consolidate-decide.ts";
-import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsRow, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
+import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
 import { drainBoundFrom } from "./shutdown.ts";
@@ -733,13 +733,6 @@ const GRANT_MARK_READ = "Grant the server's role EXECUTE on what is closed to it
 const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_149 : hasPartsOn ? APPLY_149_MARK : APPLY_149_PARTS);
 /** The parts' table, where no ledger says whether its file is recorded: the migrator applies it and the files after it that the ledger does not record. */
 const APPLY_151 = "Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record.";
-/**
- * What the re-run does not mend (SMD-4446 PR 3a-3, review pass 4): a parts' table that was renamed. Run on PostgreSQL
- * 16, the migrator's re-run made a new, empty settled_parts with its primary key alone: the three indexes 151 and
- * the listing's file make stayed on the renamed table, whose names they keep, the run exited 0, and a part's write
- * then raised 42P10. The row then has an empty table to count, and reads ok. So its remedy says the other step.
- */
-const PARTS_RENAMED = "If the table still stands under another name, rename it back instead (ALTER TABLE <that name> RENAME TO settled_parts): the re-run makes a new, empty settled_parts, the indexes the old one holds keep their names, so the new one gets none, and every part's write then fails.";
 /**
  * 046's rule — the kind from the key, never the payload — stands when the audit
  * trigger's body carries its sentinel (046) or calls ob1_append_thought_event
@@ -5538,41 +5531,32 @@ if (configFailed) {
           }
         }
 
-        // The settled parts' queue (SMD-4446 PR 3a-3, migration 151): what a
-        // decide-mode pass recorded and no reviewer has decided, from the
-        // record's own read (brain-info.ts), so this row and brain_info say one
-        // thing. A queue, not a fault: it never warns for a pending or a stale
-        // part, only when the table could not be read. Which parts wait for the
-        // pass, and for what, is the lineage row's.
+        // The settled parts' queue (SMD-4446 PR 3a-3, migration 151): what a decide-mode pass recorded and no
+        // reviewer has decided. A queue, not a fault: a pending or a stale part never warns. Which parts wait for
+        // the pass, and for what, is the lineage row's.
         //
-        // Review pass 3: the table not there while the ledger records 151 (dropped by hand, lost in a restore) read
-        // "migration 151 not applied", a skip with no remedy beside a ledger that says it is. The validity row and
-        // the subject repository's ask the ledger for that state, and so does this one: a failure that names the
-        // re-run, or a warning where this role cannot read the ledger.
+        // The row is decided in one function, settledPartsCheck (brain-info.ts), whose docblock is the account of
+        // every state: what it is given here is this run's own question to the catalog, whether the table stands in
+        // public, put after the ledger was read; whether that ledger records 151, or why it was not read; the
+        // record's read of the queue; and the by-the-ledger remedy.
         //
-        // Review pass 4: it asks as those two do, with a read of its own. It took the table's absence from the
-        // record's catalog read, made before the ledger's: a preflight that overlapped the migrator's commit of 151
-        // saw no table and then a ledger that records it, and failed a brain that was mid-migration. And that read
-        // calls a table absent only where no schema holds the name, so a namesake outside public sent a brain with
-        // no table of its own to the search path's warning, whose remedy points the brain at the other schema.
-        // Here the table is asked for in public, after the ledger was read. The consequence named is the one true
-        // from 151 on (it named the validity tool and the listing, which are 154's and the listing file's). And the
-        // remedy says what to do with a table that was renamed, which the re-run does not mend (PARTS_RENAMED).
+        // How it came to ask so. Review pass 3: a table not there while the ledger records 151 read "migration 151
+        // not applied", a skip with no remedy. Review pass 4: the table's absence was taken from the record's
+        // catalog read, made before the ledger's, so a preflight that overlapped the migrator's commit of 151 failed
+        // a brain mid-migration, and a namesake outside public sent a brain with no table of its own to the search
+        // path's warning. Review pass 5: a question that failed, and one that found a table the record had not,
+        // each fell to "not applied", and three of the arms were held by no row; the arms left this block for the
+        // function.
         {
-          const probe = await sql.unsafe(`SELECT to_regclass('public.settled_parts') IS NOT NULL AS has_t`)
-            .then((r) => (r as { has_t: boolean }[])[0]?.has_t === true, () => null);
-          // A probe that failed says nothing: the record's own read answers, with why it did not.
-          const noTable = probe === false;
-          const FAULTS = "every read and write of a settled part faults";
-          if (noTable && ledger.has("151")) {
-            add("settled parts", "fail", `migration 151's settled_parts missing though the ledger records 151; ${FAULTS}`, `${ledgerRemedy("151", APPLY_151)} ${PARTS_RENAMED}`);
-          } else if (noTable && ledgerPresent && !ledgerRead) {
-            add("settled parts", "warn", `settled_parts missing, and ${whyUnread}, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, `${ledgerRemedy("151", APPLY_151)} ${PARTS_RENAMED}`);
-          } else {
-            // No table in public and no ledger that records 151: the skip, whatever another schema holds.
-            const r = noTable ? settledPartsRow(null, undefined) : settledPartsRow(facts.settledParts, facts.unread.settledParts);
-            add("settled parts", r.status, r.detail, r.fix);
-          }
+          const stands = await sql.unsafe(`SELECT to_regclass('public.settled_parts') IS NOT NULL AS has_t`)
+            .then((r): boolean | { error: string } => (r as { has_t: boolean }[])[0]?.has_t === true, (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+          const r = settledPartsCheck({
+            stands,
+            recorded: ledger.has("151") ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false,
+            queue: facts.settledParts, unread: facts.unread.settledParts,
+            remedy: ledgerRemedy("151", APPLY_151),
+          });
+          add("settled parts", r.status, r.detail, r.fix);
         }
 
         /**

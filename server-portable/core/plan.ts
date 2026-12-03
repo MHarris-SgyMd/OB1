@@ -23,7 +23,7 @@ import { TOOLS, unlocks, visibleToolNames, type ToolScope } from "../tools.ts";
 import type { Ctx } from "./context.ts";
 import { loadPlugins } from "./plugins.ts";
 import { knownMarks, labelHitsRead, markItems, runSearch, sqlState, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
-import { cutByCodePoint, oneLine } from "../consolidate.ts";
+import { snipText } from "../consolidate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
 import type { Unreviewed } from "../store.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
@@ -115,11 +115,10 @@ const shortTitle = (t: string): { title: string; cut: boolean } =>
  * space, was still cut where the line shows it whole, and one of 45 emoji, under the bound in characters, was cut
  * to 39. Review pass 4: one of HIT_STATEMENT characters or fewer was given as stored, line breaks and all, so REST's
  * value had three forms and said which of none. Every kept statement is one line now, cut or whole.
+ * Review pass 5: it is the line's function that cuts it (snipText, in consolidate.ts since that pass). The three
+ * steps were written out here, a copy that passes 2, 3 and 4 each brought back to the line's.
  */
-const shortStatement = <P extends { statement: string }>(part: P): P => {
-  const said = oneLine(part.statement), cut = cutByCodePoint(said, HIT_STATEMENT);
-  return { ...part, statement: cut === said ? said : `${cut}…` };
-};
+const shortStatement = <P extends { statement: string }>(part: P): P => ({ ...part, statement: snipText(part.statement, HIT_STATEMENT) });
 
 /** A list cut to its first `n`, the rest added to its count of more. */
 function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | null; more: number; cut: number } {
