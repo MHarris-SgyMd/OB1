@@ -10446,9 +10446,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
 
 console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the listing's row as a value, its cursor, a quote in its thought's text and the block every listing prints");
 {
-  const { normalisePart, PART_CONTEXT, PART_STATUSES, PARTS_LISTING_HINT } = await import("./part-listing.ts");
+  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES, PARTS_LISTING_HINT } = await import("./part-listing.ts");
   const { parsePartsCursor, partsCursor, samePartSelection, PART_SELECTION_WORDS, proposalCursor: proposalsCur, listCursor: thoughtsCur } = await import("./core/list-cursor.ts");
   const { partBlock, partQuoteText, partWaits, PARTS_WAIT_KEY, INGESTED_NOTICE } = await import("./render.ts");
+  const { visibleIn } = await import("./one-line.ts");
+  const { oneLine: cleanedLine } = await import("./consolidate.ts");
   const O = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", N = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", P = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", W = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
   // A row as migration 161's listing gives it: a pending part whose older thought holds the statement, each context
   // reaching its text's edge.
@@ -10533,6 +10535,15 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   assert(PART_SELECTION_WORDS.join() === [...PART_STATUSES, "all"].join()
       && PART_SELECTION_WORDS.every((w) => parsePartsCursor(partsCursor({ list: "parts", status: w, judgeKey: null }, "2026-11-27 07:30:00+00", P))?.selection.status === w),
     `the words a parts selection takes are a part's statuses and all, one list, and a cursor reads each back (${PART_SELECTION_WORDS.join()})`);
+  // Review pass 5. The context a reader asks the listing for is the listing's own declared default, and it is
+  // what the one read sends, last of its six arguments (no row held the constant: 20 and 500 each passed every
+  // suite).
+  const declaredContext = /p_context\s+int\s+DEFAULT\s+(\d+)/.exec(await Bun.file(new URL(listingFile, MIGRATIONS_DIR)).text())?.[1];
+  const sent: unknown[][] = [];
+  const sqlStub = ((_text: TemplateStringsArray, ...values: unknown[]) => { sent.push(values); return Promise.resolve([]); }) as never;
+  const noParts = await listParts(sqlStub, {});
+  assert(String(PART_CONTEXT) === declaredContext && sent.length === 1 && sent[0].length === 6 && sent[0][5] === PART_CONTEXT && noParts.parts.length === 0 && noParts.next === null && noParts.remaining === 0,
+    `the context a reader asks the listing for is its declared default, sent as the read's sixth argument (${PART_CONTEXT}; declared ${declaredContext}; sent ${JSON.stringify(sent[0])})`);
   // A quote in its text: the context either side, marked as cut where the listing says the text goes on and not
   // by its length; in other capitals or spacing, and gone.
   const full = "x".repeat(PART_CONTEXT);
@@ -10712,15 +10723,26 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // Review pass 4. A reviewer's name that is white space or controls alone names nobody: with no agent recorded the
   // block says no actor was recorded, as it does of an empty name. (The raw name was tested and the cleaned one
   // printed: "an agent with no name", of a row that records no agent.)
-  const BEL = String.fromCodePoint(7);
+  // Review pass 5. The listing's row decides it, so the value says nobody where the block does, in the part's own
+  // sentence (the block's line was the proposals', "… or it was made before migration 114", which no part predates,
+  // while every reader of the value was given a reviewer); and a name of zero-width characters alone is none too.
+  const BEL = String.fromCodePoint(7), UNSEEN = String.fromCodePoint(0x200b, 0x2060, 0x200d);
   const decidedBy = (over: Record<string, unknown>) => lines({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", ...over }).find((l) => l.startsWith("   decided by: ")) ?? "no line";
+  const decider = (over: Record<string, unknown>) => normalisePart(row({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", ...over })).reviewer;
   const NOBODY = "   decided by: not recorded — no actor named the decision";
-  assert(decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).startsWith(NOBODY) && decidedBy({ reviewed_by: ` ${BEL}\n\t`, reviewed_by_agent: false }).startsWith(NOBODY)
-      && decidedBy({ reviewed_by: "", reviewed_by_agent: false }) === NOBODY && !decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).includes("an agent")
+  const SHOW_NOTHING = ["   ", ` ${BEL}\n\t`, "", UNSEEN, ` ${UNSEEN}\t`];
+  assert(SHOW_NOTHING.every((n) => decidedBy({ reviewed_by: n, reviewed_by_agent: false }) === NOBODY && decider({ reviewed_by: n, reviewed_by_agent: false }) === null)
       // With an agent recorded, such a name is an agent with no name, as before; a name of its own is printed.
-      && decidedBy({ reviewed_by: "   ", reviewed_by_agent: true, reviewed_by_kind: "agent" }).includes("agent") && !decidedBy({ reviewed_by: "   ", reviewed_by_agent: true, reviewed_by_kind: "agent" }).startsWith(NOBODY)
-      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }).startsWith("   decided by: op-key, no agent id recorded"),
-    `a reviewer's name of white space or controls alone, with no agent, is nobody: the block says no actor was recorded (${decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).slice(0, 70)})`);
+      && SHOW_NOTHING.every((n) => decidedBy({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" }) === "   decided by: an agent with no name, agent"
+        && JSON.stringify(decider({ reviewed_by: n, reviewed_by_agent: true, reviewed_by_kind: "agent" })) === JSON.stringify({ name: null, agentRecorded: true, kind: "agent", kindNow: null }))
+      && decidedBy({ reviewed_by: " op-key ", reviewed_by_agent: false }).startsWith("   decided by: op-key, no agent id recorded") && decider({ reviewed_by: " op-key ", reviewed_by_agent: false })?.name === " op-key ",
+    `a reviewer's name that shows nothing, with no agent, is nobody to the row and to the block, which says no actor was recorded in the part's own sentence; with an agent it is an agent with no name (${decidedBy({ reviewed_by: "   ", reviewed_by_agent: false }).slice(0, 70)})`);
+  // The rule reads the name as recorded, and the block prints it through the replies' cleaner: the two agree on every
+  // character, since the cleaner drops and folds only what the rule does not count.
+  let unlike = 0;
+  for (let c = 0; c <= 0xffff; c++) { const ch = String.fromCodePoint(c); if (visibleIn(cleanedLine(ch)) !== visibleIn(ch)) unlike++; }
+  assert(unlike === 0 && visibleIn("a") && visibleIn(` ${UNSEEN}a`) && !visibleIn("") && !visibleIn(UNSEEN) && !visibleIn(` \n\t${BEL}`) && visibleIn(String.fromCodePoint(0x1f600)),
+    `a text shows something exactly when its cleaned line does, for every character of the Basic Multilingual Plane (${unlike} differ)`);
   // Review pass 4, what no row held of the block's first line and of a whole's verdict. A status is cut at twenty
   // code points and says so (the row above reads one that fits); a whole with no direction is worded as neither
   // direction (the second phrase in place of the third printed a direction no judge gave).
@@ -10865,6 +10887,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // from one reply. A holder that is neither word is the older thought's in both (the block and the value each had
   // a copy of the rule, which is part-listing.ts's holderOf now), and a reviewer whose name is white space alone,
   // with no agent, decided nothing in either (the text said "an agent with no name" beside agentRecorded: false).
+  // PR 3a-1's review pass 5: the listing's row gives no reviewer for such a name, so the value says nobody where the
+  // text does, in the part's own sentence (this row pinned the proposals' sentence about migration 114 beside a
+  // reviewer object in the value, and called the pair agreement).
   const both = renderSettledParts({ ok: true, value: { status: "all", parts: [
     { ...normalisePart(row({ shown_by_in_text: false, shown_by_before: null, shown_by_after: null })), holder: "neither" },
     normalisePart(row({ id: W, status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", reviewed_by: "   ", reviewed_by_agent: false })),
@@ -10873,8 +10898,8 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const bothParts = (both.structuredContent as { parts?: Record<string, any>[] }).parts ?? [];
   reads(() => bothLines.some((l) => l.startsWith("   older [") && l.includes("] holds the statement: in its text: ")) && bothLines.some((l) => l.startsWith("   newer [") && l.includes("] shows it: no longer in its text: "))
       && bothParts[0].holder === "older" && bothParts[0].older.quoteInText === true && bothParts[0].newer.quoteInText === false
-      && bothLines.filter((l) => l.startsWith("   decided by: ")).join() === "   decided by: not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer"
-      && !both.content[0].text.includes("an agent with no name") && JSON.stringify(bothParts[1].reviewer) === JSON.stringify({ agentRecorded: false, kind: null, kindNow: null }),
+      && bothLines.filter((l) => l.startsWith("   decided by: ")).join() === "   decided by: not recorded — no actor named the decision"
+      && !both.content[0].text.includes("an agent with no name") && bothParts[1].reviewer === null,
     `one reply's text and its value agree: a holder that is neither word is the older thought's in both, and a reviewer whose name is white space alone, with no agent, is nobody in both (${bothLines.find((l) => l.startsWith("   decided by: "))?.slice(0, 60)}; ${JSON.stringify(bothParts[1]?.reviewer)})`);
   // Review pass 2. What WAITS means is said once a page that shows a waiting part, after what a part is, and each
   // part's block carries its short line alone; a page with no waiting part says nothing of it (the row above).

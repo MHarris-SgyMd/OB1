@@ -5752,8 +5752,9 @@ no row is written at apply time. 149 applied by hand over it puts back the
 read with no arm; where the parts' table stands, preflight's by-hand remedy
 for 149 names 154 after it. test-schema [139], test-upgrade [20cq].
 
-**Migration 161 lists the settled parts** (SMD-4446 PR 3a): the first reader
-of a part that is not the pass.
+**Migration 161 lists the settled parts** (SMD-4446 PR 3a): the first read
+that shows a part. The reads before it count the parts or place them: 154's
+validity read, preflight's census and the two `--status` lines.
 
 - **`list_settled_parts(status, limit, judge key, after judged_at, after id,
   context)`** returns the parts in one status (`NULL`: every status), oldest
@@ -5786,13 +5787,15 @@ of a part that is not the pass.
     beside each end is what is asked, so "$5" is still found in "$5.50"
     (SMD-4638; review pass 3: this said a quote left inside a longer word
     or number had left). Where a text holds
-    the row's own characters, the `_before` and `_after` columns give up to
-    `context` characters either side of their first place in it (120 by
-    default, 500 at most), and `_more_before` and `_more_after` say whether
-    the text goes on beyond each; all are `NULL` otherwise. A statement the
-    text says twice is shown at the first place the database reads as whole
-    words, and at its first place where it reads none so
-    (`ob1_part_quote_place`, below).
+    the row's own characters at the place the listing shows, the `_before`
+    and `_after` columns give up to `context` characters either side of that
+    place (120 by default, 500 at most), and `_more_before` and
+    `_more_after` say whether the text goes on beyond each; all are `NULL`
+    otherwise. The place shown is the first the database reads as whole
+    words. Where it reads none so, a text that has not moved since the part
+    was judged is shown at the first place of the characters, and one that
+    has moved is shown nowhere, holding them only inside a longer word or
+    number (`ob1_part_quote_place`, below).
   - **The whole-thought proposal on the same pair,** if one stands: its id,
     status, verdict and the thought an accept made stand; `whole_by_pass`,
     whether its rejection is the pass's own settle (067), which no reviewer
@@ -5809,8 +5812,8 @@ of a part that is not the pass.
 - **`ob1_quote_place(text, quote)`** is where a text first says a quote as
   whole words, counted from 1, and 0 where it does not: no letter or digit
   stands beside either end of it. That is the pass's rule for a quote
-  (`holdsWords`), so "The count is 5" is not found in "the count is 52", nor
-  "Compatible with PostgreSQL 16" in "Incompatible with PostgreSQL 16"; the
+  (`holdsWords`), so "the count is 5" is not found in "the count is 52", nor
+  "compatible" in "incompatible"; the
   listing first read a plain substring and said such a text still held its
   statement (review pass 1). A letter or a digit is what the database's
   locale calls one: the stack's `en_US.utf8` and PGlite's `C.UTF-8` class
@@ -5828,14 +5831,22 @@ of a part that is not the pass.
     (`*`, `_`, `~`, a backtick) at either end, the bracket that opens a
     link's text, the parenthesis that closes a link's target. The pass
     records `_count to 5` from `retry_count to 5`, and the helper said that
-    unmoved text did not hold it (review pass 2). Every other end is still
-    asked: "is 5." is not found in "is 5.2".
+    unmoved text did not hold it (review pass 2). The helper knows such an
+    end by its one character: a quote that begins on `[` or ends on `)` is
+    not asked at that end, a link's or not, so a moved text that runs "the
+    cost (est.)" on into "(est.)imated" still reads as holding it (review
+    pass 5; SMD-4529). Every other end is still asked: "is 5." is not found
+    in "is 5.2".
   - **Where the rule is not the pass's** (SMD-4623): the classes, above; a
     run that ends where the pass stops reading, at 6,000 characters, inside
     a longer word or number; and one beside a letter outside the Basic
     Multilingual Plane. Each read as gone from a text nobody had edited,
     until review pass 3, and each can still differ on a text that has
-    moved.
+    moved. A moved text is also read as it is written, through 016's fold
+    of capitals and white space alone, where the pass reads a quote through
+    its own fold of markup and typography: an edit that only re-marks a
+    statement, such as a word set in bold, reads as having taken it out
+    (review pass 5; SMD-4529).
   - **A later place is found by one anchored search.** Unanchored,
     `regexp_instr` finds every match before it gives the first: 6.2 s for a
     2,000-character quote that a 2 MB text says a thousand times, and 10 ms
@@ -5883,7 +5894,9 @@ of a part that is not the pass.
   and its newest superseder. The fingerprint is the function's rule written out, which
   test-schema [146] holds to `content_fingerprint_of`: a later file that
   changes what the function folds redefines this listing with it. Most of a
-  page's time is that fold, about 0.1 ms a thought.
+  page's time is that fold, about 0.1 ms a thought, where its rows name
+  different thoughts; where many rows share a pair of long texts it is the
+  rows' own reads of those texts, five a text (review pass 5; SMD-4803).
   One answer of the pass can leave twelve parts on a pair, and each row first
   folded and hashed both of its texts for itself (review pass 1): a page of
   200 parts standing twelve to a pair takes 14 ms where it took 55, one whose
@@ -5893,7 +5906,11 @@ of a part that is not the pass.
   flattening into its readers. And a text's length is counted once a
   thought, where each row counted both whole texts to say whether text
   follows a context (review pass 3): 12 parts on two texts of 215,000
-  characters take 22.6 ms where they took 26.8.
+  characters take 22.6 ms where they took 26.8. Those twelve and the first
+  pass's twelve are two fixtures: where the quotes stand in a text moves a
+  page's time more than either change did (twelve spread through such texts
+  cost 2.0 to 2.6 times twelve near their start, by the fifth review's own
+  measure).
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
