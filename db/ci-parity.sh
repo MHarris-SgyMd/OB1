@@ -474,6 +474,7 @@ free_rows() {
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
   nodb .                 recipes/_shared/test-atomize-text.mjs
+  nodb .                 recipes/_shared/test-gmail.mjs
   at_row ''
   printf '%s %s\n' "$WALKED" "$RAN" > "$NOW_FILE.rows"
   return "$FAILED"

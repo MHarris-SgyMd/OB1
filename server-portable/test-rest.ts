@@ -614,11 +614,12 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   assert(who.status === 200 && who.body.digest === W && who.body.digest !== F, "…forwarded, the caller's and not the forwarder's");
   const doc = await (await app.fetch(new Request("http://api/openapi.json"))).json() as { paths: Record<string, Record<string, { operationId: string; security: unknown }>> };
   assert(doc.paths["/v1/callers/standing"]?.post?.operationId === "callers_standing" && same(doc.paths["/v1/callers/standing"].post.security, [{ forwarder: [] }]), `the document has the route, under the forwarder's slot alone (${JSON.stringify(doc.paths["/v1/callers/standing"]?.post?.security)})`);
-  // The answer's words in the document: `ordersRead`, said as what it is, and each pair's `order`.
+  // The answer's words in the document: `ordersRead`, said as what it is, and each pair's `order`; and the route's own, on what the MCP server does with an order.
   const answered = (doc.paths["/v1/callers/standing"]?.post as unknown as { responses?: Record<string, { content?: Record<string, { schema?: { properties?: Record<string, { type?: string; description?: string; items?: { properties?: Record<string, { required?: string[] }> } }> } }> }> })?.responses?.["200"]?.content?.["application/json"]?.schema?.properties;
   assert(answered?.ordersRead?.type === "boolean" && /every order on a name asked of is in this answer/.test(answered.ordersRead.description ?? "") && /says nothing of whether they can be/.test(answered.ordersRead.description ?? "")
-      && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"]),
-    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age (${String(answered?.ordersRead?.type)})`);
+      && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"])
+      && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it (no server holds a stream yet: SMD-4347 turns them on)"),
+    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and that no server holds a stream yet (${String(answered?.ordersRead?.type)})`);
   revokedNow.clear();
 }
 

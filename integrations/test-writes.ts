@@ -500,10 +500,10 @@ spells("recipes/provenance-chains/mcp-tools.ts", /\.select\("id"\)\s*\.in\("id",
 spells("integrations/consolidation-workers/bio/index.ts", /if \(!OPENROUTER_API_KEY && !OPENAI_API_KEY\) \{\s*return json\(\{ error: "An embedding key is required/s, " refuses an Anthropic-only configuration before it pays for the profile it could not store");
 spells("integrations/telegram-capture/README.md", /rpc\("update_thought", \{\s*p_id: existing\[0\]\.id,\s*p_content: messageText,/s, "'s sample edits through update_thought");
 spells("integrations/telegram-capture/README.md", /p_embedding_model: EMBEDDING_MODEL,/, "…with the label beside the vector");
-// SMD-1524: the example capture, the Python recipe and the two README samples capture through the function (the second
-// Python recipe, local-ollama-embeddings' embed-local.py, retired with SMD-2138).
+// SMD-1524: the Python recipe and the two README samples capture through the function (the second Python recipe,
+// local-ollama-embeddings' embed-local.py, retired with SMD-2138; the example capture, adaptive-capture-classification's,
+// is the adaptive-capture plugin since SMD-3320).
 spells("recipes/readwise-import/import-readwise.py", /for column in \("source_type", "type"\):\s*supabase\.table\("thoughts"\)\.update\(\s*\{column: thoughts\[0\]\[column\]\}\s*\)\.in_\("id", ids\)\.is_\(column, "null"\)\.execute\(\)/s, " writes each column over the batch's rows where it is NULL");
-spells("recipes/adaptive-capture-classification/capture-with-gating.ts", /db\.rpc\("upsert_thought", \{\s*p_content: classified\.title,\s*p_payload: \{\s*metadata: \{/s, " captures through upsert_thought, the classifier's fields in metadata");
 spells("recipes/readwise-import/import-readwise.py", /supabase\.rpc\(\s*"upsert_thought",\s*\{\s*"p_content": thought\["content"\],\s*"p_payload": \{\s*"metadata": thought\["metadata"\],\s*"embedding_model": EMBEDDING_MODEL,\s*(?:#[^\n]*\s*)*"event": \{"trust": "ingested"\},\s*\},\s*"p_embedding": thought\["embedding"\],/s, " stores each highlight through the 3-argument upsert_thought with its label");
 spells("recipes/readwise-import/import-readwise.py", /ids\.append\(str\(data\["id"\]\)\)\s*if not data\.get\("existed"\):\s*fresh \+= 1\s*except BaseException as e:\s*loop_error = e\s*raise\s*finally:[\s\S]{0,1200}?if ids:\s*try:\s*for column in \("source_type", "type"\):\s*supabase\.table\("thoughts"\)\.update\(/s, "…and writes the enhanced columns once per column per batch, in a finally, so a refused reply leaves no half-shaped row behind it — the loop's own error staying the one raised");
 spells("recipes/readwise-import/import-readwise.py", /if not data\.get\("id"\):[\s\S]{0,400}?raise RuntimeError\(/, "…and refuses a reply that names no id instead of skipping the row");
@@ -514,8 +514,9 @@ for (const sample of ["integrations/telegram-capture/README.md", "integrations/s
 // whichever server compared it; the arms above assert the one literal for every server driven, and this holds the
 // spelling at its source — the auth.ts copy the principal servers import (test-auth.ts holds the copies byte-identical).
 spells("integrations/_shared/auth.ts", /found = \{ name: "MCP_ACCESS_KEY", scope: "write"/, " names the legacy single key MCP_ACCESS_KEY");
-// The two that own their database say they bypass the functions, in the file and in the README.
-for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "recipes/vercel-neon-telegram/README.md"], ["recipes/schema-aware-routing/index.ts", "recipes/schema-aware-routing/README.md"]]) {
+// The one that owns its database says it bypasses the functions, in the file and in the README (schema-aware-routing's
+// own project went with its fold into professional-crm, SMD-3320).
+for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "recipes/vercel-neon-telegram/README.md"]]) {
   spells(file, /ob1-fork \(SMD-1524\):[^\n]*raw (?:INSERT|insert), by design/, " says its raw insert is by design — a database of its own");
   spells(readme, /no content fingerprint/, " says what its rows lack");
 }
@@ -524,8 +525,8 @@ const BIO = "integrations/consolidation-workers/bio/index.ts";
 const DRIVEN = [BIO]; // repo-learning-coach's brain.ts retired (SMD-2923); agent-memory-api and smart-ingest are plugins (SMD-2690)
 const TEXT_ONLY = ["recipes/provenance-chains/mcp-tools.ts"];
 const DRIVEN_1524 = ["recipes/editorial-policy/auditor/index.ts", BIO]; // readwise-capture is the readwise plugin since SMD-2690
-const TEXT_ONLY_1524 = ["recipes/adaptive-capture-classification/capture-with-gating.ts"];
-const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts", "recipes/schema-aware-routing/index.ts"];
+const TEXT_ONLY_1524: string[] = []; // adaptive-capture-classification's example capture is the adaptive-capture plugin since SMD-3320
+const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts"];
 const DRIVEN_1544 = [BIO];
 const DRIVEN_1541: string[] = []; // change 69's servers that held a key, agent-memory-api and smart-ingest, are plugins since SMD-2690, naming their caller through the core
 // Every vendored .ts, read once; each ticket's rule tests the same texts. The suites beside the install in

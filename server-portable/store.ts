@@ -1811,7 +1811,7 @@ export type ListenOrder = { id: string; name: string; reason: string; orderedBy:
 
 /**
  * A name's latest order, as the store reads it for `POST /v1/callers/standing`, which gives it to the MCP server as a
- * pair's `order`: its id, which the server is to apply once (SMD-4493's next change); when it was made; and how long
+ * pair's `order`: its id, which that server applies once (mcp-server/listen-pass.ts); when it was made; and how long
  * ago that was as its row was read, by the database's clock alone, so the asker need compare no clock of its own with
  * the database's.
  */

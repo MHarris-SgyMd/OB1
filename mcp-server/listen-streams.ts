@@ -1,5 +1,6 @@
 // The 2026-07-28 listen streams this server holds (SMD-4347, docs/mcp-listen-streams.md): whether it holds them at
-// all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's.
+// all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's
+// or one name's.
 //
 // A client opens `subscriptions/listen`, a POST whose answer is a stream that stays open. This server sends no
 // notification on it. Holding it is the point: a restart of this server ends the stream, and a client that sees its
@@ -70,6 +71,14 @@ export interface ListenStreams {
    */
   end: (callers: readonly { name: string; digest: string }[]) => number;
   /**
+   * Ends the streams held under each of these names that were opened before the time given with it, and says how
+   * many: the app's, for an operator's order (SMD-4493, decision 4). By the whole name and whatever the digest, a
+   * stream held with none among them: an order names a name. `before` is in milliseconds by `Date.now()`, the clock
+   * a stream's opening is kept by. Each is ended as `end` ends one, and recorded `ordered`. Nothing is ended once
+   * the stop's drain has ended, and it throws nothing.
+   */
+  endOrdered: (orders: readonly { name: string; before: number }[]) => number;
+  /**
    * How many streams are held for callers that `held` does not list, no digest having been given for them: the
    * app's. The pass cannot ask of them, and says so in a line.
    */
@@ -84,5 +93,5 @@ export interface ListenStreams {
 
 /** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
-  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, unasked: () => 0, passed: () => null };
+  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, passed: () => null };
 }

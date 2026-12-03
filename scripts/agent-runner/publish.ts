@@ -465,25 +465,30 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   if (!pr.ok && pr.final) return mk({ step: "pr", leaseRenewed: true, pushed: true, handToPerson: true, reason: `the branch was pushed but GitHub refused the draft PR: ${scrubDetail(pr.detail)}` });
   if (!pr.ok) return mk({ step: "pr", leaseRenewed: true, pushed: true, owed: [{ kind: "publish", why: `the branch was pushed but the draft PR couldn't be opened: ${scrubDetail(pr.detail)}`, at: at() }], reason: `the branch was pushed but the draft PR couldn't be opened: ${scrubDetail(pr.detail)}` });
 
-  // Record the PR number as soon as it exists. A record-write throw is swallowed (the PR is open regardless), so step 0's
-  // reconcile (cut 3b) must confirm a run's PR from GitHub, not from the record alone.
-  try {
-    updateRecord(input.dir, (r) => { r.step = "publish"; r.pr = pr.number; });
-  } catch {
-    // The PR is open; don't unpublish over a record-write failure.
-  }
-
   const owed: OwedStep[] = [];
 
   // Step 9 / CLAUDE.md step 5 — the PR is open, so bump the claim to a week. Write the token to the week lease regardless
   // of the renewal below landing: a transport failure here must not leave the token at the day lease, which step 0 would
-  // then keep renewing with and let an open-PR claim lapse over a weekend (the runner ticks only in business hours). The
-  // brain is live at the day lease the step-8 renewal set, so the renewal here is a best-effort immediate bump.
+  // then keep renewing with and let an open-PR claim lapse over a weekend (the runner ticks only in business hours).
+  // Written before the record names the PR, so a stop between the two leaves no published run at the day's lease.
   try {
     writeToken(claimsDir(deps.runnerDir), { id: input.claimId, token: input.token, ticket: input.ticket, piece: input.piece ?? null, lease_seconds: input.leaseWeekSeconds });
   } catch {
     // The resume/reconcile rewrites the token file; step 0 renews from whatever lease it reads.
   }
+
+  // Record the PR number as soon as it exists, with its link's comment owed in the same write (cut 3b-3b review pass 1):
+  // a stop before the comment lands leaves it for step 0, which comes off the record once it is said. A record-write
+  // throw is swallowed (the PR is open regardless): step 0's reconcile finds the PR from GitHub then.
+  const linkOwed: OwedStep = { kind: "comment", why: `comment the PR link on ${input.ticket}`, at: at(), about: "pr-link" };
+  let linkInRecord = false;
+  try {
+    updateRecord(input.dir, (r) => { r.step = "publish"; r.pr = pr.number; r.owed.push(linkOwed); });
+    linkInRecord = true;
+  } catch {
+    // The PR is open; don't unpublish over a record-write failure.
+  }
+  // The brain is live at the day lease the step-8 renewal set, so this renewal is a best-effort immediate bump.
   try {
     await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds });
   } catch {
@@ -507,9 +512,18 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
     // The note is for the record's reader; the publish does not wait on it.
   }
 
-  // Step 9 — comment the PR link on the ticket. A Linear outage leaves the comment owed (step 0 retries), not fatal.
+  // Step 9 — comment the PR link on the ticket. A Linear outage leaves the comment owed (step 0 retries), not fatal: it
+  // is in the record already, written with the PR's number, and the result says so too (live.ts adds it only if the
+  // record lacks it). Said, it comes off the record.
   const cm = await comment(deps.gql, input.ticket, prLinkComment(input.ticket, pr));
-  if (!cm.ok) owed.push({ kind: "comment", why: `comment the PR link on ${input.ticket}: ${scrubDetail(cm.detail)}`, at: at() });
+  if (!cm.ok) owed.push({ ...linkOwed, why: `comment the PR link on ${input.ticket}: ${scrubDetail(cm.detail)}` });
+  else if (linkInRecord) {
+    try {
+      updateRecord(input.dir, (r) => { r.owed = r.owed.filter((o) => !(o.kind === "comment" && o.about === "pr-link" && o.at === linkOwed.at)); });
+    } catch {
+      // Said once more by step 0 at worst.
+    }
+  }
 
   return mk({ step: "done", published: true, pushed: true, prNumber: pr.number, prUrl: pr.url, leaseRenewed: true, stamped: stamp.kind === "stamped", commented: cm.ok, owed, reason: `published draft PR #${pr.number}` });
 }
