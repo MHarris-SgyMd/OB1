@@ -909,12 +909,16 @@ alone where the read's error was a lock's timeout (its SQLSTATE, 55P03, not
 the message's words). It skips before 151. And it **fails**, which
 stops a start, where `settled_parts` is missing from `public` though the
 ledger records 151: every read and write of a settled part faults there. Its
-remedy leads with the rename: where the table still stands under another
-name, rename it back and run nothing more, since the migrator's re-run beside
-it makes a new, empty table without the old one's indexes; where it stands
-under no name, the re-run. Where the role cannot
-read the ledger the same state is a warning that names both remedies
-(review passes 3 and 4). A question to the catalog that fails is a warning
+remedy leads with putting the table back: where it still stands under
+another name or in another schema, rename it or move it back and run nothing
+more, since the migrator's re-run beside it makes a new, empty table. Beside
+a renamed table that one lacks the old one's indexes, and every part's write
+fails; beside a table in another schema it is whole, this row then reads ok
+over it, and the parts stay where they are (review pass 6, run on PostgreSQL
+16: the remedy named the rename alone). Where it stands under no name and in
+no schema, the re-run. Where the role cannot read the ledger the same state
+is a warning whose remedy gives all three: the table put back, else the file
+applied, else the re-run (review passes 3 and 4). A question to the catalog that fails is a warning
 with its message, and a table made between the run's two reads of it is a
 warning to run again (review pass 5).
 `Findings` is what became of the findings board-sync posted to the board
@@ -975,7 +979,8 @@ than waiting again. The
 read is one transaction whose statements are capped at 800 ms and whose lock
 waits at 300 ms (never above a stricter setting the role already has), a read
 that does not answer is named in `unread` with its reason (`refused`,
-`timeout`, `deadline`, `invisible`, `error`), the facts read by the deadline
+`timeout`, `deadline`, `invisible`, `error`), its message's first line and,
+where its error carried one, its `sqlstate`, the facts read by the deadline
 are kept, and a database whose catalog has not answered by then is
 `database.error`. Concurrent probes share one read, and requests of one key share
 one agent-registry lookup (at /health and the MCP route alike), so a burst during
@@ -1233,9 +1238,12 @@ The read needs SELECT on `settled_parts`, which the server group holds since 151
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
 remembers for a minute that it could read, so neither sends a statement to fail at every fetch and every page read
 (PR 3c-1's review pass 4). It asks for the function by its name, so a brain whose later migration widened the read
-is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it forgets what
-it remembered only where a statement's failure says the catalog's answer has changed, the function gone or the
-table's grant (PR 3c-1's review pass 5).
+is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it asks the
+catalog again only where a statement's failure may say its answer has changed, a function not there or a privilege
+refused (PR 3c-1's review pass 5), and once for the same failure: where the catalog still says the read can be
+made, as with EXECUTE revoked on the function or a helper of it gone, that failure does not ask it again within
+the minute (PR 3c-1's review pass 6). The grant it asks after is the table's own `SELECT`; a role granted the
+read's columns alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 

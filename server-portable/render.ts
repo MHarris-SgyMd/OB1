@@ -20,7 +20,8 @@
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, snipText, UNSHOWN } from "./consolidate.ts";
-import { PART_WORDS } from "./consolidate-decide.ts";
+import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
+import { visibleIn } from "./one-line.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
@@ -57,7 +58,7 @@ import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
 import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
@@ -684,20 +685,27 @@ export function headShown(head: string, more: boolean): string {
   return `${ownMarks(cut)}${cut !== t || more ? "…" : ""}`;
 }
 
-/**
- * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
- * listing names the side in capitals, and adds what an accept of the third needs).
- */
+// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here. The typecheck
+// reaches this table and no further (review pass 6: this read as if it held every wording). The proposals' listing
+// below, db/consolidate.ts --list and db/board-findings.ts each word a verdict by an else-chain of their own, where
+// a word they do not know still reads as the conflict with no direction: one table for them all is SMD-4826.
 const WHOLE_VERDICT_WORDS: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], string> = {
   newer_supersedes_older: "the newer thought supersedes the older",
   older_supersedes_newer: "the older thought supersedes the newer",
   conflict_undirected: "one is out of date, which not stated",
 };
-// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here, and one this
-// server does not know is said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch,
-// so any other word read as the conflict with no direction, beside a null verdict in the value).
-const wholeVerdictWords = (v: string): string =>
-  Object.hasOwn(WHOLE_VERDICT_WORDS, v) ? WHOLE_VERDICT_WORDS[v as keyof typeof WHOLE_VERDICT_WORDS] : "a verdict this server does not know";
+/**
+ * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
+ * listing names the side in capitals, and adds what an accept of the third needs). One this server does not know is
+ * said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch, so any other word read as
+ * the conflict with no direction, beside a null verdict in the value). The word is taken by the value's own picker
+ * (review pass 6: asked as a key of the table, a list of one known word read as that word here and as no verdict in
+ * the value).
+ */
+const wholeVerdictWords = (v: unknown): string => {
+  const known = oneOf(PROPOSAL_VERDICT_WORDS, v);
+  return known === null ? "a verdict this server does not know" : WHOLE_VERDICT_WORDS[known];
+};
 
 /**
  * Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. Undecided
@@ -784,7 +792,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     `${indent}   part ${p.id} — judged by ${judgeKeyText(p.judgeKey)} on ${day(p.judgedAt)}`,
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
-    ...(decided ? [`${indent}   decided by: ${p.reviewer ? ownMarks(reviewerText(p.reviewer)) : "not recorded — no actor named the decision"}`] : []),
+    ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
     // takes one up while it waits for a vector, for a rebuild or behind a failed claim, which this row does not read.
@@ -1638,9 +1646,10 @@ export const PARTS_ARE = "Each is a statement in one thought that the other thou
  * lists and not from a copy (review pass 1: a ninth word added there would have printed in the text and come out
  * null in the value). A whole-thought proposal's statuses and verdicts are its own, read from the store's lists
  * (PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS: review pass 3, which found them typed again here. Review pass 4:
- * this stood as a comment above two constants that pass removed, attached to nothing).
+ * this stood as a comment above two constants that pass removed, attached to nothing. Review pass 6 of PR 3a-2:
+ * and pass 5 put a constant of its own between this and the value. PR 3c-2 reads a group through partGroupOf and
+ * has no such constant; its one-line block had stayed here, on the value, until this cut's own sixth review).
  */
-/** The groups' own words, for the value's picker (review pass 5: the group alone was tested as a key of an object). */
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
   cursor: v.cursor, remaining: v.remaining, pastCursor: v.pastCursor,
@@ -1687,8 +1696,12 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     : unknownRefusal(r), safeParts);
 }
 
-/** The grant command a hint of the parts' listing gives: the group to add, and how. */
-const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups ${group})`;
+/**
+ * The grant command a hint gives, the parts' listing's three and the decision's (reviewHint): the group to add, and
+ * how, with the connection named as every other hint of this server names it (review pass 6: "<the owner's
+ * connection>", where forty other lines say "connection string").
+ */
+const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups ${group})`;
 /** The hint for the parts' own table and the proposals', which one group grants. */
 const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 /**
@@ -1716,7 +1729,8 @@ const PARTS_DENIED = new Map<string, string>([
  * deniedObject, where three patterns were typed here, and this hint's three sentences word the grant's command once
  * (grantGroup). Review pass 4: this said deniedObject is the one reader of that message and the command is worded
  * once, of a file that holds other patterns over a denial and a hint that types the command for itself
- * (reviewHint); and the comment stood above grantGroup, two declarations before the hint it describes.
+ * (reviewHint, which words it through grantGroup since review pass 5); and the comment stood above grantGroup, two
+ * declarations before the hint it describes.
  */
 export const partsHint = (msg: string): string => {
   if (PARTS_LISTING_MISSING.test(msg)) return ` — ${PARTS_LISTING_HINT}`;
@@ -2775,8 +2789,22 @@ export function renderAppendThoughtEvidence(o: Outcome<EvidenceAppended, Evidenc
 
 // ── review_supersession_proposal (SMD-3338) ──────────────────────────────────
 
+/** What a decided row that names nobody says, in every listing and reply. The proposals' listing adds a second cause to it. */
+const NO_ACTOR = "not recorded — no actor named the decision";
 /** The listing's word for a brain short of 114: its decided rows record no reviewer (SMD-2608). */
 export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain is short of migration 114 (cd db && bun migrate.ts --url <url>).";
+
+/**
+ * A recorded name as a line prints it: on one line and cut at 80 characters, or "" for a name that shows nothing,
+ * which names nobody: white space, controls, zero-width characters or direction marks alone. The question is
+ * one-line.ts's visibleIn, asked of the name as the row holds it, so every reader of who decided answers alike:
+ * the listing's row (part-listing.ts's normalisePart), the proposals' value (store-sql.ts), the sentence below and
+ * db/consolidate.ts --list's own (SMD-4446 PR 3a-1, review pass 6: after pass 5 these were three rules, the
+ * sentence below asking whether the cleaned name was empty and the proposals' value whether the raw one was).
+ * The name is asked whole and not what is kept of it: a name whose first 80 characters show nothing and a later
+ * one something is somebody's to the row, and prints as its cut.
+ */
+export const nameShown = (name: string | null | undefined): string => (name && visibleIn(name) ? snipText(name, 80) : "");
 
 /**
  * Who the row records as deciding it (114, SMD-2608): the key's name and its
@@ -2784,22 +2812,32 @@ export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain i
  * a decision with no agent id said so, none recorded said so. The name
  * through the replies' cleaner, on one line; yours said so.
  */
-export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: string): string {
+export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: string, of: "proposal" | "part" = "proposal"): string {
   // Two readers (PR 2 review pass 2): the decision's reply, which passes its caller — a decision through this server,
   // always under a key's name — and the listing, which reaches rows the CLI and the workers decided and rows from
-  // before 114, and passes none. Each says what can be true of its own rows.
+  // before 114, and passes none. Each says what can be true of its own rows. And a third since the settled parts'
+  // listing (`of`): no part predates 114, and no CLI and no worker decides one.
   const decision = caller !== undefined;
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
   const agent = r ? ("agentRecorded" in r ? r.agentRecorded : id !== null) : false;
-  // The name as it is printed. One that is white space or controls alone names nobody (SMD-4446 PR 3d-1, review pass
-  // 3: the raw name was tested, so such a row with no agent read "an agent with no name", where the GUI's settled
-  // parts page, which cleans the name first since its second review, says no actor was recorded).
-  const said = r?.name ? snipText(r.name, 80) : "";
-  if (!r || (!said && !agent)) return decision ? "not recorded — no actor named the decision" : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
+  // The name as it is printed, and none where it shows nothing (nameShown).
+  const said = nameShown(r?.name);
+  // What a row that names nobody can be is the row's to say, not the listing's (PR 3d-1's review pass 5, brought
+  // down to this cut by its review pass 6: one flag for the listing chose the sentence). Nothing recorded: in the
+  // proposals' listing the row may be from before 114. A name recorded that shows nothing, with no agent: 114's own
+  // trigger wrote the row, so it is not from before 114, and the sentence said it might be. (The store gives no
+  // reviewer for such a row since this cut's review pass 6, so its page says both causes; a value from a core built
+  // before that still carries one, and is answered here.) A part's row is never from before 114.
+  const listed = !decision && of === "proposal";
+  if (!r) return listed ? `${NO_ACTOR} (a raw call), or it was made before migration 114 and wrote no pointer` : NO_ACTOR;
+  if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
-  return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded (${decision ? "the key did not resolve in the registry" : "run with no key — the CLI's or a worker's — or a key that did not resolve"})` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
+  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (the same pass: a
+  // part's line named both), so a part's says no more than the row does.
+  const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
+  return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
 
 /**
@@ -2873,7 +2911,9 @@ export function renderReviewProposal(o: Outcome<ProposalReview, ProposalReviewCo
  * decision; a database before 029 has no queue.
  */
 export const reviewHint = (msg: string): string =>
-  /permission denied for (table|relation) supersession_proposals/.test(msg)
+  // The table's name to its end (review pass 6: a longer name that begins the same, `supersession_proposals_old`,
+  // took this hint, the fault review pass 2 mended in the parts' hints).
+  /permission denied for (table|relation) supersession_proposals(?![A-Za-z0-9_])/.test(msg)
     ? ` — this server's database role may not decide a proposal: ${grantGroup("server")}, which holds UPDATE on supersession_proposals since SMD-3338`
     : /review_supersession_proposal|supersession_proposals/.test(msg) && /does not exist|could not find/i.test(msg)
       ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied"
@@ -2991,7 +3031,9 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
   // the parts' listing prints them (review pass 1: they came with no word on or before them that said so).
   const parts = Array.isArray(v.settled) ? v.settled.length + (v.settledMore ?? 0) : 0;
-  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" ? { ...p, shownBy: `${INGESTED_NOTICE}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p) } : {};
+  // Whether a part's words are outside text is the helper's to say, as for every other notice in this file (review
+  // pass 6: this line compared the trust for itself; the two agree today, and would part if the helper's rule widened).
+  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }) } : {};
   return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : v.settled === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(v.settled === null ? { settledNote: SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>

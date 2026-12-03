@@ -106,7 +106,11 @@
 --        is where the folded text first says the folded statement, from 1,
 --        one scale for every part of a thought. It orders them and is no
 --        offset into the text as written, since the fold shortens each run
---        of white space before it. Ties by the part's id. (PR 3c-1's review
+--        of white space before it; nor one into 016's fold, which trims
+--        the text's ends where this read's fold of a whole text does not, so
+--        a thought that opens on white space counts from that space (review
+--        pass 6: one scale either way, and no surface gives the number).
+--        Ties by the part's id. (PR 3c-1's review
 --        pass 1: a part found as written was placed by its offset in the
 --        text and one found through the fold by its offset in the folded
 --        text, so an edit of capitals inside one statement could put it

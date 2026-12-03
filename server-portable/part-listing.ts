@@ -102,7 +102,9 @@ const text = (v: unknown): string | null => (v == null ? null : String(v));
  * The thought that holds a part's statement, as every reader takes it: `newer`, or else `older`. 151's CHECK admits
  * the two words alone; a value off the wire can carry another, and it is read as the older thought's. One rule for
  * the listing's row, the block and the reply's value (SMD-4446 PR 3a-2, review pass 4: each had typed it, and the
- * two in render.ts had each read the raw word once in an earlier pass).
+ * two in render.ts had each read the raw word once in an earlier pass). "Every reader" is this server's: the SQL of
+ * 151 and of the listing reads `older`, or else `newer`, so a third word would be the newer thought's there. No row
+ * holds one, and the two are left as they are (review pass 6).
  */
 export const holderOf = (p: { holder?: unknown }): "older" | "newer" => (p.holder === "newer" ? "newer" : "older");
 /** The quote a part takes from one side: the statement from its holder, the words that show it from the other thought. */
@@ -152,13 +154,9 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
  * and is not answered with this file's name (review pass 3 of PR 3a-2: any signature read as this one).
  */
 export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text, ?timestamp with time zone, ?uuid, ?integer\) does not exist/;
-/**
- * Whether this brain holds the listing, by the same six arguments: asked by a status line before it names --parts
- * (review pass 5: both lines named it on a brain at 151 to 160, where --parts answers the hint below).
- */
-export const PARTS_LISTING_SQL = "SELECT to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists";
-/** What a reader says then: the file to apply. */
-export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 161 (db/migrations/161_parts_listing.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>";
+// Whether a brain holds the listing is asked by the status lines before they name --parts (review pass 5: both named
+// it on a brain at 151 to 160): a column of the parts' store's own question, and the file to apply beside it
+// (consolidate-decide.ts's PARTS_STORE_SQL and PARTS_LISTING_HINT, since review pass 6).
 
 /**
  * A page of the settled parts in one status (null: every status), oldest judged first: migration 161's listing, its

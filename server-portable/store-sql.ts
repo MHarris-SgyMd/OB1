@@ -27,10 +27,11 @@ import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
-import { partsAnswerChanged, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
+import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
+import { visibleIn } from "./one-line.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
@@ -282,6 +283,8 @@ export class SqlStore implements ThoughtStore {
   private waitingReadableAt = 0;
   /** The same for migration 162's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
   private settledReadableAt = 0;
+  /** The failure after which the catalog was last asked again about the parts' read, by its code and words (parts-on.ts's partsFailure): null once a read has answered or the catalog has ruled the read out. */
+  private settledFailedAs: string | null = null;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
   constructor(url: string, opts: { max?: number; pluginPassword?: string } = {}) {
@@ -1871,8 +1874,12 @@ export class SqlStore implements ThoughtStore {
     if (reviewers !== "no-114") {
       for (const p of proposals) {
         const r = reviewers.get(p.id);
-        // An empty name is none, as the reply reads it (pass 2); the agent's id stays out (pass 3, ListedReviewer).
-        p.reviewer = r && (r.name || r.agentId) ? { name: r.name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
+        // A name that shows nothing is none, as the reply reads it (pass 2: an empty one; SMD-4446 PR 3a-1's review
+        // pass 6: any that shows nothing, by the question the reply's nameShown asks, one-line.ts's, so the value
+        // names nobody exactly where the text does, and gives no name where the text prints none, as the settled
+        // parts' row does). The agent's id stays out (pass 3, ListedReviewer).
+        const name = r && r.name !== null && visibleIn(r.name) ? r.name : null;
+        p.reviewer = r && (name !== null || r.agentId) ? { name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
       }
     }
     return { proposals, next, remaining, reviewersRead: reviewers !== "no-114" };
@@ -1895,6 +1902,8 @@ export class SqlStore implements ThoughtStore {
     if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
     const unread = await partsUnreadNow(this.sql);
     if (unread === null) this.settledReadableAt = Date.now();
+    // The catalog names the cause now: a failure after this is another one, and asks again.
+    else this.settledFailedAs = null;
     return unread;
   }
 
@@ -1903,17 +1912,25 @@ export class SqlStore implements ThoughtStore {
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
     // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
     // sent (PR 3c-1's review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
-    // same is thrown. Where its failure says the catalog's answer has changed, "readable" remembered from before a
+    // same is thrown. Where its failure may say the catalog's answer has changed, "readable" remembered from before a
     // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
-    // a lock's 55P03 among them, leaves it (PR 3c-1's review pass 5: every failure dropped it).
+    // a lock's 55P03 among them, leaves it (PR 3c-1's review pass 5: every failure dropped it). And the same failure drops it
+    // once: where the catalog, asked again, still answers "readable", it does not name that failure, and asking at
+    // every read bought the question and the failing statement each time (PR 3c-1's review pass 6: EXECUTE revoked on the
+    // function or a helper, a helper gone, a namesake of other arguments).
     const asked = idList(ids);
     if (asked.length === 0) return { unread: null, parts: {} };
     const unread = await this.settledUnreadNow();
     if (unread !== null) return { unread, parts: null };
     try {
-      return { unread: null, parts: await partsOn(this.sql, asked, per, words) };
+      const parts = await partsOn(this.sql, asked, per, words);
+      this.settledFailedAs = null;
+      return { unread: null, parts };
     } catch (e) {
-      if (partsAnswerChanged(e)) this.settledReadableAt = 0;
+      if (partsAnswerChanged(e)) {
+        const failed = partsFailure(e);
+        if (failed !== this.settledFailedAs) { this.settledFailedAs = failed; this.settledReadableAt = 0; }
+      }
       throw e;
     }
   }
