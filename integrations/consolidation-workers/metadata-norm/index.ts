@@ -21,7 +21,7 @@
  *
  * Requires:
  *   - Enhanced thoughts schema (schemas/enhanced-thoughts)
- *   - Knowledge graph schema (schemas/knowledge-graph) for consolidation_log
+ *   - Entity-extraction schema (schemas/entity-extraction) for consolidation_log
  *
  * LLM provider priority: OpenRouter > OpenAI > Anthropic (OB1 standard).
  *
