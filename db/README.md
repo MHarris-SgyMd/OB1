@@ -7343,7 +7343,7 @@ bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the pr
 bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
 bun bio-profile.ts --url postgres://…                                  # subject "self": every person's notes are sources
 #   --name TEXT (matched in each source's text; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 written, or nothing to write from · 1 the synthesis failed (the egress gate held it, or the model did) or the write was refused · 2 usage, the URL, or the worker key
+#   exits 0 written, or nothing to write from · 1 the synthesis failed (the egress gate refused every source, or the model failed) or the write was refused · 2 usage, the URL, or the worker key
 ```
 
 `integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
@@ -7356,17 +7356,26 @@ still the plan. One run writes one subject's profile:
   person notes (`metadata.type = 'person_note'`), decisions (the extractor's
   `type_raw = 'decision'`, or an import's `type = 'decision'`; every one, the
   recipe's importance gate gone with importance, SMD-3661), and the last 90
-  days' journals (`type_raw` or `type`). Newest first, once each, at most 50.
+  days' journals (`type_raw` or `type`), a type matched in any case and spacing.
+  Newest first, once each, at most 50.
 - **Held back:** a row tiered restricted, by `metadata.sensitivity_tier`, the
   `schemas/enhanced-thoughts` column where present, and the brain's own
-  sensitivity patterns over its whole text (`db/sensitivity.ts`), the previous
-  profile included. Restricted alone, as the recipe held back (the maintainer's
-  call, 2026-12-03): a personal note reaches the model, where `weekly-digest.ts`
-  holds it back.
+  sensitivity patterns over its whole text (`db/sensitivity.ts`). Restricted
+  alone, as the recipe held back (the maintainer's call, 2026-12-03): a personal
+  note reaches the model, where `weekly-digest.ts` holds it back.
+- **Left out by the gate:** a row the egress gate refuses, on what the prompt
+  carries of it or on its whole text (a writer's marker anywhere in a thought is
+  the thought's), as lint-sweep's Tier 3 judges its rows. The rest go; with
+  every source refused nothing is sent and the run exits 1.
+- **The previous profile** goes only when its own tier, the patterns and the gate
+  allow it, and none of the sources it was written from (`derived_from`) is now
+  restricted or gone: it summarizes them. Held back, the profile is rewritten
+  from the sources alone. A profile the vendored worker wrote names no sources,
+  and is judged on its own tier and text.
 - **The model**, asked once through `providerCall`: the egress gate judges each
   source row and the previous profile (kind `profile`, their own metadata, the
-  worker key as `actor`). Under the default deny nothing is sent without a term
-  that allows them, or the chat endpoint declared local. The text goes in two
+  worker key as `actor`). Under the default deny a row goes only when a term
+  allows it, or the chat endpoint is declared local. The text goes in two
   envelopes the model is told to treat as data, a closing tag inside them
   softened. A source's day is the store's date helper's: `undated` for none, a
   sentinel (`infinity`) whole (SMD-2379).
@@ -7376,10 +7385,14 @@ still the plan. One run writes one subject's profile:
   the one rewritten: through `update_thought` when there is one, else captured
   through `upsert_thought`; `type: person_note`, `source: bio-profile`,
   `source_type: system_profile`, `derived_from` its sources, trust `agent`
-  (capped at the worker key's kind, so null with no key), the worker key (or
+  (declared on a rewrite too; capped at the worker key's kind, so null with no
+  key), the worker key (or
   `bio-profile`) as its actor and this script as the door. It carries a vector
   from the brain's embedder, gated as any capture's; refused, it is written
-  without one and the vector mender fills it in once allowed.
+  without one and the vector mender fills it in once allowed. On a brain with
+  `schemas/enhanced-thoughts`, its `type` and `source_type` columns are left to
+  `backfill_thought_types()`, as every core write leaves them; the vendored
+  worker set them, and `importance`, by a raw write.
 - **Its record:** the thought's own audit row, a summary on stdout, and, on a
   brain that has `schemas/entity-extraction`'s `consolidation_log` (the
   maintainer's call, 2026-12-03), a row there.
