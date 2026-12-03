@@ -1377,7 +1377,7 @@ export async function selfCheck(): Promise<number> {
       await reconcile(ox.d);
       ok(!ox.seq.includes("renew"), "a try that renewed: no second renewal (review pass 2)");
       const rec = readRecord(w.dir);
-      ok(rec.outcome === null && rec.publishTries === 2 && rec.owed.filter((o) => o.kind === "publish").length === 1 && rec.owed.find((o) => o.kind === "publish")?.why === "stopped at precheck" && rec.stop?.step === "precheck" && hasToken(claimsDir(w.runnerDir), "claim-1"), "owed again: counted, its owed step and its stop replaced, its claim held");
+      ok(rec.outcome === null && rec.publishTries === 1 && rec.owed.filter((o) => o.kind === "publish").length === 1 && rec.owed.find((o) => o.kind === "publish")?.why === "stopped at precheck" && rec.stop?.step === "precheck" && hasToken(claimsDir(w.runnerDir), "claim-1"), "owed again at its check (an outage of a read): not counted (review pass 3), its owed step and its stop replaced, its claim held");
       ok(rec.pushed === "yes", "a push an earlier try landed stays said, though this try stopped before its push");
       ok(sp.calls[0]?.stopThen?.step === "pr" && sp.calls[0]?.stopThen?.pushed === true, "a push landed before: the counting's stop says its PR is unconfirmed, not that the push may have run (review pass 2)");
       const fresh = owedWorld((r) => { delete r.pushed; r.stop = { step: "renew", final: false, acted: false, pushed: false, unsent: false }; });
@@ -1394,7 +1394,7 @@ export async function selfCheck(): Promise<number> {
       const dx = deps(dead, {}, {}, [], {}, { prs: [] });
       await reconcile(withPub(dx, stubPub(dead, OWED()).pub).d);
       ok(readRecord(dead.dir).outcome === "work-failure" && commentBody(dx.gqlCalls).includes("may have reached GitHub"), "the runner stopped during the capped try: handed back saying the branch may have reached GitHub (review pass 1)");
-      for (let k = 3; k < PUBLISH_TRIES; k++) await reconcile(withPub(deps(w, {}, {}, [], {}, { prs: [] }), stubPub(w, OWED("push")).pub).d);
+      for (let k = 2; k < PUBLISH_TRIES; k++) await reconcile(withPub(deps(w, {}, {}, [], {}, { prs: [] }), stubPub(w, OWED("push")).pub).d);
       ok(readRecord(w.dir).publishTries === PUBLISH_TRIES - 1 && readRecord(w.dir).outcome === null, `still owed after ${PUBLISH_TRIES - 1} tries`);
       const lp = stubPub(w, OWED("push"));
       await reconcile(withPub(deps(w, {}, {}, [], {}, { prs: [] }), lp.pub).d);
@@ -1446,7 +1446,7 @@ export async function selfCheck(): Promise<number> {
       const sx = withPub(deps(shut, { release: "already-closed" }, {}, [], {}, { prs: [] }), stubPub(shut, OWED()).pub);
       await reconcile(sx.d);
       ok(readRecord(shut.dir).outcome === "no-op" && updates(sx.seq).length === 0 && comments(sx.gqlCalls) === 0 && isFinished(readRecord(shut.dir)), "a claim lost to the ticket's closing: released, the ticket left as it is, no comment (review pass 1)");
-      ok((sx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("was closed or deleted before publishing"), "its release says the ticket closed (review pass 2)");
+      ok((sx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("was closed, deleted or moved to another team before publishing"), "its release says the ticket closed (review pass 2)");
       const gone = owedWorld();
       rmSync(join(claimsDir(gone.runnerDir), "claim-1.json"));
       const gp = stubPub(gone, OWED());
@@ -1466,11 +1466,45 @@ export async function selfCheck(): Promise<number> {
         const cw = owedWorld(more, body);
         const cx = withPub(deps(cw, {}, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(cw, OWED()).pub);
         await reconcile(cx.d);
-        ok(readRecord(cw.dir).outcome === "no-op" && updates(cx.seq).length === 0 && comments(cx.gqlCalls) === 0 && (cx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("was closed or deleted before publishing"), `its ticket closed since, ${what}: released, the ticket left as it is, no comment, the release saying it closed (review pass 2)`);
+        ok(readRecord(cw.dir).outcome === "no-op" && updates(cx.seq).length === 0 && comments(cx.gqlCalls) === 0 && (cx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("was closed, deleted or moved to another team before publishing"), `its ticket closed since, ${what}: released, the ticket left as it is, no comment, the release saying it closed (review pass 2)`);
       }
       const unreadT = owedWorld((r) => { r.publishTries = PUBLISH_TRIES; });
       await reconcile(withPub(deps(unreadT, {}, { readFail: "down" }, [], {}, { prs: [] }), stubPub(unreadT, OWED()).pub).d);
       ok(readRecord(unreadT.dir).outcome === null && hasToken(claimsDir(unreadT.runnerDir), "claim-1"), "at the cap with its ticket unreadable: nothing settled, read again next tick (review pass 2)");
+      const unreadR = owedWorld((r) => { r.publishTries = PUBLISH_TRIES; });
+      const urx = withPub(deps(unreadR, {}, { readFail: "down" }, [], {}, { prs: [] }), stubPub(unreadR, OWED()).pub);
+      await reconcile(urx.d);
+      ok(urx.seq.includes("renew"), "and its claim renewed meanwhile (review pass 3)");
+      for (const [what, g] of [["canceled", { state: { name: "Canceled", type: "canceled" } }], ["a duplicate", { state: { name: "Duplicate", type: "duplicate" } }], ["gone from Linear", { readFail: "gone" as const }], ["moved to another team", { readFail: "renamed" as const }]] as const) {
+        const cw = owedWorld((r) => { r.publishTries = PUBLISH_TRIES; });
+        const cx = withPub(deps(cw, {}, g, [], {}, { prs: [] }), stubPub(cw, OWED()).pub);
+        await reconcile(cx.d);
+        ok(readRecord(cw.dir).outcome === "no-op" && updates(cx.seq).length === 0 && comments(cx.gqlCalls) === 0, `at the cap, its ticket ${what}: released and left, no Linear write (review pass 3)`);
+      }
+      const goneShut = owedWorld();
+      rmSync(join(claimsDir(goneShut.runnerDir), "claim-1.json"));
+      const gsx = withPub(deps(goneShut, {}, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(goneShut, OWED()).pub);
+      await reconcile(gsx.d);
+      ok(readRecord(goneShut.dir).outcome === "no-op" && readRecord(goneShut.dir).stop?.lost === true && readRecord(goneShut.dir).claimEnd === "lost" && !gsx.fetchCalls.some((c) => c.url.includes("/claims")), "its token gone on a closed ticket: left, nothing released or listed, the claim said lost (review pass 3)");
+      const capRel = owedWorld((r) => { r.publishTries = PUBLISH_TRIES; });
+      const crx = withPub(deps(capRel, {}, {}, [], {}, { prs: [] }), stubPub(capRel, OWED()).pub);
+      await reconcile(crx.d);
+      ok((crx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("the runner's tries didn't get it done"), "at the cap: its release says the runner's tries ran out (review pass 3)");
+      const lostGone = owedWorld((r) => { r.claimLost = { at: "t", why: "The claim had lapsed, and another claim now holds its work" }; });
+      rmSync(join(claimsDir(lostGone.runnerDir), "claim-1.json"));
+      const lgx = withPub(deps(lostGone, {}, {}, [], {}, { prs: [] }), stubPub(lostGone, OWED()).pub);
+      await reconcile(lgx.d);
+      ok(readRecord(lostGone.dir).claimEnd === "lost" && readRecord(lostGone.dir).stop?.lost === true && !commentBody(lgx.gqlCalls).includes("released its claim") && commentBody(lgx.gqlCalls).includes("token"), "a claim recorded lost with its token gone: its comment says the token was gone, never that the claim was released (review pass 3)");
+      const takenEnded = owedWorld((r) => { r.claimLost = { at: "t", why: "The claim had lapsed, and another claim now holds its work" }; });
+      const tex = withPub(deps(takenEnded, { release: "ended" }, {}, [], {}, { prs: [] }), stubPub(takenEnded, OWED()).pub);
+      await reconcile(tex.d);
+      ok(readRecord(takenEnded.dir).claimEnd === "ended" && commentBody(tex.gqlCalls).includes("found its claim already ended") && !commentBody(tex.gqlCalls).includes("released its claim"), "a claim recorded lost, found ended at its release: its comment says it was already ended (review pass 3)");
+      const outage = owedWorld();
+      for (let k = 0; k < PUBLISH_TRIES + 2; k++) await reconcile(withPub(deps(outage, {}, {}, [], {}, { prs: [] }), stubPub(outage, OWED("precheck", { leaseRenewed: false })).pub).d);
+      ok(readRecord(outage.dir).outcome === null && readRecord(outage.dir).publishTries === 1, "an outage of the check's reads over more ticks than the cap: no tries used, nothing handed back (review pass 3)");
+      const renewOwed = owedWorld();
+      await reconcile(withPub(deps(renewOwed, {}, {}, [], {}, { prs: [] }), stubPub(renewOwed, OWED("renew", { leaseRenewed: false })).pub).d);
+      ok(readRecord(renewOwed.dir).publishTries === 1, "a renewal that didn't land: not counted (review pass 3)");
       const died = owedWorld((r) => { delete r.stop; delete r.pushed; r.claimLost = { at: "t", why: "The claim had lapsed, and another claim now holds its work" }; });
       const dx2 = withPub(deps(died, { release: "released" }, {}, [], {}, { prs: [] }), stubPub(died, OWED()).pub);
       await reconcile(dx2.d);
@@ -1527,6 +1561,13 @@ export async function selfCheck(): Promise<number> {
       const hux = deps(halfU, {}, { state: { name: "Backlog", type: "backlog" } }, [], {}, { pr: "open", head: H });
       await reconcile(hux.d);
       ok(hux.seq.includes("update:st-ip:-"), "a recorded PR with its claim's move maybe missed: the move to In Progress owed, and made (review pass 2)");
+      const liveHalf = owedWorld((r) => { r.pr = 34; r.owed = []; delete r.stop; delete r.pushed; r.publishInput = { ...r.publishInput!, leftIn: "unknown" }; });
+      const lhx = deps(liveHalf, {}, { state: { name: "Backlog", type: "backlog" } }, [], {}, { pr: "open", head: H });
+      await reconcile(lhx.d);
+      ok(lhx.seq.includes("update:st-ip:-") && readRecord(liveHalf.dir).publishMoved === true, "a PR the live try's publish.ts recorded before the live run settled: the move to In Progress owed and made, once (review pass 3)");
+      const lhx2 = deps(liveHalf, {}, { state: { name: "Backlog", type: "backlog" } }, [], {}, { pr: "open", head: H });
+      await reconcile(lhx2.d);
+      ok(!lhx2.seq.includes("update:st-ip:-"), "the next tick doesn't owe it again (review pass 3)");
       const half = owedWorld((r) => { r.pr = 31; });
       const hx = deps(half, {}, {}, [], {}, { pr: "open", head: H });
       await reconcile(hx.d);

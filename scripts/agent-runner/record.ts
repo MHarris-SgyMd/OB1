@@ -155,6 +155,11 @@ export type RunRecord = {
   publishInput?: { title: string; description: string; leftIn: "In Progress" | "unknown"; piece: string | null; leaseSeconds: number };
   /** How many times the publish has been tried, the live run's own first (cut 3b-3c): step 0 counts each retry before it is made, and stops at its cap (reconcile.ts PUBLISH_TRIES). A record without the field tried once, if at all. */
   publishTries?: number;
+  /**
+   * The move to In Progress a published run needs, when the move at the claim may not have landed
+   * (`publishInput.leftIn`), was made or owed (cut 3b-3c review pass 3): once, so a move that lands isn't owed again.
+   */
+  publishMoved?: true;
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

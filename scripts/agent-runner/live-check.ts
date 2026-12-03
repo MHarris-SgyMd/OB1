@@ -675,6 +675,7 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(p.input);
       const ips = updates(p.gqlCalls).filter((u) => u.stateId === "st-ip").length;
       ok(r.stage === "published" && ips === 2 && r.owed.some((o) => o.startsWith("move:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "move" && o.to === "In Progress"), "the move is tried twice, then owed in the result and the record");
+      ok(readRecord(p.run.dir).publishMoved === true, "its record says the move was made or owed, so step 0 doesn't owe it again (cut 3b-3c review pass 3)");
       const fine = publishing("ip-once", { published: true, pushed: true, prNumber: 81, prUrl: "u", commented: true, step: "done", reason: "ok" });
       await liveRun(fine.input);
       ok(updates(fine.gqlCalls).filter((u) => u.stateId === "st-ip").length === 1 && readRecord(fine.run.dir).owed.length === 0, "a move that landed is not tried again");
