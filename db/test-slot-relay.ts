@@ -721,9 +721,10 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   await upOf(relay);
   const llogs: string[] = [];
   let changes = 0;
-  // The api's grace and the listener's keeping shorter (SMD-4715: 2 s and 5 s): 1.5 s and 3 s, so a reconnect after a cut
-  // has 1.4 s within the grace and the check within it 1 s of slack, as on main (review pass 1: at 1 s, half of that).
-  const GRACE_MS = 1500, KEEP_MS = 3000;
+  // The api's grace and the listener's keeping shorter (SMD-4715: 2 s and 5 s): 1.5 s and 4.5 s. The check within the
+  // grace has 1 s of slack and the keeping 3 s past the grace, as on main; a reconnect after a cut has 1.4 s within the
+  // grace, where main's had 1.9 (review passes 1 and 2: a grace of 1 s halved the first, a keeping of 3 s the second).
+  const GRACE_MS = 1500, KEEP_MS = 4500;
   let listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: (l) => llogs.push(l), onChange: () => changes++, keepMs: KEEP_MS });
   const lport = listener.port;
   const url = (path = RELAY_PATH) => `http://127.0.0.1:${lport}${path}`;
@@ -1294,7 +1295,8 @@ await withBroker(registry({ slots: 2 }), async (b) => {
   // Taken, seen before the apis start: two children's starts under a starved CPU took up to 2.6 s of its 3 s bound
   // (SMD-4715 PR 2 review pass 1).
   ok(await until(() => upgraded && halfOpen.sockets() === 1), "the half-open socket is taken", { upgraded, sockets: halfOpen.sockets() });
-  const [api, idle] = [await startApi(fake.port as number, {}, { silenceMs: SILENT_MS }), await startApi(listener.port, {}, { silenceMs: SILENT_MS })];
+  // Started at once, so the idle one's ping clock runs beside the silent one's, whatever a start under load takes.
+  const [api, idle] = await Promise.all([startApi(fake.port as number, {}, { silenceMs: SILENT_MS }), startApi(listener.port, {}, { silenceMs: SILENT_MS })]);
   ok(await until(() => [api, idle].every((p) => logsOf(p).some((l) => /asks the host's slot broker through the coordinator/.test(l))), 3000), "the api's socket opens", logsOf(api));
   ok(await until(() => logsOf(api).some((l) => /lost \(silent for 3 s\)/.test(l)), SILENT_MS + 4000), "a socket silent its bound is dropped, said", logsOf(api));
   // A tick past the silent one's drop (the api's pings are a third of the bound apart): an idle socket unanswered would
