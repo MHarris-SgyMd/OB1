@@ -1146,11 +1146,12 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   }
   assert(long4781.length === 10 && long4781.every((x) => x.ok && x.ms < x.limit), `many keys are redacted, every key blanked or the block refused, 400 KB in under 0.5 s and 4 MB in under 2 s: after 100 spaces on one line, one per line, with digits on one line, joined by commas, and a base64 block (SMD-4781) (${JSON.stringify(long4781)})`);
   // SMD-4781 review pass 4: what the redaction's caches and lookups must still give, each case the smallest that a
-  // mistake in them changes (each found by a mutant of the new code that the suite above let through). A line's reading
-  // is kept per line: kept once for the whole text, the key in prose took the line above's reading and was sent.
-  // The last line ends at the text's end, and a growth with no white space beside it stands still. A value cut only by
-  // a line break after it is a value, not a block. A hex line's growth is kept apart from a base64 line's: kept
-  // together, the block below left `Please` out. Keys are made from a seed, never written out.
+  // mistake in them changes (each found by a mutant of the new code that the suite above let through, or failed only by
+  // its time). A line's reading is kept per line: kept once for the whole text, the key in prose took the line above's
+  // reading and was sent. The last line ends at the text's end, and a growth with no white space beside it stands
+  // still. A value cut only by a line break after it is a value, not a block. A hex line's growth is kept apart from a
+  // base64 line's: kept together, the block below left `Please` out. Keys are made from a seed, never written out: the generator's product
+  // passes 2^53, so it is no true LCG, but the language defines every step, so each engine makes the same keys.
   const gen4781 = (chars, seed, n) => { let s = seed, out = ""; for (let i = 0; i < n; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; out += chars[(s >> 8) % chars.length]; } return out; };
   const key4781 = (seed, n = 40) => gen4781("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", seed, n);
   const token4781 = "[redacted:high-entropy token]";
@@ -1161,8 +1162,8 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["a private key header with `Ab1=` glued to it", redactSecrets("-----BEGIN RSA PRIVATE KEY-----Ab1="), (r) => r.text === "[redacted:private key block]Ab1="],
     ["a quoted key, then a line break", redactSecrets(`apikey="${key4781(7, 32)}\n"`, { softWrap: true }), (r) => r.text === 'apikey="[redacted:credential assignment, high-entropy token]"' && r.spans.length === 1 && r.blocks.length === 0],
     ["a hex key, a key line, Please", redactSecrets(`${gen4781("0123456789abcdef", 1, 64)}\n${key4781(1001, 44)}\nPlease`), (r) => r.text === "[redacted:64-hex token (a raw key, or a digest out of its context), high-entropy token]" && r.blocks.length === 1],
-  ].map(([shape, r, ok]) => ({ shape, ok: ok(r), text: r.text.replace(/[A-Za-z0-9]{20,}/g, "<key>") }));
-  assert(cases4781.every((x) => x.ok), `the redaction's caches give what a fresh reading gives: a key in prose after a key alone on its line, a key on the last line, a key that is the whole text, a key glued to a private key header, a quoted key before a line break, and a block of a hex key, a key line and a capitalised word (SMD-4781) (${JSON.stringify(cases4781.filter((x) => !x.ok))})`);
+  ].map(([shape, r, ok]) => ({ shape, ok: ok(r), text: r.text.replace(/[A-Za-z0-9]{20,}/g, "<key>"), spans: r.spans.length, blocks: r.blocks.length }));
+  assert(cases4781.every((x) => x.ok), `the redaction's caches give what a fresh reading gives: a key in prose after a key alone on its line, a key on the last line, a key that is the whole text, a private key header with \`Ab1=\` glued to it, a quoted key before a line break, and a block of a hex key, a key line and a capitalised word (SMD-4781) (${JSON.stringify(cases4781.filter((x) => !x.ok))})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");

@@ -366,8 +366,8 @@ const keyAfter = (n) => !!n && contiguousKey(n.run);
  * What one redaction knows of its text, read once (SMD-4781): where the line breaks are, a line's reading as a block
  * line, and where each growth from a given place ends (`growBlock`). `lineBreakAtOrBefore(i)` is the last `\n` at or
  * before `i`, or -1; `lineBreakAtOrAfter(i)` is the first at or after `i`, or the text's length. It holds its `text`,
- * so `growBlock` can refuse an index made from another text: the soft-wrapped view has the same offsets and other line
- * breaks, and an index read against it would be wrong with no error.
+ * and `growBlock` reads the text from it, so the two cannot come apart: the soft-wrapped view has the same offsets and
+ * other line breaks, and an index read against it would be wrong with no error.
  */
 const textIndex = (text) => {
   const breaks = [];
@@ -406,8 +406,8 @@ const textIndex = (text) => {
  * a growth that reaches a place another has stood at ends where that one did. Before, each finding read its whole line
  * and grew over the whole block, and each step read the text back to its start.
  */
-function growBlock(text, at, end, index) {
-  if (index.text !== text) throw new Error("growBlock: the index was made from another text");
+function growBlock(index, at, end) {
+  const { text } = index;
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
   const runEnd = (i) => { let j = i; while (j < text.length && !/\s/.test(text[j])) j++; return j; };
   let anchored = false, hex = false;
@@ -498,7 +498,7 @@ export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   // runs, a `name=value` run of base64 characters among them, and a merged span
   // then keeps the earlier finding's start (SMD-4590).
   const index = textIndex(text);
-  const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(text, f.at, f.end, index); return { ...f, at, end }; });
+  const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(index, f.at, f.end); return { ...f, at, end }; });
   for (const f of found) {
     const last = spans[spans.length - 1];
     // Whether this finding is key material grown over lines, judged on its own span (SMD-4543 review pass 1): whether
