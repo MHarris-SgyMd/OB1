@@ -50,7 +50,11 @@
 --      characters take 22.6 ms where they took 26.8, and 200 on them 594 ms
 --      where they took 665 (medians of 15, the two forms called in turn);
 --      on texts of 1,100 and of 5,000 characters the forms are within 6% of
---      each other.
+--      each other. (These twelve parts and review pass 1's twelve are two
+--      fixtures: where the quotes stand in a text moves a page's time more
+--      than either change did, twelve spread through such texts costing
+--      2.0 to 2.6 times twelve near their start, by review pass 5's own
+--      measure.)
 --   2. ob1_quote_place(p_text, p_quote): where p_text first says p_quote as
 --      whole words, from 1, and 0 where it does not: no letter or digit stands
 --      beside either end of it. It is the pass's rule for a quote
@@ -63,7 +67,12 @@
 --      text before, the parenthesis that closes a link's target after. The
 --      pass records `_count to 5` from `retry_count to 5`, a run that begins
 --      on a mark beside a letter, and the helper said that unmoved text did
---      not hold it (review pass 2). A letter or a digit is what the
+--      not hold it (review pass 2). The helper knows such an end by its one
+--      character: a quote that begins on [ or ends on ) is not asked at
+--      that end, a link's or not, so a moved text that runs "the cost
+--      (est.)" on into "(est.)imated" still reads as holding it (review
+--      pass 5: this file and its README said every other end is asked;
+--      SMD-4529). A letter or a digit is what the
 --      database's locale calls one ([[:alnum:]]): on the stack's en_US.utf8
 --      and on PGlite's C.UTF-8 that covers letters and digits beyond ASCII.
 --      It is not the pass's class, /[\p{L}\p{N}]/u. On PostgreSQL 16 under
@@ -140,18 +149,24 @@
 --        asked whether it still says the quote as whole words, and there the
 --        database's rule differs from the pass's at its edges: the classes
 --        (2), the pass's cut at 6,000 characters, a letter outside the Basic
---        Multilingual Plane. Where the text
---        holds the row's characters exactly,
+--        Multilingual Plane. And a moved text is read as it is written,
+--        through 016's fold alone, where the pass reads a quote through
+--        its own fold of markup and typography: an edit that only re-marks
+--        a statement, such as a word set in bold, reads as having taken it
+--        out (review pass 5; SMD-4529). Where the text
+--        holds the row's characters at the place the listing shows,
 --        the *_before and *_after columns give up to p_context characters
---        either side of their first place in it (120 by default, 500 at most),
+--        either side of that place (120 by default, 500 at most),
 --        and *_more_before and *_more_after say whether the text goes on
 --        beyond each (a reader that guessed it from a context's length marked
 --        one that reached its text's edge as cut: review pass 1); where the
 --        text holds them only as the fold reads them, or not at all, the eight
---        are NULL. A statement the text says twice is shown at the first
---        place the database reads as whole words, and at its first place
---        where it reads none so (2b): the row keeps the words, not where
---        they stood.
+--        are NULL. The place shown is the first the database reads as
+--        whole words. Where it reads none so, a text that has not moved is
+--        shown at the first place of the characters, and one that has moved
+--        is shown nowhere, holding them only inside a longer word or number
+--        (2b; review pass 5: this said "at its first place" of both): the
+--        row keeps the words, not where they stood.
 --      * The pair's whole-thought proposal (029 holds one a pair), if any: its
 --        id, status, verdict and the thought an accept made stand, and
 --        whole_by_pass: whether it is rejected by the pass's own settle (067's
@@ -283,7 +298,8 @@ CREATE INDEX IF NOT EXISTS settled_parts_listing_idx
 -- begin or end on a mark the pass took in without asking what stands beside
 -- it: an emphasis mark at either end, the bracket that opens a link's text,
 -- the parenthesis that closes a link's target. Such an end is not asked here
--- either (review pass 2).
+-- either (review pass 2), and is known here by its one character: any quote
+-- that begins on [ or ends on ), a link's or not (review pass 5).
 CREATE OR REPLACE FUNCTION ob1_quote_place(p_text text, p_quote text)
 RETURNS int
 LANGUAGE plpgsql
@@ -313,7 +329,9 @@ BEGIN
   -- ob1:an-end-the-pass-took-in-is-not-asked — a CONTRACT SENTINEL. The marks
   -- ownWords takes into a run with no test of what stands beside them: its
   -- EMPHASIS at either end, the bracket that opens a link's text, the
-  -- parenthesis that closes a link's target.
+  -- parenthesis that closes a link's target. Read by the quote's first and
+  -- last character alone: an opening bracket or a closing parenthesis of no
+  -- link is not asked either.
   v_head := left(p_quote, 1) !~ '[*_~`[]';
   v_tail := right(p_quote, 1) !~ '[*_~`)]';
   IF (NOT v_head OR substr(p_text, v_at - 1, 1) !~ '[[:alnum:]]')
@@ -335,7 +353,7 @@ END
 $$;
 
 COMMENT ON FUNCTION ob1_quote_place(text, text) IS
-  'Where p_text first says p_quote as whole words, counted from 1; 0 where it does not, and for a NULL or an empty argument. Whole words: no letter or digit, as the database''s locale classes them, stands beside either end of the quote, which is the consolidation pass''s rule for a quote (holdsWords) under the database''s classes, where the pass has its own: a part''s reader takes its word for whether a text holds a quote only of a text that has moved since the part was judged, and asks it where an unmoved text holds one (ob1_part_quote_place). An end that is an emphasis mark (* _ ~ `), the bracket that opens a link''s text before, or the parenthesis that closes a link''s target after, is not asked: the pass takes such a mark into the run it records with no such test (ownWords). Both arguments are compared as given: a caller that reads through 016''s fold folds both first. Reads no table. Migration 161 / SMD-4446.';
+  'Where p_text first says p_quote as whole words, counted from 1; 0 where it does not, and for a NULL or an empty argument. Whole words: no letter or digit, as the database''s locale classes them, stands beside either end of the quote, which is the consolidation pass''s rule for a quote (holdsWords) under the database''s classes, where the pass has its own: a part''s reader takes its word for whether a text holds a quote only of a text that has moved since the part was judged, and asks it where an unmoved text holds one (ob1_part_quote_place). An end that is an emphasis mark (* _ ~ `), an opening bracket before or a closing parenthesis after is not asked, a link''s or not: the pass takes an emphasis mark, the bracket that opens a link''s text and the parenthesis that closes a link''s target into the run it records with no such test (ownWords). Both arguments are compared as given: a caller that reads through 016''s fold folds both first. Reads no table. Migration 161 / SMD-4446.';
 
 -- ---------------------------------------------------------------------------
 -- 2b. ob1_part_quote_place — where a part's quote stands in its thought's
@@ -488,7 +506,10 @@ BEGIN
   -- listing with it, and test-schema [146] holds the two to each other on
   -- texts a fold could read another way. One answer of the pass can record
   -- twelve parts on a pair, and a row that folded and hashed for itself did
-  -- that work twelve times (review pass 1; measured in the header).
+  -- that work twelve times (review pass 1; measured in the header). What a
+  -- row still does for itself is read its two texts where it places and
+  -- cuts each quote: five reads a text, each a whole fetch of a long one
+  -- (review pass 5; SMD-4803 has the measure and the one-read form).
   --
   -- The fold is made in the list of the subquery that selects the page's
   -- thoughts, so only for those, whatever order the planner joins in: made
@@ -564,7 +585,8 @@ BEGIN
     JOIN texts o ON o.id = s.older_id
     JOIN texts n ON n.id = s.newer_id
     LEFT JOIN supersession_proposals w ON w.older_id = s.older_id AND w.newer_id = s.newer_id
-   -- The settle's marker, read once for the row's two columns that rest on it.
+   -- The settle's marker, written once for the row's two columns that rest on it
+   -- (the planner inlines it into both, and tests it twice at no cost that shows).
    CROSS JOIN LATERAL (SELECT w.status = 'rejected' AND COALESCE(w.review_note LIKE 'settled by the pass:%', false) AS by_pass) m
    CROSS JOIN LATERAL (SELECT CASE s.holder WHEN 'older' THEN o.content ELSE n.content END AS holder_text,
                               CASE s.holder WHEN 'older' THEN n.content ELSE o.content END AS other_text,
@@ -590,4 +612,4 @@ END
 $$;
 
 COMMENT ON FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int) IS
-  'The settled parts in one status (NULL for all), oldest judged first, at most 200 (161, SMD-4446): each part as its row holds it, with who decided it (reviewed_by, whether the decision named an agent, the kind recorded then and the registry''s now), and both thoughts as they are NOW: id, capture time, first 200 characters and whether the text goes on beyond them (_head_more), whether the text has moved since the part was judged, its trust (ingested for outside text), and the thought that supersedes it now, its newest successor by capture time, if one does. statement_in_text and shown_by_in_text say whether the holder''s text holds the statement and the other thought''s the words that show it, read as a part''s identity reads a statement (case, runs of white space and white space at either end folded): a text that has not moved since the part was judged holds what the consolidation pass found in it and is not judged again, and a text that has moved is asked for whole words (ob1_part_quote_place; ob1_quote_place: no letter or digit beside either end, an end that is a mark the pass took in not asked); where a text holds the row''s characters exactly, the _before and _after columns give up to p_context characters (120 by default, 0 to 500) either side of their first place in it, with _more_before and _more_after saying whether the text goes on beyond each, and all are NULL otherwise. whole_id, whole_status, whole_verdict and whole_superseding_id are the whole-thought proposal on the same pair, if one stands (029 holds one a pair), whole_by_pass whether it is rejected by the pass''s own settle (067''s marker), not by a reviewer, and whole_note that settle''s note, which says why, NULL for any other. p_judge_key NULL lists every pass, or the parts of the pass with exactly that judge_key. The after-cursor, p_after_judged_at and p_after_id, both set or neither (a partial one is refused), starts past that row on the listing''s order; each row''s page_key holds a JSON array of its two values as text for the next call, and remaining counts the selection''s rows from this page''s first on, so remaining > the rows returned means more follow. judged_at is when the write''s transaction began, not commit order: a row committed after a page was read is passed over by that walk where its judged_at sorts at or before that page''s last row, and listed by the next walk from the top. SECURITY INVOKER: it reads settled_parts, thoughts and supersession_proposals as the caller, and ob1_agents through ob1_registry_kind. Reads only. Migration 161 / SMD-4446.';
+  'The settled parts in one status (NULL for all), oldest judged first, at most 200 (161, SMD-4446): each part as its row holds it, with who decided it (reviewed_by, whether the decision named an agent, the kind recorded then and the registry''s now), and both thoughts as they are NOW: id, capture time, first 200 characters and whether the text goes on beyond them (_head_more), whether the text has moved since the part was judged, its trust (ingested for outside text), and the thought that supersedes it now, its newest successor by capture time, if one does. statement_in_text and shown_by_in_text say whether the holder''s text holds the statement and the other thought''s the words that show it, read as a part''s identity reads a statement (case, runs of white space and white space at either end folded): a text that has not moved since the part was judged holds what the consolidation pass found in it and is not judged again, and a text that has moved is asked for whole words (ob1_part_quote_place; ob1_quote_place: no letter or digit beside either end, an end that is a mark the pass took in not asked); where a text holds the row''s characters at the place ob1_part_quote_place gives, the _before and _after columns give up to p_context characters (120 by default, 0 to 500) either side of that place, with _more_before and _more_after saying whether the text goes on beyond each, and all are NULL otherwise. whole_id, whole_status, whole_verdict and whole_superseding_id are the whole-thought proposal on the same pair, if one stands (029 holds one a pair), whole_by_pass whether it is rejected by the pass''s own settle (067''s marker), not by a reviewer, and whole_note that settle''s note, which says why, NULL for any other. p_judge_key NULL lists every pass, or the parts of the pass with exactly that judge_key. The after-cursor, p_after_judged_at and p_after_id, both set or neither (a partial one is refused), starts past that row on the listing''s order; each row''s page_key holds a JSON array of its two values as text for the next call, and remaining counts the selection''s rows from this page''s first on, so remaining > the rows returned means more follow. judged_at is when the write''s transaction began, not commit order: a row committed after a page was read is passed over by that walk where its judged_at sorts at or before that page''s last row, and listed by the next walk from the top. SECURITY INVOKER: it reads settled_parts, thoughts and supersession_proposals as the caller, and ob1_agents through ob1_registry_kind. Reads only. Migration 161 / SMD-4446.';

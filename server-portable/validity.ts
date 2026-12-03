@@ -51,6 +51,11 @@ export const MARK_UNREAD = ["role", "no_mark", "missing", "refused", "lock"] as 
 export type MarkUnread = (typeof MARK_UNREAD)[number];
 /** The states 163's handler answers as "not read", by the cause each is. */
 const MARK_STATE_CAUSE: Record<string, MarkUnread> = { "42883": "missing", "42501": "refused", "55P03": "lock" };
+/**
+ * The causes of a read of the parts that was tried and could not be made, as a list: the reply reads a call's cause
+ * from the value by it (review pass 5: render.ts typed the three again, tied to these by a comment).
+ */
+export const MARK_READ_FAILED: readonly MarkUnread[] = [...new Set(Object.values(MARK_STATE_CAUSE))];
 
 export type ValidityState = (typeof VALIDITY_STATES)[number];
 export type ReviewState = (typeof REVIEW_STATES)[number];

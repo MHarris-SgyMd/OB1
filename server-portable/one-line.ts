@@ -44,7 +44,7 @@ export const UNSHOWN = /[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u061c\u200e\u200f\
 /**
  * Untrusted text on one line: every LINE_BREAK a space, cleanForDisplay's
  * controls and UNSHOWN's dropped, whitespace collapsed (SMD-2510's rule; `\s`
- * matches none of NEL, FS, GS and RS). render.ts's snipText cuts it for a
+ * matches none of NEL, FS, GS and RS). consolidate.ts's snipText cuts it for a
  * reply, and parseJudgement for the row it stores (SMD-2536).
  */
 export function oneLine(text: string): string {
@@ -56,7 +56,10 @@ export function oneLine(text: string): string {
  * format classes (a zero-width space, a word joiner, a soft hyphen, a tag character). oneLine keeps those, so a line
  * of them alone is not empty, and it shows nothing. SMD-4446 PR 3d-1's review pass 4: a thought that opens on one
  * printed as a link of nothing on the settled parts page, and a decider's name made of them as a name of nothing,
- * there and in the listing's own line. Both read this.
+ * there and in the listing's own line. Both read this, and so do the listing's row (part-listing.ts) and the pass
+ * (db/consolidate.ts) since PR 3a-1's review pass 5, which made a file of this name for it: the two are this one.
+ * oneLine drops and folds only characters this does not count, so a text shows something exactly when its cleaned
+ * line does (held by a row over every code point of the Basic Multilingual Plane, test-server [38]).
  */
 export const visibleIn = (line: string): boolean => /[^\p{C}\p{Z}]/u.test(line);
 

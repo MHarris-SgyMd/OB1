@@ -21,7 +21,7 @@
 
 import { labelReadAgain, labelUnreadOnce, type ThoughtStore } from "../store.ts";
 import { partGroupOf, type PartGroup } from "../part-listing.ts";
-import { PARTS_ON_FETCH, PARTS_ON_PAGE, type PartOn, type PartsOn } from "../parts-on.ts";
+import { PARTS_ON_FETCH, PARTS_ON_PAGE, PARTS_UNREAD_WHY, type PartOn } from "../parts-on.ts";
 import { otherThought, type RelatedThought } from "./relations.ts";
 
 /**
@@ -88,16 +88,23 @@ const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: 
  * the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
  */
 export const SETTLED_LABEL = "settled";
+/**
+ * A failed read's reason as the said-once rule keeps it: its code and the head of what was said (review pass 3: the
+ * code alone, so a second cause under one SQLSTATE was never said while no read succeeded). One key for the pages'
+ * read and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3, review pass
+ * 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
+ */
+export const settledReason = (code: string, message: string): string => `${code}: ${message.slice(0, 80)}`;
 
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 162, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
- * thought with none is absent. SqlStore tells the first two from the catalog and throws its own SettledUnread, so no
- * statement is sent to fail at each read (PR 3c-1's review pass 4); a lock not granted in the function's 200 ms is
- * one of the reads that fail. The
- * superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there
+ * thought with none is absent. SqlStore tells the first two from the catalog and answers them `unread`, so no
+ * statement is sent to fail at each read (PR 3c-1's review pass 4) and no operation of the store ends as a fault
+ * for them (PR 3c-1's review pass 5); a lock not granted in the function's 200 ms is one of the reads that fail.
+ * The superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there
  * `supersededBy` reads null and nothing is said (PR 3c-1's review pass 2: this said every failed read gives null;
  * SMD-4639). A store whose read throws is taken as not read, as the parts' is, and so is a part the shape refuses.
  */
@@ -106,7 +113,14 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
   const out: Record<string, SettledHit<P>> = {};
   if (ids.length === 0) return out;
   try {
-    const read: Record<string, PartsOn> = await store.settledPartsAmong(ids, as.per, as.words);
+    const answer = await store.settledPartsAmong(ids, as.per, as.words);
+    if (answer.unread !== null) {
+      // The catalog rules the read out: the store's answer, and no fault of its operation (PR 3c-1's review pass 5).
+      // Said once a reason, as a read that failed is.
+      if (labelUnreadOnce(SETTLED_LABEL, answer.unread)) console.error(`settled: the settled parts read failed (${answer.unread}): ${PARTS_UNREAD_WHY[answer.unread]}; results carry settled: null`);
+      return null;
+    }
+    const read = answer.parts;
     const others = [...new Set(Object.values(read).flatMap((r) => r.parts.map((p) => p.other.id)))];
     const superseded: Record<string, string> = others.length ? await store.supersededAmong(others) : {};
     for (const [id, r] of Object.entries(read)) out[id] = { settled: r.parts.map((p) => as.shape(p, superseded)), settledMore: Math.max(0, r.total - r.parts.length) };
@@ -115,11 +129,14 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
     // A rejection that is no object has no code and no message of its own (review pass 4: the read of `errno` threw
     // on one that was undefined or null, inside the catch, and the label rejected where it answers null).
     const err = (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
-    const code = String(err.errno ?? err.code ?? "no code"), message = String(err.message ?? e);
-    // A reason is the code and the head of the message (review pass 3: the code alone, so a second cause under one
-    // SQLSTATE, another missing function or a second table refused, and every failure with no code after the first,
-    // was never said while no read succeeded: the log's one line named a cause already mended).
-    if (labelUnreadOnce(SETTLED_LABEL, `${code}: ${message.slice(0, 80)}`)) console.error(`settled: the settled parts read failed (${code}): ${message.slice(0, 200)}; results carry settled: null`);
+    // Nor has one that cannot be made text (review pass 5: String() of an object with no prototype, or of a code
+    // whose toString is no function, threw here, inside the catch, and the label rejected where it answers null).
+    const said = (v: unknown): string => { try { return String(v); } catch { return "a value that cannot be made text"; } };
+    const code = said(err.errno ?? err.code ?? "no code"), message = said(err.message ?? e);
+    // A reason is the code and the head of the message (settledReason; review pass 3: the code alone, so a second
+    // cause under one SQLSTATE, another missing function or a second table refused, and every failure with no code
+    // after the first, was never said while no read succeeded: the log's one line named a cause already mended).
+    if (labelUnreadOnce(SETTLED_LABEL, settledReason(code, message))) console.error(`settled: the settled parts read failed (${code}): ${message.slice(0, 200)}; results carry settled: null`);
     return null;
   }
   return out;

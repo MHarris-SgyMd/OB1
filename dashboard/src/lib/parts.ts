@@ -51,12 +51,17 @@ export const PART_GROUP_WORDS: Record<Part['group'], string> = { no_longer_holds
 export const PART_GROUP_UNKNOWN = 'settled';
 /** A part's own statuses, and a whole-thought proposal's: the filter's words less `all`, which test-server [40] holds to the core's. */
 const ROW_STATUSES: readonly string[] = PART_STATUSES.filter((s) => s !== 'all');
-/** A whole-thought proposal's verdict in the listing's words (render.ts's wholeVerdictWords). */
+/**
+ * A whole-thought proposal's verdict in the listing's words (render.ts's wholeVerdictWords), and what the page says of
+ * one it does not know, as the listing says it of its server. Since PR 3a-2's review pass 5: the third wording was the
+ * else branch, there and here, so any other word read as the conflict with no direction.
+ */
 const VERDICT_WORDS: Record<string, string> = {
 	newer_supersedes_older: 'the newer thought supersedes the older',
 	older_supersedes_newer: 'the older thought supersedes the newer',
+	conflict_undirected: 'one is out of date, which not stated',
 };
-const VERDICT_UNDIRECTED = 'one is out of date, which not stated';
+const VERDICT_UNKNOWN = 'a verdict this page does not know';
 /** What a settled part is, in the listing's own sentence (render.ts's PARTS_ARE, which test-server [40] holds this to). */
 export const PARTS_ARE = 'Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought';
 /**
@@ -239,7 +244,9 @@ export function partRow(p: Part) {
 		reviewedAt: p.reviewedAt,
 		reviewNote: decided && p.reviewNote !== null ? ownMarks(shownLine(p.reviewNote, PART_TEXT_MAX)) : null,
 		decidedBy: decided ? decidedBy(p.reviewer) : null,
-		waits: decided ? null : p.status === 'stale' ? (moved ? PART_WAITS.staleMoved : PART_WAITS.stale) : moved ? PART_WAITS.moved : null,
+		// Undecided is the two statuses that are, as the listing reads it (render.ts's partWaits, since PR 3a-2's review
+		// pass 5): a part in a status this page does not know waits for nothing the page can say.
+		waits: p.status === 'stale' ? (moved ? PART_WAITS.staleMoved : PART_WAITS.stale) : p.status === 'pending' && moved ? PART_WAITS.moved : null,
 		movedSince: p.status === 'accepted' && moved,
 		whole: w
 			? {
@@ -252,7 +259,7 @@ export function partRow(p: Part) {
 					// the four, the side an accept made stand, else its verdict in words.
 					said: w.byPass
 						? PART_WHOLE_BY_PASS
-						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${Object.hasOwn(VERDICT_WORDS, w.verdict) ? VERDICT_WORDS[w.verdict] : VERDICT_UNDIRECTED})`}`,
+						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${Object.hasOwn(VERDICT_WORDS, w.verdict) ? VERDICT_WORDS[w.verdict] : VERDICT_UNKNOWN})`}`,
 					// The settle's own note, which says why the pass rejected it: the listing's "the settle's note" line, of a
 					// rejection that is the pass's own alone, as the listing prints it. One line, cut as a reason is. Null with
 					// no note, an empty one, or a core from before the row carried it.

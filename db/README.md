@@ -5758,8 +5758,9 @@ names the read's last definer the brain can take, alone: 154 here, and 163
 where 162's read of the parts on a thought stands too. test-schema [139],
 test-upgrade [20cq].
 
-**Migration 161 lists the settled parts** (SMD-4446 PR 3a): the first reader
-of a part that is not the pass.
+**Migration 161 lists the settled parts** (SMD-4446 PR 3a): the first read
+that shows a part. The reads before it count the parts or place them: 154's
+validity read, preflight's census and the two `--status` lines.
 
 - **`list_settled_parts(status, limit, judge key, after judged_at, after id,
   context)`** returns the parts in one status (`NULL`: every status), oldest
@@ -5792,13 +5793,15 @@ of a part that is not the pass.
     beside each end is what is asked, so "$5" is still found in "$5.50"
     (SMD-4638; review pass 3: this said a quote left inside a longer word
     or number had left). Where a text holds
-    the row's own characters, the `_before` and `_after` columns give up to
-    `context` characters either side of their first place in it (120 by
-    default, 500 at most), and `_more_before` and `_more_after` say whether
-    the text goes on beyond each; all are `NULL` otherwise. A statement the
-    text says twice is shown at the first place the database reads as whole
-    words, and at its first place where it reads none so
-    (`ob1_part_quote_place`, below).
+    the row's own characters at the place the listing shows, the `_before`
+    and `_after` columns give up to `context` characters either side of that
+    place (120 by default, 500 at most), and `_more_before` and
+    `_more_after` say whether the text goes on beyond each; all are `NULL`
+    otherwise. The place shown is the first the database reads as whole
+    words. Where it reads none so, a text that has not moved since the part
+    was judged is shown at the first place of the characters, and one that
+    has moved is shown nowhere, holding them only inside a longer word or
+    number (`ob1_part_quote_place`, below).
   - **The whole-thought proposal on the same pair,** if one stands: its id,
     status, verdict and the thought an accept made stand; `whole_by_pass`,
     whether its rejection is the pass's own settle (067), which no reviewer
@@ -5815,8 +5818,8 @@ of a part that is not the pass.
 - **`ob1_quote_place(text, quote)`** is where a text first says a quote as
   whole words, counted from 1, and 0 where it does not: no letter or digit
   stands beside either end of it. That is the pass's rule for a quote
-  (`holdsWords`), so "The count is 5" is not found in "the count is 52", nor
-  "Compatible with PostgreSQL 16" in "Incompatible with PostgreSQL 16"; the
+  (`holdsWords`), so "the count is 5" is not found in "the count is 52", nor
+  "compatible" in "incompatible"; the
   listing first read a plain substring and said such a text still held its
   statement (review pass 1). A letter or a digit is what the database's
   locale calls one: the stack's `en_US.utf8` and PGlite's `C.UTF-8` class
@@ -5834,14 +5837,22 @@ of a part that is not the pass.
     (`*`, `_`, `~`, a backtick) at either end, the bracket that opens a
     link's text, the parenthesis that closes a link's target. The pass
     records `_count to 5` from `retry_count to 5`, and the helper said that
-    unmoved text did not hold it (review pass 2). Every other end is still
-    asked: "is 5." is not found in "is 5.2".
+    unmoved text did not hold it (review pass 2). The helper knows such an
+    end by its one character: a quote that begins on `[` or ends on `)` is
+    not asked at that end, a link's or not, so a moved text that runs "the
+    cost (est.)" on into "(est.)imated" still reads as holding it (review
+    pass 5; SMD-4529). Every other end is still asked: "is 5." is not found
+    in "is 5.2".
   - **Where the rule is not the pass's** (SMD-4623): the classes, above; a
     run that ends where the pass stops reading, at 6,000 characters, inside
     a longer word or number; and one beside a letter outside the Basic
     Multilingual Plane. Each read as gone from a text nobody had edited,
     until review pass 3, and each can still differ on a text that has
-    moved.
+    moved. A moved text is also read as it is written, through 016's fold
+    of capitals and white space alone, where the pass reads a quote through
+    its own fold of markup and typography: an edit that only re-marks a
+    statement, such as a word set in bold, reads as having taken it out
+    (review pass 5; SMD-4529).
   - **A later place is found by one anchored search.** Unanchored,
     `regexp_instr` finds every match before it gives the first: 6.2 s for a
     2,000-character quote that a 2 MB text says a thousand times, and 10 ms
@@ -5889,7 +5900,9 @@ of a part that is not the pass.
   and its newest superseder. The fingerprint is the function's rule written out, which
   test-schema [146] holds to `content_fingerprint_of`: a later file that
   changes what the function folds redefines this listing with it. Most of a
-  page's time is that fold, about 0.1 ms a thought.
+  page's time is that fold, about 0.1 ms a thought, where its rows name
+  different thoughts; where many rows share a pair of long texts it is the
+  rows' own reads of those texts, five a text (review pass 5; SMD-4803).
   One answer of the pass can leave twelve parts on a pair, and each row first
   folded and hashed both of its texts for itself (review pass 1): a page of
   200 parts standing twelve to a pair takes 14 ms where it took 55, one whose
@@ -5899,7 +5912,11 @@ of a part that is not the pass.
   flattening into its readers. And a text's length is counted once a
   thought, where each row counted both whole texts to say whether text
   follows a context (review pass 3): 12 parts on two texts of 215,000
-  characters take 22.6 ms where they took 26.8.
+  characters take 22.6 ms where they took 26.8. Those twelve and the first
+  pass's twelve are two fixtures: where the quotes stand in a text moves a
+  page's time more than either change did (twelve spread through such texts
+  cost 2.0 to 2.6 times twelve near their start, by the fifth review's own
+  measure).
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
@@ -5959,7 +5976,11 @@ PR 3c): what a read of a thought shows of its accepted parts.
     the pass's). A statement edited out of its thought, or that
     an edit ran on into a letter or digit ("The count is 5" in "the count is
     52"), is on no read; its row stays, and the listing shows it with its
-    quote said gone. A mark is a boundary: a number or word an edit continued
+    quote said gone. (But for an end the helper does not ask beside, as the
+    listing's paragraph above says of a quote: a statement that begins on an
+    emphasis mark or `[`, or ends on an emphasis mark or `)`, still stands
+    when an edit runs on from that end; review pass 5, SMD-4529.) A mark is a
+    boundary: a number or word an edit continued
     past one ("$5" in "$5.50", "open" in "open-ended") is still said, and the
     part still shown, with `holder_edited` true (SMD-4638 is the rule for
     those). A pending, stale or rejected part is on no read.
@@ -6083,11 +6104,13 @@ state once the parts' store lands.
 - **It moves no state.** No state, found level or record of the three axes
   reads an accepted part. A superseded thought with one reads superseded,
   and an unchallenged one unchallenged. An undecided part is freshness's to
-  read, by its lineage row and 154's arm, as it was. The answer less the one
-  key is 154's, character for character.
-- **One read for the call**, before the loop over the thoughts and behind an
-  IF of its own: a role without the parts is never planned against the
-  table. It is the read `fetch` and the pages make, so the mark and the parts
+  read, by its lineage row and 154's arm, as it was. The answer less the
+  mark's key, and the envelope's where the read could not be made, is 154's,
+  character for character.
+- **One read for the call**, after the loop over the thoughts (before it
+  until review pass 5) and behind an IF of its own: a role without the parts
+  is never planned against the table. It is the read `fetch` and the pages
+  make, so the mark and the parts
   shown there cannot disagree. A part stands while its thought's text says
   the statement: a text unmoved since the part was judged is not judged
   again, and one that has moved is asked for whole words. So a statement
@@ -6096,12 +6119,34 @@ state once the parts' store lands.
   mark still is: SMD-4638), and a pending, stale or rejected part never is.
 - **It counts parts**, each one pair's judgement: a statement that two
   thoughts each show settled counts twice.
-- **The body is 154's, carried whole**, with three pieces added (three
-  variables, the read in a block of its own, and the key) and the answer
-  gathered another way: in
-  an array, made JSON once. 154's body appended each thought to a JSON
-  array, a copy of the whole answer every time. Its comment is 154's with
-  the key named and one sentence after.
+- **Under a lock** the call that waits answers whole (review pass 5). The
+  mark's read gives up on a lock after the 200 ms 162 gives one. Made before
+  the loop it was the call's first lock on `thoughts` and on
+  `settled_parts`: it gave up, the loop then waited for the same lock with
+  no bound, and the call answered without its mark for a lock that was gone.
+  Made after the loop it asks for locks the call holds already, wherever the
+  loop read the table. On PostgreSQL 16, another session holding ACCESS
+  EXCLUSIVE for 1.5 s:
+
+  | Lock on | A thought no part's lineage row names | A thought with a part's lineage row |
+  | -- | -- | -- |
+  | `settled_parts` | 207 ms, the mark not read (55P03) | 1,513 ms, the mark read |
+  | `thoughts` | 1,520 ms, the mark read | 1,521 ms, the mark read |
+
+  The fifth review ran the body that read first: the same four waits, and
+  the mark not read in every cell. The call also takes its locks in 154's
+  order again. Read first, it took `settled_parts` before every table the
+  loop reads after `thoughts`, and a transaction that held `derivations` and
+  then asked for `settled_parts` deadlocked with a running call (the
+  review's run: 40P01 after a second). It is granted now, as under 154's
+  body, and the call answers once it ends.
+- **The body is 154's, carried whole**, with two pieces added (four
+  declarations; and after the loop the read, in a block of its own, with the
+  answer's making, where each found thought takes its key and the envelope
+  its reason) and the answer gathered another way: in an array, made JSON
+  once. 154's body appended each thought to a JSON array, a copy of the
+  whole answer every time. The loop is 154's own but for that. Its comment
+  is 154's with the key named and two sentences after.
 - **Measured** on PostgreSQL 16, on the fixture 162 was measured on, about
   five parts standing on each thought, against 154's function called in turn
   with it on one connection. These are medians of 21 calls, in review pass 2,
@@ -6118,6 +6163,13 @@ state once the parts' store lands.
     bound").
   - **Three listed do not bound the read's own work:** 162 places every
     accepted part of a thought before it keeps the first few (SMD-4643).
+  - **Those figures are the body's that read first.** Since review pass 5
+    the mark is set where the answer is made, a `jsonb_set` a found thought.
+    The two bodies in turn on one connection (medians of 21, a hundred
+    thoughts of about 1,700 characters): 12.1 ms against 11.9 ms where no
+    thought holds a part, and 40.3 ms against 40.0 ms with five accepted
+    parts on each; 154's body took 14.5 ms and 25.4 ms. The two answer the
+    same text.
 - **The `validity` operation gives it** as `settled` and `settledMore`
   (`server-portable/README.md`, Validity).
 

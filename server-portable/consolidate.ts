@@ -316,6 +316,23 @@ export function buildJudgeMessages(older: PairSide, newer: PairSide): { role: "s
 // before, for every reader that takes it from this module.
 export { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN };
 
+/**
+ * Untrusted text — a thought's, a citation's, a judge's reason — on one line
+ * of a reply: oneLine's cleaner, whitespace collapsed, cut with an ellipsis
+ * past `max` characters, counted by code point. One spelling for every place
+ * a reply quotes a thought. Every break fenceText splits on is a space here,
+ * NEL and FS/GS/RS among them (`\s` matches none of the four), and what
+ * fenceText drops from a line is dropped (SMD-2510). It lived in render.ts,
+ * which the core does not import: here since SMD-4446 PR 3c-2's review pass
+ * 5, so plan_context's kept statement is cut by the line's own function
+ * (core/plan.ts) and not by a copy of it. render.ts exports it as before.
+ */
+export function snipText(text: string, max: number): string {
+  const t = oneLine(text);
+  const cut = cutByCodePoint(t, max);
+  return cut === t ? t : cut + "…";
+}
+
 /** Where parseJudgement cuts the judge's reason, in code points. */
 export const REASON_MAX = 400;
 
