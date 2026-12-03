@@ -4,6 +4,7 @@ A plugin adds operations to the brain itself (SMD-2310). It runs inside the brai
 
 | Plugin | What it does |
 | --- | --- |
+| [adaptive-capture](adaptive-capture/) | Classification before capture: the brain's model proposes a type, a title, tags, a project and a due date with its confidence, a threshold each type learns gates whether to file it at once or ask the person, and each verdict moves that threshold. Ported from the Adaptive Capture Classification recipe (SMD-3320) |
 | [agent-memory](agent-memory/) | An agent runtime's governed memory: write back what a task decided and learnt (each memory a thought, waiting for review unless a person confirmed it), recall a workspace's memories by meaning ranked by provenance and review, record which were used, and review them. Ported from the Agent Memory API integration's server and the Agent Memory schema (SMD-2690) |
 | [example](example/) | The fullest example: a read operation over the core, notes pinned to thoughts in a table of its own, a GUI page and a webhook. An extension's plugin starts from [extensions/_template/plugin/](../extensions/_template/plugin/) |
 | [family-calendar](family-calendar/) | The household's members, their weekly and dated activities, and the dates to remember: the learning path's Extension 3 (SMD-2311) |
