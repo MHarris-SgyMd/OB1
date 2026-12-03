@@ -132,13 +132,9 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
  * and is not answered with this file's name (review pass 3 of PR 3a-2: any signature read as this one).
  */
 export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text, ?timestamp with time zone, ?uuid, ?integer\) does not exist/;
-/**
- * Whether this brain holds the listing, by the same six arguments: asked by a status line before it names --parts
- * (review pass 5: both lines named it on a brain at 151 to 160, where --parts answers the hint below).
- */
-export const PARTS_LISTING_SQL = "SELECT to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists";
-/** What a reader says then: the file to apply. */
-export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 161 (db/migrations/161_parts_listing.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>";
+// Whether a brain holds the listing is asked by the status lines before they name --parts (review pass 5: both named
+// it on a brain at 151 to 160): a column of the parts' store's own question, and the file to apply beside it
+// (consolidate-decide.ts's PARTS_STORE_SQL and PARTS_LISTING_HINT, since review pass 6).
 
 /**
  * A page of the settled parts in one status (null: every status), oldest judged first: migration 161's listing, its

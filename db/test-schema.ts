@@ -248,9 +248,13 @@ function definedIn(file: string): string[] {
  * agenda ordering by what an item gates (SMD-4594), and carries 137: a
  * restore re-runs 129 and 137 (137 carries 129, for its nine-argument
  * wrapper), then 156, then 157, which carries 156's agenda and answers
- * blocked_above beside it (SMD-4594's second PR).
+ * blocked_above beside it (SMD-4594's second PR). 151 carries 154, which
+ * amends three of the catalog comments 151 writes (SMD-4446 PR 3a-1, review
+ * pass 6: pass 5 named 154's function in the one restore it had found, and
+ * every other restore that reached 151 still left those comments as 151 wrote
+ * them, for the rows after it).
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -25768,9 +25772,10 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
   const NUM = file.slice(0, 3);
   const SIG = "list_settled_parts(text, int, text, timestamptz, uuid, int)";
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
-  // settle_stale_part's file among them: it amends three of the catalog comments the parts' own file writes, and
-  // restored without it they stood as that file left them to the suite's end (review pass 5).
-  await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "settle_stale_part", "record_supersession_proposal", "update_thought");
+  // settle_stale_part's file comes with the parts' own (CARRIES): it amends three of the catalog comments that file
+  // writes, and restored without it they stood as that file left them to the suite's end (review pass 5, which
+  // named the function here; review pass 6 put the rule in the helper, for every restore that reaches the file).
+  const restored146 = await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
   // Two of this section's thoughts begin with white space (the row that reads a page's own fingerprint): the
   // cleanup reads past it. Left standing, their part's lineage row fails the next section's restore of an older
   // file, whose CHECK on a lineage row's kind names no part.
@@ -26044,7 +26049,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
       ["ab\\d and \\d", "\\d", 10], ["ab{2} then b{2}", "b{2}", 12], ["ab? no: b?", "b?", 9], ["xone\nline and one\nline", "one\nline", 15],
       // A mark the pass takes in untested, at an end: not asked. Any other end is: a full stop before a digit, a per cent sign.
       ["Config: we set retry_count to 5 for the exporter.", "_count to 5", 21], ["Config: we set retry_count to 52 for the exporter.", "_count to 5", 0],
-      ["the cost (est.)imated today", "the cost (est.)", 1], ["a[b]c and [b]", "[b]", 11],
+      ["the cost (est.)imated today", "the cost (est.)", 1], ["a[b]c and [b]", "[b]", 11], ["a[b] and [b]", "[b]", 2],
       ["It is un**locked** door stays shut", "**locked** door stays", 9], ["see[the form](https://x.example/f)s here", "[the form](https://x.example/f)", 4],
       ["a `code`x and b", "`code`", 3], ["a`code` and b", "`code`", 2], ["x~~gone~~y", "~~gone~~", 2], ["snake_case_name here", "_case_", 6], ["**bold**ly said", "**bold**", 1],
       ["the count is 5.2 now, was 5. then", "is 5.", 0], ["the count is 5.2 now, it is 5. then", "is 5.", 26], ["it is 80%x and 80% y", "80%", 16],
@@ -26182,6 +26187,27 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
         && nameless?.reviewed_by === "[146] a name alone" && nameless.reviewed_by_agent === false && nameless.reviewed_by_kind === null && nameless.reviewed_by_kind_now === null
         && heldName?.reviewed_by === "[146] op" && heldName.reviewed_by_agent === false && heldName.reviewed_by_kind_now === null && registrySays === "operator",
       `each side's capture time is its own thought's, and a decision that names a reviewer and no agent is listed with the name and no agent, and with no kind now though the registry classifies that name (${new Date(datedRow.older_created_at).toISOString()}, ${new Date(datedRow.newer_created_at).toISOString()}; ${nameless?.reviewed_by}/${nameless?.reviewed_by_agent}; ${heldName?.reviewed_by}: now ${heldName?.reviewed_by_kind_now}, the registry of the name ${registrySays})`);
+    // Review pass 6. The kind now is the deciding agent's own, read by its id alone. Asked by the id and else by the
+    // name the row recorded, a key that decided unclassified, was renamed, and whose old name a new key then took
+    // and was classified under, read as the new key's kind: "classified after it decided", of a key nobody had
+    // classified. And the restore above brought 154 with 151, by the helper's own table.
+    await db.exec(`INSERT INTO ob1_agents (label) VALUES ('[146] renamed') ON CONFLICT DO NOTHING`);
+    const pRn = await part(DO, DN, "older", "gate opens at nine", "gate now opens at ten", "updates", "[146] reason a key renamed since");
+    await decide(pRn, "reject", "[146] renamed", "[146] by a key renamed since");
+    await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+    const renamedId = await agent("[146] renamed");
+    await db.query(`UPDATE ob1_agents SET label = '[146] renamed away' WHERE canonical_agent_id = $1::uuid`, [renamedId]);
+    await db.exec(`SELECT set_agent_kind('[146] renamed', 'operator')`);
+    const reused = byId(await list("rejected", 50, JUDGE)).get(pRn);
+    const nameSays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind(NULL::uuid, '[146] renamed') AS k`)).k;
+    const idSays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind($1::uuid, NULL) AS k`, [renamedId])).k;
+    await db.query(`SELECT set_agent_kind('[146] renamed away', 'agent')`);
+    const classified = byId(await list("rejected", 50, JUDGE)).get(pRn);
+    assert(reused?.reviewed_by === "[146] renamed" && reused.reviewed_by_agent === true && reused.reviewed_by_kind === null && reused.reviewed_by_kind_now === null
+        && nameSays === "operator" && idSays === null && (await agent("[146] renamed")) !== renamedId
+        && classified?.reviewed_by_kind === null && classified.reviewed_by_kind_now === "agent"
+        && restored146.some((f) => f.startsWith("154_")) && restored146.some((f) => f.startsWith("151_")),
+      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154 with it (${restored146.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
     // 151's CHECK names the four statuses the reader's one list holds (part-listing.ts's PART_STATUSES, from which
     // the selection's words are made): a status added to one and not the other fails here.
     const { PART_STATUSES } = await import("../server-portable/part-listing.ts");
@@ -26439,7 +26465,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     await db.exec(`DELETE FROM thoughts WHERE ${MINE}`);
     const left = (await one<{ c: number }>(`SELECT (SELECT count(*) FROM thoughts WHERE content LIKE '%[146]%')::int + (SELECT count(*) FROM settled_parts WHERE reason LIKE '[146]%')::int AS c`)).c;
     assert(left === 0, `the section leaves no thought and no part of its own behind (${left})`);
-    await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[146] op', '[146] late')`);
+    await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[146] op', '[146] late', '[146] renamed', '[146] renamed away')`);
   }
 }
 
