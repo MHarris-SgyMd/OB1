@@ -264,8 +264,9 @@ if mine():
 PY
 
 # tracked_folders: the folders of HEAD's tree, NUL-separated and relative to the top, "." the top first. The
-# watch's folders, the d rows there can be and the total a list is counted against are these, so the three
-# cannot differ. It fails when git cannot name them.
+# watch's folders, the d rows there can be and the total a list is counted against are these, so the three are
+# one while HEAD is where it was at the marker: the watch's are named at the marker, the other two at the list.
+# It fails when git cannot name them.
 tracked_folders() { printf '.\0'; git -C "$top" ls-tree -r -d --name-only -z HEAD 2> /dev/null; }
 
 # running PID: a process is there, and not one that has ended and waits only
@@ -551,7 +552,7 @@ list() {
   # folders now, the total is no number, and the line below says `of ?` and not of a count git never gave.
   all=$(tracked_folders | tr -cd '\0' | wc -c | tr -d ' ') || all='?'
   if [ -n "$watch" ] && [ "$dirs" = "$all" ]; then
-    echo "::warning title=reads.sh::$job${cell:+ ($cell)}'s list holds every tracked folder ($dirs), as after a walk of the whole checkout: where pull requests are judged by this list, a file added or deleted anywhere runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)"
+    echo "::warning title=reads.sh::$job${cell:+ ($cell)}'s list holds every tracked folder ($dirs), as after a walk of the whole checkout: where pull requests are judged by this list, a path added or deleted anywhere, or one whose mode changes, runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)"
   fi
   if [ "$gone" -gt 0 ]; then more=", $gone gone by the end"; fi
   if [ "$odd" -gt 0 ]; then more="$more, $odd path(s) with a tab or a newline left out"; fi
@@ -1127,7 +1128,7 @@ self_check() {
   # (SMD-4627), under a watch that stood ok, one that never began and one that was lost. One folder short it says
   # nothing, and nothing of a job that does not watch. Where git cannot name the folders when the list is made,
   # the line says `of ?` and no warning is given. The watch is a stand-in, so the cases need no inotify: it heard
-  # this file opened and one folder, gone/, which no case under it lists. So one of every's eight rows is the
+  # this file opened and one folder, gone/, which neither every nor short lists. So one of every's eight rows is the
   # watch's alone, and the folders counted are the list's, whichever witness gave them.
   mkdir -p "$dir/stub27" "$dir/stub27.unheard"
   # shellcheck disable=SC2016
@@ -1157,7 +1158,7 @@ self_check() {
       every)
         grep -q ' dirs=8 gone=0 odd=0 watch=ok$' "$out" 2> /dev/null || wrong "with every tracked folder listed under a watch the header is '$(head -1 "$out" 2> /dev/null)'"
         # Whole, and once: every line of what the list said that speaks of it is this one line.
-        [ "$(grep 'holds every tracked folder' "$dir/said")" = "::warning title=reads.sh::job (walk.every)'s list holds every tracked folder (8), as after a walk of the whole checkout: where pull requests are judged by this list, a file added or deleted anywhere runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)" ] \
+        [ "$(grep 'holds every tracked folder' "$dir/said")" = "::warning title=reads.sh::job (walk.every)'s list holds every tracked folder (8), as after a walk of the whole checkout: where pull requests are judged by this list, a path added or deleted anywhere, or one whose mode changes, runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)" ] \
           || wrong "a watching job's list of every tracked folder, one of them the watch's alone, did not warn once in the words expected: $(grep 'holds every tracked folder' "$dir/said" | head -n 2 | tr '\n' '|'; grep -m 1 '^reads.sh: job' "$dir/said")"
         ;;
       short)
