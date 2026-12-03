@@ -1203,7 +1203,8 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
     the title, by a note of their own that names no log, and the reply then carries `settled: null` and no count.
     The title, the note and the value are one reading, the pages' with the part whole (PR 3c-3's review pass 5: a
     count that was no count was said not read over a reply that carried the parts whole, and a list holding a null
-    threw for the whole reply).
+    threw for the whole reply). Nor does a reply whose parts the core did not read carry a count: one sent beside
+    `settled: null`, by a core of another build, is left out (PR 3c-3's review pass 6: it rode as it came).
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
   - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
     mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
@@ -2056,10 +2057,16 @@ REST and MCP alike:
     `no_mark`, `missing`, `refused`, `lock`. It is absent where the mark was read, and
     where no thought was found. The brain's read gives the state where it was tried and
     could not be made, and the core says the failure once a reason in its log, as `fetch`
-    and the pages say theirs: under the same label and by the same key, so a failure one
-    of them said is not said again by another. What was said is forgotten where a found
-    thought carries its mark, and a call that found no thought forgets nothing (review
-    pass 5: such a call made every lasting failure a line in the log again).
+    and the pages say theirs: under the same label, and by the key a page's thrown failure
+    is kept by, so a failure Postgres raised that one of them said is not said again by
+    another. A read the catalog rules out is kept under the catalog's word, which the
+    pages' store alone asks: where 162's function itself is away the pages say
+    `no_function` and a validity call Postgres's 42883, a line each (review pass 6: this
+    said "by the same key" of every failure). The log keeps twenty reasons until a read of
+    the parts succeeds. What was said is forgotten where a found thought carries its mark,
+    and a call that found no thought forgets nothing (review pass 5: such a call made
+    every lasting failure a line in the log again); since review pass 6 the brain's read
+    makes no read of the parts for such a call.
     (Review pass 4: the causes were the answer's shape to tell, an absent key against a
     null one, which only MCP's text decoded; a function away and one closed answered
     alike; and a lock's timeout, which 162's read raises since PR 3c-1's fourth pass,
@@ -2077,9 +2084,13 @@ REST and MCP alike:
     each with its own remedy: a re-run for a function that is away, a grant for one that
     is closed, and for a lock that nothing is missing. The first two are read from
     Postgres's error code alone, which another fault under that read can raise too, so
-    each says that the server's log has what Postgres said (review pass 5). A part's line
-    names no superseder for the thought that shows it: the mark carries that thought's id
-    alone.
+    each says that the server's log has what Postgres said (review pass 5), in a line
+    written once for each reason, twenty reasons at most (review pass 6: "once for each
+    cause"). A value that names several of the three gets the first one's note, in the
+    order `missing`, `refused`, `lock`. A part's line names no superseder for the thought
+    that shows it: the mark carries that thought's id alone. A part whose id, or whose
+    showing thought's id, is no id in lower case makes the mark a shape this server does
+    not read, as on a page (review pass 6: a text was enough, and an empty one printed).
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

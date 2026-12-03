@@ -3622,6 +3622,13 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
   const endsWith = (ending: string) => files.find((f) => f.endsWith(ending)) ?? `no ${ending}`;
   assert(owned.get("thought_validity") === endsWith("_partly_settled.sql") && owned.get("rebuild_derived") === endsWith("_settled_parts.sql"),
     `…and the last definers its by-hand chains end at: thought_validity in the partly settled file, rebuild_derived in the settled parts' file (${owned.get("thought_validity")}, ${owned.get("rebuild_derived")})`);
+  // SMD-4446 PR 3c-3, review pass 6: and the two files its remedy for the read under the mark names (preflight's
+  // APPLY_MARK_READ: the parts' listing file for the two helpers, then the read's own). The sections for those files
+  // pin each function to its own file with no word of preflight, and test-preflight reads the remedy's files by
+  // their names' endings: the next file to carry one of the three left the remedy naming a file that no longer
+  // puts it back, every suite green.
+  assert(owned.get("settled_parts_on") === endsWith("_parts_on_thoughts.sql") && owned.get("ob1_part_quote_place") === endsWith("_parts_listing.sql") && owned.get("ob1_quote_place") === endsWith("_parts_listing.sql"),
+    `…and the files its remedy for the read under the mark names: settled_parts_on in the read's file, and the two helpers under it in the parts' listing file (${owned.get("settled_parts_on")}, ${owned.get("ob1_part_quote_place")}, ${owned.get("ob1_quote_place")})`);
   const ownedCols = ownedColumnCommentsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   assert(ownedCols.get("embedding_model") === "021_embedding_model_per_row.sql" && ownedCols.get("derived_from") === "025_thought_provenance.sql" && ownedCols.get("supersedes") === "025_thought_provenance.sql" && ownedCols.size >= 3,
     `the thoughts columns whose comments a migration writes are read the same way (${ownedCols.size}): embedding_model 021, derived_from and supersedes 025`);
@@ -27075,7 +27082,7 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
     // for the same lock: test-upgrade's leg for this file holds that, on a Postgres with two sessions.)
     const listingFile = files.find((f) => f.endsWith("_parts_listing.sql")) ?? "no _parts_listing.sql";
     const MARK_READ = [
-      "  IF r_part THEN",
+      "  IF r_part AND EXISTS (SELECT 1 FROM unnest(v_out) AS g(o) WHERE g.o -> 'found' = 'true'::jsonb) THEN",
       `    -- A block of its own (review pass 2): ${onFile.slice(0, 3)}'s read, or ${listingFile.slice(0, 3)}'s helper under`,
       "    -- it, can be away or closed to the caller on a brain changed by hand, and",
       "    -- since PR 3c-1's fourth pass it gives up on a lock after 200 ms (55P03:",
@@ -27088,6 +27095,10 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
       "    -- 200 ms, the loop then waited for the same lock with no bound, and the",
       "    -- call answered without its mark for a lock that was gone. Here it asks",
       "    -- for locks the call holds already, wherever the loop read the table.",
+      "    -- And only where the call found a thought (review pass 6): one whose ids",
+      `    -- are no thought has nothing to mark, and ${staleFile.slice(0, 3)}'s body read no part for`,
+      "    -- it. Made for such a call, the read waited its 200 ms on a lock held on",
+      "    -- settled_parts, and the envelope named a state beside no thought.",
       "    BEGIN",
       "      SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled",
       "        FROM (SELECT s.holder_id, max(s.total) AS total,",
@@ -27384,6 +27395,7 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
     // not: none, and the answer the rows above read.
     const COUNT_TABLES = "thoughts, ob1_superseded_by, supersession_proposals, deliverable_events, thought_facets, derivations, thought_chunks, thought_entities, ob1_entity_edges, thought_audit, thought_forgotten";
     let counted = "threw";
+    const NO_THOUGHT_148 = "00000000-0000-4000-8000-000000000148";
     await db.exec(`CREATE SEQUENCE calls_148; ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_shipped;
       CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int DEFAULT 3) RETURNS TABLE (holder_id uuid, id uuid, statement text, shown_by text, word text, word_group text, other_is text, other_id uuid, other_created_at timestamptz, other_trust text, other_head text, judged_at timestamptz, accepted_at timestamptz, holder_edited boolean, shown_by_in_text boolean, place int, total int)
         LANGUAGE plpgsql STABLE AS $f$ BEGIN PERFORM nextval('calls_148'); RETURN QUERY SELECT * FROM settled_parts_on_shipped(p_ids, p_per); END $f$;
@@ -27392,16 +27404,21 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
       const calls = async () => Number((await one<{ n: string }>(`SELECT (CASE WHEN is_called THEN last_value ELSE 0 END)::text AS n FROM calls_148`)).n);
       const ownerSaid = (await read([O1, S_O, BARE])).map((t) => t.validity?.settled?.total).join();
       const afterOwner = await calls();
+      // Review pass 6: nor does a call that found no thought make it: an id that is none, an empty list, nulls alone.
+      // The read was made for each, with nothing to mark.
+      await read([NO_THOUGHT_148]);
+      await q(`SELECT thought_validity('{}'::uuid[]) AS r UNION ALL SELECT thought_validity(ARRAY[NULL, NULL]::uuid[])`);
+      const afterNone = await calls();
       let roleSaid = "raised";
       await db.exec(`SET ROLE ob1_148_counted`);
       try { roleSaid = unreadSaid(await read([O1, S_O, BARE])); } catch (e) { roleSaid = `raised ${String((e as { code?: string }).code ?? "?")}`; } finally { await db.exec(`RESET ROLE`); }
-      counted = `${ownerSaid} in ${afterOwner} call(s); ${roleSaid} in ${(await calls()) - afterOwner}`;
+      counted = `${ownerSaid} in ${afterOwner} call(s); none found in ${afterNone - afterOwner}; ${roleSaid} in ${(await calls()) - afterNone}`;
     } catch (e) { counted = `threw: ${(e as Error).message.slice(0, 120)}`; } finally {
       await db.exec(`RESET ROLE; DROP FUNCTION settled_parts_on(uuid[], int); ALTER FUNCTION settled_parts_on_shipped(uuid[], int) RENAME TO settled_parts_on;
         DROP OWNED BY ob1_148_counted; DROP ROLE ob1_148_counted; DROP SEQUENCE calls_148`);
     }
-    assert(counted === `2,1,0 in 1 call(s); ${UNREAD} in 0` && (await functionsNamed("settled_parts_on")) === 1 && JSON.stringify(await read([O1, S_O, BARE])) === JSON.stringify(whole),
-      `the mark is one read for the call, behind an IF of its own: three thoughts asked by a role that reads the parts make one call of 162's read, and asked by a role that may not, none; the shipped read is back (${counted})`);
+    assert(counted === `2,1,0 in 1 call(s); none found in 0; ${UNREAD} in 0` && (await functionsNamed("settled_parts_on")) === 1 && JSON.stringify(await read([O1, S_O, BARE])) === JSON.stringify(whole),
+      `the mark is one read for the call, behind an IF of its own: three thoughts asked by a role that reads the parts make one call of 162's read; a call that found no thought, an id that is none, an empty list or nulls alone, makes none; and asked by a role that may not read the parts, none; the shipped read is back (${counted})`);
 
     // …and any other failure of that read fails the call, by choice (the file's header, review pass 3): the three the
     // body answers are states a deployment can be in, and another error is a fault an answer should not hide. A
@@ -27417,10 +27434,26 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
       `a failure of the mark's read that is none of the three the handler names (a missing function, a refusal, a lock's timeout) fails the call, and is not answered as not read; the shipped read back, the call answers as it did (${faulted})`);
 
     // Review pass 5: the answer is made after the loop, from the thoughts gathered. A list with no id to ask, empty
-    // or nulls alone, gathers none, and still answers its thoughts as a list, with no word of a mark.
+    // or nulls alone, gathers none, and still answers its thoughts as a list. (Review pass 6: this said "with no
+    // word of a mark", which held only while the mark's read could run. The row after this one holds it with the
+    // read away.)
     const noIds = await q<{ r: { ok?: boolean; cap?: number; thoughts?: unknown; settled_unread?: unknown } }>(`SELECT thought_validity('{}'::uuid[]) AS r UNION ALL SELECT thought_validity(ARRAY[NULL, NULL]::uuid[])`);
     assert(noIds.length === 2 && noIds.every((n) => n.r.ok === true && n.r.cap === 100 && Array.isArray(n.r.thoughts) && n.r.thoughts.length === 0 && !("settled_unread" in n.r)),
       `a list with no id to ask, empty or nulls alone, answers ok with its thoughts an empty list (${JSON.stringify(noIds.map((n) => n.r)).slice(0, 120)})`);
+
+    // Review pass 6: the mark's read is made only where the call found a thought. With the read away, a call for an
+    // id that is no thought, an empty list and nulls alone each answer with no reason in the envelope: each carried
+    // the state, 42883 beside no thought to mark, since the read was made for every call. A call that found one
+    // thought beside the id that is none still says it.
+    await db.exec(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`);
+    let noneFound = "threw";
+    try {
+      const said = async (sqlText: string) => { const r = (await one<{ r: Envelope }>(sqlText)).r; return `${r.thoughts.length} ${"settled_unread" in r ? r.settled_unread?.state : "no key"}`; };
+      noneFound = [await said(`SELECT thought_validity(ARRAY['${NO_THOUGHT_148}']::uuid[]) AS r`), await said(`SELECT thought_validity('{}'::uuid[]) AS r`), await said(`SELECT thought_validity(ARRAY[NULL]::uuid[]) AS r`),
+        await said(`SELECT thought_validity(ARRAY['${NO_THOUGHT_148}', '${BARE}']::uuid[]) AS r`)].join(" | ");
+    } catch (e) { noneFound = `threw: ${(e as Error).message.slice(0, 100)}`; } finally { await db.exec(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); }
+    assert(noneFound === "1 no key | 0 no key | 0 no key | 2 42883" && JSON.stringify(await read([O1, S_O, BARE])) === JSON.stringify(whole),
+      `with the read of the parts away, a call that found no thought, an id that is none, an empty list or nulls alone, answers with no reason in its envelope, the read not made for it; a call that found a thought beside that id still names the state; put back, the mark is read (${noneFound})`);
 
     // Review pass 2: preflight's by-hand remedy for a missing read names one file, the last definer the brain can take.
     // This file alone, where the function is gone, gives the read as shipped, its source and its comment. And the

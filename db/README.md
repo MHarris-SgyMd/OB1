@@ -6115,7 +6115,9 @@ state once the parts' store lands.
   character for character.
 - **One read for the call**, after the loop over the thoughts (before it
   until review pass 5) and behind an IF of its own: a role without the parts
-  is never planned against the table. It is the read `fetch` and the pages
+  is never planned against the table, and a call that found no thought makes
+  no read (review pass 6: it made one, for nothing to mark). It is the read
+  `fetch` and the pages
   make, so the mark and the parts
   shown there cannot disagree. A part stands while its thought's text says
   the statement: a text unmoved since the part was judged is not judged
@@ -6138,6 +6140,14 @@ state once the parts' store lands.
   | -- | -- | -- |
   | `settled_parts` | 207 ms, the mark not read (55P03) | 1,513 ms, the mark read |
   | `thoughts` | 1,520 ms, the mark read | 1,521 ms, the mark read |
+
+  A call that found no thought, an id that is none or a list with no id,
+  reads no part and waits on no lock of the parts' table, as under 154's
+  body (review pass 6). The sixth review ran the body that read for it: under
+  that lock on `settled_parts` an id that is no thought answered in 217, 203
+  and 205 ms with 55P03 beside no thought, where 154's body took 6, 3 and
+  3 ms (its runs). test-upgrade's leg for 163 holds the cell: the call
+  answers with no reason in its envelope while the lock is held.
 
   The fifth review ran the body that read first: the same four waits, and
   the mark not read in every cell. The call also takes its locks in 154's

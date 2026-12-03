@@ -90,9 +90,15 @@ const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: 
 export const SETTLED_LABEL = "settled";
 /**
  * A failed read's reason as the said-once rule keeps it: its code and the head of what was said (review pass 3: the
- * code alone, so a second cause under one SQLSTATE was never said while no read succeeded). One key for the pages'
- * read and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3, review pass
- * 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
+ * code alone, so a second cause under one SQLSTATE was never said while no read succeeded). One key for a failure the
+ * pages' read threw and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3,
+ * review pass 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
+ * A read the catalog rules out is no thrown failure: the pages' store answers a word for it, and that word is its
+ * key (`standing`, below), which the validity read, asking no catalog, never keeps. So where 162's function itself
+ * is away the pages say it under `no_function` and a validity call under what Postgres said, 42883, a line each for
+ * the one cause; a role without the table is the pages' `ungranted` alone, the validity read naming the role in its
+ * value and writing no line (review pass 6: pass 5 wrote "the same key" of every failure, and no row made a page
+ * read to hold it).
  */
 export const settledReason = (code: string, message: string): string => `${code}: ${message.slice(0, 80)}`;
 

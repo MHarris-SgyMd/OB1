@@ -58,7 +58,11 @@
 --     154's arm, unchanged here: pending at a moved text it reads stale, and
 --     requested once the part is stale.) A part never sets `supersedes` and
 --     never demotes a thought (docs/subject-anchored-claims.md, row 8).
---   * One read for the call, of every id asked for, and the one read fetch and
+--   * One read for the call, of every id asked for, made where the call found
+--     a thought (review pass 6: it was made for a call that found none, which
+--     has nothing to mark and for which 154's body read no part; under a lock
+--     held on settled_parts such a call waited that read's 200 ms, and its
+--     envelope named a state beside no thought), and the one read fetch and
 --     the pages make: a part stands on its thought while the text says the
 --     statement (162: a text unmoved since the part was judged is not judged
 --     again, and one that has moved is asked for whole words; PR 3c-1's
@@ -77,7 +81,9 @@
 --     read the table, and a call that waited answers whole. One state still
 --     answers at once with the mark not read: a lock held on settled_parts,
 --     and a call whose thoughts have no part's lineage row for the loop to
---     read. And the call takes its locks in 154's order, settled_parts
+--     read. A call that found no thought makes no read of the parts and
+--     waits on no lock of theirs (review pass 6), as under 154's body. And
+--     the call takes its locks in 154's order, settled_parts
 --     where the loop's arm reads it and else last. Made first, the read took
 --     it before every table the loop reads after thoughts.
 --   * The answer is gathered in an array and made JSON once, where 154's body
@@ -108,8 +114,9 @@
 --   test-schema [148], test-upgrade [20cz].
 --
 -- COST
---   One more read a call: 162's settled_parts_on, of every id asked for, by
---   its index on the holder for accepted rows. Measured on PostgreSQL 16, on
+--   One more read a call that found a thought: 162's settled_parts_on, of
+--   every id asked for, by its index on the holder for accepted rows.
+--   Measured on PostgreSQL 16, on
 --   30,000 parts over 3,000 thoughts of about 1,100 characters, 14,000 of
 --   them accepted, about five standing on each thought, against 154's
 --   function called in turn with it on one connection (medians of 21 calls,
@@ -666,7 +673,7 @@ BEGIN
   -- axis reads it. Behind its own IF, as every read here is: a role that may
   -- not read settled_parts is never planned against it, gets null for the
   -- mark, and has `part` in unread.
-  IF r_part THEN
+  IF r_part AND EXISTS (SELECT 1 FROM unnest(v_out) AS g(o) WHERE g.o -> 'found' = 'true'::jsonb) THEN
     -- A block of its own (review pass 2): 162's read, or 161's helper under
     -- it, can be away or closed to the caller on a brain changed by hand, and
     -- since PR 3c-1's fourth pass it gives up on a lock after 200 ms (55P03:
@@ -679,6 +686,10 @@ BEGIN
     -- 200 ms, the loop then waited for the same lock with no bound, and the
     -- call answered without its mark for a lock that was gone. Here it asks
     -- for locks the call holds already, wherever the loop read the table.
+    -- And only where the call found a thought (review pass 6): one whose ids
+    -- are no thought has nothing to mark, and 154's body read no part for
+    -- it. Made for such a call, the read waited its 200 ms on a lock held on
+    -- settled_parts, and the envelope named a state beside no thought.
     BEGIN
       SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled
         FROM (SELECT s.holder_id, max(s.total) AS total,
