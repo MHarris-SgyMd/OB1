@@ -209,6 +209,16 @@ jobs:
       - name: The recipes' shared atomizer
         run: bun recipes/_shared/test-atomize-text.mjs
 
+      # The recipes' shared Gmail reader (SMD-4730, SMD-3406): both Gmail
+      # recipes held to what their own copies made of a fixture of messages,
+      # the token refresh and code exchange against a stubbed fetch (a 502
+      # gives its status, not a JSON error), the API retry, and the consent
+      # callback: on the loopback addresses alone, ended only by the request
+      # carrying its state. Bun only, no network beyond this machine, no
+      # database.
+      - name: The recipes' shared Gmail reader
+        run: bun recipes/_shared/test-gmail.mjs
+
       # The forwarder's self-check (SMD-2583): which lookup answers it dials —
       # an address on front alone, never its own, the gateway, a network or
       # broadcast address or a link-local one, and none when no default route
