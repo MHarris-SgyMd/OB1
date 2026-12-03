@@ -1162,6 +1162,34 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["a hex key, a key line, Please", redactSecrets(`${gen4781("0123456789abcdef", 1, 64)}\n${key4781(1001, 44)}\nPlease`), (r) => r.text === "[redacted:64-hex token (a raw key, or a digest out of its context), high-entropy token]" && r.blocks.length === 1],
   ].map(([shape, r, ok]) => ({ shape, ok: ok(r), text: r.text.replace(/[A-Za-z0-9]{20,}/g, "<key>"), spans: r.spans.length, blocks: r.blocks.length }));
   assert(cases4781.every((x) => x.ok), `the redaction's caches give what a fresh reading gives: a key in prose after a key alone on its line, a key on the last line, a key that is the whole text, a private key header with \`Ab1=\` glued to it, a quoted key before a line break, and a block of a hex key, a key line and a capitalised word (SMD-4781) (${JSON.stringify(cases4781.filter((x) => !x.ok))})`);
+  // SMD-4768: a password's name with a digit in it was no name (`[A-Z_]*` took no digit), so its value was sent: the
+  // ticket's names, and one in lower case. A name is any word that ends in `password`, or ends in it and a number. A
+  // name with a digit given as another's value is a name, and its own value is blanked (main sent the one after
+  // `REDIS_PASSWORD_2 =`). A word after `password` names something else, as on main.
+  const PA4768 = "[redacted:password assignment]";
+  const names4768 = [
+    ["OB1_DB_PASSWORD=hunter22", `OB1_DB_PASSWORD=${PA4768}`], ["PG2_PASSWORD=hunter22", `PG2_PASSWORD=${PA4768}`],
+    ["S3_SECRET_PASSWORD: hunter22", `S3_SECRET_PASSWORD: ${PA4768}`], ["MYSQL8_ROOT_PASSWORD=hunter22", `MYSQL8_ROOT_PASSWORD=${PA4768}`],
+    ["REDIS_PASSWORD_2=hunter22", `REDIS_PASSWORD_2=${PA4768}`], ["PASSWORD2=hunter22", `PASSWORD2=${PA4768}`], ["db2_password = 'hunter22'", `db2_password = '${PA4768}'`],
+    ["password: REDIS_PASSWORD_2 = hunter22", `password: REDIS_PASSWORD_2 = ${PA4768}`], ["password: OB1_DB_PASSWORD=hunter22", `password: OB1_DB_PASSWORD=${PA4768}`],
+    ["POSTGRES_PASSWORD_FILE=/run/secrets/db", null], ["PASSWORD_2_PROD=hunter22", null], ["passwordless=hunter22x", null],
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => redactSecrets(t, { softWrap }).text === (want ?? t)) }));
+  assert(names4768.every((x) => x.ok), `a password's name with digits in it or a number after it is read, and its value blanked: \`OB1_DB_PASSWORD\`, \`PG2_PASSWORD\`, \`S3_SECRET_PASSWORD\`, \`MYSQL8_ROOT_PASSWORD\`, \`REDIS_PASSWORD_2\`, \`PASSWORD2\`, \`db2_password\`, and one given as another's value; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\` and \`passwordless\` name none (SMD-4768) (${JSON.stringify(names4768.filter((x) => !x.ok).map((x) => x.t))})`);
+  // The name is found where `password` stands, with nothing read back before it. 400 KB of words with digits joined by
+  // `_` (`password` among them, then `_2` and a word), of `_1`, or of `PASSWORD_1_`, is read by the rule in under 50 ms,
+  // and the password after it is found at its offset. A name read from each `_` to the run's end (as SMD-4663 found
+  // `(?<![A-Za-z0-9])` and a word chain do) passes JSC's backtracking limit here and finds nothing. A reading over its
+  // limit is taken once more and the faster kept.
+  const rule4768 = new RegExp(SECRET_PATTERNS.find(([name]) => name === "password assignment")[1].source, "dig");
+  const fill4768 = (unit) => { let t = ""; for (let i = 0; t.length < 409_600; i++) t += unit(i); return t; };
+  const long4768 = [["words with digits", (i) => ["ob1", "db", "x9", "PASSWORD", "2", "s3"][i % 6] + "_"], ["_1", () => "_1"], ["PASSWORD_1_", () => "PASSWORD_1_"]].map(([shape, unit]) => {
+    const t = fill4768(unit) + " PG2_PASSWORD=zq8pw12 end";
+    const read = () => { rule4768.lastIndex = 0; const t0 = performance.now(), all = []; for (let m; (m = rule4768.exec(t));) all.push(m.indices.groups.v); return { all, ms: Math.round(performance.now() - t0) }; };
+    let { all, ms } = read();
+    if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+    return { shape, ms, ok: all.length === 1 && all[0][0] === t.length - 11 && all[0][1] === t.length - 4 };
+  });
+  assert(long4768.every((x) => x.ok && x.ms < 50), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the password rule in under 50 ms, and the password after it found at its offset (SMD-4768) (${JSON.stringify(long4768)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
