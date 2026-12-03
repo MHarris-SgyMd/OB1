@@ -931,9 +931,11 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // SMD-4446 PR 3a-3, review pass 5. A failed read's entry keeps that SQLSTATE beside the reason and the message's
   // first line; an error with none, or with an errno that is no SQLSTATE (a socket's number), keeps no such key.
   const { unreadOf } = await import("./brain-info.ts");
-  const entries = [pgError("canceling statement due to lock timeout\nCONTEXT: a second line", "55P03"), pgError("permission denied for table t", "42501"), new Error("boom"), Object.assign(new Error("connect ECONNREFUSED"), { errno: -61 })].map((e) => JSON.stringify(unreadOf(e)));
-  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"}',
-    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one of five characters (${entries.join(" ")})`);
+  const entries = [pgError("canceling statement due to lock timeout\nCONTEXT: a second line", "55P03"), pgError("permission denied for table t", "42501"), new Error("boom"), Object.assign(new Error("connect ECONNREFUSED"), { errno: -61 }),
+    // Review pass 6: nor a number of five digits, which read as a state while `errno` was made a string first.
+    Object.assign(new Error("connect refused"), { errno: 10061 }), Object.assign(new Error("odd"), { errno: 42501 })].map((e) => JSON.stringify(unreadOf(e)));
+  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"} {"reason":"error","message":"connect refused"} {"reason":"error","message":"odd"}',
+    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one as a string of five characters; a number is none, and gives no reason of a state's (${entries.join(" ")})`);
 
   // A fake client answering by statement text, in one transaction with a
   // savepoint per guarded read: ob1_entities refused, the ledger timed out,
@@ -1252,6 +1254,13 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   ].map((r) => { try { return JSON.stringify(proposalsValue(r)); } catch { return "threw"; } });
   assert(qShapes.join("|") === '{"pending":0,"stale":0,"oldestPendingS":null,"boardPairs":null}|{"pending":3,"stale":0,"oldestPendingS":13,"boardPairs":null}|{"pending":0,"stale":1,"oldestPendingS":null,"boardPairs":null}|{"pending":1,"stale":0,"oldestPendingS":0,"boardPairs":null}|threw|threw|threw|threw|threw',
     `the queue's counts are counts and its age whole seconds, or the read did not answer (${qShapes.join("|")})`);
+  // SMD-4446 PR 3a-3, review pass 6. The read's name in an odd answer's message is a parameter since this cut's third
+  // pass made one body of the two queues' reads, and no row read it for the proposals: with that call naming the
+  // parts' read, a proposals read that answered no count was reported as the settled parts', and every row passed.
+  const oddAnswer = (f: () => unknown) => { try { f(); return "answered"; } catch (e) { return (e as Error).message; } };
+  assert(oddAnswer(() => proposalsValue({ pending: -1, stale: 0, oldest_s: null })) === "the proposals read answered a value that is not a count"
+      && oddAnswer(() => proposalsValue({ pending: 1, stale: 0, oldest_s: "soon" })) === "the proposals read answered an age that is not a number",
+    `the proposals' read names itself where its answer is no count or no age (${oddAnswer(() => proposalsValue({ pending: -1, stale: 0, oldest_s: null }))})`);
   const rShapes = [{ related: 1, evolves: 0, duplicate: 0, distinct: 2 }, { related: 1, evolves: null, duplicate: 0, distinct: 0 }, { related: "1; DROP", evolves: 0, duplicate: 0, distinct: 0 }, { related: 1, evolves: 0, duplicate: 0 }, { related: 1, evolves: 0, duplicate: 0, distinct: -1 }, undefined]
     .map((r) => { try { return JSON.stringify(relationsValue(r)); } catch { return "threw"; } });
   const bShapes = [{ n: 4 }, { n: "4" }, { n: -1 }, { n: null }, {}, undefined].map((r) => { try { return String(boardPairsValue("x", r)); } catch { return "threw"; } });
@@ -1795,9 +1804,10 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
       && /^Settled parts: +\? \(settled_parts not readable by this role\)$/m.test(partsLost) && /^Not read: +settledParts — not readable by this role: permission denied for table settled_parts$/m.test(partsLost),
     `the table's Settled parts row stands under the Proposals row and says the queue, the record carrying its counts; with no table one sentence that names preflight's row, whatever the ledger says or whether it was read; ? and a Not read entry where the role may not read it (${partsTable[partsAt]} | ${line(readText, "Settled parts")} | ${line(partsLost, "Settled parts")})`);
   // Review pass 1. A record from a core built before the row has no such fact: the table leaves the row out and
-  // stands, where it threw for every row; a record that says null still says why. Review pass 2: the record is cut
-  // to what the last released core sends, v2.2.0, which has neither this fact nor the subject repository's (the row
-  // deleted the one key, and stayed green while the table threw over that core at the other). And each fact alone.
+  // stands, where it threw for every row; a record that says null still says why. Review pass 2: the last released
+  // core, v2.2.0, sends neither this fact nor the subject repository's (the row deleted the one key, and stayed green
+  // while the table threw over that core at the other). Each fact alone is asked here; the record cut to that
+  // release's own keys is the next row's, since review pass 5 (review pass 6: this still said it is cut here).
   const recordLess = (...facts: string[]) => {
     const db = Object.fromEntries(Object.entries(partsInfo.database as Record<string, unknown>).filter(([k]) => !facts.includes(k)));
     try { return renderBrainInfo({ ...partsInfo, database: db } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
@@ -11286,7 +11296,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // read holds (a queue, an entry, neither). Passes 3 and 4 had the arms in preflight's block, where only a run on
   // Postgres reached them, and three were held by no row.
   const REMEDY = "<the remedy the ledger gives for 151>";
-  const RENAME = "First look for the table under another name. If it still stands, rename it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts): a re-run beside it makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails. If it stands under no name:";
+  const RENAME = "First look for the table under another name, and in another schema. If it still stands, put it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts, or ALTER TABLE <that schema>.settled_parts SET SCHEMA public): a re-run beside a renamed table makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails; a re-run beside a table in another schema makes a whole one in public, empty, over which this row reads ok while the parts stay where they are, and the move back is then refused. If it stands under no name and in no schema:";
   const FAULTS = "every read and write of a settled part faults";
   type Entry = { reason: string; message: string; sqlstate?: string };
   const check = (stands: boolean | { error: string }, recorded: boolean | { unread: string }, queue: ReturnType<typeof queueOf> | null, entry?: Entry) =>
@@ -11294,8 +11304,14 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const refusedEntry: Entry = { reason: "refused", message: "permission denied for table settled_parts" };
   const hiddenEntry: Entry = { reason: "invisible", message: "settled_parts exists (schema vault) but does not resolve for this role — not on its search_path, or no USAGE on that schema" };
+  // Review pass 6: the entry's other three reasons too. With the made-between arm widened to fire over a timeout's
+  // entry, a deadline's or an error's, every row passed, and a lock on the table then read as a table "made between
+  // this run's two reads".
+  const OTHER_ENTRIES: Entry[] = [{ reason: "timeout", message: "canceling statement due to lock timeout", sqlstate: "55P03" }, { reason: "timeout", message: "canceling statement due to statement timeout", sqlstate: "57014" },
+    { reason: "deadline", message: "not read by the deadline" }, { reason: "error", message: "boom" }];
   const LEDGERS: (boolean | { unread: string })[] = [true, false, { unread: "this role cannot read schema_migrations" }];
-  const RECORDS: [ReturnType<typeof queueOf> | null, Entry | undefined][] = [[null, undefined], [null, refusedEntry], [null, hiddenEntry], [queueOf(3, 2, 75), undefined]];
+  const RECORDS: [ReturnType<typeof queueOf> | null, Entry | undefined][] = [[null, undefined], [null, refusedEntry], [null, hiddenEntry], [queueOf(3, 2, 75), undefined],
+    ...OTHER_ENTRIES.map((e): [null, Entry] => [null, e])];
   const cellsOff = unheld({
     "the question failed: a warning with its message, whatever the ledger and the record say": LEDGERS.every((l) => RECORDS.every(([q, u]) => same(check({ error: "permission denied for schema public" }, l, q, u),
       { status: "warn", detail: "could not verify: permission denied for schema public", fix: "The check asks the catalog whether settled_parts stands in public; the message says why it failed." }))),
@@ -11305,11 +11321,13 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       { status: "warn", detail: `settled_parts missing, and this role cannot read schema_migrations, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, fix: `${RENAME} ${REMEDY}` })),
     "no table and 151 not recorded: the skip with no remedy, whatever another schema holds under the name": RECORDS.every(([q, u]) => same(check(false, false, q, u), { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" })),
     "the table stands: the record's row, whatever the ledger says": LEDGERS.every((l) => same(check(true, l, queueOf(3, 2, 75)), partRows[6]) && same(check(true, l, null, refusedEntry), partRows[1]) && same(check(true, l, null, hiddenEntry), partRows[3])),
+    "the table stands and the read timed out, met the deadline or failed: the record's row for that, never made-between": LEDGERS.every((l) => OTHER_ENTRIES.every((e) =>
+      same(check(true, l, null, e), unreadPart(e.reason, e.message, e.sqlstate)) && !check(true, l, null, e).detail.includes("made between"))),
     "the table stands and the record saw none: made between the two reads, a warning to run again": LEDGERS.every((l) => same(check(true, l, null),
       { status: "warn", detail: "could not verify: settled_parts was made between this run's two reads (the brain's facts found no table, the catalog then one), as a migration committing makes it", fix: "Run preflight again once the migrator has finished." })),
   });
   assert(cellsOff.length === 0,
-    `preflight's settled parts row, every cell of the function that decides it: a question that failed warns with its message; no table fails where the ledger records 151, warns where the ledger was not read and skips where it does not record it, whatever the record holds, the remedy leading with the rename; a table that stands is the record's row; and one the record did not see is a warning to run again (${cellsOff.length ? `NOT HELD: ${cellsOff.join("; ")}` : `${LEDGERS.length} ledgers by ${RECORDS.length} records by 3 answers`})`);
+    `preflight's settled parts row, every cell of the function that decides it: a question that failed warns with its message; no table fails where the ledger records 151, warns where the ledger was not read and skips where it does not record it, whatever the record holds, the remedy leading with the table put back, from another name or another schema; a table that stands is the record's row; and one the record did not see is a warning to run again (${cellsOff.length ? `NOT HELD: ${cellsOff.join("; ")}` : `${LEDGERS.length} ledgers by ${RECORDS.length} records by 3 answers`})`);
 }
 
 report();
