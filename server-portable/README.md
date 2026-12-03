@@ -1591,8 +1591,8 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `{holder, released, claims}`: `released` the count ended, `claims` each ended claim's id,
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
-- **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PR 3a,
-  migration 160): the operator orders one caller's listen streams ended, the lever short
+- **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PRs 3a
+  and 3b, migration 160): the operator orders one caller's listen streams ended, the lever short
   of restarting `mcp` (`docs/mcp-listen-streams.md`, decision 4). `name` is the caller's
   whole name, 1 to 512 characters, exactly as keyed `/health` shows it under `listen`; it
   is taken as given, white space and case counting, and is not looked up, so an order for
@@ -1613,9 +1613,15 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   its agent id, alone, a token caller so classified among them: any other is refused
   `REFUSED_NOT_OPERATOR` (403), before anything of the name's orders is read; while the registry
   cannot give the key's agent id the call is refused `LISTEN_ORDER_UNATTRIBUTED` (503,
-  retryable where the registry is away), and the lever is the restart again. No MCP
-  server applies an order yet: reading one on the pass and ending the streams is
-  SMD-4493's next change, and until then an order is recorded and ends nothing.
+  retryable where the registry is away), and the lever is the restart again. The MCP
+  server reads the order on its once-a-minute pass and ends the streams that name
+  opened before it, once for each order, each recorded `ordered`
+  (`deploy/README.md`, "An operator can order one caller's streams ended"): the
+  REST core holds no stream, and an order made while the pass has no answer, or
+  cannot read the orders, waits for the pass that reads it. No MCP server holds
+  a listen stream yet (SMD-4347 turns them on), so until one does an order is
+  recorded and has nothing to end; the tool's description and its text say so
+  first, and that ticket's last change takes those sentences out.
 - **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
   migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
   GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
