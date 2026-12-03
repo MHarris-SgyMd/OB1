@@ -721,8 +721,9 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   await upOf(relay);
   const llogs: string[] = [];
   let changes = 0;
-  // The api's grace and the listener's keeping at half their length (SMD-4715: 2 s and 5 s).
-  const GRACE_MS = 1000, KEEP_MS = 2500;
+  // The api's grace and the listener's keeping shorter (SMD-4715: 2 s and 5 s): 1.5 s and 3 s, so a reconnect after a cut
+  // has 1.4 s within the grace and the check within it 1 s of slack, as on main (review pass 1: at 1 s, half of that).
+  const GRACE_MS = 1500, KEEP_MS = 3000;
   let listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: (l) => llogs.push(l), onChange: () => changes++, keepMs: KEEP_MS });
   const lport = listener.port;
   const url = (path = RELAY_PATH) => `http://127.0.0.1:${lport}${path}`;
@@ -771,7 +772,7 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   const away = performance.now();
   link.cut();
   api.cmd({ cmd: "call", id: "a5" });
-  await sleep(GRACE_MS / 2);
+  await sleep(500);
   ok(!api.saw("run", "a5") && !api.saw("run", "a4"), "within the grace, a new call waits for the next socket too");
   ok(await api.wait("run", "a4", 4000) && performance.now() - away >= GRACE_MS * 0.75 && await api.wait("run", "a5", 1000), "past the grace, the waiting calls take the api's own share", Math.round(performance.now() - away));
   ok(!pass1.saw("run", "p1") && pool(b).background === 1, "the api's calls still kept counted meanwhile", b.snapshot());
@@ -877,12 +878,13 @@ await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  
   ok(await until(() => pool(b).background === 0 && relay.state().grants === 0, 4000), "taken back at the broker's lease, and by the relay", b.snapshot());
   await sleep(200);
   listener.stop({ detach: true });
-  // Away its grace and 2 s of dials 100, 200 and then 400 ms apart. Uncapped, they would be 800 and then 1600 ms apart,
-  // the next past the bound below.
-  await sleep(3000);
+  // Away its grace (1 s) and then dials at 1.1, 1.3, 1.7 and every 0.4 s after. Uncapped, they would come at 1.7, 2.5
+  // and 4.1 s: back at 2.8 s, 0.3 s past the one and 1.3 s before the next, past the bound below, where a capped one is
+  // 0.4 s off at most (SMD-4715 PR 2 review pass 1: back at 3 s, the uncapped dial came 1.1 s after, 0.2 s past it).
+  await sleep(2800);
   listener = serveRelay(relay, { key: RKEY, port, hostname: "127.0.0.1", log: () => {} });
   const back = performance.now();
-  ok(await until(() => listener.sockets() === 1, 3000) && performance.now() - back < times.reconnectMs.max + 500, "after 3 s away, the api dials again within its bound", Math.round(performance.now() - back));
+  ok(await until(() => listener.sockets() === 1, 3000) && performance.now() - back < times.reconnectMs.max + 500, "after 2.8 s away, the api dials again within its bound", Math.round(performance.now() - back));
   await sleep(300);
   ok(pool(b).background === 0 && relay.state().own === 0, "and the lapsed call is not counted again", { pool: pool(b), relay: relay.state() });
   api.cmd({ cmd: "end", id: "k1" });
@@ -1289,8 +1291,10 @@ await withBroker(registry({ slots: 2 }), async (b) => {
   let upgraded = false;
   const rawSock = await Bun.connect({ hostname: "127.0.0.1", port: halfOpen.port, socket: { data(_s, d) { if (/^HTTP\/1\.1 101/.test(String(d))) upgraded = true; } } });
   rawSock.write(`GET ${RELAY_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nx-brain-key: ${RKEY}\r\n\r\n`);
+  // Taken, seen before the apis start: two children's starts under a starved CPU took up to 2.6 s of its 3 s bound
+  // (SMD-4715 PR 2 review pass 1).
+  ok(await until(() => upgraded && halfOpen.sockets() === 1), "the half-open socket is taken", { upgraded, sockets: halfOpen.sockets() });
   const [api, idle] = [await startApi(fake.port as number, {}, { silenceMs: SILENT_MS }), await startApi(listener.port, {}, { silenceMs: SILENT_MS })];
-  ok(upgraded && halfOpen.sockets() === 1, "the half-open socket is taken", { upgraded, sockets: halfOpen.sockets() });
   ok(await until(() => [api, idle].every((p) => logsOf(p).some((l) => /asks the host's slot broker through the coordinator/.test(l))), 3000), "the api's socket opens", logsOf(api));
   ok(await until(() => logsOf(api).some((l) => /lost \(silent for 3 s\)/.test(l)), SILENT_MS + 4000), "a socket silent its bound is dropped, said", logsOf(api));
   // A tick past the silent one's drop (the api's pings are a third of the bound apart): an idle socket unanswered would

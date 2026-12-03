@@ -378,7 +378,8 @@ export const RELAY_WHY_MS = 30_000;
 /** A socket to the coordinator silent this long is dropped: the api pings every third of it, the listener answers. */
 export const RELAY_SILENCE_MS = 10_000;
 /** The api socket's clocks, each the constant above unless a test asks for less (`installBackgroundSlots`'s
- *  `relayTimes`, SMD-4715): a row proves a grace, a dial's bound or a silence without waiting out the production one. */
+ *  `relayTimes`, SMD-4715): a row proves a grace, a dial's bound or a silence without waiting out the production one.
+ *  Each is a positive number of milliseconds, and `reconnectMs` is given whole, both its numbers. */
 export type RelayTimes = { reconnectMs: { first: number; max: number }; graceMs: number; graceRetryMs: number; dialMs: number; silenceMs: number };
 const RELAY_TIMES: RelayTimes = { reconnectMs: RELAY_RECONNECT_MS, graceMs: RELAY_GRACE_MS, graceRetryMs: RELAY_GRACE_RETRY_MS, dialMs: RELAY_DIAL_MS, silenceMs: RELAY_SILENCE_MS };
 
@@ -493,7 +494,9 @@ function relayCore(t: { send(m: object): void; reach(): Reach; grace(): boolean;
  * with no key or a bad one (relayKeyProblem) — which keeps the semaphore alone.
  */
 function relayClient(env: Record<string, string | undefined>, log: (line: string) => void, socket: boolean, times: Partial<RelayTimes> = {}): RelayClient | null {
-  return ipcRelayClient(env, log) ?? (socket ? socketRelayClient(env, log, { ...RELAY_TIMES, ...times }) : null);
+  // A key given as undefined leaves its constant, as a key not given does.
+  const given = Object.fromEntries(Object.entries(times).filter(([, v]) => v !== undefined)) as Partial<RelayTimes>;
+  return ipcRelayClient(env, log) ?? (socket ? socketRelayClient(env, log, { ...RELAY_TIMES, ...given }) : null);
 }
 
 /**
