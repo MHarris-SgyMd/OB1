@@ -26189,7 +26189,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     assert([...statusCheck.matchAll(/'([a-z]+)'::text/g)].map((m) => m[1]).join() === PART_STATUSES.join() && PART_STATUSES.length === 4,
       `151's CHECK on a part's status names the reader's four, in its order (${statusCheck})`);
     // PR 3a-2, review pass 4. A whole-thought proposal's statuses and verdicts are the store's two lists, from which
-    // the settled parts' value, the proposals' selection and each tool's input are made: the table's own CHECKs name
+    // the settled parts' value, the proposals' selection and the proposals tool's input are made: the table's own CHECKs name
     // the same words, read here as 151's is above. (The lists were compared with words typed in a test, and the
     // status CHECK read by a pattern that a fifth word also matches: a status added by a later file passed.)
     const { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } = await import("../server-portable/store.ts");

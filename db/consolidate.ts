@@ -269,7 +269,7 @@ import { actorPayload, isoDay, normaliseProposal, PROPOSAL_STATUS_WORDS, timeCas
 import { proposalRecipe } from "../server-portable/lineage.ts";
 import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/proposal-review.ts";
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
-import { isPartSelectionWord, PART_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
+import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, PARTS_LISTING_SQL } from "../server-portable/part-listing.ts";
 import { visibleIn } from "../server-portable/one-line.ts";
 import { ingestedNotice, lapsesLine, partBlock, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
@@ -298,7 +298,8 @@ const FLAGS = {
  * What --list takes: a proposal's statuses, from the store's one list of them, and the CLI's own three among them:
  * its lineage queue, every status, and the judged relations. The flag's hint and its refusal are made from this
  * (SMD-4446 PR 3a-2, review pass 4: all three were typed, so a status added to the store's list was taken by the
- * tool's input at once and refused here by a sentence that left it out).
+ * tool's input at once and refused here by a sentence that left it out). Review pass 5: --after's refusal names
+ * the selections that page, the core's own list (PROPOSAL_SELECTION_WORDS); it still typed the five.
  */
 const LIST_STATUSES: readonly string[] = [...PROPOSAL_STATUS_WORDS, "lineage", "all", "relations"];
 const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", dump: "<verdicts.jsonl>", list: `[${LIST_STATUSES.join("|")}]`, parts: `[${PART_SELECTION_WORDS.join("|")}]`, key: "<judge key> (with --list or --parts)", after: "<cursor> (with the --list or --parts, and the --key, of the page that printed it)", accept: "<proposal id>", reject: "<proposal id>", direction: "<newer|older>", note: "<text>", force: "(with --accept)" };
@@ -580,7 +581,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   }
   // SMD-3249: beside --list, --after is a proposal listing's — not relations' (another listing) nor lineage's (two
   // listings, pending then stale) — and one of its own cursors, refused here rather than read as a cast error.
-  if (parts === undefined && after !== undefined && (list === undefined || list === "relations" || list === "lineage")) return "--after goes with --list <pending|accepted|rejected|stale|all> or --parts: it lists the page after the one that printed the cursor.";
+  if (parts === undefined && after !== undefined && (list === undefined || list === "relations" || list === "lineage")) return `--after goes with --list <${PROPOSAL_SELECTION_WORDS.join("|")}> or --parts: it lists the page after the one that printed the cursor.`;
   const cursor = after === undefined || parts !== undefined ? undefined : parseProposalCursor(after);
   if (cursor === null) return "--after takes the cursor a --list page printed (next page: … --after <cursor>), as it was given.";
   // Review pass 1: a cursor carries the selection it was made under, and another selection's is refused rather than

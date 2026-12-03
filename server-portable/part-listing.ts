@@ -84,6 +84,9 @@ export type SettledPart = {
 /** Where a page ended on the listing's order: `judgedAt` Postgres's own text of the time, to the microsecond. */
 export type PartPosition = { judgedAt: string; id: string };
 
+/** What a reader asks the listing for: a status (null: every one), a page's size, one pass's key, and the place to start after. */
+export type PartsQuery = { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition };
+
 /** A page of the listing: `next` the place the next page starts after, null when none follows; `remaining` how many follow this page. */
 export type PartPage = { parts: SettledPart[]; next: PartPosition | null; remaining: number };
 
@@ -160,7 +163,7 @@ export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 16
  * with the transaction (25P02), and that refusal is what the caller would be given (review pass 5; no caller passes
  * a transaction's handle).
  */
-export async function listParts(sql: SQL, opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage> {
+export async function listParts(sql: SQL, opts: PartsQuery): Promise<PartPage> {
   const a = opts.after;
   let rows: Record<string, unknown>[];
   try {
