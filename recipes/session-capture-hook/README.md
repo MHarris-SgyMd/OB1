@@ -452,9 +452,9 @@ Solution: is the hook in the settings file the harness reads (`~/.claude/setting
 **Issue: Codex says the hook timed out**
 Solution: Codex allows SessionEnd hooks at most 3 seconds; the foreground finishes in well under one. If a transcript is enormous (hundreds of MB), print a `--event Stop` hook instead — the printed Stop hook sets no timeout, so the harness's 600-second default stands.
 
-## Relationship to the vendored auto-capture skill
+## Relationship to the retired auto-capture adapter
 
-[`skills/auto-capture-claude-code/`](../../skills/auto-capture-claude-code/) (vendored from upstream) ships a Stop hook that POSTs the **formatted transcript** to a Supabase REST ingest endpoint with a full-access key — the shape this recipe declines: the transcript is a privacy problem at rest and a retrieval problem at query time (twenty chatty chunks); a summary is one thought with provenance. Its parser also reads a `Human:`/`Assistant:` text format Claude Code does not write. This recipe is the replacement; that skill's fate belongs with the Supabase retirement (SMD-1795 / SMD-1802).
+This recipe replaced `skills/auto-capture-claude-code/`, a Claude Code adapter vendored from upstream (by Alan Shurafa, for Jared Irish's [auto-capture](../../skills/auto-capture/) skill), retired in SMD-4734. Its Stop hook's parser read a `Human:`/`Assistant:` text format Claude Code does not write, so it captured nothing. Had its parser worked, it would have POSTed the **formatted transcript** to upstream's Supabase REST ingest endpoint with a full-access key — the shape this recipe declines: the transcript is a privacy problem at rest and a retrieval problem at query time (twenty chatty chunks); a summary is one thought with provenance. The prompt-only base skill, `skills/auto-capture/`, stays.
 
 ## Testing
 

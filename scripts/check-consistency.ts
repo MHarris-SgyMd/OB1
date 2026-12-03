@@ -12297,9 +12297,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["server-portable/propose.ts", { name: { why: KEPT.BOARD, lines: 2 } }],
   ["server-portable/test-preflight.ts", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["server-portable/test-thoughts.ts", { fork: { why: KEPT.DATA, lines: 1 } }],
-  ["skills/auto-capture-claude-code/README.md", { name: { why: KEPT.UPSTREAM, lines: 6 } }],
-  ["skills/auto-capture-claude-code/SKILL.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
-  ["skills/auto-capture-claude-code/session-end-capture.mjs", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["skills/deleting-thoughts/SKILL.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
 ]);
 
