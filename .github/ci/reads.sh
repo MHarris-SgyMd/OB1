@@ -73,15 +73,17 @@
 # where by access times it was a g row alone.
 #
 # A watching job's list that holds every tracked folder, the top among them,
-# is said in a warning at the list (SMD-4627). by_map runs a job for a path
-# added to or taken from a folder its list holds, so with them all the job
-# runs for every such pull request, and nothing else holds a list from growing
-# to that: the job passes, and its list is written and taken as before. It
-# is what a walk of the whole checkout leaves, as the image builds' was until
-# PR 3c-3. Said of a job that watches and of no other: one that greps the tree
-# (compat-shim) lists every folder by design, and skips by no list. The list
-# step's summary line says how many of the tracked folders a list holds, for
-# any job: a list that grows by less than all of them draws no warning.
+# is said in a warning at the list (SMD-4627). For a pull request it judges by
+# the lists, by_map runs a job when a path is added to a folder its list
+# holds, deleted from it or changes mode there: so with every folder in the
+# list such a path anywhere runs the job, and nothing else holds a list from
+# growing to that. The job passes, and its list is written and taken as
+# before. It is what a walk of the whole checkout leaves, as the image builds'
+# was until PR 3c-3. Said of a job that watches, whatever became of its watch,
+# and of no other: one that greps the tree (compat-shim) lists every folder by
+# design, and is judged by no list. The list step's summary line says how many
+# of the tracked folders a list holds, for any job: a list that grows by less
+# than all of them draws no warning.
 #
 # What a list does not hold:
 # - a read through a container's read-only bind mount, which moves no access
@@ -539,13 +541,14 @@ list() {
     lost) echo "::warning title=reads.sh::the watch was lost ($why), so $job${cell:+ ($cell)}'s list holds what access times show alone" ;;
     none) echo "::warning title=reads.sh::no watch began ($why), so $job${cell:+ ($cell)}'s list holds what access times show alone" ;;
   esac
-  # The tracked folders, the top among them: the d rows there can be. A list with them all is a walk of the whole
-  # checkout's, and by it a path added or deleted anywhere runs the job. Said of a job that watches, whatever
-  # became of its watch: a walk by a step of the runner's shows by access times too. Where git cannot name the
-  # folders the list is a broken one, of no rows, and is not said to hold them all.
+  # The tracked folders, the top among them: the d rows there can be. A list with them all is what a walk of the
+  # whole checkout leaves, and by it a path added or deleted anywhere runs the job. Said of a job that watches,
+  # whatever became of its watch: a walk by a step of the runner's shows by access times too. Where git cannot
+  # name the folders the list is a broken one, of no rows: the count is then no number, so that a list of none
+  # is not said to hold all of none.
   all=$({ printf '.\0'; git -C "$top" ls-tree -r -d --name-only -z HEAD 2> /dev/null; } | tr -cd '\0' | wc -c | tr -d ' ') || all='?'
   if [ -n "$watch" ] && [ "$dirs" = "$all" ]; then
-    echo "::warning title=reads.sh::$job${cell:+ ($cell)}'s list holds every tracked folder ($dirs), as after a walk of the whole checkout: where pull requests are judged by this list, a file added or deleted anywhere runs the job (MAINTAINING.md, \"Why a job ran that might have skipped\", says what to look for)"
+    echo "::warning title=reads.sh::$job${cell:+ ($cell)}'s list holds every tracked folder ($dirs), as after a walk of the whole checkout: where pull requests are judged by this list, a file added or deleted anywhere runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)"
   fi
   if [ "$gone" -gt 0 ]; then more=", $gone gone by the end"; fi
   if [ "$odd" -gt 0 ]; then more="$more, $odd path(s) with a tab or a newline left out"; fi
@@ -567,7 +570,7 @@ list() {
 }
 
 self_check() {
-  local dir fails=0 out v w under=${GIT_DIR:+yes} watched='' as how stub
+  local dir fails=0 out v w under=${GIT_DIR:+yes} watched='' as how stub at
   # The caller's, which a list would write in its header where the cases expect none.
   unset JOB_STATUS
   # git exports GIT_DIR and its like to whatever it runs, a hook above all, and under them every git command
@@ -1121,27 +1124,47 @@ self_check() {
   # (SMD-4627): with them all, a file added or deleted anywhere runs a job that skips by the list. One folder
   # short it says nothing, and nothing of a job that does not watch, which may list the tree by design. The
   # watch is a stand-in that heard this file opened and no more, so the rows are the access times' and the
-  # cases need no inotify. And with a watch that never began the walk is said all the same: a step of the
-  # runner's that lists the tree shows by access times, whatever became of the watch.
-  mkdir -p "$dir/stub27" "$dir/stub27.unheard"
+  # cases need no inotify. And with a watch that never began, or one heard from and then lost, the walk is said
+  # all the same: a step of the runner's that lists the tree shows by access times, whatever became of the watch.
+  # Where git cannot name the folders when the list is made, the list is broken, of no rows, and the count of the
+  # tracked folders is no number: a list of none is not said to hold all of none.
+  mkdir -p "$dir/stub27" "$dir/stub27.unheard" "$dir/stub27.fell" "$dir/stub27.git"
   # shellcheck disable=SC2016
   printf '#!/bin/sh\necho "1 $6" > "$4/watch.ready"\nn=0\nwhile [ ! -e "$4/watch.stop" ]; do n=$((n + 1)); [ "$n" -lt 100 ] || exit 1; sleep 0.1; done\nprintf "tool/reads.sh\\0" > "$4/watch.files"; : > "$4/watch.dirs"; : > "$4/watch.under"\necho "ok $6" > "$4/watch.status"\n' > "$dir/stub27/python3" && chmod +x "$dir/stub27/python3"
   printf '#!/bin/sh\necho "no inotify here" >&2\nexit 1\n' > "$dir/stub27.unheard/python3" && chmod +x "$dir/stub27.unheard/python3"
-  for w in every short plain unheard; do
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "1 $6" > "$4/watch.ready"\nsleep 0.3\nexit 3\n' > "$dir/stub27.fell/python3" && chmod +x "$dir/stub27.fell/python3"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase " $* " in *" ls-tree "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$dir/stub27.git/git" && chmod +x "$dir/stub27.git/git"
+  for w in every short plain unheard fell unnamed; do
     fresh
     out="$dir/reads/job.walk.$w.txt"
-    v='. read left walked deep deep/er gone tool' how=--watch stub="$dir/stub27"
+    v='. read left walked deep deep/er gone tool' how=--watch stub="$dir/stub27" at=''
     if [ "$w" = short ]; then v='. read left walked deep deep/er tool'; fi
     if [ "$w" = plain ]; then how=''; fi
-    if [ "$w" = unheard ]; then stub="$dir/stub27.unheard"; fi
+    if [ "$w" = unheard ] || [ "$w" = fell ]; then stub="$dir/stub27.$w"; fi
+    # At the list alone: the mark's watch is told the folders by a git that can name them.
+    if [ "$w" = unnamed ]; then at="$dir/stub27.git:"; fi
+    # After the listing, in two cases, and never before the marker, where what git reads to stage a file could be
+    # stamped with the marker's own tick. unheard: a ninth folder staged, in the index and not in HEAD, so no
+    # tracked folder of the eight and no row; and its job has no cell, as none of the workflow's three has. fell:
+    # a file deleted, which is a row and takes nothing from the folders, and a folder taken out of HEAD by a
+    # commit, so the tree is of seven and a count kept at eight would call the list short.
     # shellcheck disable=SC2086 # $v is split on purpose, into the folders listed, and $how is one word or none
     (cd "$dir/work" && PATH="$stub:$PATH" bash tool/reads.sh mark $how > /dev/null 2>&1 && ls $v > /dev/null \
-      && RUNNER_TEMP="$dir" bash tool/reads.sh list job "walk.$w" > "$dir/said" 2>&1) || wrong "a mark, a listing of the folders and the list ($w) did not all exit 0"
+      && { case "$w" in
+        unheard) mkdir staged && echo s > staged/s.txt && g add staged/s.txt ;;
+        fell) rm left/b.txt && g rm -rq gone && g commit -qm seven ;;
+      esac; } > /dev/null 2>&1 \
+      && if [ "$w" = unheard ]; then RUNNER_TEMP="$dir" bash tool/reads.sh list walk.unheard; else PATH="$at$PATH" RUNNER_TEMP="$dir" bash tool/reads.sh list job "walk.$w"; fi > "$dir/said" 2>&1) \
+      || wrong "a mark, a listing of the folders and the list ($w) did not all exit 0"
+    if [ "$w" = unheard ]; then out="$dir/reads/walk.unheard.txt"; fi
     if grep -q 'sight=blind' "$out" 2> /dev/null; then continue; fi
     case "$w" in
       every)
         grep -q ' dirs=8 gone=0 odd=0 watch=ok$' "$out" 2> /dev/null || wrong "with every tracked folder listed under a watch the header is '$(head -1 "$out" 2> /dev/null)'"
-        grep -q "^::warning title=reads.sh::job (walk.every)'s list holds every tracked folder (8), as after a walk of the whole checkout: " "$dir/said" || wrong "a watching job's list of every tracked folder gave no warning: $(grep -m 1 '^reads.sh: job' "$dir/said")"
+        grep -qxF -- "::warning title=reads.sh::job (walk.every)'s list holds every tracked folder (8), as after a walk of the whole checkout: where pull requests are judged by this list, a file added or deleted anywhere runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)" "$dir/said" \
+          || wrong "a watching job's list of every tracked folder did not warn in the words expected: $(grep -m 1 'holds every tracked folder' "$dir/said" || grep -m 1 '^reads.sh: job' "$dir/said")"
         grep -q '^reads.sh: job (walk.every) opened 1 of 9 tracked files and listed 8 of 8 tracked folders (sight ok, watch ok: ' "$dir/said" || wrong "the list's line did not say all eight folders of eight: $(grep -m 1 '^reads.sh: job' "$dir/said")"
         ;;
       short)
@@ -1153,8 +1176,18 @@ self_check() {
         if grep -q 'holds every tracked folder' "$dir/said"; then wrong "the list of a job that does not watch was said to hold every tracked folder"; fi
         ;;
       unheard)
-        grep -q ' dirs=8 gone=0 odd=0 watch=none$' "$out" 2> /dev/null || wrong "with every tracked folder listed and a watch that never began the header is '$(head -1 "$out" 2> /dev/null)'"
-        grep -q "^::warning title=reads.sh::job (walk.unheard)'s list holds every tracked folder (8)" "$dir/said" || wrong "a list of every tracked folder whose watch never began gave no warning of the folders"
+        # The files are not counted: to stage one, git reads back each file written in the index's own second.
+        grep -q '^# reads v1 job=walk.unheard cell=- .* dirs=8 gone=0 odd=[01] watch=none$' "$out" 2> /dev/null || wrong "with every folder of HEAD's listed, a ninth staged and a watch that never began the header is '$(head -1 "$out" 2> /dev/null)'"
+        grep -q "^::warning title=reads.sh::walk.unheard's list holds every tracked folder (8), as after " "$dir/said" || wrong "a list with no cell, of every tracked folder, whose watch never began gave no warning of the folders in its job's name alone"
+        ;;
+      fell)
+        grep -q ' dirs=7 gone=1 odd=[01] watch=lost$' "$out" 2> /dev/null || wrong "with every folder of a tree of seven listed, a file gone and a watch that was lost the header is '$(head -1 "$out" 2> /dev/null)'"
+        grep -q "^::warning title=reads.sh::job (walk.fell)'s list holds every tracked folder (7), as after " "$dir/said" || wrong "a list of every folder of a tree of seven, a file gone, whose watch was lost gave no warning of the folders"
+        ;;
+      unnamed)
+        grep -q ' sight=broken files=0 dirs=0 gone=0 odd=0 watch=ok$' "$out" 2> /dev/null || wrong "with a git that could not name the folders at the list the header is '$(head -1 "$out" 2> /dev/null)'"
+        if grep -q 'holds every tracked folder' "$dir/said"; then wrong "a broken list, of no rows, was said to hold every tracked folder"; fi
+        grep -q '^reads.sh: job (walk.unnamed) opened 0 of 9 tracked files and listed 0 of ? tracked folders (sight broken, watch ok), digest ' "$dir/said" || wrong "with a git that could not name the folders the list's line is: $(grep -m 1 '^reads.sh: job' "$dir/said")"
         ;;
     esac
   done

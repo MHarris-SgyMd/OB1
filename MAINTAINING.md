@@ -383,32 +383,47 @@ by the same id and says why. Main's next green run writes new lists. A watch
 lost run after run is a fault to mend, and nothing counts the runs for you.
 
 **A watching job's list that holds every folder (SMD-4627).** Three jobs watch
-what their containers open: deploy-stack-auth, deploy-stack-observability and
-auth-poc. A folder in a job's list runs the job for every pull request that
-adds a file to it or deletes one from it. `reads.sh` warns, among a run's
-annotations, when the list of one of the three holds every tracked folder:
-`<job>'s list holds every tracked folder (N)`. The job then runs for a file
-added or deleted anywhere, and nothing else says so: the job passes, and its
-list is used as before. Each job makes its list on every run, so a pull
-request that brings the walk back shows the warning on its own run, before it
-merges. What has listed every folder, or could:
+what their containers open, the ones `changes.sh`'s `WATCHED` names:
+deploy-stack-auth, deploy-stack-observability and auth-poc. A folder in a
+job's list runs the job on a pull request that is judged by the lists and
+adds a path to that folder, deletes one from it or changes one's mode there.
+`reads.sh` warns, among a run's annotations, when the list of one of the three
+holds every tracked folder: `<job>'s list holds every tracked folder (N)`.
+Such a path anywhere then runs the job, and nothing else says so: the job
+passes, and its list is used as before. A job makes its list whenever it
+runs, on a pull request too, so a pull request that makes a list hold every
+folder shows the warning on its own run, before it merges. Once main's list
+holds them all, each later run of the job says it again. What has listed
+every folder, or could:
 
-- an exception with a wildcard in the root `.dockerignore`: a build that
-  copies by wildcard then enters every folder of its context (check 57
+- an exception with a pattern character in the root `.dockerignore`: a build
+  that copies by wildcard then enters every folder of its context (check 57
   refuses one);
 - an ignore file named for a Dockerfile (`<Dockerfile>.dockerignore`), which
   BuildKit reads in place of the root's, and which no check reads;
-- `BUILDX_GIT_CHECK_DIRTY` set for a build: buildx then runs `git status`
-  over the checkout;
+- `BUILDX_GIT_CHECK_DIRTY` set true for a build: buildx then runs
+  `git status` over the checkout;
 - a step of the job that walks the tree: a `find`, a recursive `grep` or a
   `git status` each lists every folder;
-- a runner image whose BuildKit walks a context by another rule.
+- a runner image whose buildx walks a context by another rule.
 
-The list step's log line gives the count on every run and for every job:
-`listed D of N tracked folders`. A list that grows by less than all of them
-draws no warning, so to see whether one has grown, compare that line with an
-earlier run's. A job that does not watch draws none either: compat-shim greps
-the whole tree by design, and is judged by no list.
+A build whose every COPY names its files enters only the folders that lead to
+them, whatever the ignore file holds. Auth-poc's one build from the root is
+such a build since SMD-2435, so the first two of these do not reach its list
+while that holds.
+
+The warning is for every folder and for these three jobs, and for nothing
+less:
+
+- A list that grows by less than every folder draws none. The list step's log
+  line gives the count whenever a job that lists its reads runs, `listed D of
+  N tracked folders`: compare it with an earlier run's.
+- The six other jobs that are judged by lists do not watch, and draw none.
+  (compat-shim greps the whole tree by design, and is judged by no list.)
+- A list with every tracked file and few folders draws none, though almost
+  any change then runs the job: a `git diff` that reads every file back
+  leaves one. The same log line gives the files, `opened F of N tracked
+  files`.
 
 ---
 
