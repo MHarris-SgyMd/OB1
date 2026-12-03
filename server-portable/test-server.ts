@@ -33,6 +33,8 @@ import { hashKey } from "./auth.ts";
  */
 
 const { assert, report } = createAssert();
+/** A row's clauses by name, so a failing run says which: the names of those not held. */
+const unheld = (clauses: Record<string, boolean>): string[] => Object.entries(clauses).filter(([, held]) => !held).map(([name]) => name);
 
 // Seed env before importing: the module itself no longer reads it at import
 // time, but the first request will, and request bindings are absent here.
@@ -926,6 +928,12 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const pgError = (msg: string, errno: string) => Object.assign(new Error(msg), { errno });
   assert(unreadReason(pgError("x", "42501")) === "refused" && unreadReason(pgError("x", "57014")) === "timeout" && unreadReason(pgError("x", "55P03")) === "timeout" && unreadReason(new Error("x")) === "error",
     "a failed read's reason is its SQLSTATE's: refused, timeout (statement or lock), anything else");
+  // SMD-4446 PR 3a-3, review pass 5. A failed read's entry keeps that SQLSTATE beside the reason and the message's
+  // first line; an error with none, or with an errno that is no SQLSTATE (a socket's number), keeps no such key.
+  const { unreadOf } = await import("./brain-info.ts");
+  const entries = [pgError("canceling statement due to lock timeout\nCONTEXT: a second line", "55P03"), pgError("permission denied for table t", "42501"), new Error("boom"), Object.assign(new Error("connect ECONNREFUSED"), { errno: -61 })].map((e) => JSON.stringify(unreadOf(e)));
+  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"}',
+    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one of five characters (${entries.join(" ")})`);
 
   // A fake client answering by statement text, in one transaction with a
   // savepoint per guarded read: ob1_entities refused, the ledger timed out,
@@ -971,6 +979,7 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     if (/FROM thought_facets/.test(text)) return [relationsAnswer];
     if (/FROM ob1_config/.test(text)) return [{ key: "schema_version", value: "1.1.0+upstream.9543c29" }];
     if (lockThoughts && /FROM thoughts\b/.test(text) && /count\(\*\)::float8/.test(text)) throw pgError("canceling statement due to lock timeout", "55P03");
+    if (lockParts && /FROM settled_parts/.test(text)) throw pgError(LOCK_IN_OTHER_WORDS, "55P03");
     if (/FROM settled_parts/.test(text)) return [partsAnswer];
     if (/count\(\*\)/.test(text)) return [{ n: 7 }];
     throw new Error(`unexpected statement: ${text.slice(0, 60)}`);
@@ -994,6 +1003,9 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // 151's table (SMD-4446 PR 3a-3): absent from the catalog unless a case puts it there, or in a schema this role does not resolve.
   let catalogParts = false;
   let partsElsewhere = false;
+  // A lock refused to the parts' read, in a server's words that are not English (review pass 5).
+  let lockParts = false;
+  const LOCK_IN_OTHER_WORDS = "sentencia cancelada: se agoto el tiempo de espera del candado";
   let partsAnswer: Record<string, unknown> = { pending: 3, stale: 1, oldest_s: 2 * 86400 + 5.4 };
   const slow = new Set<string>();
   let censusValues: unknown[] = [];
@@ -1134,6 +1146,10 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   catalogParts = true;
   failRelease = /FROM settled_parts/;
   const partsReleaseFailed = await readDatabaseFacts(fake);
+  failRelease = null;
+  lockParts = true;
+  const lockedParts = await readDatabaseFacts(fake);
+  lockParts = false;
   const { partUndecidedSql } = await import("./consolidate-decide.ts");
   const { KNOWN_TABLES } = await import("./brain-info.ts");
   failRelease = null;
@@ -1141,8 +1157,7 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // Review pass 3. The row's clauses by name, so a failing run says which: its message, over nineteen conditions,
   // was the passing run's character for character for most of them. And both counts' FILTERs are pinned beside the
   // age's (a count FILTERed by the other status passed here, and only a Postgres suite's fixture caught it).
-  const unheldFacts = (clauses: Record<string, boolean>) => Object.entries(clauses).filter(([, held]) => !held).map(([name]) => name);
-  const partsRead = unheldFacts({
+  const partsRead = unheld({
     "null and unnamed without the table": facts.settledParts === null && !("settledParts" in facts.unread),
     "read with the stats and without": JSON.stringify(withParts.settledParts) === JSON.stringify({ pending: 3, stale: 1, oldestPendingS: 172805 }) && JSON.stringify(leanParts.settledParts) === JSON.stringify(withParts.settledParts),
     "the catalog asked whether it resolves and where it is": /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'/.test(partsCatalog),
@@ -1153,9 +1168,13 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     "an answer that is not counts unread, the proposals beside it read": oddParts.settledParts === null && oddParts.unread.settledParts?.reason === "error" && /^the settled parts read answered .*not a count/.test(oddParts.unread.settledParts.message) && oddParts.proposals?.pending === 6,
     "invisible and not queried where the role cannot reach it": hiddenParts.settledParts === null && hiddenParts.unread.settledParts?.reason === "invisible" && /schema vault/.test(hiddenParts.unread.settledParts.message) && hiddenSent === 0,
     "a release that fails after the read leaves it null and unread": partsReleaseFailed.settledParts === null && partsReleaseFailed.unread.settledParts?.reason === "error" && partsReleaseFailed.proposals?.pending === 6,
+    // Review pass 5: the entry keeps the SQLSTATE its error carried, so a row can tell a lock's timeout from a
+    // statement's without the message, whose words are the server's language's; an error with none keeps none.
+    "a failed read's entry keeps its SQLSTATE, and none where the error had none": JSON.stringify(lockedParts.unread.settledParts) === JSON.stringify({ reason: "timeout", message: LOCK_IN_OTHER_WORDS, sqlstate: "55P03" })
+      && lockedParts.settledParts === null && partsReleaseFailed.unread.settledParts?.sqlstate === "08006" && oddParts.unread.settledParts !== undefined && !("sqlstate" in oddParts.unread.settledParts),
   });
   assert(partsRead.length === 0,
-    `the settled parts' queue is read where 151's table resolves, with the stats or without: the catalog asked whether it resolves and where it is, then one statement a read, of the pending and the stale alone, each counted by its own status and the age the oldest pending part's; null and unnamed without the table; invisible and not queried where the role cannot reach it; an answer that is not counts unread, the queue beside it read; a release that fails after the read leaves it null and unread, never both read and unread (${partsRead.length ? `NOT HELD: ${partsRead.join("; ")}` : `${JSON.stringify(withParts.settledParts)} | ${partsSent.length} | ${JSON.stringify(oddParts.unread.settledParts)} | ${JSON.stringify(hiddenParts.unread.settledParts)} | ${JSON.stringify(partsReleaseFailed.settledParts)} ${JSON.stringify(partsReleaseFailed.unread.settledParts)}`})`);
+    `the settled parts' queue is read where 151's table resolves, with the stats or without: the catalog asked whether it resolves and where it is, then one statement a read, of the pending and the stale alone, each counted by its own status and the age the oldest pending part's; null and unnamed without the table; invisible and not queried where the role cannot reach it; an answer that is not counts unread, the queue beside it read; a release that fails after the read leaves it null and unread, never both read and unread; a failed read's entry keeps the SQLSTATE of its error (${partsRead.length ? `NOT HELD: ${partsRead.join("; ")}` : `${JSON.stringify(withParts.settledParts)} | ${partsSent.length} | ${JSON.stringify(oddParts.unread.settledParts)} | ${JSON.stringify(hiddenParts.unread.settledParts)} | ${JSON.stringify(partsReleaseFailed.settledParts)} ${JSON.stringify(partsReleaseFailed.unread.settledParts)}`})`);
   // What became of the findings posted to the board (SMD-2682): a stats read
   // where 087's table resolves, each (pair, word) by its outcome, the found
   // apart; null and unnamed without the table; refused, malformed or behind a
@@ -1762,12 +1781,19 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const partsTable = renderBrainInfo(partsInfo).split("\n");
   const partsLost = renderBrainInfo(await brainInfo(server, async () => planted(161, { settledParts: null, unread: { settledParts: { reason: "refused", message: "permission denied for table settled_parts" } } }), 1000));
   const partsAt = partsTable.findIndex((l) => l.startsWith("Settled parts:"));
+  // Review pass 5. With no table the row says so and names preflight's, where the ledger is asked: the same sentence
+  // under a ledger at 161, under one that stops at 150, and under one that was not read (`readText`). Pass 4 had it
+  // say "though the ledger is at migration …" from the ledger's highest number, and "not applied" as a fact where
+  // the ledger was not read, which preflight's row on the same brain called unknown.
+  const NO_TABLE = "Settled parts:   no table — migration 151 makes it; preflight's settled parts row asks the ledger whether that migration is recorded here, and says what to do if it is";
+  const [partsGone, partsBefore] = await Promise.all([161, 150].map(async (at) => renderBrainInfo(await brainInfo(server, async () => planted(at, { settledParts: null }), 1000))));
   assert(partsAt > 0 && partsTable[partsAt - 1].startsWith("Proposals:")
       && partsTable[partsAt] === "Settled parts:   3 pending, the oldest judged 2 d ago; 1 stale — the list_settled_parts tool, or cd db && bun consolidate.ts --url $DATABASE_URL --parts, shows each with its two quotes (status stale, or --parts stale, for the stale ones)"
       && JSON.stringify((partsInfo.database as { settledParts?: unknown }).settledParts) === JSON.stringify({ pending: 3, stale: 1, oldestPendingS: 172805 })
-      && /^Settled parts: +no table — migration 151 is not applied$/m.test(readText)
+      && line(readText, "Settled parts") === NO_TABLE && /^Migrations: +schema_migrations not read in time/m.test(readText)
+      && line(partsGone, "Settled parts") === NO_TABLE && /^Migrations: +161 applied/m.test(partsGone) && line(partsBefore, "Settled parts") === NO_TABLE && /^Migrations: +150 applied/m.test(partsBefore)
       && /^Settled parts: +\? \(settled_parts not readable by this role\)$/m.test(partsLost) && /^Not read: +settledParts — not readable by this role: permission denied for table settled_parts$/m.test(partsLost),
-    `the table's Settled parts row stands under the Proposals row and says the queue, the record carrying its counts; no table before 151; ? and a Not read entry where the role may not read it (${partsTable[partsAt]} | ${line(readText, "Settled parts")} | ${line(partsLost, "Settled parts")})`);
+    `the table's Settled parts row stands under the Proposals row and says the queue, the record carrying its counts; with no table one sentence that names preflight's row, whatever the ledger says or whether it was read; ? and a Not read entry where the role may not read it (${partsTable[partsAt]} | ${line(readText, "Settled parts")} | ${line(partsLost, "Settled parts")})`);
   // Review pass 1. A record from a core built before the row has no such fact: the table leaves the row out and
   // stands, where it threw for every row; a record that says null still says why. Review pass 2: the record is cut
   // to what the last released core sends, v2.2.0, which has neither this fact nor the subject repository's (the row
@@ -1777,15 +1803,17 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     try { return renderBrainInfo({ ...partsInfo, database: db } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
   };
   const less = (...rows: string[]) => partsTable.filter((l) => !rows.some((r) => l.startsWith(r))).join("\n");
-  const olderTable = recordLess("settledParts", "subjectRepo");
-  assert(partsTable.some((l) => l.startsWith("Subject repository:")) && olderTable.join("\n") === less("Settled parts:", "Subject repository:")
-      && recordLess("settledParts").join("\n") === less("Settled parts:") && recordLess("subjectRepo").join("\n") === less("Subject repository:"),
-    `a record with neither the settled parts fact nor the subject repository's, as the last released core sends one, gives the table without those two rows and every other row as it was; and so with either fact alone absent (${olderTable.length} of ${partsTable.length} lines; ${olderTable[0].slice(0, 60)})`);
+  const oneLess = [recordLess("settledParts"), recordLess("subjectRepo")];
+  assert(partsTable.some((l) => l.startsWith("Subject repository:")) && oneLess[0].join("\n") === less("Settled parts:") && oneLess[1].join("\n") === less("Subject repository:"),
+    `a record with no settled parts fact gives the table without that row and every other row as it was, and so one with no subject repository's fact (${oneLess.map((t) => t.length).join(" and ")} of ${partsTable.length} lines; ${oneLess[0][0].slice(0, 60)})`);
   // Review pass 3. The record v2.2.0 sends is cut by what that release's record holds, its twenty-one keys, and not
-  // by deleting the two keys this row knows of: the next fact whose row reads an absent key as a fact throws here,
-  // where the row above leaves the new key in and passes. (The keys are DatabaseFacts' at the v2.2.0 tag, `ledger`
-  // as the summary has it, and `tasks`.) The table from that record is this tree's less the rows of every fact
-  // added since: a fact added later has its row's name added to this list, which is where its guard is asked for.
+  // by deleting the two keys this row knows of. (The keys are DatabaseFacts' at the v2.2.0 tag, `ledger` as the
+  // summary has it, and `tasks`.) The table from that record is this tree's less the rows of every fact added
+  // since: a fact added later has its row's name added to this list, which is where its guard is asked for.
+  // Review pass 5: what fails here is a later fact's row that throws for an absent key, or prints another line for
+  // one than for a null. A row that reads its key through `??` prints one table for both and passes with no guard:
+  // SMD-4780 has that miss. (The row above compared the table less both keys too, which this record is, key for
+  // key, while the record holds no fact but those two past v2.2.0's.)
   const V220_KEYS = ["postgres", "pgvector", "schemaVersion", "embedding", "ledger", "highestMigration", "counts", "databaseBytes", "vectorless", "boardSync", "workers", "proposals", "relations", "threads",
     "priorityWeights", "workClaimCap", "priorityFindings", "findings", "hnsw", "unread", "tasks"];
   const from220 = (() => {
@@ -1799,9 +1827,12 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // Read with its comments taken out, by the config's own stripper (review pass 2: a name commented out of the
   // statement still counted; review pass 4: a pattern typed here took out line comments alone, so a name inside a
   // block comment counted again).
+  // Review pass 5: both through one reader. The literal's cells stood beside the statement's own read, so a
+  // statement read by another pattern passed with the literal still read by the config's.
   const { stripSqlComments } = await import("../db/config.mjs");
-  const catalogSql = stripSqlComments(partsCatalog) as string;
-  const blockedOut = stripSqlComments("SELECT jsonb_build_object('a', to_regclass('a') IS NOT NULL /*, 'b', to_regclass('b') IS NOT NULL */) -- 'c', to_regclass('c') IS NOT NULL") as string;
+  const uncommented = (sqlText: string) => stripSqlComments(sqlText) as string;
+  const catalogSql = uncommented(partsCatalog);
+  const blockedOut = uncommented("SELECT jsonb_build_object('a', to_regclass('a') IS NOT NULL /*, 'b', to_regclass('b') IS NOT NULL */) -- 'c', to_regclass('c') IS NOT NULL");
   const catalogKeys = [...catalogSql.matchAll(/'(\w+)', (?:to_regclass\('\1'\) IS NOT NULL|EXISTS \(SELECT 1 FROM pg_attribute a\s+WHERE a\.attrelid = to_regclass\('\1'\))/g)].map((m) => m[1]);
   const catalogIn = (/c\.relname IN \(([^)]*)\)/.exec(catalogSql)?.[1] ?? "").split(",").map((n) => n.trim().replace(/^'|'$/g, ""));
   assert([...catalogKeys].sort().join() === [...KNOWN_TABLES].sort().join() && [...catalogIn].sort().join() === [...KNOWN_TABLES].sort().join() && new Set(KNOWN_TABLES).size === KNOWN_TABLES.length
@@ -11095,7 +11126,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
 
   // brain_info (PR 3a-3): the queue as the record carries it, its row for each state, and preflight's row in the same
   // words. Counts and a number of seconds alone: the record reaches a client unguarded.
-  const { settledPartsValue, settledPartsLine, settledPartsRow } = await import("./brain-info.ts");
+  const { settledPartsValue, settledPartsLine, settledPartsRow, settledPartsCheck } = await import("./brain-info.ts");
   const queue = (r: unknown) => { try { return JSON.stringify(settledPartsValue(r as never)); } catch { return "threw"; } };
   const queued = [{ pending: 3, stale: 1, oldest_s: 2 * 86400 + 5.4 }, { pending: "3", stale: "0", oldest_s: "60.6" }, { pending: 0, stale: 2, oldest_s: null }, { pending: 0, stale: 0, oldest_s: 99 }, { pending: 2, stale: 0, oldest_s: -4 }, { pending: 2, stale: 0, oldest_s: null }].map(queue);
   assert(queued.join(" ") === '{"pending":3,"stale":1,"oldestPendingS":172805} {"pending":3,"stale":0,"oldestPendingS":61} {"pending":0,"stale":2,"oldestPendingS":null} {"pending":0,"stale":0,"oldestPendingS":null} {"pending":2,"stale":0,"oldestPendingS":0} {"pending":2,"stale":0,"oldestPendingS":null}',
@@ -11113,29 +11144,22 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     settledPartsLine({ settledParts: queueOf(3, 2, 75), unread: {} }),
     settledPartsLine({ settledParts: queueOf(0, 2, null), unread: {} }),
     settledPartsLine({ settledParts: queueOf(1, 0, null), unread: {} }),
-    // Review pass 4: no table on a brain whose ledger is at 151 or past it is a table gone, not a file unapplied.
-    settledPartsLine({ settledParts: null, unread: {}, highestMigration: 150 }),
-    settledPartsLine({ settledParts: null, unread: {}, highestMigration: 151 }),
-    settledPartsLine({ settledParts: null, unread: {}, highestMigration: 204 }),
-    settledPartsLine({ settledParts: null, unread: {}, highestMigration: null }),
-    settledPartsLine({ settledParts: null, unread: { settledParts: { reason: "refused", message: "permission denied for table settled_parts" } }, highestMigration: 204 }),
   ];
-  assert(partLines[0] === "no table — migration 151 is not applied" && partLines[1] === "? (settled_parts not readable by this role)" && partLines[2] === "? (settled_parts not read in time)"
+  // Review pass 5: with no table the row is one sentence, and takes no fact of the ledger (the table's own row, in
+  // [13a], holds it under three ledgers).
+  assert(partLines[0] === "no table — migration 151 makes it; preflight's settled parts row asks the ledger whether that migration is recorded here, and says what to do if it is" && partLines[1] === "? (settled_parts not readable by this role)" && partLines[2] === "? (settled_parts not read in time)"
       && partLines[3] === "none pending" && partLines[4] === `3 pending, the oldest judged 2 d ago — ${SHOWN}`
       && partLines[5] === `3 pending, the oldest judged 75 s ago; 2 stale — ${SHOWN} (status stale, or --parts stale, for the stale ones)`
       && partLines[6] === "none pending; 2 stale — the list_settled_parts tool with status stale, or cd db && bun consolidate.ts --url $DATABASE_URL --parts stale, shows each"
-      && partLines[7] === `1 pending, the oldest judged at an unknown time — ${SHOWN}`
-      && partLines[8] === partLines[0] && partLines[11] === partLines[0] && partLines[12] === partLines[1]
-      && partLines[9] === "no table, though the ledger is at migration 151 and 151 makes it — preflight's settled parts row says how to mend it"
-      && partLines[10] === "no table, though the ledger is at migration 204 and 151 makes it — preflight's settled parts row says how to mend it",
-    `brain_info's Settled parts row: before 151, unread by a refusal or a timeout, none, the pending with the oldest's age and where each is shown, the stale beside them with the status that lists them, the stale alone, and an age not known; with no table, "not applied" where the ledger stops before 151 or was not read, and a table gone, with preflight named, where the ledger is at 151 or past it (${partLines.join(" | ")})`);
+      && partLines[7] === `1 pending, the oldest judged at an unknown time — ${SHOWN}`,
+    `brain_info's Settled parts row: with no table, that and preflight's row named; unread by a refusal or a timeout; none; the pending with the oldest's age and where each is shown, the stale beside them with the status that lists them, the stale alone, and an age not known (${partLines.join(" | ")})`);
   // Preflight's row and brain_info's are one wording (settledPartsRow): each state, a queue never a warning, and each
   // reason a read did not answer with its own remedy.
-  const unreadPart = (reason: string, message: string) => settledPartsRow(null, { reason, message } as never);
+  const unreadPart = (reason: string, message: string, sqlstate?: string) => settledPartsRow(null, { reason, message, ...(sqlstate ? { sqlstate } : {}) } as never);
   const partRows = [
     settledPartsRow(null, undefined),
     unreadPart("refused", "permission denied for table settled_parts"),
-    unreadPart("timeout", "canceling statement due to lock timeout"),
+    unreadPart("timeout", "canceling statement due to lock timeout", "55P03"),
     unreadPart("invisible", "settled_parts exists (schema vault) but does not resolve for this role — not on its search_path, or no USAGE on that schema"),
     unreadPart("deadline", "not read before the deadline"),
     unreadPart("error", "boom"),
@@ -11145,26 +11169,35 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     // Review pass 3: the two things a timeout can be, each answered with its own remedy, and one that names neither.
     // Review pass 4: a lock alone only where Postgres names one. A statement's timeout can be a wait on a lock, and
     // a cancel names neither: each is answered with both.
-    unreadPart("timeout", "canceling statement due to statement timeout"),
+    unreadPart("timeout", "canceling statement due to statement timeout", "57014"),
     unreadPart("timeout", "the read did not answer in time"),
-    unreadPart("timeout", "canceling statement due to user request"),
+    unreadPart("timeout", "canceling statement due to user request", "57014"),
+    // Review pass 5: which timeout it was is the entry's SQLSTATE, never the message's words. A lock's in a server's
+    // other language; a lock's English words on an entry that keeps no SQLSTATE; a statement's whose message names
+    // a lock.
+    unreadPart("timeout", "sentencia cancelada: se agoto el tiempo de espera del candado", "55P03"),
+    unreadPart("timeout", "canceling statement due to lock timeout"),
+    unreadPart("timeout", "canceling statement due to statement timeout while waiting on a lock timeout", "57014"),
   ];
   const LOCKED = "A migration or a long transaction holds a lock on settled_parts: run preflight again once it has finished.";
   const CAPPED = "The count outran the statement cap: it reads every undecided part. Count them with no cap of this read's: cd db && bun consolidate.ts --url <the owner's connection string> --status. If the role's or the database's own statement_timeout is shorter than the count, that is the cap.";
   const OR_LOCKED = "Or the read waited on a lock for as long: a migration or a long transaction holds settled_parts, and preflight run again once it has finished reads it.";
   // The clauses by name, so a failing run says which (review pass 3: the message printed the first fifty characters
   // of each detail and none of the remedies, so a remedy with one word changed failed with the passing run's text).
-  const unheldRows = (clauses: Record<string, boolean>) => Object.entries(clauses).filter(([, held]) => !held).map(([name]) => name);
-  const partRowsOff = unheldRows({
+  const partRowsOff = unheld({
     "a skip before 151, with no remedy": partRows[0].status === "skip" && partRows[0].detail === "not checked — settled_parts does not exist (migration 151 not applied)" && partRows[0].fix === undefined,
     "a refusal warned, with the server group's grant": partRows[1].status === "warn" && partRows[1].detail === "could not verify: permission denied for table settled_parts"
       && partRows[1].fix === "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role).",
     "a lock timeout: wait for its holder": partRows[2].status === "warn" && partRows[2].detail === "could not verify: canceling statement due to lock timeout" && partRows[2].fix === LOCKED,
     "a statement timeout: the count past the cap, or a lock waited on as long": partRows[9].status === "warn" && partRows[9].fix === `${CAPPED} ${OR_LOCKED}`,
     "a timeout that says neither, and a cancel: both too": partRows[10].fix === `${CAPPED} ${OR_LOCKED}` && partRows[11].status === "warn" && partRows[11].fix === `${CAPPED} ${OR_LOCKED}`,
+    "a lock's timeout by its SQLSTATE, in whatever words": partRows[12].fix === LOCKED && partRows[12].detail === "could not verify: sentencia cancelada: se agoto el tiempo de espera del candado",
+    "the words alone decide nothing: no SQLSTATE, or a statement's, gets both": partRows[13].fix === `${CAPPED} ${OR_LOCKED}` && partRows[14].fix === `${CAPPED} ${OR_LOCKED}`,
     // Every remedy of the row but the grant's, read as the row gives it: none names a migration, by a number or by a
     // file (review pass 4: the clause read three remedies that equalities above it already held, by a pattern that
-    // saw neither a file's name nor a number from 162 on, so it could not fail).
+    // saw neither a file's name nor a number from 162 on, so it could not fail). Review pass 5: the timeouts' and
+    // the last remedy are each held whole by an equality here too, so what this clause alone holds is the search
+    // path's remedy and the deadline's, which the clauses under it read by one word and by their first words.
     "no remedy but the grant's names a migration, by number or by file": partRows.filter((_, i) => i !== 1).every((r) => !/migration \d|\d{3}_[a-z0-9_]+\.sql|(?<![0-9])[0-9]{3}(?![0-9])/.test(r.fix ?? ""))
       && /migration 151/.test(partRows[1].fix ?? ""),
     "a table out of reach: the search path": partRows[3].status === "warn" && /search_path/.test(partRows[3].fix ?? ""),
@@ -11175,7 +11208,37 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     "none": partRows[8].status === "ok" && partRows[8].detail === "none pending",
   });
   assert(partRowsOff.length === 0,
-    `preflight's settled parts row: a skip before 151; a refusal, a lock's timeout, the cap's, a table out of reach, the deadline and any other failure each warned with its own remedy, none naming a migration to apply; the queue ok in brain_info's words, pending or stale, and none (${partRowsOff.length ? `NOT HELD: ${partRowsOff.join("; ")}` : partRows.map((r) => `${r.status}: ${r.detail.slice(0, 50)}`).join(" | ")})`);
+    `preflight's settled parts row: a skip before 151; a refusal, a lock's timeout (told by its SQLSTATE), the cap's, a table out of reach, the deadline and any other failure each warned with its own remedy, none naming a migration to apply; the queue ok in brain_info's words, pending or stale, and none (${partRowsOff.length ? `NOT HELD: ${partRowsOff.join("; ")}` : partRows.map((r) => `${r.status}: ${r.detail.slice(0, 50)}`).join(" | ")})`);
+  // Review pass 5. Preflight's row is decided in one function (settledPartsCheck), and every cell of it is asked
+  // here: what preflight's own question to the catalog answered (the table stands in public, it does not, the
+  // question failed), what the ledger says of 151 (recorded, not, or why it was not read), and what the record's
+  // read holds (a queue, an entry, neither). Passes 3 and 4 had the arms in preflight's block, where only a run on
+  // Postgres reached them, and three were held by no row.
+  const REMEDY = "<the remedy the ledger gives for 151>";
+  const RENAME = "First look for the table under another name. If it still stands, rename it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts): a re-run beside it makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails. If it stands under no name:";
+  const FAULTS = "every read and write of a settled part faults";
+  type Entry = { reason: string; message: string; sqlstate?: string };
+  const check = (stands: boolean | { error: string }, recorded: boolean | { unread: string }, queue: ReturnType<typeof queueOf> | null, entry?: Entry) =>
+    settledPartsCheck({ stands, recorded, queue, unread: entry as never, remedy: REMEDY });
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const refusedEntry: Entry = { reason: "refused", message: "permission denied for table settled_parts" };
+  const hiddenEntry: Entry = { reason: "invisible", message: "settled_parts exists (schema vault) but does not resolve for this role — not on its search_path, or no USAGE on that schema" };
+  const LEDGERS: (boolean | { unread: string })[] = [true, false, { unread: "this role cannot read schema_migrations" }];
+  const RECORDS: [ReturnType<typeof queueOf> | null, Entry | undefined][] = [[null, undefined], [null, refusedEntry], [null, hiddenEntry], [queueOf(3, 2, 75), undefined]];
+  const cellsOff = unheld({
+    "the question failed: a warning with its message, whatever the ledger and the record say": LEDGERS.every((l) => RECORDS.every(([q, u]) => same(check({ error: "permission denied for schema public" }, l, q, u),
+      { status: "warn", detail: "could not verify: permission denied for schema public", fix: "The check asks the catalog whether settled_parts stands in public; the message says why it failed." }))),
+    "no table and 151 recorded: a failure, the rename first and the ledger's remedy after": RECORDS.every(([q, u]) => same(check(false, true, q, u),
+      { status: "fail", detail: `migration 151's settled_parts missing though the ledger records 151; ${FAULTS}`, fix: `${RENAME} ${REMEDY}` })),
+    "no table and the ledger not read: a warning that says why, with the same remedy": RECORDS.every(([q, u]) => same(check(false, { unread: "this role cannot read schema_migrations" }, q, u),
+      { status: "warn", detail: `settled_parts missing, and this role cannot read schema_migrations, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, fix: `${RENAME} ${REMEDY}` })),
+    "no table and 151 not recorded: the skip with no remedy, whatever another schema holds under the name": RECORDS.every(([q, u]) => same(check(false, false, q, u), { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" })),
+    "the table stands: the record's row, whatever the ledger says": LEDGERS.every((l) => same(check(true, l, queueOf(3, 2, 75)), partRows[6]) && same(check(true, l, null, refusedEntry), partRows[1]) && same(check(true, l, null, hiddenEntry), partRows[3])),
+    "the table stands and the record saw none: made between the two reads, a warning to run again": LEDGERS.every((l) => same(check(true, l, null),
+      { status: "warn", detail: "could not verify: settled_parts was made between this run's two reads (the brain's facts found no table, the catalog then one), as a migration committing makes it", fix: "Run preflight again once the migrator has finished." })),
+  });
+  assert(cellsOff.length === 0,
+    `preflight's settled parts row, every cell of the function that decides it: a question that failed warns with its message; no table fails where the ledger records 151, warns where the ledger was not read and skips where it does not record it, whatever the record holds, the remedy leading with the rename; a table that stands is the record's row; and one the record did not see is a warning to run again (${cellsOff.length ? `NOT HELD: ${cellsOff.join("; ")}` : `${LEDGERS.length} ledgers by ${RECORDS.length} records by 3 answers`})`);
 }
 
 report();

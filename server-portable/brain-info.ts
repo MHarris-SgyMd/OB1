@@ -78,6 +78,12 @@ export type UnreadReason = "refused" | "timeout" | "deadline" | "invisible" | "e
 export interface Unread {
   reason: UnreadReason;
   message: string;
+  /**
+   * The SQLSTATE of the error that failed the read, where it carried one (SMD-4446 PR 3a-3, review pass 5): `timeout`
+   * folds a lock's (55P03) and a statement's (57014), and a row that answers each differently reads which it was
+   * here, never in the message, whose words a server's lc_messages translates.
+   */
+  sqlstate?: string;
 }
 
 /**
@@ -157,8 +163,8 @@ export interface DatabaseFacts {
    * judged, by the database's clock (null when none is pending). A pending part whose text has moved since it was
    * judged counts as pending here: which parts wait for the pass, and for what, is consolidate.ts --status's count
    * and preflight's lineage row's, which compare the texts. Null when the table is absent (no `unread` entry: before
-   * 151, or a table gone from a brain past it, which each row tells apart by the ledger) or not read (`unread` names
-   * it). Not a stats read: preflight's settled parts row reads it.
+   * 151, or a table gone from a brain past it, which preflight's row tells apart by the ledger, settledPartsCheck) or not
+   * read (`unread` names it). Not a stats read: preflight's settled parts row reads it.
    */
   settledParts: SettledPartsQueue | null;
   /**
@@ -1122,6 +1128,12 @@ export function unreadReason(e: unknown): UnreadReason {
   return state === "42501" ? "refused" : state === "57014" || state === "55P03" ? "timeout" : "error";
 }
 
+/** A failed read's entry: its reason, its message's first line, and the SQLSTATE where the error carries one (five characters, as Postgres gives them). */
+export function unreadOf(e: unknown): Unread {
+  const state = String((e as { errno?: unknown })?.errno ?? "");
+  return { reason: unreadReason(e), message: message(e), ...(/^[0-9A-Z]{5}$/.test(state) ? { sqlstate: state } : {}) };
+}
+
 /** pgvector's HNSW `reloptions` (`m=24,ef_construction=100`) — its defaults where unset. */
 export function parseHnswOptions(opts: string | null | undefined): { m: number; efConstruction: number } {
   const get = (k: string) => {
@@ -1238,6 +1250,10 @@ const PROPOSALS_SQL = (sql: SqlTag) => sql`
  * the index alone. With all 30,000 undecided it reads the whole heap, 2,834 buffers, with the index or without,
  * and the index's 328 once the table is vacuumed. It walks every undecided part either way. The proposals' read
  * above has the same shape. SMD-4634 bounds both.
+ *
+ * Review pass 5: the two states are not one heap. The first was read on 1,500 pages. The measurement made the second
+ * by setting the 28,000 decided rows pending, each a new row version, and the heap was 2,834 pages by then: its two
+ * figures are that grown heap's. The same 30,000 rows stood on the 1,500 pages before that update.
  */
 const SETTLED_PARTS_SQL = (sql: SqlTag) => sql`
   SELECT count(*) FILTER (WHERE s.status = 'pending')::int AS pending,
@@ -1536,7 +1552,7 @@ export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | 
 /** The server group's grant on the parts' store, as the settled parts row names it (settledPartsRow, below). */
 const PARTS_GRANT_FIX = "Grant the server's role SELECT on settled_parts — the server group's row (SMD-4446, migration 151): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,server (db/README.md, Grants for a capturing role).";
 
-/** What a timeout of the settled parts' read is answered with (settledPartsRow, below): a lock Postgres names, or else both things it can be. */
+/** What a timeout of the settled parts' read is answered with (settledPartsRow, below): a lock where the error was a lock's, or else both things it can be. */
 const PARTS_LOCKED = "A migration or a long transaction holds a lock on settled_parts: run preflight again once it has finished.";
 const PARTS_CAPPED = "The count outran the statement cap: it reads every undecided part. Count them with no cap of this read's: cd db && bun consolidate.ts --url <the owner's connection string> --status. If the role's or the database's own statement_timeout is shorter than the count, that is the cap.";
 const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration or a long transaction holds settled_parts, and preflight run again once it has finished reads it.";
@@ -1546,8 +1562,9 @@ const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration o
  * or did not answer. A queue, not a fault, so a pending or a stale part never warns. A function of the fact alone, as
  * priorityFindingsRow is.
  *
- * A read that timed out is answered by what stopped it, in Postgres's own words: a lock, which a migration or a long
- * transaction holds and which passes, or the statement cap, which the count outran. Review pass 3: one paragraph
+ * A read that timed out is answered by what stopped it where its error says which: a lock's timeout with the wait for
+ * the migration or the long transaction that holds it, and any other timeout with both things it can be, the statement
+ * cap, which the count outran, and a wait on a lock as long. Review pass 3: one paragraph
  * answered both, and its one step for the cap was to apply the listing's migration "where the ledger stops short",
  * which is nowhere on a stack brain, whose migrator runs before preflight. The count can be read with no cap of
  * this read's, and the row says how. A timeout's remedies name no migration by number.
@@ -1556,11 +1573,15 @@ const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration o
  * was answered with the cap alone, and a wait on a lock ends as one wherever the role's or the database's own
  * statement_timeout is no longer than this read's second for a lock: the row then told the operator to count a
  * table that a migration held. Every timeout that names no lock gets both answers now, a statement's among them.
+ *
+ * Review pass 5: which it was is read from the SQLSTATE the entry keeps (55P03 is a lock's). It was read from the
+ * message's English words, and a server whose lc_messages is another language says a lock's timeout in other words:
+ * the row then led with the cap. An entry with no SQLSTATE gets both answers.
  */
 export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
-    const timeout = /lock timeout/.test(u.message) ? PARTS_LOCKED : `${PARTS_CAPPED} ${PARTS_OR_LOCKED}`;
+    const timeout = u.sqlstate === "55P03" ? PARTS_LOCKED : `${PARTS_CAPPED} ${PARTS_OR_LOCKED}`;
     return unreadRow(u, { refused: PARTS_GRANT_FIX, timeout, reads: "settled_parts" });
   }
   if (f.pending === 0 && f.stale === 0) return { status: "ok", detail: "none pending" };
@@ -1569,6 +1590,64 @@ export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefin
   if (f.pending === 0) return { status: "ok", detail: `none pending; ${f.stale} stale — the list_settled_parts tool with status stale, or ${LIST} stale, shows each` };
   const oldest = f.oldestPendingS === null ? "at an unknown time" : `${ago(f.oldestPendingS)} ago`;
   return { status: "ok", detail: `${f.pending} pending, the oldest judged ${oldest}${f.stale ? `; ${f.stale} stale` : ""} — the list_settled_parts tool, or ${LIST}, shows each with its two quotes${f.stale ? " (status stale, or --parts stale, for the stale ones)" : ""}` };
+}
+
+/**
+ * What the migrator's re-run does not mend: a parts' table that was renamed (SMD-4446 PR 3a-3, review pass 4). Run on
+ * PostgreSQL 16, the re-run made a new, empty settled_parts with its primary key alone: the three indexes 151 and the
+ * listing's file make stayed on the renamed table, whose names they keep, the run exited 0, and a part's write then
+ * raised 42P10. The row then has an empty table to count, and reads ok.
+ *
+ * Review pass 5: the sentence leads the remedy. It stood after the re-run's, so an operator who ran the remedy's first
+ * sentence had made that table before reading this one. No row finds a parts' table that stands without its indexes,
+ * which is what a re-run reached another way leaves: SMD-4805.
+ */
+const PARTS_RENAMED = "First look for the table under another name. If it still stands, rename it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts): a re-run beside it makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails. If it stands under no name:";
+
+/**
+ * Preflight's settled parts row, every state of it decided here (SMD-4446 PR 3a-3, review pass 5). Three things are
+ * asked: whether settled_parts stands in public, by preflight's own question to the catalog, put after it read the
+ * ledger; whether the ledger records 151; and the record's read of the queue.
+ *
+ * - The question failed: a warning with its message, as the validity and the subject repository rows answer theirs.
+ * - No table, and the ledger records 151 (dropped by hand, lost in a restore, renamed): a failure. Where the ledger
+ *   could not be read, a warning that says so. Else the skip: 151 is not applied, whatever another schema holds
+ *   under the name.
+ * - The table stands: the record's row (settledPartsRow), the queue or why its read did not answer. A record that
+ *   saw no table at all, beside a catalog that now shows one, is a table made between the two reads, as a migration
+ *   committing makes it: a warning to run again, where the row said "migration 151 not applied" of a table it had
+ *   just seen.
+ *
+ * Passes 3 and 4 wrote these arms into preflight's block one at a time, and the fifth review found five more things
+ * in that branch, wrong or held by no row. They are one function so that test-server asks every cell of it;
+ * preflight's own rows hold that it is called with what preflight read. brain_info's row decides none of this: with
+ * no table it says so and names this row (settledPartsLine). One state the two still say differently: public's table
+ * gone and a table of the name in another schema. This row fails or skips by the ledger; the record, by its rule for
+ * every table it knows, calls the name not resolved for this role, and brain_info's row says that (SMD-4806).
+ */
+export function settledPartsCheck(c: {
+  /** Whether settled_parts stands in public, or the message of the question that failed. */
+  stands: boolean | { error: string };
+  /** Whether the ledger records 151: true, false (read and it does not, or no ledger stands), or why the ledger was not read. */
+  recorded: boolean | { unread: string };
+  queue: SettledPartsQueue | null;
+  unread: Unread | undefined;
+  /** Preflight's by-the-ledger remedy for 151 (its ledgerRemedy): the re-run, the apply, or both where the ledger was not read. */
+  remedy: string;
+}): { status: "ok" | "warn" | "skip" | "fail"; detail: string; fix?: string } {
+  if (typeof c.stands !== "boolean") return { status: "warn", detail: `could not verify: ${c.stands.error}`, fix: "The check asks the catalog whether settled_parts stands in public; the message says why it failed." };
+  if (!c.stands) {
+    const FAULTS = "every read and write of a settled part faults";
+    const fix = `${PARTS_RENAMED} ${c.remedy}`;
+    if (c.recorded === true) return { status: "fail", detail: `migration 151's settled_parts missing though the ledger records 151; ${FAULTS}`, fix };
+    if (c.recorded !== false) return { status: "warn", detail: `settled_parts missing, and ${c.recorded.unread}, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, fix };
+    return settledPartsRow(null, undefined);
+  }
+  if (c.queue === null && !c.unread) {
+    return { status: "warn", detail: "could not verify: settled_parts was made between this run's two reads (the brain's facts found no table, the catalog then one), as a migration committing makes it",
+      fix: "Run preflight again once the migrator has finished." };
+  }
+  return settledPartsRow(c.queue, c.unread);
 }
 
 /** The standing relations as the record carries them. */
@@ -2209,7 +2288,7 @@ export async function readDatabaseFacts(client: SqlClient, opts: ReadOptions = {
       } catch (e) {
         progress.pending.delete(g.field);
         g.clear();
-        facts.unread[g.field] = { reason: unreadReason(e), message: message(e) };
+        facts.unread[g.field] = unreadOf(e);
         if (g.table && !g.joins?.length && String((e as { errno?: unknown })?.errno ?? "") === "55P03") lockRefused.add(g.table);
       }
     }
@@ -2767,21 +2846,22 @@ function proposalsLine(db: DatabaseSummary): string {
 }
 
 /**
- * The Settled parts row (SMD-4446 PR 3a-3): the queue, none, or why it was not read. A brain with no table says
- * migration 151 is not applied, unless the record's own ledger fact says the brain is at 151 or past it: then the
- * table is gone from a brain that had it, and the row says so and names preflight, whose row fails there with the
- * remedy (review pass 4: this row said "not applied" a few rows under "Migrations: 161 applied", while preflight
- * on the same read failed). The fact is the ledger's highest number, absent where the ledger was not read.
+ * The Settled parts row (SMD-4446 PR 3a-3): the queue, none, or why it was not read. With no table it says so, names
+ * the migration that makes one, and points at preflight's row, where the ledger is asked whether that migration is
+ * recorded (settledPartsCheck).
+ *
+ * Review pass 5: this row decides nothing about a table that is not there. Pass 4 had it say "though the ledger is at
+ * migration …" from the ledger's highest number, which is what the record carries of the ledger, where preflight asks
+ * the ledger for 151 by name. The two rows then disagreed wherever the ledger was not read (this one said "not
+ * applied" as a fact) or records a later migration and not 151. One sentence that is true in each of those states
+ * takes no fact of the ledger, so the row cannot say "not applied" under a Migrations row that says otherwise.
  */
-export function settledPartsLine(db: Pick<DatabaseSummary, "settledParts" | "unread"> & { highestMigration?: number | null }): string {
+export function settledPartsLine(db: Pick<DatabaseSummary, "settledParts" | "unread">): string {
   const f = db.settledParts;
   if (f === null) {
     const u = db.unread.settledParts;
     if (u) return `? (${deniedObject(u.message)?.name ?? "settled_parts"} ${unreadWords(u)})`;
-    const at = db.highestMigration ?? null;
-    return at !== null && at >= 151
-      ? `no table, though the ledger is at migration ${pad3(at)} and 151 makes it — preflight's settled parts row says how to mend it`
-      : "no table — migration 151 is not applied";
+    return "no table — migration 151 makes it; preflight's settled parts row asks the ledger whether that migration is recorded here, and says what to do if it is";
   }
   // Read, the words are preflight's row's (settledPartsRow): one wording.
   return settledPartsRow(f, undefined).detail;
