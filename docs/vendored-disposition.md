@@ -103,6 +103,11 @@ exactly one disposition.
   SMD-2493; `local-brain-no-mcp`, also listed here, was retired by SMD-1800 instead).
 - **adjacent follow-up filed:** SMD-1929 (purge inherited NBJ brand/funnel assets under
   `dashboards/` + `docs/`, outside this triage's four directories; the `dashboards/` half retired with that category, SMD-3310).
+- **retired outside the four directories:** `skills/auto-capture-claude-code`, Alan Shurafa's Claude Code adapter for
+  Jared Irish's `skills/auto-capture` (SMD-4734). Its Stop hook read a transcript format Claude Code does not write, so
+  it captured nothing; the endpoint it would have posted to was upstream's Supabase Edge Function, which Daemonic Brain
+  never served. `recipes/session-capture-hook` replaces it; the prompt-only base skill stays (its fate is SMD-4802).
+  Not in the 87 above, which count `integrations/`, `recipes/`, `schemas/` and `docs/drafts/` alone.
 
 **Guard follow-ups (SMD-1924 verify item — "a newly vendored file redefining a core object
 fails CI"):**
