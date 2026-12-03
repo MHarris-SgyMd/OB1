@@ -1109,6 +1109,17 @@ export function createAssert(): {
 }
 
 /**
+ * What a condition threw, on the failed row's label: one line, at most 300 characters. It cannot throw itself
+ * (review pass 6: it read `message` and called String() bare, so a thrown value with no prototype, one whose
+ * toString throws, or an Error whose message is no string made the form throw after its catch, with no row and no
+ * tally, in both forms).
+ */
+const threwWords = (label: string, threw: unknown): string => {
+  let said: string;
+  try { said = threw instanceof Error && typeof threw.message === "string" ? threw.message : String(threw); } catch { said = `a thrown ${typeof threw} that cannot be printed`; }
+  return `${label} [threw: ${said.replace(/\s+/g, " ").slice(0, 300)}]`;
+};
+/**
  * A row whose condition reads into a value that may be of another shape: the condition is given as a function, and
  * one that throws while reading fails the row. Written inside assert()'s argument, the same read throws before
  * assert is called, and the suite ends at a TypeError with no tally and no later row (SMD-4446 PR 3a-2, review pass
@@ -1117,9 +1128,10 @@ export function createAssert(): {
  * promise handed over at run time fails the row (review pass 5: `() => unknown` took a promise as held, so a row
  * written to await passed whatever it found, and its rejection went unhandled). What a condition threw is said
  * after the failed row's label, so a value of another shape is told from one that was read and was wrong.
+ * What the form does not hold: a label's own reads, which are an argument and so are read before the form runs, and
+ * an awaited call between two rows. A throw there still ends the suite (review pass 6; SMD-4827 would contain one
+ * at the section).
  */
-const threwWords = (label: string, threw: unknown): string =>
-  `${label} [threw: ${(threw instanceof Error ? threw.message : String(threw)).replace(/\s+/g, " ").slice(0, 300)}]`;
 export const guarded = (assert: (cond: unknown, label: string) => void) => (cond: () => boolean, label: string): void => {
   let held = false;
   let threw: unknown;

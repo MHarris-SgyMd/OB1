@@ -1216,9 +1216,17 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
  * Whether a brain has the parts' store, and whether the role asking may read it: `has`, `reads`. The server group and
  * the worker group hold SELECT on settled_parts since 151 (db/config.mjs); a role that reads the proposals through
  * another group does not, and a status that read the parts unasked would fail where it ran before.
+ * And `lists`: whether the brain holds the parts' listing (161), by the six arguments the read calls it with
+ * (part-listing.ts's listParts), which a status line asks before it names --parts. A column of this one statement,
+ * as the queue's line reads 110 as a column of its own (SMD-4446 PR 3a-1, review pass 6: review pass 5 asked it in
+ * a statement of its own from part-listing.ts, a second question of the catalog on each status line, and
+ * db/rebuild.ts took that module and the store it imports for two strings).
  */
 export const PARTS_STORE_SQL = `SELECT to_regclass('public.settled_parts') IS NOT NULL AS has,
-       COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads`;
+       COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads,
+       to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists`;
+/** What a status line, or --parts itself, says on a brain that holds the parts' store and not their listing: the file to apply. */
+export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 161 (db/migrations/161_parts_listing.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>";
 /** The line a status prints for the parts where the role may not read them. */
 export const PARTS_UNREAD = "not read — this role holds no SELECT on settled_parts (the server group's and the worker group's since 151)";
 
