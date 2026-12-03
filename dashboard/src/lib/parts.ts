@@ -71,7 +71,7 @@ export const PARTS_ARE = 'Each is a statement in one thought that the other thou
  * it. Its last sentence turns false with the decision's controls (PR 3b), and test-parts-page.ts holds it by value.
  */
 export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them; nothing decides a part through a surface yet.`;
-/** Why an undecided part waits (the listing's WAITS line, its first clause). */
+/** Why an undecided part waits: the listing's WAITS line, which is this one clause since the listing's second review. */
 export const PART_WAITS = {
 	stale: 'a rebuild marked this part stale',
 	staleMoved: 'a rebuild marked this part stale, a text having moved since it was judged',

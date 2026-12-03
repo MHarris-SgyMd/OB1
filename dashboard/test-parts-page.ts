@@ -32,6 +32,7 @@ import { judgeKeyText } from '../server-portable/pass-key.ts';
 import { partListingRow as row, PART_ROW_IDS } from '../server-portable/test-support.ts';
 import { PART_STATUSES, PART_WAITS_KEY, PARTS_INTRO, partsPage, readParts } from './src/lib/parts.ts';
 import { restartOf } from './src/lib/restart.ts';
+import svelteConfig from './svelte.config.js';
 
 // The page as the server renders it, and its server load. `$lib` is written as the library's own path in what the
 // plugin loads: the page's compiled code and the load's source. `$app/paths` is stood in for, and so is the reader
@@ -49,20 +50,39 @@ const inLib = (code: string): string =>
 	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, _q: string, rest: string) =>
 		`${lead}${JSON.stringify(rest === 'server/rest' ? CORE : join(LIB, /\.[a-z]+$/.test(rest) ? rest : `${rest}.ts`))}`);
 /**
- * How the page is compiled here: for the server, and in runes mode, as the build compiles the GUI's own files
- * (svelte.config.js forces `runes: true` for them). Review pass 5: the option was not passed, so a component written
- * in the legacy syntax compiled here and failed only in the image's build.
+ * How a component is compiled here: for the server, with the options the build gives a file of the GUI's own, asked
+ * of svelte.config.js as the build asks it (its `dynamicCompileOptions`, which answers `runes: true` for every file
+ * outside node_modules). Review pass 5: the option was not passed, so a component written in the legacy syntax
+ * compiled here and failed only in the image's build. Review pass 6: one compile for the page and for the row's
+ * probe, with the config's own answer. The option stood in a constant typed here, which nothing held to the
+ * build's, and the row probed a call of its own: with the plugin's call written without the constant, or the
+ * config's option taken out, every row passed. What each file was compiled with is kept, and the row reads the
+ * page's.
  */
-const COMPILE = { generate: 'server', dev: false, runes: true } as const;
+type BuildOptions = Record<string, unknown>;
+const buildOptionsFor = async (filename: string): Promise<BuildOptions> => {
+	const ask = (svelteConfig as { vitePlugin?: { dynamicCompileOptions?: (data: { filename: string; code: string; compileOptions: BuildOptions }) => unknown } }).vitePlugin?.dynamicCompileOptions;
+	return ((await ask?.({ filename, code: '', compileOptions: {} })) as BuildOptions | undefined) ?? {};
+};
+/** What each component was compiled with, by its path under the dashboard. */
+const compiledWith: Record<string, BuildOptions> = {};
+const compileAsBuilt = async (source: string, filename: string): Promise<string> => {
+	const options: BuildOptions = { generate: 'server', dev: false, ...(await buildOptionsFor(filename)), filename };
+	compiledWith[filename.slice(import.meta.dir.length + 1)] = options;
+	return compile(source, options as never).js.code;
+};
 /** What the plugin gave Bun for each file it loaded, by the file's path under the dashboard. */
 const loaded: Record<string, string> = {};
 const keep = (path: string, code: string): string => (loaded[path.slice(import.meta.dir.length + 1)] = code);
+/** What `$app/state` gives the error page: the address, the status and the message, set by the row that renders it. */
+const errorState: { url: URL; status: number; error: { message: string } | null } = { url: new URL('http://gui.test/dashboard/'), status: 500, error: null };
 Bun.plugin({
 	name: 'the-page-compiled-for-the-server',
 	setup: (build) => {
-		build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({ contents: keep(path, inLib(compile(await Bun.file(path).text(), { ...COMPILE, filename: path }).js.code)), loader: 'js' }));
+		build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({ contents: keep(path, inLib(await compileAsBuilt(await Bun.file(path).text(), path))), loader: 'js' }));
 		build.onLoad({ filter: /\+page\.server\.ts$/ }, async ({ path }) => ({ contents: keep(path, inLib(await Bun.file(path).text())), loader: 'ts' }));
 		build.module('$app/paths', () => ({ exports: { base: '/dashboard' }, loader: 'object' }));
+		build.module('$app/state', () => ({ exports: { page: errorState }, loader: 'object' }));
 		build.module(CORE, () => ({ exports: { read: async (_event: unknown, _session: unknown, op: string, input: unknown) => { core.asked.push({ op, input }); return core.answer; } }, loader: 'object' }));
 	},
 });
@@ -71,6 +91,10 @@ const Page = (await import('./src/routes/parts/+page.svelte')).default;
 let load: ((event: never) => Promise<unknown>) | null = null;
 let loadFailed = '';
 try { ({ load } = (await import('./src/routes/parts/+page.server.ts')) as { load: (event: never) => Promise<unknown> }); } catch (e) { loadFailed = (e as Error).message.split('\n')[0]; }
+// The error page, inside a guard too: review pass 6 renders it for the way back it offers.
+let ErrorPage: typeof Page | null = null;
+let errorFailed = '';
+try { ErrorPage = (await import('./src/routes/+error.svelte')).default; } catch (e) { errorFailed = (e as Error).message.split('\n')[0]; }
 
 let pass = 0;
 let fail = 0;
@@ -122,23 +146,40 @@ console.log('▸ the suite itself');
 	// Review pass 4: and no module of the library imports through `$lib` itself. The row read the two files the plugin
 	// loads and said the suite needs no generated file: one such import in a module the page reaches is resolved
 	// through that file, or not at all. And the rewrite, on what it must not break.
+	// Review pass 6: every module of the library, its directories too, by its imports as Bun's own parser reads them.
+	// The row read the top-level files alone, by a match on their text: a module under src/lib/server was not read,
+	// and a comment that quotes the alias failed the row for a module the page never reaches.
 	const files = Object.keys(loaded).sort();
-	const aliased = readdirSync(LIB).filter((f) => f.endsWith('.ts') && /['"]\$lib\//.test(readFileSync(join(LIB, f), 'utf8')));
-	assert(files.join() === 'src/routes/parts/+page.server.ts,src/routes/parts/+page.svelte' && Object.values(loaded).every((code) => !/['"]\$lib\//.test(code))
+	const PARTS_FILES = ['src/routes/parts/+page.server.ts', 'src/routes/parts/+page.svelte'];
+	const scanner = new Bun.Transpiler({ loader: 'ts' });
+	const throughAlias = (source: string): boolean => scanner.scan(source).imports.some((i) => i.path === '$lib' || i.path.startsWith('$lib/'));
+	const modules = (readdirSync(LIB, { recursive: true }) as string[]).filter((f) => /\.(?:ts|js)$/.test(f)).sort();
+	const aliased = modules.filter((f) => throughAlias(readFileSync(join(LIB, f), 'utf8')));
+	assert(files.join() === ['src/routes/+error.svelte', ...PARTS_FILES].join() && Object.values(loaded).every((code) => !/['"]\$lib\//.test(code))
 			// The path as the rewrite writes it, a string literal (review pass 5: the row looked for the raw path, which a
 			// checkout under a path holding a quote or a backslash does not contain once it is written as a literal).
-			&& files.every((f) => loaded[f].includes(JSON.stringify(join(LIB, 'parts.ts')))) && loaded['src/routes/parts/+page.server.ts'].includes(JSON.stringify(CORE)) && aliased.length === 0
+			&& PARTS_FILES.every((f) => loaded[f]?.includes(JSON.stringify(join(LIB, 'parts.ts')))) && loaded['src/routes/parts/+page.server.ts'].includes(JSON.stringify(CORE))
+			&& loaded['src/routes/+error.svelte']?.includes(JSON.stringify(join(LIB, 'restart.ts')))
+			&& aliased.length === 0 && modules.includes(join('server', 'rest.ts')) && modules.includes('parts.ts')
+			&& throughAlias("import { a } from '$lib/a';\na();") && throughAlias("export const lazy = () => import('$lib/a' as string);") && !throughAlias("// reads '$lib/a' through the page\nimport { a } from './a';\na();")
 			&& inLib("import a from '$lib/parts';") === `import a from ${JSON.stringify(join(LIB, 'parts.ts'))};` && inLib('import N from "$lib/Note.svelte";') === `import N from ${JSON.stringify(join(LIB, 'Note.svelte'))};`
 			&& inLib("await import('$lib/format.ts')") === `await import(${JSON.stringify(join(LIB, 'format.ts'))})` && inLib("import { read } from '$lib/server/rest';") === `import { read } from ${JSON.stringify(CORE)};`,
-		`the page and its server load are loaded with \`$lib\` written as the library's own path, a string literal of its own, and the core's reader as this suite's stand-in; no module of the library imports through \`$lib\`; so the suite needs no generated file (${files.length} files loaded, ${aliased.length} of the library's through the alias)`);
+		`the page, its server load and the error page are loaded with \`$lib\` written as the library's own path, a string literal of its own, and the core's reader as this suite's stand-in; no module of the library, in its directories too, imports through \`$lib\`, by its imports and not by its text; so the suite needs no generated file (${files.length} files loaded, ${aliased.length} of the library's ${modules.length} modules through the alias)`);
 	// Review pass 5: the page is compiled as the build compiles the GUI's own files, in runes mode (svelte.config.js).
 	// The option was not passed here, so a component written in the legacy syntax compiled in this suite and was
 	// refused only by the image's build, in CI's stack job.
-	const legacy = (() => {
-		try { compile('<script>export let a = 1;</script>{a}', { ...COMPILE, filename: 'Legacy.svelte' }); return 'compiled'; } catch (e) { return String((e as Error).message ?? e).split('\n')[0]; }
+	// Review pass 6: by the suite's one compile, with what the config answers for the file. The row held a constant
+	// typed here and probed a call of its own, so the page could be compiled without the option, or the config's
+	// option taken out, with every row passing. It reads what the page itself was compiled with, and the probe goes
+	// through the same function.
+	const legacy = await (async () => {
+		try { await compileAsBuilt('<script>export let a = 1;</script>{a}', join(import.meta.dir, 'src/routes/Legacy.svelte')); return 'compiled'; } catch (e) { return String((e as Error).message ?? e).split('\n')[0]; }
 	})();
-	assert(COMPILE.runes === true && /runes mode/.test(legacy),
-		`the suite compiles a component as the build does, in runes mode: one in the legacy syntax is refused here (${legacy.slice(0, 90)})`);
+	const pageOptions = compiledWith['src/routes/parts/+page.svelte'] ?? {};
+	const packaged = await buildOptionsFor(join(import.meta.dir, 'node_modules/a-package/Component.svelte'));
+	assert(pageOptions.runes === true && pageOptions.generate === 'server' && compiledWith['src/routes/+error.svelte']?.runes === true && (await buildOptionsFor(join(import.meta.dir, 'src/routes/parts/+page.svelte'))).runes === true
+			&& !('runes' in packaged) && /runes mode/.test(legacy),
+		`the suite compiles a component as the build does, by what svelte.config.js answers for a file of the GUI's own: the page itself was compiled in runes mode, a package's component is left to its own, and a component in the legacy syntax is refused here (${legacy.slice(0, 90)})`);
 }
 
 console.log('▸ a part, each side under its own label');
@@ -150,11 +191,15 @@ console.log('▸ a part, each side under its own label');
 	const wantFlipped = [...HEAD, 'older · 2026-11-20 10:00 UTC · shows it', SHOWN, OLDER_BEGINS, 'newer · 2026-11-24 10:00 UTC · holds the statement', STATEMENT, NEWER_BEGINS, part('pending')];
 	assert(same(listed(flipped), wantFlipped), `where the newer thought holds the statement the labels and the quotes change sides, and the sides keep their order and first words (${diff(listed(flipped), wantFlipped)})`);
 	// Each side's link opens its own thought, under the GUI's base path.
+	// Review pass 6: whichever thought holds the statement. The row read the plain part alone, which the older thought
+	// holds: with a side's link naming the thought that holds the statement, every row passed, and on a part the newer
+	// thought holds each side's link opened the other thought.
 	const sides = plain.split('data-testid="side"').slice(1);
 	const holds = (html: string) => [...html.matchAll(/data-testid="side" data-holds="(true|false)"/g)].map((m) => m[1]).join();
-	assert(sides.length === 2 && holds(plain) === 'true,false' && holds(flipped) === 'false,true'
-			&& JSON.stringify(sides.map((s) => /<a [^>]*href="([^"]*)"/.exec(s)?.[1])) === JSON.stringify([`/dashboard/thoughts/${O}`, `/dashboard/thoughts/${N}`]),
-		`each side says in its markup whether it holds the statement, and its link opens its own thought under the GUI's path (${holds(plain)}; ${sides.map((s) => /<a [^>]*href="([^"]*)"/.exec(s)?.[1]).join(' ')})`);
+	const linksOf = (html: string) => html.split('data-testid="side"').slice(1).map((s) => /<a [^>]*href="([^"]*)"/.exec(s)?.[1]);
+	const OWN_LINKS = JSON.stringify([`/dashboard/thoughts/${O}`, `/dashboard/thoughts/${N}`]);
+	assert(sides.length === 2 && holds(plain) === 'true,false' && holds(flipped) === 'false,true' && JSON.stringify(linksOf(plain)) === OWN_LINKS && JSON.stringify(linksOf(flipped)) === OWN_LINKS,
+		`each side says in its markup whether it holds the statement, and its link opens its own thought under the GUI's path, whichever thought holds the statement (${holds(plain)}; ${linksOf(plain).join(' ')}; ${holds(flipped)}; ${linksOf(flipped).join(' ')})`);
 	// A quote in place is one run for the text's direction, its three pieces in the text's order, the quote marked.
 	const quotes = quotesOf(plain);
 	assert(quotes.length === 2 && /^in <span>In its text:<\/span> <bdi><span[^>]*>Plan for the exporter\. <\/span><mark[^>]*>«We ship the exporter by Friday»<\/mark><span[^>]*>\.<\/span><\/bdi>$/.test(quotes[0])
@@ -181,6 +226,11 @@ console.log('▸ a decided part');
 	const rejected = page([{ ...DECIDED, status: 'rejected' }]);
 	const wantRejected = [...HEAD, 'older · 2026-11-20 10:00 UTC · holds the statement', STATEMENT, OLDER_BEGINS, 'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('rejected 2026-11-28 09:00 UTC'), 'Decided by not recorded: no actor named the decision'];
 	assert(same(listed(rejected), wantRejected), `a rejected part whose decision named nobody says so, with no note and no moved line (${diff(listed(rejected), wantRejected)})`);
+	// Review pass 6: a decided part whose note is empty, or white space alone, prints no colon and no note. The
+	// library gives such a note as an empty text, not as none, and the line asks whether the text is one: with "not
+	// none" asked of it, every row passed and the part's line ended in a colon.
+	const emptyNoted = ['', ' \n\t '].map((note) => listed(page([{ ...DECIDED, review_note: note }])).find((l) => l.startsWith('Part ')) ?? 'no part line');
+	assert(emptyNoted.every((l) => l === part('accepted 2026-11-28 09:00 UTC')), `a decided part whose note is empty or white space alone prints its line with no colon and no note (${emptyNoted[0].slice(-40)})`);
 	// Review pass 3: a decided part beside a whole-thought proposal on its pair names it too (every part the suite
 	// showed beside one was undecided).
 	const decidedWhole = page([{ ...DECIDED, whole_id: W, whole_status: 'accepted', whole_verdict: 'newer_supersedes_older', whole_superseding_id: N }]);
@@ -202,10 +252,32 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 	// (the cleaner keeps blank glyphs that are no white space) starts no line where a page line starts. Measured in a
 	// browser by the review and by the pass; this row holds that no quote is set without it. The indent is an element
 	// around the quote's own, whose tag the readers here and in the smoke match as written.
+	// Review pass 6: one class owns the indent (app.css's others-text), and every line that prints a text another
+	// wrote carries it: the writer's word, the reason, each quote, each thought's first words, the part's line (the
+	// judge's key and a reviewer's note), who decided and the pass's note. The row asked quotes alone, under a
+	// comment in the page that said no such line starts where a page line starts, while a thought's first words, a
+	// judge's reason and a reviewer's note still did (the sixth review measured the first two in three engines).
+	// Each such text is planted as a word of its own, and the line that prints it is found by that word.
 	const indented = page([{}, STALE]);
-	const INDENTED = '<div class="pl-4 -indent-4"><div data-testid="quote" data-state="';
-	assert(count(indented, 'data-testid="quote"') === 4 && count(indented, INDENTED) === 4 && quotesOf(indented).length === 4,
-		`every quote is set with a hanging indent, in place or not, and is read by its own tag as before (${count(indented, INDENTED)} of ${count(indented, 'data-testid="quote"')})`);
+	const INDENTED = '<div class="others-text"><div data-testid="quote" data-state="';
+	const others = page([{ ...DECIDED, word: 'WORDX', reason: 'REASONX', statement: 'STATEMENTX', statement_before: 'BEFOREX ', statement_after: ' AFTERX', shown_by: 'SHOWNX', shown_by_before: null, shown_by_after: null, shown_by_in_text: false,
+		older_head: 'OLDERHEADX', newer_head: 'NEWERHEADX', judge_key: 'manual:JUDGEX', review_note: 'NOTEX', reviewed_by: 'NAMEX', reviewed_by_agent: true, reviewed_by_kind: 'operator',
+		whole_id: W, whole_status: 'rejected', whole_verdict: 'newer_supersedes_older', whole_by_pass: true, whole_note: 'settled by the pass: SETTLEX' }]);
+	/** The element whose line prints this word: the nearest div opened before it, or the one around a quote's own. */
+	const lineOf = (html: string, word: string): string => {
+		const at = html.indexOf(word);
+		if (at < 0) return `no line prints ${word}`;
+		let open = html.lastIndexOf('<div', at);
+		if (html.startsWith('<div data-testid="quote"', open)) open = html.lastIndexOf('<div', open - 1);
+		return html.slice(open, html.indexOf('>', open) + 1);
+	};
+	const PLANTED = ['WORDX', 'REASONX', 'STATEMENTX', 'BEFOREX', 'AFTERX', 'SHOWNX', 'OLDERHEADX', 'NEWERHEADX', 'JUDGEX', 'NOTEX', 'NAMEX', 'SETTLEX'];
+	const flush = PLANTED.filter((w) => !/^<div class="others-text[ "]/.test(lineOf(others, w)));
+	const pageSource = readFileSync(join(import.meta.dir, 'src/routes/parts/+page.svelte'), 'utf8');
+	assert(count(indented, 'data-testid="quote"') === 4 && count(indented, INDENTED) === 4 && quotesOf(indented).length === 4 && flush.length === 0 && count(others, '<div class="others-text') === 9
+			// The rule itself, in the stylesheet, and no copy of it typed on the page.
+			&& /\.others-text\s*\{\s*@apply pl-4 -indent-4;\s*\}/.test(readFileSync(join(import.meta.dir, 'src/app.css'), 'utf8')) && !/\bpl-4\b|-indent-4/.test(pageSource),
+		`every line that prints a text another wrote is set with the one hanging indent, the stylesheet's own: each quote, in place or not, read by its own tag as before, and the writer's word, the reason, each thought's first words, the part's line with the judge's key and the note, who decided and the pass's note (${count(indented, INDENTED)} of ${count(indented, 'data-testid="quote"')} quotes; ${PLANTED.length - flush.length} of ${PLANTED.length} planted texts; flush: ${flush.join(', ') || 'none'})`);
 	const states = quotesOf(stale);
 	assert(states.length === 2 && /^folded <span[^>]*>In other capitals or spacing than the part recorded:<\/span> <bdi>«We ship the exporter by Friday»<\/bdi>$/.test(states[0]) && /^gone <span[^>]*>No longer in its text:<\/span> <bdi>«the exporter shipped on Thursday»<\/bdi>$/.test(states[1])
 			&& /<div [^>]*role="note"[^>]*data-testid="ingested">/.test(stale) && count(stale, 'data-testid="ingested"') === 1
@@ -284,8 +356,27 @@ console.log('▸ the way back from a refusal');
 	assert(VIEWS.slice(0, 3).every((v) => said(at(v, 403)) === said(at(v, 400))) && at('/parts', 403) === null
 			&& VIEWS.every((v) => [401, 404, 500, 502, 504].every((status) => at(v, status) === null))
 			&& ['/proposals', '/search', '/parts/x', '/thoughts/x', ''].every((v) => at(v, 400) === null) && restartOf('/dashboard', '/parts', 400, new URLSearchParams()) === null
+			// Review pass 6: a path outside the base whose tail is a view's, under another base of the same length. The
+			// clause before this one is null with the guard or without it, the path being shorter than the base.
+			&& restartOf('/dashboard', '/otherbase/parts', 400, new URLSearchParams()) === null && restartOf('/dashboard', '/otherbase/thoughts', 400, new URLSearchParams()) === null
 			&& said(restartOf('', '/parts', 400, new URLSearchParams('limit=5'))) === 'The settled parts from their first page → /parts?limit=5',
 		'a way back is offered for a refusal the view can answer from its start: a 400 at each of the four, a 403 at the three older ones and not at the settled parts; none for a fault, for another page, or outside the GUI\'s path');
+	// Review pass 6: the error page itself, rendered. The way back is restart.ts's, which the rows above hold by value;
+	// which status the page hands it was held by nothing, since no suite rendered the page: with a 400 handed over
+	// whatever the status, every row passed, and a scope's refusal or a fault at the settled parts offered a way back.
+	const errorAt = (path: string, status: number): string => {
+		if (!ErrorPage) return `the error page was not loaded: ${errorFailed}`;
+		errorState.url = new URL(`http://gui.test${path}`);
+		errorState.status = status;
+		errorState.error = { message: 'the words of the refusal' };
+		try { return render(ErrorPage, { props: {} }).body.replace(/<!--[\s\S]*?-->/g, ''); } catch (e) { return `the error page threw: ${(e as Error).message}`; }
+	};
+	const backOf = (html: string): string => unescaped(/<a [^>]*href="([^"]*)"[^>]*data-testid="restart"/.exec(html)?.[1] ?? 'none');
+	const REFUSED_AT = `/dashboard/parts?status=rejected&limit=50&after=${CURSOR}`;
+	assert(backOf(errorAt(REFUSED_AT, 400)) === '/dashboard/parts?status=rejected&limit=50' && [403, 500, 504].every((status) => backOf(errorAt(REFUSED_AT, status)) === 'none')
+			&& backOf(errorAt('/dashboard/thoughts?after=x', 403)) === '/dashboard/thoughts' && backOf(errorAt('/dashboard/thoughts?after=x', 500)) === 'none'
+			&& [400, 403, 500].every((status) => count(errorAt(REFUSED_AT, status), 'data-testid="error"') === 1 && errorAt(REFUSED_AT, status).includes('the words of the refusal')),
+		`the error page offers the way back by the refusal's own status: at the settled parts for a 400, at the list's status and size, and not for a 403 or a fault; at browse for a 403 too and not for a fault (${backOf(errorAt(REFUSED_AT, 400))} | 403: ${backOf(errorAt(REFUSED_AT, 403))} | ${backOf(errorAt('/dashboard/thoughts?after=x', 403))})`);
 }
 
 console.log('▸ a whole-thought proposal on the pair');
@@ -391,10 +482,15 @@ console.log('▸ the page around the list');
 			&& lines(past).includes('No more accepted settled parts past this page.') && JSON.stringify(hrefs(past, 'first')) === JSON.stringify(['/dashboard/parts?status=accepted&limit=50']),
 		'an empty page says which empty it is and lists nothing; past a cursor it offers the first page of the same list');
 	const paged = page([{}], `status=accepted&limit=1&after=${CURSOR}`, { cursor: CURSOR, remaining: 7 });
+	// Review pass 6: the count by its mark, as the smoke reads the page for it (data-testid="remaining"). The row
+	// read the pager's line as text, so with the mark dropped or renamed every row here passed and the smoke failed
+	// in CI's stack job, as the fourth pass's first push did.
+	const remainingOf = (html: string): string => /<span [^>]*data-testid="remaining"[^>]*>([^<]*)<\/span>/.exec(html)?.[1] ?? 'no count by its mark';
 	assert(JSON.stringify(hrefs(paged, 'first')) === JSON.stringify(['/dashboard/parts?status=accepted&limit=1']) && JSON.stringify(hrefs(paged, 'next')) === JSON.stringify([`/dashboard/parts?status=accepted&limit=1&after=${CURSOR}`])
 			&& /rel="next"[^>]*data-testid="next"/.test(paged) && lines(paged).some((l) => l.endsWith('Next page7 more follow')) && lines(page([{}], 'limit=1', { cursor: CURSOR, remaining: 1 })).some((l) => l.endsWith('Next page1 more follows'))
-			&& count(page([{}]), 'data-testid="pages"') === 0,
-		`a page with more to follow links the next page by the core's cursor and says how many follow, a page that followed a cursor links the first, each with the list's filters at the path the page is given (the load's own path is the row above's); a whole list offers neither (${hrefs(paged, 'next')[0]})`);
+			&& remainingOf(paged) === '7 more follow' && remainingOf(page([{}], 'limit=1', { cursor: CURSOR, remaining: 1 })) === '1 more follows'
+			&& count(page([{}]), 'data-testid="pages"') === 0 && count(page([{}]), 'data-testid="remaining"') === 0,
+		`a page with more to follow links the next page by the core's cursor and says how many follow, under the mark the smoke reads the count by, a page that followed a cursor links the first, each with the list's filters at the path the page is given (the load's own path is the row above's); a whole list offers neither (${hrefs(paged, 'next')[0]}; ${remainingOf(paged)})`);
 	// The filter form: a GET to the page's own address, its two fields by the names the address is read by, the menu
 	// at the list's status and the size at the list's.
 	const form = /<form[\s\S]*?<\/form>/.exec(paged)?.[0] ?? '';

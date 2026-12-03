@@ -785,7 +785,10 @@ let searchWord = "";
   assert(listKeys(pages[8].html, "changes") === "action,at,changed,derivation,id,metadataKeys,metadataMore,present,supersedesAfter,supersedesBefore,text,thoughtId,who", `the change feed's data lists each change by its shown fields alone (${listKeys(pages[8].html, "changes")})`);
   assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
   // The settled parts' the same way (SMD-4446 PR 3d-1): the page's own fields, each part's, each side's and each
-  // quote's, and no other, so no thought's text rides whole in any of them (review pass 1: the sides were never opened).
+  // quote's, and no other (review pass 1: the sides were never opened). Of a thought's text they hold what the page
+  // prints: the part's quote with the context the listing gives, and the thought's first words, a hundred characters
+  // at most, so a thought that short rides whole there (review pass 6: this said no thought's text rides whole in
+  // any of them).
   const partsShape = shapeOf(pages[13].html, "parts", "sides", "quote");
   assert(pages[13].status === 200 && partsShape.root === "empty,first,next,parts,q,remaining"
       && (!partsListed

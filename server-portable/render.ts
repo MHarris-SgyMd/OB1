@@ -2876,10 +2876,14 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   const said = nameShown(r?.name);
   // What a row that names nobody can be is the row's to say, not the listing's (review pass 5: one flag for the
   // listing chose the sentence; PR 3a-1's review pass 6 took the sentence down to its own cut). Nothing recorded:
-  // in the proposals' listing the row may be from before 114. A name recorded that shows nothing, with no agent:
-  // 114's own trigger wrote the row, so it is not from before 114, and the sentence said it might be. (The store
-  // gives no reviewer for such a row since PR 3a-1's review pass 6, so its page says both causes; a value from a
-  // core built before that still carries one, and is answered here.) A part's row is never from before 114.
+  // in the proposals' listing the row may be from before 114 and have written no pointer. A name recorded that shows
+  // nothing, with no agent: the row carries a name, so that cause cannot hold, and the sentence said it might. Two
+  // things write the column. 114's trigger does at a decision; and 114's backfill gives a row decided before 114 the
+  // name its decision's audit row carries, reading only rows whose decision wrote a pointer. So a row that carries a
+  // name can be from before 114, and cannot be one that wrote no pointer (review pass 6: the reason given here was
+  // that 114's own trigger wrote the row, so it is not from before 114). (The store gives no reviewer for such a row
+  // since PR 3a-1's review pass 6, so its page says both causes; a value from a core built before that still carries
+  // one, and is answered here.) A part's row is never from before 114.
   const listed = !decision && of === "proposal";
   if (!r) return listed ? `${NO_ACTOR} (a raw call), or it was made before migration 114 and wrote no pointer` : NO_ACTOR;
   if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;

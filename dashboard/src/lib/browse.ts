@@ -66,9 +66,10 @@ const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as reado
 /**
  * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
  * rather than sent. One rule for the lists whose cursor has that shape, this one and the settled parts page (the
- * change feed's cursor is an audit row's id, read by a pattern of its own).
+ * change feed's cursor is an audit row's id, read by a pattern of its own). The module's own, not exported (review
+ * pass 6): a list that read its cursor by the shape alone would read it untrimmed, which is what cursorIn mended.
  */
-export const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
+const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 /**
  * A cursor as an address gives it: trimmed, as the core's reader trims one (list-cursor.ts), then asked for a
  * cursor's shape; undefined where it has none. One reader for both lists (review pass 5 of SMD-4446 PR 3d-1: the

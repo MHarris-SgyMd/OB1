@@ -5,8 +5,9 @@
  * It imports nothing, so the operator GUI's build takes this file alone (server-portable/Dockerfile's
  * dashboard-build stage, held by test-server [36h]) and the settled parts page cleans a text with the listing's own
  * code. Until SMD-4446 PR 3d-1's review pass 2 the page kept a copy, typed by hand, which nine texts held to this
- * one. consolidate.ts, where the cleaner lived, imports it from here and exports it again: its readers are as they
- * were.
+ * one. consolidate.ts, where the cleaner lived, imports it from here and exports it again for the readers that still
+ * take it there (consolidate-decide.ts, subject.ts and db/'s scripts); render.ts reads it here (review pass 6: this
+ * said its readers are as they were).
  */
 
 /**

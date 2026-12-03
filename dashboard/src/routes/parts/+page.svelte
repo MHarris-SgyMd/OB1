@@ -44,10 +44,10 @@
 			<ol class="space-y-4" data-testid="parts" data-sveltekit-preload-data="off" data-sveltekit-reload>
 				{#each data.parts as p (p.id)}
 					<li class="border-t border-white/5 pt-3 text-sm space-y-2 min-w-0" id="part-{p.id}" data-testid="part">
-						<div class="[overflow-wrap:anywhere]">
+						<div class="others-text [overflow-wrap:anywhere]">
 							<span class="font-semibold">{p.group}</span> — the writer’s word: {p.word}
 						</div>
-						{#if p.reason}<div class="text-text-muted [overflow-wrap:anywhere]">Reason: {p.reason}</div>{/if}
+						{#if p.reason}<div class="others-text text-text-muted [overflow-wrap:anywhere]">Reason: {p.reason}</div>{/if}
 						{#each p.sides as s (s.label)}
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]" data-testid="side" data-holds={s.holds}>
 								<div class="text-text-muted">{s.label} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''} · {s.holds ? 'holds the statement' : 'shows it'}</div>
@@ -55,16 +55,24 @@
 								{#if s.ingested}<div class="text-xs text-amber-300" role="note" data-testid="ingested">{PART_INGESTED}</div>{/if}
 								<!-- The quote in its thought's text as the text stands: the thought's own words either side, the quote
 								     marked. The three pieces are one run for the text's direction (bdi): they are consecutive words of
-								     one thought, laid out by its own letters and apart from the page's. Review pass 2: each piece was a
-								     run of its own, so a right-to-left text's pieces stood in reverse order; no piece holds a direction
-								     control, which the library drops (review pass 1). The line's first words are the page's own in every
+								     one thought, laid out apart from the page's. Review pass 2: each piece was a run of its own, so a
+								     right-to-left text's pieces stood in reverse order; no piece holds a direction control, which the
+								     library drops (review pass 1). The run takes its direction from its first strong letter, and that
+								     is wherever the listing's context begins: a text all in one direction reads in its own order, and
+								     a text of two scripts can be drawn in the direction of the word its context opens on, its words out
+								     of their order (review pass 6: this said the run is laid out "by its own letters"; SMD-4835 has
+								     the direction a side's runs should take). The line's first words are the page's own in every
 								     state, outside the run: a text that reads as one of them cannot stand first (review pass 3).
-								     A hanging indent, on an element around the quote's own (review pass 5): every line after the first
-								     stands a step in from the page's own lines of this side, the label above and "The thought begins"
-								     below. A text can pad its words onto a line of their own, since the cleaner keeps blank glyphs that
-								     are no white space (U+3164, U+2800); that line began where a page line begins, in a label's size and
-								     colour. It starts no such line now. The quote's own tag is as it was: the suites read it as written. -->
-								<div class="pl-4 -indent-4"><div data-testid="quote" data-state={s.quote.state}>
+								     A hanging indent (app.css's others-text), on an element around the quote's own (review pass 5):
+								     every line after the first stands a step in from the page's own lines. A text can put words on a
+								     line of their own, by blank glyphs the cleaner keeps (U+3164, U+2800) or by its direction; that
+								     line began where a page line begins, in a page line's size and colour. Review pass 6: the indent
+								     was on the quote alone, and this said "it starts no such line now" while a thought's first words,
+								     a judge's reason and a reviewer's note still did. Every line here that prints a text another wrote
+								     carries the one class: the writer's word, the reason, each quote, each thought's first words, the
+								     part's line (the judge's key and a reviewer's note), who decided, and the pass's note. The quote's
+								     own tag is as it was: the suites read it as written. -->
+								<div class="others-text"><div data-testid="quote" data-state={s.quote.state}>
 									{#if s.quote.state === 'in'}
 										<span>{s.quote.said}</span> <bdi><span class="text-text-muted">{s.quote.lead}</span><mark class="bg-transparent text-inherit font-semibold">«{s.quote.words}»</mark><span class="text-text-muted">{s.quote.trail}</span></bdi>
 									{:else}
@@ -72,16 +80,16 @@
 									{/if}
 								</div></div>
 								<!-- The thought itself, by its first words (the listing's "begins"): its page has its whole text and its trust. -->
-								<div class="text-xs text-text-muted">The thought begins: <a class="hover:text-primary-light underline" href="{base}/thoughts/{s.id}"><bdi>{s.begins || s.id}</bdi></a></div>
+								<div class="others-text text-xs text-text-muted">The thought begins: <a class="hover:text-primary-light underline" href="{base}/thoughts/{s.id}"><bdi>{s.begins || s.id}</bdi></a></div>
 								{#if s.supersededBy}
 									<div class="text-xs text-text-muted" data-testid="superseded-by">Superseded by <a class="hover:text-primary-light underline font-mono" href="{base}/thoughts/{s.supersededBy}">{s.supersededBy}</a>{s.supersededByOther ? `, the ${s.supersededByOther} thought of this pair` : ''}</div>
 								{/if}
 							</div>
 						{/each}
-						<div class="text-xs text-text-muted [overflow-wrap:anywhere]">
+						<div class="others-text text-xs text-text-muted [overflow-wrap:anywhere]">
 							Part <span class="font-mono">{p.id}</span> — judged by {p.judgeKey} {when(p.judgedAt)} · {p.status}{p.reviewedAt ? ` ${when(p.reviewedAt)}` : ''}{p.reviewNote ? `: ${p.reviewNote}` : ''}
 						</div>
-						{#if p.decidedBy !== null}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {p.decidedBy}</div>{/if}
+						{#if p.decidedBy !== null}<div class="others-text text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {p.decidedBy}</div>{/if}
 						{#if p.waits !== null}
 							<div class="text-xs text-amber-300 [overflow-wrap:anywhere]" data-testid="waits">Waits: {p.waits}.</div>
 						{/if}
@@ -97,7 +105,7 @@
 								This pair also holds a whole-thought proposal, {p.whole.said}: proposal <span class="font-mono" data-testid="whole-id">{p.whole.id}</span>. The <a href="{base}/proposals?status={p.whole.listedUnder}&limit=200#proposal-{p.whole.id}" class="hover:text-primary-light underline" data-testid="whole-link">proposals page</a> lists the 200 most confident {p.whole.listedUnder === 'all' ? '' : `${p.whole.listedUnder} `}proposals, and has this one if it is among them.
 							</div>
 							<!-- Why the pass settled it, in the settle's own note, as the listing prints it under its WHOLE line (review pass 3). -->
-							{#if p.whole.settleNote !== null}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="whole-note">The settle’s note: {p.whole.settleNote}</div>{/if}
+							{#if p.whole.settleNote !== null}<div class="others-text text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="whole-note">The settle’s note: {p.whole.settleNote}</div>{/if}
 						{/if}
 					</li>
 				{/each}

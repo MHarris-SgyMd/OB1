@@ -8192,9 +8192,12 @@ console.log("\n[34] list_supersession_proposals names who decided each decided r
   assert(keyless.includes("\n   decided by: consolidate, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)")
       && nameless.includes("\n   decided by: an agent with no name, operator"),
     "the listing: a keyless run's decision and an agent with no name, each in the listing's words");
-  // SMD-4446 PR 3d-1, review pass 5. A row that names nobody says what that row can be. A name recorded that shows
-  // nothing, with no agent, was written by 114's own trigger, the only writer of the column, so it cannot be "made
-  // before migration 114": the listing said that of it, one sentence for every such row. A row that records nothing
+  // SMD-4446 PR 3d-1, review pass 5. A row that names nobody says what that row can be. One with a name recorded
+  // that shows nothing, and no agent, carries a name, so it cannot be one "made before migration 114" that "wrote no
+  // pointer": the listing said that of it, one sentence for every such row. (Review pass 6: the reason given was
+  // that 114's own trigger is the only writer of the column. 114's backfill writes it too, for a row decided before
+  // 114 whose decision wrote a pointer: a row that carries a name can be from before 114, and cannot be one that
+  // wrote no pointer.) A row that records nothing
   // keeps both causes (the row above). And a name of more unseen characters than the line prints is none either: it
   // was cut first, and the cut's own ellipsis is a character a reader can see, so it printed as a name of "…".
   const ZW = String.fromCodePoint(0x200b);
@@ -8204,7 +8207,7 @@ console.log("\n[34] list_supersession_proposals names who decided each decided r
       && lastLine({ name: ZW.repeat(200), agentRecorded: true, kind: "operator", kindNow: "operator" }) === "   decided by: an agent with no name, operator"
       && lastLine({ name: `op ${"k".repeat(200)}`, agentRecorded: true, kind: "operator", kindNow: "operator" }) === `   decided by: ${`op ${"k".repeat(200)}`.slice(0, 80)}…, operator`
       && lastLine({ name: `${ZW.repeat(79)}k${"x".repeat(40)}`, agentRecorded: true, kind: "operator", kindNow: "operator" }) === `   decided by: ${ZW.repeat(79)}k…, operator`,
-    `a decided row whose recorded name shows nothing, with no agent, is a raw call's and never "made before migration 114"; a name of more unseen characters than the line prints is none, and a name is cut at 80 with the cut's mark (${shownNothing[0]})`);
+    `a decided row whose recorded name shows nothing, with no agent, is said a raw call's, without the cause a row that carries a name cannot have, "made before migration 114 and wrote no pointer"; a name of more unseen characters than the line prints is none, and a name is cut at 80 with the cut's mark (${shownNothing[0]})`);
   // A stale row (reopened, 067) names none though the page read them; a page from a REST core before PR 2 (no
   // reviewersRead) says neither a line nor the short-of-114 note (review pass 1 of PR 2).
   const stale = page(true, [row("00000000-0000-4000-8000-0000000033c4", "stale", null)]).content[0].text;
@@ -9669,17 +9672,48 @@ console.log("\n[36h] The dashboard's build stage copies every module the dashboa
   // every module a smoke reaches must load with no package and no alias. The job's comment gave that as its reason
   // and named two modules that import nothing; the smoke reaches seven, and no check walked from it: a package
   // imported by any of them passed every offline suite and failed in the stack job alone.
-  const NAMED = /(?:^|[\n;])\s*(?:import|export)\s+(?!type\s)(?:[^'"]*?\sfrom\s+)?['"]([^.'"][^'"]*)['"]/g;
-  const NAMED_DYNAMIC = /\bimport\s*\(\s*['"]([^.'"][^'"]*)['"]\s*\)/g;
-  const namedIn = (text: string): string[] => [...text.matchAll(NAMED), ...text.matchAll(NAMED_DYNAMIC)].map((m) => m[1]).filter((n) => !/^(?:node:|bun(?::|$))/.test(n));
-  assert(JSON.stringify(namedIn('import { a } from "svelte";\nimport type { B } from "kit";\nimport { c } from "$lib/c";\nimport { d } from "node:fs";\nimport { e } from "bun";\nconst f = await import("pkg");\nimport { g } from "./g.ts";')) === JSON.stringify(["svelte", "$lib/c", "pkg"]),
-    "the matcher for a package or an alias reads a static and a dynamic import of one, and passes over a type's import, a relative path and the runtime's own modules");
+  // Review pass 6: a module's imports by Bun's own parser, as [28] reads them, and the specifier sorted after. The
+  // walk read two patterns of its own for a package or an alias and the older two above for its edges, and six
+  // forms passed them, one of them a form this repository writes (deploy/auth/target.ts's `await import(name as
+  // string)`): a dynamic import in a template literal, one behind a cast, an alias behind a cast, an import with no
+  // space about its braces, one over several lines with an apostrophe in a comment inside it, and a `require()`. A
+  // module reached only through such an import was never read. The parser reads the first five, and gives a type's
+  // import and prose in a comment as no import, which is what the runtime loads. Its scan names no `require()` call
+  // (Bun 1.4.3 gives `require.resolve` alone), so a module that names the runtime's `require` at all is refused:
+  // the parser's printer opens such a module with a line of its own, which the word in a text, a comment, a method
+  // or a local of that name does not bring. The row below holds both readings to their samples.
+  const parser36 = new Bun.Transpiler({ loader: "ts", target: "bun" });
+  /** What a module loads at run time, as the parser names it: every import, export-from and import() of a text. */
+  const loadsOf = (source: string): string[] => parser36.scan(source).imports.map((i) => i.path);
+  /** Whether a module names the runtime's own `require`, read as the ES module an import makes it; or `import.meta.require`. */
+  const requiresIn = (source: string): boolean => parser36.transformSync(`${source}\nexport {};`).startsWith("var {require}=import.meta;") || /\bimport\.meta\.require\b/.test(parser36.transformSync(source));
+  const relativeTo = (n: string) => /^\.{1,2}\//.test(n);
+  /** A package or an alias: neither a relative path nor one of the runtime's own modules. */
+  const namedIn = (source: string): string[] => loadsOf(source).filter((n) => !relativeTo(n) && !/^(?:node:|bun(?::|$))/.test(n));
+  const FORMS36 = ['import { a } from "svelte";', 'import type { B } from "kit";', 'import { type C } from "kit";', 'export type { D } from "kit";', 'import { c } from "$lib/c";', 'import { d } from "node:fs";', 'import { e } from "bun";',
+    'const f = await import("pkg");', 'import { g } from "./g.ts";', 'export { h } from "../h.ts";', "// import it from 'prose'",
+    // Five of the six the patterns passed over; the sixth is requiresIn's.
+    "const j = await import(`tpl`);", "const k = await import('cast' as string);", "import{l}from'tight';", "import {\n  m, // it's here\n} from 'apos';", "const n = await import('$lib/n' as string);",
+    "const o = await import('./o.ts' as string);"].join("\n");
+  const NO_REQUIRE = ['export const said = "call require(\'x\') never"; // require("y")', 'export const tpl = `require("z") ${1}`;', "export const o = { require: (n: string) => n };",
+    'export function local(require: (n: string) => string) { return require("w"); }'].join("\n");
+  assert(JSON.stringify(namedIn(FORMS36).sort()) === JSON.stringify(["$lib/c", "$lib/n", "apos", "cast", "pkg", "svelte", "tight", "tpl"])
+      && JSON.stringify(loadsOf(FORMS36).filter(relativeTo).sort()) === JSON.stringify(["../h.ts", "./g.ts", "./o.ts"])
+      && requiresIn("import { a } from './a.ts';\na();\nconst i = require('req');") && requiresIn("const i = require('req');") && requiresIn("export const lazy = () => require('./p.ts');")
+      && requiresIn("export const r = import.meta.require('./q.ts');") && !requiresIn(NO_REQUIRE) && !requiresIn(FORMS36),
+    `a module's imports are read by Bun's own parser: a static and a dynamic import of a package or an alias, in a template literal, behind a cast, with no space about its braces or over several lines with an apostrophe in a comment; a type's import, prose in a comment and the runtime's own modules are none, and a relative path is an edge; and a module that names the runtime's require is told from one that holds the word in a text, a comment, a method or a local (${namedIn(FORMS36).sort().join(",")})`);
   const smokes = readdirSync(join(ROOT, "dashboard")).filter((f) => /^smoke.*\.ts$/.test(f)).map((f) => join(ROOT, "dashboard", f));
   const smokeQueue = [...smokes], smokeReached = new Set<string>(), unloadable: string[] = [];
   for (let i = 0; i < smokeQueue.length; i++) {
-    const file = smokeQueue[i], source = readFileSync(file, "utf8");
-    unloadable.push(...namedIn(source).map((n) => `${relative(ROOT, file)} imports ${n}`));
-    for (const spec of importsOf(source)) {
+    const file = smokeQueue[i];
+    let loads: string[];
+    try {
+      const source = readFileSync(file, "utf8");
+      loads = loadsOf(source);
+      if (requiresIn(source)) unloadable.push(`${relative(ROOT, file)} names require(), whose file this walk cannot read`);
+    } catch (e) { unloadable.push(`${relative(ROOT, file)} is not read by the parser: ${(e as Error).message.split("\n")[0].slice(0, 80)}`); continue; }
+    unloadable.push(...loads.filter((n) => !relativeTo(n) && !/^(?:node:|bun(?::|$))/.test(n)).map((n) => `${relative(ROOT, file)} imports ${n}`));
+    for (const spec of loads.filter(relativeTo)) {
       const base = resolve(dirname(file), spec);
       const target = [base, `${base}.ts`].find((t) => existsSync(t) && /\.(ts|mjs|js)$/.test(t));
       if (!target) { unloadable.push(`${relative(ROOT, file)} imports ${spec}, which is no file`); continue; }
@@ -9690,7 +9724,7 @@ console.log("\n[36h] The dashboard's build stage copies every module the dashboa
     }
   }
   assert(smokes.length >= 1 && smokeReached.has("dashboard/src/lib/parts.ts") && smokeReached.has("dashboard/src/lib/browse.ts") && smokeReached.has("server-portable/one-line.ts") && unloadable.length === 0,
-    `the GUI's smoke loads with nothing installed: no module it reaches imports a package or an alias (${smokes.length} smoke file(s), ${smokeReached.size} modules reached: ${[...smokeReached].sort().join(", ")}; ${unloadable.join("; ") || "none unloadable"})`);
+    `the GUI's smoke loads with nothing installed: no module it reaches imports a package or an alias, or names require(), by the parser's own reading of each (${smokes.length} smoke file(s), ${smokeReached.size} modules reached: ${[...smokeReached].sort().join(", ")}; ${unloadable.join("; ") || "none unloadable"})`);
 }
 
 console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pending stale finding's statements read leniently, its age, level and maker from the newest; the first read beside the priorities, a second only for what 122 named that it did not ask, a level's source among them; a failed read every mark null and the priorities as read; past the reach counted apart; the agenda's items and plan_context's board marked under the deadline, the knowledge's marks reused, their order unchanged; the words, the source's mark, one day and today; the compact value and the notes once");
@@ -12621,8 +12655,12 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && gui.beginsShown(`${ch(0x200b)}words`, false).endsWith("words") && shown({ older_head: ch(0x200b), older_head_more: true }).sides[0].begins === "",
     "a thought whose first words are zero-width characters alone has none to show, marked as going on or not; one that has words after them keeps them");
   const flipped = shown({ holder: "newer" });
-  assert(flipped.sides[0].holds === false && flipped.sides[0].quote.words === "the exporter shipped on Thursday" && flipped.sides[1].holds === true && flipped.sides[1].quote.words === "We ship the exporter by Friday" && flipped.sides.map((s) => s.label).join() === "older,newer",
-    "where the newer thought holds the statement the quotes change sides, and the sides keep their order, older first");
+  // Review pass 6: and each side is its own thought, whichever holds the statement. No row read a side's id on such a
+  // part: with a side named by the thought that holds the statement, every row passed, and each side's link opened
+  // the other thought.
+  assert(flipped.sides[0].holds === false && flipped.sides[0].quote.words === "the exporter shipped on Thursday" && flipped.sides[1].holds === true && flipped.sides[1].quote.words === "We ship the exporter by Friday" && flipped.sides.map((s) => s.label).join() === "older,newer"
+      && flipped.sides.map((s) => s.id).join() === `${part().older.id},${part().newer.id}` && plain.sides.map((s) => s.id).join() === `${part().older.id},${part().newer.id}` && part().older.id !== part().newer.id,
+    "where the newer thought holds the statement the quotes change sides, and the sides keep their order, older first, each its own thought");
   // Each side says whether its own text has moved since the part was judged.
   const edits = [shown({ older_edited: true }), shown({ newer_edited: true }), shown({ older_edited: true, newer_edited: true })].map((r) => r.sides.map((x) => x.edited).join("/"));
   assert(edits.join(" ") === "true/false false/true true/true" && plain.sides.every((x) => x.edited === false), `a side whose text has moved since the part was judged says so, each side its own (${edits.join(" ")})`);
@@ -12820,6 +12858,9 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   const handed = (name: string) => gui.partRow({ ...part(DECIDED), reviewer: { name, agentRecorded: false, kind: null, kindNow: null } } as never).decidedBy;
   assert(begins(97) === `${ZWSP.repeat(97)}Re…` && begins(98) === `${ZWSP.repeat(98)}R…` && [99, 100, 150, 199].every((n) => begins(n) === "" && begins(n, true) === "")
       && gui.beginsShown(`${ZWSP.repeat(98)}R`, false) === `${ZWSP.repeat(98)}R` && gui.beginsShown(`${ZWSP.repeat(98)}R`, true) === `${ZWSP.repeat(98)}R…`
+      // Review pass 6: the cut is by code point, as shownLine's is held to be: a character of two UTF-16 units at the
+      // cut is kept or dropped whole (with the first words cut by UTF-16 units, every row passed).
+      && gui.beginsShown(`${"a".repeat(98)}${ch(0x1f600)}${ch(0x1f600)}b`, false) === `${"a".repeat(98)}${ch(0x1f600)}…` && gui.beginsShown(`${"a".repeat(99)}${ch(0x1f600)}`, false) === `${"a".repeat(99)}${ch(0x1f600)}`
       && [1, 79, 80, 81, 200].every((n) => handed(ZWSP.repeat(n)) === "not recorded: no actor named the decision")
       && handed(`${ZWSP.repeat(78)}k${"x".repeat(40)}`) === `${ZWSP.repeat(78)}k…, no agent id recorded` && handed(`${ZWSP.repeat(79)}k`) === `${ZWSP.repeat(79)}k, no agent id recorded`
       && handed(`${ZWSP.repeat(79)}k${"x".repeat(40)}`) === `${ZWSP.repeat(79)}…, no agent id recorded`,

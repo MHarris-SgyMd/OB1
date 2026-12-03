@@ -2913,8 +2913,9 @@ jobs:
       # parts (each quote in its thought's text, a page of one walked by Next),
       # the workers, the
       # query log (the smoke's own search in it) and a thought rendered from the
-      # REST core under the write key, all but the thought and a 404 under the
-      # read key; each list's data holding the fields it shows alone; the key
+      # REST core under the write key; under the read key all but the status
+      # and the thought, and a 404 for a thought the brain does not hold; each
+      # list's data holding the fields it shows alone; the key
       # in no page, header, script or cookie; and sign-out, a
       # second sign-in and the per-key cap each ending a session on the
       # server. With --writes (SMD-3322), a thought of the smoke's own,

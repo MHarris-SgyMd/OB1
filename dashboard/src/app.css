@@ -51,4 +51,14 @@ h1, h2, h3 {
 	.button {
 		@apply px-3 py-2 rounded-lg bg-primary-strong hover:bg-primary text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-light;
 	}
+	/* A line of the settled parts page that prints a text another wrote: a thought's words, a judge's word, reason
+	   and key, a reviewer's name and note, the pass's note. A hanging indent: its lines after the first stand a step
+	   in from the page's own lines. Such a text can put words on a line of their own, by blank glyphs the cleaner
+	   keeps (U+3164, U+2800) or by its direction, and that line would start where a page line starts, in a page
+	   line's size and colour. One owner (SMD-4446 PR 3d-1, review pass 6): the two utilities were typed on the
+	   quote's element alone, and a thought's first words, a judge's reason and a reviewer's note started their later
+	   lines flush. test-parts-page.ts holds the rule and every line that carries it. */
+	.others-text {
+		@apply pl-4 -indent-4;
+	}
 }
