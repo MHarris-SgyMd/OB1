@@ -133,7 +133,7 @@ export type RunRecord = {
    * field reads its run's start plus a day (step 8's lease), a bound the real end is never before.
    */
   leaseEnd?: string;
-  /** How a settled run's claim came to end (cut 3b-3b review pass 1): the runner released it, the brain had already ended it (board-sync, an operator, a take-over), the brain had no such claim (review pass 2), or its token was gone so it couldn't be released (`lost`, review pass 3). A published run's comment says which. */
+  /** How a settled run's claim came to end (cut 3b-3b review pass 1): the runner released it, the brain had already ended it (board-sync, an operator, a take-over), the brain had no such claim (review pass 2), or its token was gone so it couldn't be released (`lost`, review pass 3). A published run's comment says which. On any record it also means no claim is held: a token left beside it is deleted, and classify never reads it as held (review pass 4). */
   claimEnd?: "released" | "ended" | "gone" | "lost";
   /**
    * A renewal of a run that stopped during its publish said its claim is no longer the runner's (taken over, revived

@@ -490,6 +490,13 @@ export async function selfCheck(): Promise<number> {
         await liveRun(ro.input);
         chmodSync(roRun.dir, 0o700);
         ok(existsSync(tokenPath(roDir)) && readRecord(roRun.dir).owed.some((o) => o.kind === "release"), "an ended release whose record write fails: the token kept, the release still owed in the record");
+        const relRoDir = join(root, "released-ro");
+        const relRo = makeInput(relRoDir, { brain: "stable", claim: "claimed", release: "released", onRelease: () => chmodSync(relRoRun.dir, 0o500) }, {}, null, { claimId: undefined });
+        const relRoRun = runOf("released-ro-run", "work-failure");
+        relRo.input.deps.run = async () => relRoRun;
+        await liveRun(relRo.input);
+        chmodSync(relRoRun.dir, 0o700);
+        ok(existsSync(tokenPath(relRoDir)) && readRecord(relRoRun.dir).owed.some((o) => o.kind === "release"), "a release that lands, its record write failing: the token kept too, so step 0 releases again and reads its own reason");
         const mark = publishing("mark-fails", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
         chmodSync(mark.run.dir, 0o500);
         await liveRun(mark.input);

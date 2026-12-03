@@ -32,7 +32,7 @@ type FetchScenario = {
   /** The renewal's answer (cut 3b-3b): renewed, renewed on a closed ticket, revived with another claim made meanwhile or with those unreadable, ended (by board-sync on a closed ticket), the work claimed, the registry unable to attribute the key, or a broken transport. */
   renew?: "renewed" | "closed" | "revived" | "unreadable" | "ended" | "ended-closed" | "claimed" | "unattributed" | "refused" | "notfound" | "error";
   /** The ticket's claims, listed (cut 3b-3b review pass 1): only the run's own, another renewed after the lease's end, or a list that fails. */
-  list?: "own" | "other" | "fail" | "paged" | "noown";
+  list?: "own" | "other" | "fail" | "paged" | "noown" | "released-own" | "released-other";
 };
 function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { url: string; body: string }[] } {
   const calls: { url: string; body: string }[] = [];
@@ -64,6 +64,8 @@ function stubFetch(s: FetchScenario, seq: string[]): { fetch: Fetch; calls: { ur
       seq.push("list");
       if (s.list === "fail") return resp(500, { message: "boom" });
       const c = (id: string, claimedAt: string, renewedAt: string | null) => ({ id, issue: "SMD-9", piece: null, holder: id === "claim-1" ? "agent-runner" : "someone", holderKind: "agent", label: "l", claimedAt, renewedAt, expiresAt: "2026-12-09T00:00:00Z", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" });
+      // `released-own` / `released-other`: the runner's claim released, with the reason its record owes or another.
+      if (s.list === "released-own" || s.list === "released-other") return resp(200, { claims: [{ ...c("claim-1", "2026-11-01T00:00:00Z", null), releasedAt: "2026-11-02T00:00:00Z", releasedBy: s.list === "released-own" ? "agent-runner" : "board-sync", releaseReason: s.list === "released-own" ? "agent-runner run x" : "SMD-9 closed: Done", state: "released" }], truncated: false, cursor: null });
       // `noown`: another claim, and not the runner's own (a listing that lost it).
       if (s.list === "noown") return resp(200, { claims: [c("claim-2", "2026-10-01T00:00:00Z", null)], truncated: false, cursor: null });
       // `paged`: the other claim on a second page, behind a cursor.
@@ -1224,6 +1226,41 @@ export async function selfCheck(): Promise<number> {
       ok(rv.claimEnd === "lost" && isFinished(rv) && updates(z.seq).length === 0 && comments(z.gqlCalls) === 0 && !z.seq.includes("release"), "a release owed whose token a person deleted: not read as its own release landing; the claim said lost, the ticket left as it is");
     });
 
+    await section("a token gone with its release owed: the brain's row says whose end it was (records from before the token was kept)", async () => {
+      const legacy = () => world(settled("work-failure", [{ kind: "release", why: "r", at: "t", reason: "agent-runner run x" }, { kind: "move", why: "m", at: "t", to: "Backlog" }, { kind: "label", why: "l", at: "t" }, { kind: "comment", why: "c", at: "t" }]), false);
+      const w = legacy();
+      const x = deps(w, { list: "released-own" });
+      await reconcile(x.d);
+      ok(readRecord(w.dir).claimEnd === "released" && updates(x.seq).join() === "update:st-bl:labels" && comments(x.gqlCalls) === 1 && isFinished(readRecord(w.dir)), "released with the reason its record owes: the runner's own release, the hand-back done");
+      const v = legacy();
+      const y = deps(v, { list: "released-other" });
+      await reconcile(y.d);
+      ok(readRecord(v.dir).claimEnd === "ended" && updates(y.seq).length === 0 && comments(y.gqlCalls) === 0, "released some other way: an ended claim, the ticket left as it is");
+      const u = legacy();
+      const z = deps(u, { list: "fail" });
+      await reconcile(z.d);
+      ok(readRecord(u.dir).owed.some((o) => o.kind === "release") && updates(z.seq).length === 0 && comments(z.gqlCalls) === 0, "the claims unlisted: the release owed, retried, nothing written meanwhile");
+      const pub = world((r) => { r.step = "publish"; r.head = H; }, false);
+      const p = deps(pub, {}, {}, [], {}, { prs: [] });
+      const rp = await reconcile(p.d);
+      ok(p.seq.includes("gh:prsFrom") && rp.reports[0]?.kind === "publishing" && readRecord(pub.dir).outcome === null, "a run stopped during its publish, its token gone: GitHub read first, not settled blind");
+    });
+
+    await section("a read or write that throws while settling a published run holds the ticket's writes", async () => {
+      if (process.getuid?.() === 0) {
+        console.log("  - root ignores a directory's mode: this case runs as anyone else");
+        return;
+      }
+      const w = pubWorld((r) => { r.owed = [{ kind: "comment", why: "c", at: "t", about: "pr-link" }]; });
+      const x = deps(w, { renew: "claimed", onRenew: () => chmodSync(w.dir, 0o500) }, {}, [], {}, { pr: "open", head: H });
+      const res = await reconcile(x.d);
+      chmodSync(w.dir, 0o700);
+      ok(comments(x.gqlCalls) === 0 && updates(x.seq).length === 0 && reconcileLines(res).some((l) => l.includes("stopped on an error")), "the settle's write failing after a take-over: nothing written to the ticket");
+      const leftover = world((r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.claimEnd = "released"; r.owed = []; });
+      const lr = await reconcile(deps(leftover).d);
+      ok(!hasToken(claimsDir(leftover.runnerDir), "claim-1") && reconcileLines(lr).some((l) => l.includes("deleted a token left")), "a finished record with a token left beside it: the token deleted, and the tick says so");
+    });
+
     await section("past the lease's end, every way the check stops short holds the ticket's writes back", async () => {
       const owing = (r: RunRecord) => { r.leaseEnd = "2026-11-15T00:00:00Z"; r.owed = [{ kind: "comment", why: "c", at: "t", about: "pr-link" }]; };
       const w = pubWorld(owing);
@@ -1251,7 +1288,7 @@ export async function selfCheck(): Promise<number> {
       const y = deps(v, {}, {}, [], {}, { pr: "closed", head: H });
       await reconcile(y.d);
       const rv = readRecord(v.dir);
-      ok(rv.prEnd?.state === "closed" && rv.handed === "left" && updates(y.seq).length === 0 && commentBody(y.gqlCalls).includes("closed without merging") && commentBody(y.gqlCalls).includes("left it as it is") && isFinished(rv), "closed: its claim released and branch deleted, but the ticket neither moved nor relabelled, and the comment says so");
+      ok(rv.prEnd?.state === "closed" && updates(y.seq).join() === "update:-:labels" && commentBody(y.gqlCalls).includes("closed without merging") && commentBody(y.gqlCalls).includes("no longer its own") && !commentBody(y.gqlCalls).includes("Someone moved") && isFinished(rv), "closed: its claim released and branch deleted, the ticket's state left but labelled for a person, the comment saying why truly");
     });
 
     await section("ticketNow: whom a ticket is assigned or delegated to, as Linear names them", async () => {
