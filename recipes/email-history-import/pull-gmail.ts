@@ -129,13 +129,6 @@ interface OAuthClient {
   client_secret: string;
 }
 
-interface GmailLabel {
-  id: string;
-  name: string;
-  type: string;
-  messagesTotal?: number;
-}
-
 async function loadCredentials(): Promise<OAuthClient> {
   let json: { installed?: OAuthClient } & Partial<OAuthClient>;
   try {
@@ -191,6 +184,8 @@ function windowToQuery(window: string): string {
   return `after:${y}/${m}/${d}`;
 }
 
+// ─── Email Processing ────────────────────────────────────────────────────────
+
 interface GmailMessage {
   id: string;
   threadId: string;
@@ -198,8 +193,6 @@ interface GmailMessage {
   payload: unknown;
   internalDate: string;
 }
-
-// ─── Email Processing ────────────────────────────────────────────────────────
 
 interface ProcessedEmail {
   gmailId: string;
@@ -213,7 +206,10 @@ interface ProcessedEmail {
   wordCount: number;
 }
 
-/** The message as this recipe ingests it, or null when the shared cleaner skips it. Exported for recipes/_shared/test-gmail.mjs. */
+/**
+ * The message as this recipe ingests it, or null when the shared cleaner skips
+ * it. Exported for recipes/_shared/test-gmail.mjs.
+ */
 export function processEmail(msg: GmailMessage): ProcessedEmail | null {
   const cleaned = cleanMessageBody(msg);
   if (!cleaned.ok) return null;

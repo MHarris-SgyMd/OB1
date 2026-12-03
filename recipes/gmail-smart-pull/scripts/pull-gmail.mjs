@@ -460,7 +460,8 @@ function buildDateQuery(args) {
 
 // ─── Message to email record ────────────────────────────────────────────────
 
-// Returns { ok: true, email } on success or { ok: false, reason } on skip.
+// Returns { ok: true, email } on success, or cleanMessageBody's skip as it is:
+// { ok: false, reason }, with wordCount on a too_short one.
 // Exported for recipes/_shared/test-gmail.mjs.
 export function processEmail(msg, labelMap) {
   const cleaned = cleanMessageBody(msg);
@@ -877,8 +878,8 @@ async function main() {
 }
 
 // Run only as the entry script: recipes/_shared/test-atomize-text.mjs imports
-// atomizeEmail, and test-gmail.mjs processEmail. Bun sets import.meta.main; elsewhere compare real paths, so a
-// run through a symbolic link still starts.
+// atomizeEmail, and test-gmail.mjs processEmail. Bun sets import.meta.main;
+// elsewhere compare real paths, so a run through a symbolic link still starts.
 if (import.meta.main ?? (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(__filename))) {
   main().catch((err) => {
     console.error("Fatal:", err.stack || err.message);

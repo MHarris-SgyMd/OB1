@@ -65,7 +65,7 @@ function httpGet(host, port, path) {
   });
 }
 
-/** The status code a raw HTTP request (any request target) gets, or the connection's error. */
+/** The status code a raw HTTP request (any request target) gets, the connection's error, or "no reply" after three seconds. */
 function rawStatus(host, port, text) {
   return new Promise((resolve) => {
     const sock = connect({ host, port });
@@ -106,7 +106,7 @@ async function freePort() {
   return port;
 }
 
-/** "pending", or the settled outcome, after the event loop has had a turn. */
+/** The settled outcome if the promise settles within 50 ms, else "pending". */
 async function settled(promise) {
   const PENDING = Symbol("pending");
   const got = await Promise.race([
@@ -299,7 +299,7 @@ console.log("\n[4] authorize: the cached token, its refresh, and the consent flo
   const refreshed = await withFetch(() => json({ access_token: "renewed", expires_in: 3600, token_type: "Bearer" }), () => authorize(CREDS, { tokenPath }));
   assert(refreshed.value === "renewed" && loadToken(tokenPath).access_token === "renewed", "one with less is refreshed, and the refresh saved");
 
-  /** Start the consent flow against `reply`; resolves to { consentUrl, flow } once the URL is handed out. */
+  /** Start the consent flow against `reply`; resolves to { consentUrl, flow, failed } once the URL is handed out, `failed` saying why when it isn't. */
   const startConsent = async (reply, callbackPort, extra = {}) => {
     let opened;
     const urlHandedOut = new Promise((r) => { opened = r; });
@@ -345,7 +345,7 @@ console.log("\n[5] gmailFetch retries what Google says to retry, and only that")
     const r = await withFetch(replies([json({}, 503), json({}, 429, { "Retry-After": "7" }), json({ ok: 1 })]), () => gmailFetch("tok", "/labels", { sleep: s.sleep }));
     assert(r.value?.ok === 1 && r.calls.length === 3, "a 503 then a 429 then a 200: three tries, and the 200's body");
     assert(s.waits.length === 2 && s.waits[0] >= 2000 && s.waits[0] < 2500 && s.waits[1] === 7000, `backoff with jitter first, then Retry-After's seconds (waited ${s.waits.join(", ")})`);
-    assert(r.calls[0].url === "https://gmail.googleapis.com/gmail/v1/users/me/labels" && r.calls[0].init.headers.Authorization === "Bearer tok", "each try sends the bearer token to the Gmail API");
+    assert(r.calls[0].url === "https://gmail.googleapis.com/gmail/v1/users/me/labels" && r.calls[0].init.headers.Authorization === "Bearer tok", "the first try sends the bearer token to the Gmail API");
   }
   {
     const s = noSleep();
@@ -388,13 +388,13 @@ console.log("\n[6] listing pages through each label, and counts each message onc
     return json({ messages: ids.map((id) => ({ id, threadId: "t" })) });
   }, () => listMessages("tok", ["SENT", "My Label"], "", 3));
   assert(JSON.stringify(across.value?.map((m) => m.id)) === JSON.stringify(["m1", "m2", "m3"]), "the limit holds across labels, not per label");
-  const capped = await withFetch((url) => json({ messages: byLabel.SENT.map((id) => ({ id })) }), () => listMessages("tok", ["SENT"], "", 2));
+  const capped = await withFetch(() => json({ messages: byLabel.SENT.map((id) => ({ id })) }), () => listMessages("tok", ["SENT"], "", 2));
   assert(capped.value?.length === 2 && capped.calls[0].url.includes("maxResults=2"), "the limit caps the request and the result");
 }
 
 console.log("\n[7] email-history-import reads either credentials.json shape, and still runs as the entry script");
 {
-  // A copy of the recipe beside a copy of this module, so its credentials.json
+  // A copy of the recipe beside a copy of gmail.mjs, so its credentials.json
   // and token.json (read from the script's own folder) stay out of the checkout.
   const tree = join(scratch, "tree");
   mkdirSync(join(tree, "_shared"), { recursive: true });
