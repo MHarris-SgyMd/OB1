@@ -173,7 +173,7 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   if (unreviewed !== null) lines.push(unreviewed);
   lines.push(
     result.outcome === null && unpublished?.over
-      ? `The run passed the gate, but it was not published: ${unpublished.words}. A person or another holder has acted on the ticket since the run began, so the runner ${unpublished.released === "lost" ? "let go of its claim (its token was gone, so it couldn't release it: the claim ends when its lease does)" : unpublished.released === "ended" ? "found its claim already ended (by board-sync, an operator, or a take-over)" : unpublished.released ? "released its claim" : "let go of its claim (the release is owed, and retried)"}, ${relabelled === true ? "labelled the ticket for a person" : relabelled === false ? "is to label the ticket for a person (that is owed, and retried)" : "left its labels as they were set"}, and left its state as it is.`
+      ? `The run passed the gate, but it was not published: ${unpublished.words}. A person or another holder has acted on the ticket since the run began, so the runner ${unpublished.released === "lost" ? "let go of its claim (its token was gone, so it couldn't release it: the claim ends when its lease does, unless it is someone else's already)" : unpublished.released === "gone" ? "found no such claim in the brain to release" : unpublished.released === "ended" ? "found its claim already ended (by board-sync, an operator, or a take-over)" : unpublished.released ? "released its claim" : "let go of its claim (the release is owed, and retried)"}, ${relabelled === true ? "labelled the ticket for a person" : relabelled === false ? "is to label the ticket for a person (that is owed, and retried)" : "left its labels as they were set"}, and left its state as it is.`
       : result.outcome === null && unpublished !== null
       ? `The run passed the gate, but it was not published: ${unpublished.words}. ${labelSentence(relabelled)}`
       : result.outcome === null
@@ -370,6 +370,11 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
         r.owed.push(...res.owed);
         r.stop = { step: res.step, final: false, acted: false, pushed: res.pushed, unsent: res.unsent };
         if (pushed !== "no") r.pushed = pushed;
+        // A try that stopped before its push is uncounted, as step 0's are, its stall's start kept (review pass 4).
+        if (res.step === "precheck" || res.step === "renew") {
+          r.publishTries = 0;
+          r.publishStalledSince = new Date().toISOString();
+        }
       });
       if (kept) {
         owed.push(...res.owed.map((o) => `${o.kind}: ${o.why}`));
@@ -500,9 +505,9 @@ async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, c
  */
 /**
  * `released`: the claim released, its release owed (false), not releasable, its token gone (`lost`, cut 3b-3c review
- * pass 2), or found already ended by someone else (`ended`, review pass 3).
+ * pass 2), found already ended by someone else (`ended`, review pass 3), or not in the brain (`gone`, review pass 4).
  */
-export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean | "lost" | "ended" };
+export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean | "lost" | "ended" | "gone" };
 
 /** An owed step for the run's record, its words masked of tokens and cut short; a move's target, a release's reason and whether its hand-back stands, a branch's commit and a comment's kind kept whole beside them. */
 export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason" | "stands" | "sha" | "about"> = {}): OwedStep {

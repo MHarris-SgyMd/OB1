@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_TRIES, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
+import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_HOURS, PUBLISH_TRIES, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
@@ -1358,6 +1358,7 @@ export async function selfCheck(): Promise<number> {
       const uw = owedWorld((r) => { r.publishInput = { ...r.publishInput!, leftIn: "unknown" }; r.owed.push(link); });
       await reconcile(withPub(deps(uw, {}, {}, [], {}, { prs: [] }), stubPub(uw, RES({ published: true, pushed: true, prNumber: 23, prUrl: "u", step: "done", owed: [link] }), false).pub).d);
       const ur = readRecord(uw.dir);
+      ok(ur.publishMoved === true, "a published retry: the move said made or owed, once (review pass 4)");
       ok(ur.owed.some((o) => o.kind === "move" && o.to === "In Progress") && ur.owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "its move at the claim may not have landed: the move to In Progress owed, and the PR link's comment the publish owed kept once (review pass 1)");
       const twice = owedWorld((r) => { r.publishInput = { ...r.publishInput!, leftIn: "unknown" }; r.owed.push({ kind: "move", why: "m", at: "t", to: "In Progress" }); });
       await reconcile(withPub(deps(twice, { brain: "stable" }, { updateOk: false }, [], {}, { prs: [] }), stubPub(twice, RES({ published: true, pushed: true, prNumber: 26, prUrl: "u", step: "done" }), false).pub).d);
@@ -1454,7 +1455,7 @@ export async function selfCheck(): Promise<number> {
       await reconcile(gx.d);
       ok(gp.calls.length === 0 && readRecord(gone.dir).outcome === "handed-over" && !gx.seq.includes("release") && updates(gx.seq).join() === "update:-:labels" && comments(gx.gqlCalls) === 1, "its token gone: handed over, labelled and told, nothing released (review pass 1)");
       const gc = commentBody(gx.gqlCalls);
-      ok(readRecord(gone.dir).claimEnd === "lost" && gc.includes("token for its claim is gone") && !gc.includes("released its claim") && !gc.includes("another claim holds"), "its comment says the token was gone and the claim couldn't be released, and the record says the claim was lost (review pass 2)");
+      ok(readRecord(gone.dir).claimEnd === "lost" && gc.includes("unless it is someone else's already") && gc.includes("token for its claim is gone") && !gc.includes("released its claim") && !gc.includes("another claim holds"), "its comment says the token was gone and the claim couldn't be released, and the record says the claim was lost (review pass 2)");
       for (const [what, more] of [["at the cap", (r: RunRecord) => { r.publishTries = PUBLISH_TRIES; }], ["its body gone too", () => {}]] as const) {
         const g2 = owedWorld(more, what !== "its body gone too");
         rmSync(join(claimsDir(g2.runnerDir), "claim-1.json"));
@@ -1502,6 +1503,22 @@ export async function selfCheck(): Promise<number> {
       const outage = owedWorld();
       for (let k = 0; k < PUBLISH_TRIES + 2; k++) await reconcile(withPub(deps(outage, {}, {}, [], {}, { prs: [] }), stubPub(outage, OWED("precheck", { leaseRenewed: false })).pub).d);
       ok(readRecord(outage.dir).outcome === null && readRecord(outage.dir).publishTries === 1, "an outage of the check's reads over more ticks than the cap: no tries used, nothing handed back (review pass 3)");
+      ok(readRecord(outage.dir).publishStalledSince === "2026-12-02T00:00:00.000Z", "its stall's start kept, from its first uncounted try (review pass 4)");
+      const counted = owedWorld((r) => { r.publishStalledSince = "2026-12-01T00:00:00.000Z"; });
+      await reconcile(withPub(deps(counted, {}, {}, [], {}, { prs: [] }), stubPub(counted, OWED("pr", { pushed: true })).pub).d);
+      ok(readRecord(counted.dir).publishTries === 2 && readRecord(counted.dir).publishStalledSince === undefined, "a try that stopped at its draft PR: counted, its stall cleared (review pass 4)");
+      for (const [what, hours, settled] of [["47 hours", 47, false], [`${PUBLISH_STALL_HOURS} hours`, PUBLISH_STALL_HOURS, true]] as const) {
+        const st = owedWorld((r) => { r.publishStalledSince = new Date(Date.parse("2026-12-02T00:00:00Z") - hours * 3600_000).toISOString(); r.stop = { step: "precheck", final: false, acted: false, pushed: false, unsent: false }; });
+        const stp = stubPub(st, OWED("precheck", { leaseRenewed: false }));
+        const stx = withPub(deps(st, {}, {}, [], {}, { prs: [] }), stp.pub);
+        await reconcile(stx.d);
+        if (settled) ok(stp.calls.length === 0 && readRecord(st.dir).outcome === "work-failure" && readRecord(st.dir).notes.some((n) => n.includes(`${PUBLISH_STALL_HOURS} hours`)) && commentBody(stx.gqlCalls).includes("the runner's tries didn't get it done") && (stx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("the runner's tries didn't get it done"), `stopped before its push for ${what}: handed back without another try, said why (review pass 4)`);
+        else ok(stp.calls.length === 1 && readRecord(st.dir).outcome === null, `stopped before its push for ${what}: tried again`);
+      }
+      const goneClaim = owedWorld((r) => { r.claimLost = { at: "t", why: "The brain has no such claim any more" }; });
+      const gcx = withPub(deps(goneClaim, { release: "notfound" }, {}, [], {}, { prs: [] }), stubPub(goneClaim, OWED()).pub);
+      await reconcile(gcx.d);
+      ok(readRecord(goneClaim.dir).claimEnd === "gone" && commentBody(gcx.gqlCalls).includes("found no such claim in the brain") && !commentBody(gcx.gqlCalls).includes("released its claim"), "a claim the brain no longer has: its comment says so, never that the runner released it (review pass 4)");
       const renewOwed = owedWorld();
       await reconcile(withPub(deps(renewOwed, {}, {}, [], {}, { prs: [] }), stubPub(renewOwed, OWED("renew", { leaseRenewed: false })).pub).d);
       ok(readRecord(renewOwed.dir).publishTries === 1, "a renewal that didn't land: not counted (review pass 3)");
@@ -1556,6 +1573,7 @@ export async function selfCheck(): Promise<number> {
       const fu1 = withPub(deps(fu, {}, { state: { name: "Backlog", type: "backlog" } }, [], {}, { prs: [{ number: 32, url: "https://github.com/owner/name/pull/32", createdAt: "2099-01-01T00:00:00Z" }], pr: "open", head: H }), stubPub(fu, OWED()).pub);
       await reconcile(fu1.d);
       ok(readRecord(fu.dir).pushed === undefined && readRecord(fu.dir).pr === 32, "adopted: its pushed dropped with its stop");
+      ok(readRecord(fu.dir).publishMoved === true, "adopted: the move said made or owed, once (review pass 4)");
       ok(fu1.seq.includes("update:st-ip:-") && !readRecord(fu.dir).owed.some((o) => o.kind === "move"), "adopted with its claim's move maybe missed: the move to In Progress owed, and made (review pass 2)");
       const halfU = owedWorld((r) => { r.pr = 33; r.publishInput = { ...r.publishInput!, leftIn: "unknown" }; });
       const hux = deps(halfU, {}, { state: { name: "Backlog", type: "backlog" } }, [], {}, { pr: "open", head: H });

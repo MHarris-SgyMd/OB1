@@ -160,6 +160,12 @@ export type RunRecord = {
    * (`publishInput.leftIn`), was made or owed (cut 3b-3c review pass 3): once, so a move that lands isn't owed again.
    */
   publishMoved?: true;
+  /**
+   * When the publish's tries first stopped before their push (the check before publishing, or its renewal, unreadable),
+   * uncounted (cut 3b-3c review pass 4): cleared by a try that reaches its push. Step 0 hands the run back once it is
+   * older than its bound (reconcile.ts PUBLISH_STALL_HOURS), so a lasting fault doesn't hold the ticket for good.
+   */
+  publishStalledSince?: string;
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

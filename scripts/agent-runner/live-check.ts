@@ -718,6 +718,10 @@ export async function selfCheck(): Promise<number> {
       pc.input.piece = "PR 2";
       await liveRun(pc.input);
       ok(readRecord(pc.run.dir).publishInput?.piece === "PR 2", "the claim's piece kept for a retry");
+      const pre = publishing("owed-precheck", { step: "precheck", owed: [{ kind: "publish", why: "the check threw", at: "t" }], reason: "the check threw" });
+      pre.input.deps.stepZero = true;
+      await liveRun(pre.input);
+      ok(readRecord(pre.run.dir).publishTries === 0 && typeof readRecord(pre.run.dir).publishStalledSince === "string", "a try stopped at its check: uncounted, its stall's start kept (review pass 4)");
       const fo = publishing("final-owing", { ...OWED_PUSH, handToPerson: true });
       fo.input.deps.stepZero = true;
       const fr = await liveRun(fo.input);

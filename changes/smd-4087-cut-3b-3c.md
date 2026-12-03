@@ -26,7 +26,7 @@ Cut 3b-3c of SMD-4087. Cut 3b-3a built step 0's reconcile of dead runs and owed 
   - Its record stays open, with where it stopped (`stop`, `pushed`).
   - The live result's stage is `owed`, and `live-run.ts` exits 0 on it (`exitOf`).
   - A record that can't be written then is handed back, as before. So is a PR body that can't be kept, as the runner's own error.
-- **Step 0 retries it (`reconcile.ts`, given `publish`: the live run's own wiring).** A run that stopped during its publish, with its PR not on GitHub, is retried from its record, the try counted before it is made, with a stop saying its push may have run (a try that stops before its push, a read unavailable, is uncounted after):
+- **Step 0 retries it (`reconcile.ts`, given `publish`: the live run's own wiring).** A run that stopped during its publish, with its PR not on GitHub, is retried from its record, the try counted before it is made, with a stop saying its push may have run (a try that stops before its push, a read unavailable, is uncounted after, the live run's own too, and such stops are bounded at 48 hours, `PUBLISH_STALL_HOURS`, then handed back as at the cap):
   - **published:** its record names its PR, owing what the publish owed and the move to In Progress if the claim's may not have landed; the next tick reads it as a published run's. A PR found from its branch, or recorded by publish.ts before a stop (the live try's too), ends the owed publish, owing the same move once (`publishMoved`);
   - **owed again:** it stays owed, its claim renewed if the try didn't renew it. After the fifth try in all (`PUBLISH_TRIES`), the next tick reads GitHub for a PR first, then hands it back as a stopped publish, its comment saying the runner's tries didn't get it done;
   - **the ticket closed:** the claim released, the ticket left as it is;
@@ -39,10 +39,10 @@ Cut 3b-3c of SMD-4087. Cut 3b-3a built step 0's reconcile of dead runs and owed 
 **Why.** Until now any publish short of a PR, owed or final, was handed back as a work failure. One GitHub outage at the push took the ticket from the runner for good, and a person had to delete the pushed branch before it could run again. A retry needs what the first try had in memory, so the record keeps it. The cap stops a push GitHub answers 403 (an archived repo, a suspended App) from being retried forever: it leaves no ref line, so the client reads it as one to retry.
 
 **Held, for cut 3b-3c.**
-- `reconcile-check.ts --self-check`, 334 (260): a retry that publishes, with what the first try had (its piece and lease among it) and what it then owes; one owed again, counted, renewed once, and the cap a tick later; a ticket closed (each settled type), gone, moved or unreadable before a settle with no try; an outage of the check's reads over more ticks than the cap; a ticket closed, someone's act and a final stop; a claim recorded lost (to the ticket's closing too), a body or commit gone, a token gone, unread or another claim's, the brain down, the PR lookup failed, a record from before its inputs were kept, no publish wiring, and the App's PR found first, its owed publish dropped.
-- `live-check.ts --self-check`, 148 (138): an owed publish left owed once step 0 runs, and handed back before; its record keeping what a retry needs and its body beside it; its words before step 0 runs; a final stop, a body that can't be kept and a record that can't be written then, each handed back.
+- `reconcile-check.ts --self-check`, 341 (260): a retry that publishes, with what the first try had (its piece and lease among it) and what it then owes; one owed again, counted, renewed once, and the cap a tick later; a ticket closed (each settled type), gone, moved or unreadable before a settle with no try; an outage of the check's reads over more ticks than the cap, and its 48-hour bound; a ticket closed, someone's act and a final stop; a claim recorded lost (to the ticket's closing too), a body or commit gone, a token gone, unread or another claim's, the brain down, the PR lookup failed, a record from before its inputs were kept, no publish wiring, and the App's PR found first, its owed publish dropped.
+- `live-check.ts --self-check`, 149 (138): an owed publish left owed once step 0 runs, and handed back before; its record keeping what a retry needs and its body beside it; its words before step 0 runs; a final stop, a body that can't be kept and a record that can't be written then, each handed back.
 - `live-run.ts --self-check`, 128 (127): `exitOf`.
-- 100 deliberate breakages (mutants) of this cut's mechanisms, every pass's specs rerun together: all killed. Eleven survived the build's first run, ten of them gaps in the new tests, pinned; one was the exit code on the `--execute` path no suite drives, now `exitOf`, pinned.
+- 113 deliberate breakages (mutants) of this cut's mechanisms, every pass's specs rerun together: all killed. Eleven survived the build's first run, ten of them gaps in the new tests, pinned; one was the exit code on the `--execute` path no suite drives, now `exitOf`, pinned.
 
 **Review passes.**
 
@@ -66,9 +66,14 @@ Cut 3b-3c of SMD-4087. Cut 3b-3a built step 0's reconcile of dead runs and owed 
 | 3 | A claim recorded lost with its token gone, or found ended at its release, was told as released by the runner | cold read | the token checked first; the comment reads how the claim ended |
 | 3 | A PR the live try's publish.ts recorded before the live run settled never owed the move to In Progress | cold read | owed at the tick's start, once (`publishMoved`) |
 | 3 | A ticket moved to another team was said as closed or deleted; a closed check's note named an unconfirmed ticket | cold read, run-it lane | reworded |
+| 4 | Pass 3's uncounted tries had no bound: a check failing for a lasting reason held the ticket and its claim for good, nothing said (both lanes) | cold read, run-it lane | 48 hours of them hand it back as at the cap |
+| 4 | The live run's own try was counted though it stopped before its push, so the cap came after four pushes | run-it lane, cold read | uncounted, its stall's start kept |
+| 4 | A claim the brain no longer had was told as released by the runner; the token-gone words overstated how the claim ends (both lanes) | cold read, run-it lane | `gone` words; the qualifier |
+| 4 | No test pinned a try stopped at its draft PR as counted, or the move said once on adopt and on a published retry | cold read | pinned |
 
 **Not taken.**
-- The cap counts tries, not time. How long a ticket waits on five tries is the schedule's pace (cut 3c).
+- The cap counts tries that reach their push, not time. How long a ticket waits on five is the schedule's pace (cut 3c). The 48 hours bounding tries that stop before it are my call.
+- A retry's renewal answered unattributed with an operator to act hands the run back at once, where CLAUDE.md step 4 would hold the claim and tell the user (publish.ts `renewVerdict`, cut 3b-2; review pass 4). Named as a follow-up.
 - A check before a publish that reads but can't confirm the ticket stays a final stop, handed back, as before. Only one that threw is owed.
 - A retry doesn't list the ticket's claims past its lease's end (CLAUDE.md step 4) before or after its renewal, so a reviving answer lost before a retry hides a claim made meanwhile, and a revival whose list can't be read is handed back to Backlog rather than checked (review pass 1). The published-run read's listing would serve; named as a follow-up.
 - A ticket that closed after an earlier try pushed has its claim released with no comment, its `agent/` branch left on GitHub: the closed ticket won't run again (review pass 1). So is one reopened after its claim was recorded lost to its closing (review pass 2).
