@@ -220,4 +220,63 @@ How, and what is thin:
 - Thirty-three sessions: thirteen in the first table, of which three controls and the nine ends were one batch and the first control was run alone before it; fifteen in the second; the five after. All headless, all on 2.1.331, one after another, the last three on a probe started afresh two hours after the rest, on loopback with no proxy between: whether a reset at the MCP server reaches a client through the stack's proxy as a reset was not run.
 - One control session's first turn failed before its tool call, the headless client answering "Credit balance is too low". Its stream had opened; the end, the reopening 6.0 seconds on, the list and the second turn were as in the other three.
 - Each refusal in the second table lasted 40 seconds, longer than the client's three attempts. The last of the five sessions has one shorter than them: an attempt that is refused, and a later one that opens.
-- Not measured: an interactive session; what the `/mcp` panel shows of a server whose stream the client has stopped asking for; what starts a stopped client again short of a new session; a stream ended in the middle of a turn, or within 10 seconds of its opening; a refusal that never ends, beyond the 50 seconds one session was watched under a refusal of 90; a new session whose first listen is refused; a 401, which a caller meets when its token is refused, and a sign-in again after a grant is revoked, which need the authorization server; and any other client.
+- Not measured: an interactive session; what the `/mcp` panel shows of a server whose stream the client has stopped asking for; what starts a stopped client again short of a new session; a stream ended in the middle of a turn, or within 10 seconds of its opening; a refusal that never ends, beyond the 50 seconds one session was watched under a refusal of 90; a new session whose first listen is refused; a 401, which a caller meets when its token is refused, and a sign-in again after a grant is revoked, which need the authorization server (both run since: the next section); and any other client.
+
+## A token refused, and a sign-in again, measured 2026-12-03 (SMD-4493)
+
+A dated addition, for the measurement set before SMD-4493's fourth PR (`docs/mcp-listen-streams.md`, decision 5 of "A stream whose client or key is gone"). The gate above ran on a probe with no credentials, so no session of it could be refused as a token is: a 401 with a challenge. This records what Claude Code 2.1.335 on macOS does when its token is refused after its grant is revoked, and whether signing in again gives it a stream.
+
+One run. A scratch stack with the authorization server (the `auth` profile) at main's `58b3e21e`, reached through the stack's proxy on loopback, its MCP server holding streams by the suite's own switch. The client was headless, from a configuration directory of its own, signed in to the stack by OAuth, and sent no turn: it called no model and no tool. Times are UTC, from the MCP server's log and the proxy's, and from the client's own debug log where that is said.
+
+| When | What |
+| --- | --- |
+| 03:51:50.6 | The sign-in's token is issued. It is good for 10 minutes. |
+| 03:51:51.9 | Session A: a `server/discover`, a `subscriptions/listen`, which is held, and a `tools/list`, each answered 200. |
+| 03:52:07.0 | Its grant is revoked on the authorization server's admin listener, as the operator GUI's page of grants revokes one: 204, and no grant is listed after. |
+| to 04:03:12 | The stream stays open. The client sends nothing, at `/mcp` or at the token endpoint. Its token lapses at 04:01:50.6. |
+| 04:03:12.1 | An operator's order on the stream's name (`end_listen_streams`). |
+| 04:03:43.1 | The MCP server's pass ends the stream, `ordered`, with its closing frame, 711.3 seconds after it opened. |
+| 04:03:49.1 | The client, 6.0 seconds after it read the end, by its log: "Token expires in -119s, attempting proactive refresh". |
+| 04:03:49.2 | Its refresh token at the token endpoint: 400, which it logs as `invalid_grant`. It clears the tokens it has stored for the server. |
+| 04:03:49.3 | A `subscriptions/listen`: 401. |
+| 04:03:51.4 | A second: 401. |
+| 04:03:55.4 | A third: 401. |
+| to 04:09:16 | Nothing more from it, for 5 minutes 21 seconds. |
+| 04:09:17.6 | A sign-in again, by another process of the same client from the same configuration directory (`claude mcp login`): a token is issued. |
+| 04:12:24.4 | Session B, a new process: a `server/discover`, a `subscriptions/listen`, which is held, and a `tools/list`, each answered 200. Its stream is held until it leaves, 59.6 seconds on. |
+| to 04:13:37 | Session A has sent nothing since the sign-in, in the 4 minutes 20 seconds to its end. |
+
+The three listens were 6.2, 8.3 and 12.3 seconds after the end as the server logged it. The client logged each as "re-open attempt" 1, 2 and 3, "failed: Unauthorized".
+
+The 401 a refused token is given, as the stack answered one request made by hand under a token it refuses:
+
+```text
+HTTP/1.1 401
+Www-Authenticate: Bearer resource_metadata="http://127.0.0.1:18493/.well-known/oauth-protected-resource/mcp", error="invalid_token", error_description="the token is not valid here; refresh it or sign in again"
+
+{"jsonrpc":"2.0","error":{"code":-32001,"message":"Unauthorized: the OAuth token is not valid here; refresh it or sign in again."},"id":1}
+```
+
+By the client's log its first listen went under the lapsed token, and its second and third with no token in its store. By the code (`server-portable/oauth-edge.ts`, `mcp-server/app.ts`) a request with no credential is given the challenge without its `error`. The MCP server's log has each of the three as a 401, `UNAUTHORIZED`. The headers each was answered with were not kept.
+
+What that shows, of this client in this run:
+
+- **A 401 is an attempt used up, as the gate's refusals were.** Three listens, on the timing the gate found after a closing frame, 6, 8 and 12 seconds, later by the 0.2 of a second its refresh took. Then none.
+- **It tries its refresh token once, before its first attempt, and then holds nothing.** With the refresh refused it cleared its stored tokens. After each 401 it built an authorization URL and, headless, opened nothing: "Redirection handling is disabled, skipping redirect".
+- **It does not refresh while it is idle.** The token had lapsed 1 minute 52 seconds before the stream ended, and the client asked for no token until it had a request to send. So the stream of a revoked grant outlived its token, and nothing of the client's would have ended it.
+- **Once stopped, a sign-in again did not start it.** The running session asked for nothing in the 4 minutes 20 seconds it was watched after the new token was issued. A new session had its stream at once.
+- **An operator's order ends the real client's stream as the frame written by hand did in the gate.** Its log: "subscriptions/listen closed gracefully (server shutdown); re-listening after the redeploy grace window", and it began 6.0 seconds on. That it then opens and lists was not seen here, its token having lapsed.
+
+Seen while the scene was set up, each once:
+
+- **This client's sign-in again is a sign-out of its earlier grant.** A sign-in while it was signed in was preceded by two requests of its own at `/auth/token/revocation`, answered 200 and 400, and the grant it had held was gone from the list of grants. `claude mcp logout` did the same.
+- **On main as it is, this client cannot sign in.** It names itself by a client metadata document, `https://claude.ai/oauth/claude-code-client-metadata`, whose redirect addresses are `http://localhost/callback` and `http://127.0.0.1/callback`, with no `application_type`, and it sends `http://localhost:<a port>/callback`. The authorization server answered 400, `invalid_redirect_uri`: its library lets a loopback redirect differ in its port only for a client whose `application_type` is `native`. The run above was on a scratch copy of `deploy/auth/server.ts` with one change, which marks as native a client named by a metadata document all of whose redirect addresses are http on a loopback host. That change is not in the repository. Whether the brain should admit this client is a decision of its own, and nothing here makes it.
+
+How, and what is thin:
+
+- One run of each step, one session for each, on one day. The scripts that ran it are not in the repository.
+- The sign-in was completed by a script over HTTP, which posted the operator's password and the consent to the authorization server's own pages and handed the code to the client's own listener. No browser was used. The client's side was its own: its `claude mcp login`, its listener, its token store.
+- The stream was ended by an operator's order, since nothing yet ends the streams of a revoked grant. What the fourth PR's own refusal of a listen will be, under a token that has not lapsed, could not be run. The gate has the shape a listen at a bound is refused in.
+- The token had lapsed before the stream was ended. A stream ended while its token is good and its grant revoked was not run: the client would then send its listen under that token, with no refresh first.
+- Headless, and no turn sent. Not run: an interactive session, and what its `/mcp` panel shows or offers after the 401; a tool call under the refused token, which the gate ran once for a refusal of another shape.
+- Not run: a second session of the same install that holds a token of the earlier grant while another signs in again, and whether a session whose stream is ended after such a sign-in reads the new token from the store; a tunnel; any other client.
