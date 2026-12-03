@@ -1218,13 +1218,15 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
     (review pass 2). A reason is the error's code and the head of its message, so a second cause under one code
     is said too (review pass 3). The page's note says the log has the cause, in the words fetch's note says it.
   - **A part of another core's shape is not read either.** Over MCP a result's parts are taken whole or not at all:
-    each part's statement, both flags, the showing thought's id and its superseder, and the count of the rest. One
-    that does not fit is said not read, with no line, and the page answers (review pass 4: a part was taken on two
-    fields, and one of another shape printed a mark it does not have or failed the page).
+    each part's statement, both flags, the showing thought's id and its superseder, each an id, and the count of the
+    rest. One that does not fit prints no line, and the page answers and says the parts were sent in a form this
+    server does not read: a REST core and an MCP server of different builds, which no log has a line for (review
+    pass 4: a part was taken on two fields, and one of another shape printed a mark it does not have or failed the
+    page; review pass 5: one reading of a result for its line, the notes and the value, a count of null no count,
+    and that note in place of the one that names the log).
 - **`plan_context`'s knowledge hits** are `search_thoughts`' hits: they print the same line, held to the reply's
-  budget (one part a hit, its statement as one line of at most 80 characters, the rest counted), and its lean value
-  counts the parts on
-  each (`settled`, null when not read).
+  budget (one part a hit, its statement as one line, cut to 80 characters and an ellipsis where it is longer, the
+  rest counted), and its lean value counts the parts on each by the same reading (`settled`, null when not read).
 - **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without

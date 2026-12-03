@@ -122,7 +122,10 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
     // A rejection that is no object has no code and no message of its own (review pass 4: the read of `errno` threw
     // on one that was undefined or null, inside the catch, and the label rejected where it answers null).
     const err = (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
-    const code = String(err.errno ?? err.code ?? "no code"), message = String(err.message ?? e);
+    // Nor has one that cannot be made text (review pass 5: String() of an object with no prototype, or of a code
+    // whose toString is no function, threw here, inside the catch, and the label rejected where it answers null).
+    const said = (v: unknown): string => { try { return String(v); } catch { return "a value that cannot be made text"; } };
+    const code = said(err.errno ?? err.code ?? "no code"), message = said(err.message ?? e);
     // A reason is the code and the head of the message (review pass 3: the code alone, so a second cause under one
     // SQLSTATE, another missing function or a second table refused, and every failure with no code after the first,
     // was never said while no read succeeded: the log's one line named a cause already mended).
