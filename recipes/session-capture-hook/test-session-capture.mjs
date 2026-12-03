@@ -1114,15 +1114,13 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // SMD-4781: the redaction did work per key over the whole text, though the scan found the keys in milliseconds. Each
   // key's growth read the text back to its start at each step, read its whole line, and grew over the whole block or
   // line again; each key looked for its line's ends from its place; each grown span was read for a line break; and
-  // each key's span was replaced in a copy of the whole text. On 1.13.2, at 80 KB, keys after 100 spaces on one line
-  // took 0.65 to 0.85 s, keys with digits on one line 4.5 s, and the base64 block below 1.8 to 2.2 s. Now each shape
-  // is redacted, every key blanked, 400 KB in under 0.5 s and 4 MB in under 2 s: the ticket's keys after 100 spaces on
-  // one line, one key per line, keys with digits on one line (each grows over the line), keys joined by commas (each
-  // reads the same line), and a base64 block (one block, refused). The line read, the line's ends, the line-break read
-  // and the copies each cost little per key, so with any one of them put back 400 KB can still pass. At 4 MB each
-  // fails: its slowest shape takes 4.5 s or more, where 1.13.3 takes at most 0.5 s under load (at 2 MB and 1 s, three
-  // failed by as little as 1.1 times). Each size stops at its first slow shape, and 4 MB is read only once 400 KB
-  // passes. A reading over its limit is taken once more and the faster kept, so one pause for garbage collection does
+  // each key's span was replaced in a copy of the whole text (the times before and after: changes/smd-4781.md). Now
+  // each shape is redacted, every key blanked, 400 KB in under 0.5 s and 4 MB in under 2 s: the ticket's keys after
+  // 100 spaces on one line, one key per line, keys with digits on one line (each grows over the line), keys joined by
+  // commas (each reads the same line), and a base64 block (one block, refused). The line read, the line's ends, the
+  // line-break read and the copies each cost little per key, so with any one of them put back 400 KB can still pass.
+  // At 4 MB each fails: its slowest shape takes 4.5 s or more, where 1.13.3 takes at most 0.5 s under load. Each size
+  // stops at its first slow shape, and 4 MB is read only once 400 KB passes. A reading over its limit is taken once more and the faster kept, so one pause for garbage collection does
   // not fail it. On a runner too slow for 2 s at 4 MB, the limit can rise to about 4 s and still fail each part put
   // back; past 4.5 s it no longer can.
   const b64_4781 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

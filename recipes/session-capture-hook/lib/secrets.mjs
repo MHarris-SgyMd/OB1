@@ -366,8 +366,8 @@ const keyAfter = (n) => !!n && contiguousKey(n.run);
  * What one redaction knows of its text, read once (SMD-4781): where the line breaks are, a line's reading as a block
  * line, and where each growth from a given place ends (`growBlock`). `lineBreakAtOrBefore(i)` is the last `\n` at or
  * before `i`, or -1; `lineBreakAtOrAfter(i)` is the first at or after `i`, or the text's length. It holds its `text`,
- * and `growBlock` reads the text from it, so the two cannot come apart: the soft-wrapped view has the same offsets and
- * other line breaks, and an index read against it would be wrong with no error.
+ * which `growBlock` reads from it, so an index is never read against another text (the soft-wrapped view has the same
+ * offsets and other line breaks).
  */
 const textIndex = (text) => {
   const breaks = [];
@@ -400,8 +400,8 @@ const textIndex = (text) => {
  * a multi-line blob the caller REFUSES (SMD-2127 scope call), so the block need
  * not be blanked precisely — only detected.
  *
- * `index` is the text's `textIndex`, shared by every finding of one redaction, so the work stays linear in the text and
- * its findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
+ * `index` is the text's `textIndex`, the text read from it, shared by every finding of one redaction, so the work stays
+ * linear in the text and its findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
  * place, the direction, whether a block line has been met, whether the hit's line is hex — decides where it ends, so
  * a growth that reaches a place another has stood at ends where that one did. Before, each finding read its whole line
  * and grew over the whole block, and each step read the text back to its start.
