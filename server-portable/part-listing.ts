@@ -4,6 +4,7 @@
 
 import type { SQL } from "bun";
 import { isoTimestamp, isoTimestampOrNull, ListCursorRefused, timeCastFailed, type ListedReviewer } from "./store.ts";
+import { visibleIn } from "./one-line.ts";
 
 /** The statuses a settled part's row can have (151's CHECK). */
 export const PART_STATUSES = ["pending", "accepted", "rejected", "stale"] as const;
@@ -27,9 +28,11 @@ export const PART_CONTEXT = 120;
  * quote there by its own rule. One that has moved is asked for whole words, no letter or digit on either side, by
  * the database's classes (161's ob1_part_quote_place; review pass 3: every text was asked, and where the database's
  * classes differ from the pass's an unmoved text read as having lost its quote).
- * `before` and `after`: up to PART_CONTEXT characters either side of its first place in the text,
- * where the text holds the row's characters exactly; null where it holds them only as the fold reads them, or not at
- * all. `moreBefore` and `moreAfter`: the text goes on beyond that context; false where the context reaches the
+ * `before` and `after`: up to PART_CONTEXT characters either side of the place the listing shows it at, where the
+ * text holds the row's characters there: the first place the database reads as whole words, or, in a text that has
+ * not moved and has none, the first place of the characters (review pass 5: this said "its first place" of every
+ * text). Null where the text holds them only as the fold reads them, only inside a longer word once it has moved,
+ * or not at all. `moreBefore` and `moreAfter`: the text goes on beyond that context; false where the context reaches the
  * text's edge, and where there is none.
  */
 export type PartQuote = { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean };
@@ -94,7 +97,12 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
   const side = (name: "older" | "newer"): PartSide =>
     ({ id: String(r[`${name}_id`]), created_at: isoTimestampOrNull(r[`${name}_created_at`]), head: String(r[`${name}_head`] ?? ""), headMore: r[`${name}_head_more`] === true, edited: r[`${name}_edited`] === true,
        trust: text(r[`${name}_trust`]), supersededBy: text(r[`${name}_superseded_by`]) });
-  const name = text(r.reviewed_by);
+  // A name that shows nothing names nobody: white space, controls, zero-width characters or direction marks alone
+  // (review pass 5: the raw name was tested here, so a part decided under such a name with no agent was a reviewer
+  // to every reader of the value, while the block said no actor was recorded, in the proposals' sentence about a
+  // decision made before migration 114, which no part predates; and a zero-width name printed as a name).
+  const recorded = text(r.reviewed_by);
+  const name = recorded !== null && visibleIn(recorded) ? recorded : null;
   const agentRecorded = r.reviewed_by_agent === true;
   return {
     id: String(r.id),
@@ -107,8 +115,8 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
     judgedAt: isoTimestamp(r.judged_at),
     reviewedAt: isoTimestampOrNull(r.reviewed_at),
     reviewNote: text(r.review_note),
-    // An empty name is none, as the proposals' listing reads one; the agent's id stays out (ListedReviewer).
-    reviewer: name || agentRecorded ? { name, agentRecorded, kind: text(r.reviewed_by_kind), kindNow: text(r.reviewed_by_kind_now) } : null,
+    // No name and no agent is nobody; the agent's id stays out (ListedReviewer).
+    reviewer: name !== null || agentRecorded ? { name, agentRecorded, kind: text(r.reviewed_by_kind), kindNow: text(r.reviewed_by_kind_now) } : null,
     statement: quote("statement"),
     shownBy: quote("shown_by"),
     older: side("older"),
@@ -124,6 +132,11 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
  * and is not answered with this file's name (review pass 3 of PR 3a-2: any signature read as this one).
  */
 export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text, ?timestamp with time zone, ?uuid, ?integer\) does not exist/;
+/**
+ * Whether this brain holds the listing, by the same six arguments: asked by a status line before it names --parts
+ * (review pass 5: both lines named it on a brain at 151 to 160, where --parts answers the hint below).
+ */
+export const PARTS_LISTING_SQL = "SELECT to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists";
 /** What a reader says then: the file to apply. */
 export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 161 (db/migrations/161_parts_listing.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>";
 
@@ -131,7 +144,10 @@ export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 16
  * A page of the settled parts in one status (null: every status), oldest judged first: migration 161's listing, its
  * six arguments always given and its columns by name, never `*`, as the proposals' listing is read (SMD-3302: a
  * later file that adds a column leaves this statement's result type as it was). `after` starts past that place. A
- * cursor whose time Postgres cannot read is the caller's (ListCursorRefused), as list_thoughts' is.
+ * cursor whose time Postgres cannot read is the caller's (ListCursorRefused), as list_thoughts' is. The time is
+ * asked again on `sql` to tell, so `sql` is a pool's handle: inside a transaction that second question is refused
+ * with the transaction (25P02), and that refusal is what the caller would be given (review pass 5; no caller passes
+ * a transaction's handle).
  */
 export async function listParts(sql: SQL, opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage> {
   const a = opts.after;

@@ -17697,6 +17697,18 @@ if (want("16")) {
   await sql`UPDATE ob1_agents SET kind = NULL WHERE canonical_agent_id = ${agent.id}::uuid`;
   assert(listClassified.out.includes("decided by: consolidator (operator — classified after it decided)") && listClassified.out.includes("decided by: consolidate, no agent id recorded"),
     `a key classified after it decided reads the registry's kind now, said so; a decision with no agent lends none (${decidedBy(listClassified.out).join(" | ")})`);
+  // SMD-4446 PR 3a-1, review pass 5: a name that shows nothing names nobody on this line, as on the replies' since
+  // that change's fourth pass (this door alone still tested the raw name and printed "decided by: , no agent id
+  // recorded"). 114's trigger stamps the envelope's name as given, so the row is re-stamped under one of white space.
+  await sql.begin(async (tx) => {
+    await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "   ", via: "test-live" })}, true)`;
+    await tx`UPDATE supersession_proposals SET review_note = review_note WHERE id = ${undirected.id}::uuid`;
+  });
+  const blankNamed = await reviewerOf(undirected.id);
+  const listBlank = decidedBy((await consolidate("--list", "rejected")).out);
+  assert(blankNamed.by === "   " && blankNamed.agent === null && listBlank.length === 2
+      && listBlank.includes("decided by: not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer") && !listBlank.some((l) => /decided by: *,/.test(l)),
+    `a decision recorded under a name of white space alone names nobody on --list (${JSON.stringify(blankNamed.by)}: ${listBlank.join(" | ")})`);
   const reAccepted = await consolidate("--accept", undirected.id, "--direction", "newer");
   assert(reAccepted.code === 0 && (await supersedesOf(green)) === blue && (await reviewerOf(undirected.id)).by === "consolidator",
     "…and accepted again under the key, the reviewer replaced and the pointer back as the cells below expect it");
@@ -21614,14 +21626,21 @@ if (want("16")) {
             const partsBoom = await decide(denv, "--parts");
             await sql.unsafe(`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`);
             const partsShort = await decide(denv, "--parts");
+            // Review pass 5: short of the listing neither status line names --parts; each gives the file to apply.
+            const LISTING_HINT = `the settled parts' listing needs migration ${the161.slice(0, 3)} (db/migrations/${the161}), which this brain has not applied: cd db && bun migrate.ts --url <url>`;
+            const statusShort = (await decide(denv, "--status")).out.split("\n").find((l) => /^ {2}settled parts: /.test(l))?.trim() ?? "no settled parts line";
+            const rebuildShort = (await runScript(["bun", join(HERE, "rebuild.ts"), "--url", URL_!, "--status"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, cwd: HERE }))
+              .out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim() ?? "no parts line";
             await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the161 });
             const partsBack = await decide(denv, "--parts", "stale");
             // The hint names the listing's file by the number and the name the tree gives it (review pass 2: the row
             // pinned the hint's own "161", so a renumber would have shipped a hint naming another change's file).
-            assert(partsShort.code === 1 && partsShort.out.includes(`--parts: the settled parts' listing needs migration ${the161.slice(0, 3)} (db/migrations/${the161}), which this brain has not applied: cd db && bun migrate.ts --url <url>`) && !/PostgresError/.test(partsShort.out)
+            assert(partsShort.code === 1 && partsShort.out.includes(`--parts: ${LISTING_HINT}`) && !/PostgresError/.test(partsShort.out)
                 && partsBoom.code !== 0 && /boom: an unrelated failure inside the listing/.test(partsBoom.out) && !/needs migration \d{3}/.test(partsBoom.out)
                 && partsBack.code === 0 && partsBack.out.includes("  1 stale settled part(s), oldest judged first."),
               `on a brain without the listing --parts names its file, not a driver error; an unrelated error inside the listing is shown as itself; the file applied again, it lists (exit ${partsShort.code}, ${partsBoom.code}, ${partsBack.code}: ${partsShort.out.trim().split("\n").at(-1)?.slice(0, 120)})`);
+            assert(statusShort.includes(` — ${LISTING_HINT}`) && !statusShort.includes("--parts all") && rebuildShort.endsWith(` (${LISTING_HINT})`) && !rebuildShort.includes("--parts stale"),
+              `on a brain without the listing both status lines count the parts and give the listing's file, where each names --parts once the brain holds it (${statusShort.slice(0, 60)} … ${statusShort.slice(-70)}; rebuild: … ${rebuildShort.slice(-70)})`);
           }
           const lifeStatus = await decide(denv, "--status");
           const lifeDry = await decide(denv, "--dry-run");
@@ -21643,7 +21662,7 @@ if (want("16")) {
           // Review pass 4: each status line names the listing that shows the parts it counts.
           const REBUILD_LISTS = " (bun db/consolidate.ts --parts stale shows the stale ones, --parts the pending)";
           const WAIT_BEFORE = "a decide-mode run of the pass (bun db/consolidate.ts) takes up 10, the pair judged again or, where nothing will judge it again, the part removed; 2 wait for a vector; 2 wait for a rebuild, their pair holding a proposal at a moved text that none has set stale";
-          assert(new RegExp(`^settled parts: \\d+ pending \\(13 of them at a text that has moved since\\), 1 stale, \\d+ accepted, \\d+ rejected — --parts shows them; of the 14 that wait, ${WAIT_BEFORE.replace(/[()]/g, "\\$&")}$`).test(partsLine(lifeStatus.out))
+          assert(new RegExp(`^settled parts: \\d+ pending \\(13 of them at a text that has moved since\\), 1 stale, \\d+ accepted, \\d+ rejected — --parts all lists them \\(--parts alone, the pending\\); of the 14 that wait, ${WAIT_BEFORE.replace(/[()]/g, "\\$&")}$`).test(partsLine(lifeStatus.out))
               && partsLine(lifeDry.out) === partsLine(lifeStatus.out)
               && rebuildBefore === `parts:       1 stale (a text moved under the settled part), 13 pending at a text that has moved since, which no rebuild has seen — ${WAIT_BEFORE}${REBUILD_LISTS}`,
             `both --status commands count the parts that wait, the pending ones at a moved text by each text's own fingerprint where the stored one differs, and place them: those a run takes up, its pair judged again or the part removed where nothing will judge the pair, those that wait for a vector and those held for a rebuild (${partsLine(lifeStatus.out)}; rebuild: ${rebuildBefore})`);
@@ -21753,7 +21772,7 @@ if (want("16")) {
           const WAIT_AFTER_KEYLESS = `a decide-mode run of the pass (bun db/consolidate.ts) takes up none as things stand; ${WAIT_REST}; 3 wait behind a claim of their thought that failed in a pass under ${[OTHER_KEY, DKEY].sort().join(", ")} (bun db/consolidate.ts --retry-failed, in decide mode with that key's decider and writer: a judge-mode run returns no such claim)`;
           // With a judge-mode key's failed claim alone on its thought, the seventh part is a run's to every reader.
           const WAIT_JUDGE_KEY = `a decide-mode run of the pass (bun db/consolidate.ts) takes up 1, the pair judged again or, where nothing will judge it again, the part removed; ${WAIT_REST}; 2 wait behind a claim of their thought that failed in a pass under ${DKEY} (bun db/consolidate.ts --retry-failed, in decide mode with that key's decider and writer: a judge-mode run returns no such claim)`;
-          const statusSays = (words: string) => new RegExp(`^settled parts: \\d+ pending \\(7 of them at a text that has moved since\\), 0 stale, \\d+ accepted, \\d+ rejected — --parts shows them; of the 7 that wait, ${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+          const statusSays = (words: string) => new RegExp(`^settled parts: \\d+ pending \\(7 of them at a text that has moved since\\), 0 stale, \\d+ accepted, \\d+ rejected — --parts all lists them \\(--parts alone, the pending\\); of the 7 that wait, ${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
           const REBUILD_SEVEN = "parts:       0 stale (a text moved under the settled part), 7 pending at a text that has moved since, which no rebuild has seen — ";
           assert(rebuildJudgeKey === `${REBUILD_SEVEN}${WAIT_JUDGE_KEY}${REBUILD_LISTS}` && statusSays(WAIT_JUDGE_KEY).test(judgeStatusJudgeKey) && statusSays(WAIT_AFTER).test(statusJudgeKey),
             `a failed claim under a judge-mode key of the pass places no part, whoever reads: db/rebuild.ts and the pass's status in judge mode, each reading the pass's decide-mode keys, call the part a run's and name this pass's key for the two behind its failed claims; the pass's status in decide mode reads its own key (rebuild: ${rebuildJudgeKey}; the pass in judge mode: ${judgeStatusJudgeKey}; in decide mode: ${statusJudgeKey})`);
