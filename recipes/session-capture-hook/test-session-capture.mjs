@@ -1073,6 +1073,44 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     return { ms, ok: !r.includes("zq8pw") };
   });
   assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
+  // SMD-4767: when a hex rule's first text of a width (one-byte or two-byte) held hex in certain shapes (a run of 16
+  // hex digits, a short git sha), Bun's JIT compiled it, for that width, without its skip to the places a
+  // match can start, and at each place in a run of white space the rule's lookbehinds read back over the run: 64 KB took
+  // about 3 s, 400 KB over 90 s. Each rule now looks for a hex digit before it reads back. Since the first text decides,
+  // each width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
+  // space and an em dash): there, 64 KB of spaces, tabs or mixed white space is read by each hex rule in under 50 ms and
+  // redacted whole, unchanged, in under 0.5 s. 64 KB, not 400: on a regression each text then fails in seconds, not
+  // minutes. A copy of the 64-hex rule without its lookahead, warmed the same way, must take 20 ms or more on 16 KB of
+  // such white space: if a later Bun no longer goes slow after this warm-up, the test could not fail, and says so.
+  const units4767 = (twoByte) => (twoByte ? [" ", "\t", " \t" + String.fromCharCode(0xa0, 0x2003)] : [" ", "\t", " \t \n\r\f\v "]);
+  const child4767 = (twoByte) => `
+    const { SECRET_PATTERNS, redactSecrets } = await import(${JSON.stringify(join(HERE, "lib", "secrets.mjs"))});
+    const wide = ${JSON.stringify(twoByte ? String.fromCharCode(0x2003, 0x2014) : "")}, hex = "0123456789abcdef" + (wide && " " + wide);
+    const rules = SECRET_PATTERNS.filter(([name]) => /hex token/.test(name));
+    for (const [, re] of rules) re.test(hex);
+    redactSecrets("seen " + hex + " ok", { softWrap: true });
+    const unfixed = new RegExp(rules[0][1].source.replace("(?=[0-9a-f])", ""), rules[0][1].flags);
+    unfixed.test(hex);
+    const c0 = performance.now(); unfixed.test("key " + " ".repeat(16_384) + wide + " end"); const unfixedMs = Math.round(performance.now() - c0);
+    const texts = ${JSON.stringify(units4767(twoByte))}.map((u) => "key " + u.repeat(65_536 / u.length) + wide + " end");
+    let slow = "";
+    for (const [name, re] of rules) for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(); re.test(t); const ms = performance.now() - t0;
+      if (ms >= 50) slow = name.split(" (")[0] + ", text " + i + ": " + Math.round(ms) + " ms";
+    }
+    for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(), same = redactSecrets(t, { softWrap: true }).text === t, ms = performance.now() - t0;
+      if (ms >= 500 || !same) slow = "whole text " + i + ": " + Math.round(ms) + " ms" + (same ? "" : ", changed");
+    }
+    console.log(JSON.stringify({ rules: rules.length, slow, unfixedMs }));`;
+  const runs4767 = [false, true].map((twoByte) => {
+    const r = spawnSync(process.execPath, ["-e", child4767(twoByte)], { encoding: "utf8", timeout: 300_000 });
+    try { return { twoByte, ...JSON.parse(r.stdout.trim().split("\n").pop()) }; } catch { return { twoByte, rules: 0, slow: `exit ${r.status}: ${(r.stderr ?? "").slice(0, 200)}` }; }
+  });
+  assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and redacted whole, unchanged, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
+  assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
