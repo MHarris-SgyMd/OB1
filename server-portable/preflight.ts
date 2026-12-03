@@ -723,6 +723,10 @@ const APPLY_149_MARK = "Apply db/migrations/163_partly_settled.sql — it last d
  * helpers of 161's it asks where a text says a quote. The two files by the names the tree gives them, the ledger
  * asked by the second's number: test-preflight reads both names from the tree, so a renumber fails its row until
  * these follow.
+ * content_fingerprint_of(text), which 162's read also calls, is not among them (review pass 5 asked): closed to the
+ * role it faults the tool whole, in the read's own loop and outside the mark's handler, so "the validity tool
+ * answers partly settled not read" would be false of it. EXECUTE on the functions the tool itself calls is asked
+ * by no row, as it was before the mark: SMD-4675.
  */
 const MARK_READ_FUNCTIONS = ["settled_parts_on(uuid[], int)", "ob1_part_quote_place(text, text, boolean)", "ob1_quote_place(text, text)"] as const;
 const MARK_READ_HELPERS_FILE = "161_parts_listing.sql";

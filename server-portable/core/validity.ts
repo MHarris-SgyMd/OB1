@@ -9,7 +9,7 @@ import type { MarkUnread, ValidityThought } from "../validity.ts";
 import type { Ctx } from "./context.ts";
 import { ok, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
-import { SETTLED_LABEL } from "./settled.ts";
+import { SETTLED_LABEL, settledReason } from "./settled.ts";
 
 /**
  * The validity read's value: the cap on distinct ids, and each thought asked for, in the order given, a repeat once.
@@ -28,10 +28,14 @@ export async function validity(ctx: Ctx, _principal: Principal, input: Input<"va
     // under their label, until a read of the parts succeeds (review pass 4: the brain's function swallowed the
     // failure, so a client that only asked validity left no line in any log). A mark not read for the role, or by a
     // read from before the mark, is no failure of that read and says nothing here.
+    // A read of the parts succeeded where a found thought carries its mark, and only there is what was said
+    // forgotten (review pass 5: "no cause named" was taken for "the mark was read". The causes are the found
+    // thoughts', so a call that found none names none: on a brain whose every read of the parts fails, each
+    // validity call for an id that is no thought made the pages' next failure a line in the log again).
     if (a.markFailed) {
       const { state, message } = a.markFailed;
-      if (labelUnreadOnce(SETTLED_LABEL, `${state}: ${message.slice(0, 80)}`)) console.error(`validity: the partly settled mark's read failed (${state}): ${message.slice(0, 200)}; thoughts carry settled: null`);
-    } else if (!a.settledUnread) labelReadAgain(SETTLED_LABEL);
+      if (labelUnreadOnce(SETTLED_LABEL, settledReason(state, message))) console.error(`validity: the partly settled mark's read failed (${state}): ${message.slice(0, 200)}; thoughts carry settled: null`);
+    } else if (a.thoughts.some((t) => t.found && Array.isArray(t.validity.settled))) labelReadAgain(SETTLED_LABEL);
     return ok({ cap: a.cap, thoughts: a.thoughts, ...(a.settledUnread ? { settledUnread: a.settledUnread } : {}) });
   }
   // The schema holds the list to the cap (at most 100 ids, so at most 100 distinct): a TOO_MANY from 149 is the

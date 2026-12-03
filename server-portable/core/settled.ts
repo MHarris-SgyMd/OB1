@@ -88,6 +88,13 @@ const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: 
  * the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
  */
 export const SETTLED_LABEL = "settled";
+/**
+ * A failed read's reason as the said-once rule keeps it: its code and the head of what was said (review pass 3: the
+ * code alone, so a second cause under one SQLSTATE was never said while no read succeeded). One key for the pages'
+ * read and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3, review pass
+ * 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
+ */
+export const settledReason = (code: string, message: string): string => `${code}: ${message.slice(0, 80)}`;
 
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
@@ -126,10 +133,10 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
     // whose toString is no function, threw here, inside the catch, and the label rejected where it answers null).
     const said = (v: unknown): string => { try { return String(v); } catch { return "a value that cannot be made text"; } };
     const code = said(err.errno ?? err.code ?? "no code"), message = said(err.message ?? e);
-    // A reason is the code and the head of the message (review pass 3: the code alone, so a second cause under one
-    // SQLSTATE, another missing function or a second table refused, and every failure with no code after the first,
-    // was never said while no read succeeded: the log's one line named a cause already mended).
-    if (labelUnreadOnce(SETTLED_LABEL, `${code}: ${message.slice(0, 80)}`)) console.error(`settled: the settled parts read failed (${code}): ${message.slice(0, 200)}; results carry settled: null`);
+    // A reason is the code and the head of the message (settledReason; review pass 3: the code alone, so a second
+    // cause under one SQLSTATE, another missing function or a second table refused, and every failure with no code
+    // after the first, was never said while no read succeeded: the log's one line named a cause already mended).
+    if (labelUnreadOnce(SETTLED_LABEL, settledReason(code, message))) console.error(`settled: the settled parts read failed (${code}): ${message.slice(0, 200)}; results carry settled: null`);
     return null;
   }
   return out;

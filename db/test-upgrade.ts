@@ -8734,30 +8734,41 @@ console.log("\n[20cz] Migration 163: onto a populated brain at the file before i
          && helperAway === `${NOT_RUN} 42883: function ob1_part_quote_place(text, text, boolean) does not exist` && readClosed === `${NOT_RUN} 42501: permission denied for function settled_parts_on`
          && (await envelope(own)) === readWhole,
     `on Postgres, where the read of the parts cannot be run, the call answers with the mark null and part read, and the envelope names the state and what Postgres said: the read away, the helper under it away, EXECUTE closed to the role that asks; a mark that is read has no such key, and put back it is read again (${readAway.slice(20, 70)} ; ${helperAway.slice(20, 76)} ; ${readClosed.slice(20, 80)})`);
-  // The lock, which one session cannot make: another session holds ACCESS EXCLUSIVE on the parts' table. A thought no
-  // part's lineage row names is answered within the read's bound, its mark not read for a lock: the mark's read is
-  // the call's first of that table, and the call's only one for such a thought. Raced with 3 s, so a call that waits
-  // out the hold fails this row and cannot hang the leg; the holder's own wait is capped. (A thought whose lineage
-  // holds a part's row still waits for the lock, at the stale parts' arm that reads the part's status, as it did
-  // before the mark: said in the message, and no part of what this row holds.)
-  const holderPool = new SQL({ url: URL_, max: 1 });
-  const held = await holderPool.reserve();
-  const otherSession = new SQL({ url: URL_, max: 1 });
-  let underLock = "the lock was not taken", lockedMs = 0, withLineage = "not asked";
-  try {
-    await held`BEGIN`;
-    await held`SET LOCAL lock_timeout = '15s'`;
-    await held`LOCK TABLE settled_parts IN ACCESS EXCLUSIVE MODE`;
-    const t0 = performance.now();
-    const bare = envelope(own, [BARE]), holding = envelope((q) => otherSession.unsafe(q), [O]);
-    underLock = await Promise.race([bare, Bun.sleep(3000).then(() => "still waiting after 3 s")]);
-    lockedMs = Math.round(performance.now() - t0);
-    withLineage = await Promise.race([holding, Bun.sleep(1500).then(() => "still waiting, as before the mark")]);
-    await held`ROLLBACK`;
-    await Promise.all([bare, holding]);
-  } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); await otherSession.close(); }
-  assert(underLock === "null [] 55P03: canceling statement due to lock timeout" && lockedMs < 3000 && (await envelope(own)) === readWhole,
-    `on Postgres, with ACCESS EXCLUSIVE held on the parts' table by another session, the validity call for a thought no part names answers within the read's bound, its mark not read and the envelope saying a lock's timeout; the lock gone, the mark is read (${underLock}; ${lockedMs} ms; a thought with a part's lineage row: ${withLineage.slice(0, 60)})`);
+  // The lock, which one session cannot make: another session holds ACCESS EXCLUSIVE on a table the call reads.
+  // Review pass 5: the mark's read is made after the loop. Made first, it gave up on the lock after its 200 ms and
+  // the loop then waited for the same lock with no bound, so a call that waited out the whole hold still answered
+  // without its mark (the row watched such a call block and dropped its answer). Three cells:
+  // - the parts' table held, a thought no part's lineage row names: answered within the read's bound, its mark not
+  //   read for a lock, since the mark's read is the call's only read of that table;
+  // - the parts' table held, a thought whose lineage holds a part's row: it waits at the stale parts' arm, as it
+  //   did before the mark, and then answers whole;
+  // - thoughts held, which every call reads first: it waits, and then answers whole.
+  // Each wait is raced, so a call that hangs fails the row and cannot hang the leg; the holder's own wait is capped.
+  const underLockOn = async (table: string, quick: string[] | null, waits: string[]) => {
+    const holderPool = new SQL({ url: URL_, max: 1 });
+    const held = await holderPool.reserve();
+    const first = new SQL({ url: URL_, max: 1 }), second = new SQL({ url: URL_, max: 1 });
+    try {
+      await first`SELECT 1`; await second`SELECT 1`;
+      await held`BEGIN`;
+      await held`SET LOCAL lock_timeout = '15s'`;
+      await held.unsafe(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      const t0 = performance.now();
+      const quickCall = quick ? envelope((q) => first.unsafe(q), quick) : null, waiting = envelope((q) => second.unsafe(q), waits);
+      const quickSaid = quickCall ? await Promise.race([quickCall, Bun.sleep(3000).then(() => "still waiting after 3 s")]) : "not asked";
+      const quickMs = Math.round(performance.now() - t0);
+      const whileHeld = await Promise.race([waiting, Bun.sleep(600).then(() => "waiting")]);
+      await held`ROLLBACK`;
+      const afterHold = await Promise.race([waiting, Bun.sleep(10_000).then(() => "still waiting 10 s after the lock went")]);
+      return { quickSaid, quickMs, whileHeld, afterHold };
+    } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); await first.close(); await second.close(); }
+  };
+  let onParts = { quickSaid: "the lock was not taken", quickMs: 0, whileHeld: "not asked", afterHold: "not asked" }, onThoughts = onParts;
+  try { onParts = await underLockOn("settled_parts", [BARE], [O]); onThoughts = await underLockOn("thoughts", null, [BARE]); }
+  catch (e) { onParts = { ...onParts, afterHold: `threw: ${(e as Error).message.slice(0, 100)}` }; }
+  assert(onParts.quickSaid === "null [] 55P03: canceling statement due to lock timeout" && onParts.whileHeld === "waiting" && onParts.afterHold === "2 [] no key"
+         && onThoughts.whileHeld === "waiting" && onThoughts.afterHold === "0 [] no key" && (await envelope(own)) === readWhole,
+    `on Postgres, with ACCESS EXCLUSIVE held by another session: on the parts' table, the validity call for a thought no part names answers within the read's bound, its mark not read and the envelope saying a lock's timeout, and one for a thought with a part's lineage row waits for the lock, as before the mark, and then answers whole, its mark read; on thoughts, a call waits and then answers whole; the lock gone, the mark is read (${onParts.quickSaid}, ${onParts.quickMs} ms; ${onParts.whileHeld} then ${onParts.afterHold}; ${onThoughts.whileHeld} then ${onThoughts.afterHold})`);
 
   // A re-apply is a no-op: the parts and every answer as they were.
   const again = await apply163();

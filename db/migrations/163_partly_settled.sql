@@ -15,8 +15,9 @@
 --
 -- WHAT
 --   thought_validity, carried whole from migration 154 (which carried 149's),
---   with one read added before its loop, one key in its answer, and the answer
---   gathered another way:
+--   with one read added after its loop, a key under each found thought's
+--   `validity`, a key on the envelope where that read could not be made, and
+--   the answer gathered another way:
 --   * `validity.settled` is {total, parts}: the accepted settled parts that
 --     stand on the thought, as 162's settled_parts_on reads them. Each part is
 --     {part, group, word, other, other_is, accepted_at, edited,
@@ -66,6 +67,19 @@
 --     mark still is: SMD-4638), and a pending, stale or rejected part never
 --     is. The mark counts parts, each one pair's judgement: a statement that
 --     several thoughts each show settled counts once for each.
+--   * That read is made after the loop (review pass 5; it was made before
+--     it). Made first, it was the call's first lock on thoughts and on
+--     settled_parts. With ACCESS EXCLUSIVE held on either by another session
+--     it gave up after its 200 ms, and the loop then waited for the same
+--     lock with no bound: the call waited as long as it did before the mark
+--     and answered without it, for a lock gone by the time it answered.
+--     Made last, it asks for locks the call already holds wherever its loop
+--     read the table, and a call that waited answers whole. One state still
+--     answers at once with the mark not read: a lock held on settled_parts,
+--     and a call whose thoughts have no part's lineage row for the loop to
+--     read. And the call takes its locks in 154's order, settled_parts
+--     where the loop's arm reads it and else last. Made first, the read took
+--     it before every table the loop reads after thoughts.
 --   * The answer is gathered in an array and made JSON once, where 154's body
 --     appended to a JSON array at every thought, a copy of the whole answer
 --     each time (review pass 1 of PR 3c-3, measured with the twenty-part
@@ -84,7 +98,8 @@
 --   One function redefined with its signature unchanged. No table, column,
 --   trigger or index; nothing runs at apply time but the DDL, and no row is
 --   written. A caller that reads the answer's keys by name is unaffected: one
---   key is added under `validity`. MINOR under MAINTAINING.md's versioning.
+--   key is added under `validity`, and one on the envelope where the mark's
+--   read could not be made. MINOR under MAINTAINING.md's versioning.
 --   This file is thought_validity's last definer from here on: 149 or
 --   154 applied by hand over it puts back the read with no mark. Preflight's
 --   by-hand remedy for 149 names this file alone where 162's read stands
@@ -116,6 +131,14 @@
 --   each, on PGlite: 2.6 times 154's body (SMD-4643).
 --   The block around the read is one subtransaction a call, which these
 --   figures include: one thought read the same with it as without.
+--   Those figures are of the body that made the read before its loop and
+--   wrote the key in it. Since review pass 5 the read is made after the
+--   loop and the mark set where the answer is made, one jsonb_set a found
+--   thought. The two bodies called in turn on one connection, with 154's
+--   (medians of 21, a hundred thoughts of about 1,700 characters): where
+--   no thought holds a part, 12.1 ms against 11.9 ms, and 154's 14.5 ms;
+--   with five accepted parts on each, 40.3 ms against 40.0 ms, and 154's
+--   25.4 ms. The two answer the same text.
 --
 -- Prerequisites
 --   149 (thought_validity and everything it reads), 151 (settled_parts) and
@@ -243,16 +266,16 @@ DECLARE
   v_kinds     jsonb;
   v_part_status text;
   v_part_unread boolean;
-  -- partly settled (163): how many parts of a thought the read lists, the
-  -- accepted parts standing on each thought asked for, by the thought's id
-  -- (null until read, and where no thought asked for holds one), and whether
-  -- 162's read of them answered: not for a role that may not read the parts,
-  -- for whom it is not made, and not where it could not be run.
+  -- partly settled (163): how many parts of a thought the read lists, and
+  -- the accepted parts standing on each thought asked for, by the thought's
+  -- id (null until read, and where no thought asked for holds one).
   c_parts     constant int := 3;
   v_settled   jsonb;
-  v_mark_read boolean := r_part;
-  -- Where that read was tried and could not be made: its SQLSTATE and what
-  -- Postgres said, for the answer's envelope (review pass 4).
+  -- Where 162's read of them was tried and could not be made: its SQLSTATE
+  -- and what Postgres said, for the answer's envelope (review pass 4). The
+  -- mark is read where the role may read the parts and that read answered:
+  -- r_part AND v_mark_why IS NULL (review pass 5: a flag of its own said
+  -- the same, and the handler set both).
   v_mark_why  text;
   v_mark_said text;
 BEGIN
@@ -285,42 +308,6 @@ BEGIN
     CASE WHEN NOT r_audit     THEN 'audit'        END,
     CASE WHEN NOT r_forgotten THEN 'forgotten'    END,
     CASE WHEN NOT r_part      THEN 'part'         END], NULL);
-
-  -- ob1:partly-settled-sits-beside-the-state — a CONTRACT SENTINEL, not prose
-  -- (the 014 convention), read by db/test-schema.ts and by preflight's
-  -- validity row, which takes it for "this body carries the mark". The
-  -- accepted settled parts standing on each thought asked for: a statement
-  -- of its text that the other thought of a pair shows no longer holds, or
-  -- is done, while the thought stands (docs/claim-validity.md;
-  -- docs/subject-anchored-claims.md, row 8). One read for the call, 162's:
-  -- the read fetch and the search and list pages make, so the mark here and
-  -- the parts there cannot disagree. It is carried beside the validity state
-  -- below and moves nothing: no state, no found level and no record of any
-  -- axis reads it. Behind its own IF, as every read here is: a role that may
-  -- not read settled_parts is never planned against it, gets null for the
-  -- mark, and has `part` in unread.
-  IF r_part THEN
-    -- A block of its own (review pass 2): 162's read, or 161's helper under
-    -- it, can be away or closed to the caller on a brain changed by hand, and
-    -- since PR 3c-1's fourth pass it gives up on a lock after 200 ms (55P03:
-    -- review pass 4). The mark is then not read, null with `part` still read,
-    -- the envelope says which of the three it was, and the rest of the answer
-    -- stands, as fetch and the pages answer `settled: null` there. Before,
-    -- every validity call raised, where 154's body answered.
-    BEGIN
-      SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled
-        FROM (SELECT s.holder_id, max(s.total) AS total,
-                     jsonb_agg(jsonb_build_object('part', s.id, 'group', s.word_group, 'word', s.word, 'other', s.other_id, 'other_is', s.other_is,
-                                                  'accepted_at', s.accepted_at, 'edited', s.holder_edited, 'shown_by_in_text', s.shown_by_in_text)
-                               ORDER BY s.place, s.id) AS parts
-                FROM settled_parts_on(v_ids, c_parts) s
-               GROUP BY s.holder_id) x;
-    EXCEPTION WHEN undefined_function OR insufficient_privilege OR lock_not_available THEN
-      v_mark_read := false;
-      v_mark_why  := SQLSTATE;
-      v_mark_said := SQLERRM;
-    END;
-  END IF;
 
   FOREACH v_id IN ARRAY v_ids LOOP
     SELECT t.id, t.content, t.content_fingerprint INTO v_t FROM thoughts t WHERE t.id = v_id;
@@ -660,20 +647,67 @@ BEGIN
     v_out := array_append(v_out, jsonb_build_object(
       'id', v_id, 'found', true,
       'version', jsonb_build_object('fingerprint', v_fp, 'seq', v_seq),
-      'validity', jsonb_build_object('state', v_state, 'found', (ARRAY['unchallenged', 'supported', 'unresolved', 'contested', 'superseded'])[v_level], 'records', v_vrecs,
-                    -- Beside the state, never in place of it: the parts standing on this thought, none as an empty
-                    -- list (the one place none is given its shape), and null where the role may not read them or
-                    -- 162's read could not be run.
-                    'settled', CASE WHEN v_mark_read THEN COALESCE(v_settled -> v_id::text, jsonb_build_object('total', 0, 'parts', '[]'::jsonb)) END),
+      'validity', jsonb_build_object('state', v_state, 'found', (ARRAY['unchallenged', 'supported', 'unresolved', 'contested', 'superseded'])[v_level], 'records', v_vrecs),
       'review', jsonb_build_object('state', v_rstate, 'records', v_rrecs),
       'freshness', jsonb_build_object('state', v_fstate, 'kinds', v_kinds, 'records', v_frecs),
       'unread', to_jsonb(v_unread)));
   END LOOP;
 
-  -- The envelope says why the mark was not read, where its read was tried and
-  -- could not be made. Absent otherwise: an answer whose mark was read, or
-  -- was not asked for, is as it was.
-  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts', to_jsonb(v_out))
+  -- ob1:partly-settled-sits-beside-the-state — a CONTRACT SENTINEL, not prose
+  -- (the 014 convention), read by db/test-schema.ts and by preflight's
+  -- validity row, which takes it for "this body carries the mark". The
+  -- accepted settled parts standing on each thought asked for: a statement
+  -- of its text that the other thought of a pair shows no longer holds, or
+  -- is done, while the thought stands (docs/claim-validity.md;
+  -- docs/subject-anchored-claims.md, row 8). One read for the call, 162's:
+  -- the read fetch and the search and list pages make, so the mark here and
+  -- the parts there cannot disagree. It is set beside each validity state
+  -- below and moves nothing: no state, no found level and no record of any
+  -- axis reads it. Behind its own IF, as every read here is: a role that may
+  -- not read settled_parts is never planned against it, gets null for the
+  -- mark, and has `part` in unread.
+  IF r_part THEN
+    -- A block of its own (review pass 2): 162's read, or 161's helper under
+    -- it, can be away or closed to the caller on a brain changed by hand, and
+    -- since PR 3c-1's fourth pass it gives up on a lock after 200 ms (55P03:
+    -- review pass 4). The mark is then not read, null with `part` still read,
+    -- the envelope says which of the three it was, and the rest of the answer
+    -- stands, as fetch and the pages answer `settled: null` there. Before,
+    -- every validity call raised, where 154's body answered.
+    -- After the loop (review pass 5), where it was the call's first read:
+    -- under a lock held on thoughts or on settled_parts it gave up after its
+    -- 200 ms, the loop then waited for the same lock with no bound, and the
+    -- call answered without its mark for a lock that was gone. Here it asks
+    -- for locks the call holds already, wherever the loop read the table.
+    BEGIN
+      SELECT jsonb_object_agg(x.holder_id::text, jsonb_build_object('total', x.total, 'parts', x.parts)) INTO v_settled
+        FROM (SELECT s.holder_id, max(s.total) AS total,
+                     jsonb_agg(jsonb_build_object('part', s.id, 'group', s.word_group, 'word', s.word, 'other', s.other_id, 'other_is', s.other_is,
+                                                  'accepted_at', s.accepted_at, 'edited', s.holder_edited, 'shown_by_in_text', s.shown_by_in_text)
+                               ORDER BY s.place, s.id) AS parts
+                FROM settled_parts_on(v_ids, c_parts) s
+               GROUP BY s.holder_id) x;
+    EXCEPTION WHEN undefined_function OR insufficient_privilege OR lock_not_available THEN
+      v_mark_why  := SQLSTATE;
+      v_mark_said := SQLERRM;
+    END;
+  END IF;
+
+  -- Each found thought's validity takes the mark, beside the state and never
+  -- in place of it: the parts standing on the thought, none as an empty list
+  -- (the one place none is given its shape), and null where the role may not
+  -- read them or 162's read could not be run. The envelope says why the mark
+  -- was not read, where its read was tried and could not be made. Absent
+  -- otherwise: an answer whose mark was read, or was not asked for, is as it
+  -- was.
+  RETURN jsonb_build_object('ok', true, 'cap', c_cap, 'thoughts',
+           COALESCE((SELECT jsonb_agg(CASE WHEN e.o -> 'found' = 'true'::jsonb
+                                           THEN jsonb_set(e.o, '{validity,settled}',
+                                                          CASE WHEN r_part AND v_mark_why IS NULL
+                                                               THEN COALESCE(v_settled -> (e.o ->> 'id'), jsonb_build_object('total', 0, 'parts', '[]'::jsonb))
+                                                               ELSE 'null'::jsonb END)
+                                           ELSE e.o END ORDER BY e.n)
+                       FROM unnest(v_out) WITH ORDINALITY AS e(o, n)), '[]'::jsonb))
          || CASE WHEN v_mark_why IS NULL THEN '{}'::jsonb
                  ELSE jsonb_build_object('settled_unread', jsonb_build_object('state', v_mark_why, 'message', v_mark_said)) END;
 END;

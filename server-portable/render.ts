@@ -42,7 +42,7 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
-import type { ValidityFound, ValidityPart, ValidityRecord, ValidityThought } from "./validity.ts";
+import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
 import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/workers.ts";
@@ -50,7 +50,7 @@ import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } fr
 import { subjectKeyValid } from "./subject.ts";
 import { subjectRepoValid } from "./subject-repo.ts";
 import type { RelationShown, RelationsResult } from "./core/relations.ts";
-import type { SettledMark } from "./core/settled.ts";
+import type { SettledMark, SettledShown } from "./core/settled.ts";
 import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
@@ -355,17 +355,22 @@ const settledCount = (h: { settled?: unknown; settledMore?: unknown }): number |
   return read ? read.parts.length + read.more : null;
 };
 /**
- * How many accepted settled parts stand on a fetched thought, by the two fields its read gives: the parts it lists
- * and the count of the rest. Null where they were not read, and where the value carries neither (a REST core older
- * than this MCP server). fetch's title says this count (SMD-4446 PR 3c-3, review pass 1: fetch and plan_context each
- * summed the two for itself; plan_context's value is settledCount's since PR 3c-2's review pass 5, the pages'
- * reading); the validity mark's count is its own reading's (markRead, review pass 3).
+ * fetch's `settled` as the reply reads it: the pages' reading (settledRead), its parts whole, each with the words
+ * that show it and the title of the thought that holds them. SMD-4446 PR 3c-3, review pass 5: fetch read the count
+ * as the pages do (its review pass 4) and the parts by their type alone. Parts that came with a count that was no
+ * count were said not read in the title and the note, while the same reply carried them whole with the count as it
+ * came; and a list holding a null, or a part with no `by`, threw for the whole reply, where a page, the validity
+ * reply and plan_context's count each say not read. The title, the note and the value are from this one reading.
+ * (Review pass 1 gave fetch's title and plan_context's value one count; plan_context's is settledCount's since PR
+ * 3c-2's review pass 5, and the validity mark's count is its own reading's, markRead.)
  */
-const standingParts = (settled: readonly unknown[] | null | undefined, more: unknown): number | null => {
-  // The count of the rest as a page reads it (settledMoreRead; review pass 4: it was added as it came, so one sent as
-  // text was joined to the number, "12" of 1 and "2", the fault review pass 3 mended for the validity mark alone).
-  const rest = settledMoreRead(more);
-  return Array.isArray(settled) && rest !== null ? settled.length + rest : null;
+const isSettledShown = (p: unknown): p is SettledShown =>
+  isSettledMark(p) && typeof (p as { shownBy?: unknown }).shownBy === "string" && typeof (p as { by: { title?: unknown } }).by.title === "string";
+const settledShownRead = (v: { settled?: unknown; settledMore?: unknown }): { parts: readonly SettledShown[]; more: number } | null | undefined => {
+  const read = settledRead(v);
+  if (!read) return read;
+  const parts: readonly unknown[] = read.parts;
+  return parts.every(isSettledShown) ? { parts, more: read.more } : null;
 };
 
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
@@ -2990,6 +2995,11 @@ const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in yo
  */
 const SETTLED_UNREAD_TITLE = "[settled parts not read] ";
 const SETTLED_UNREAD_COMPAT = `Whether a statement of this thought is settled could not be read: it may hold one. ${SETTLED_UNREAD_WHY}`;
+/**
+ * …and the note where the core sent the parts and this server could not read them, as a page's is said (PR 3c-2's
+ * review pass 5): no read failed, and no log has a line (PR 3c-3, review pass 5: such a value got the note above).
+ */
+const SETTLED_UNFIT_COMPAT = "The settled parts of this thought were sent in a form this server does not read: it may hold a settled statement. That is a REST core and an MCP server of different builds; no log has a line for it.";
 /** Another thought's title marked where it is outside text: a related thought's (SMD-2726) and the thought that shows a settled part alike (review pass 3: one mark, where each had its own). */
 const otherMarked = <O extends { trust: string | null; title?: string }>(o: O): O => (o.trust === "ingested" && o.title !== undefined ? { ...o, title: `[ingested] ${o.title}` } : o);
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
@@ -3005,11 +3015,15 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // that shows each has its title marked where it is outside text, as a related thought's is, and its words, which
   // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
   // the parts' listing prints them (review pass 1: they came with no word on or before them that said so).
-  // …and where the parts came with a count that is none, they are not read, said as a failed read is.
-  const standing = standingParts(v.settled, v.settledMore), parts = standing ?? 0;
-  const partsUnread = v.settled === null || (v.settled !== undefined && standing === null);
-  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" ? { ...p, shownBy: `${INGESTED_NOTICE}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p) } : {};
-  return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : partsUnread ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(partsUnread ? { settledNote: SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  // One reading for the title, the note and the value (settledShownRead, review pass 5). Not read, where the core
+  // did not read them (null) or sent them in a form this server does not read: said in the title, by the note
+  // for whichever it was, and the value carries no part and no count of any.
+  const read = settledShownRead(v as { settled?: unknown; settledMore?: unknown });
+  const parts = read ? read.parts.length + read.more : 0, unfit = read === null && v.settled !== null;
+  const settled = read ? { settled: read.parts.map((p) => p.by.trust === "ingested" ? { ...p, shownBy: `${INGESTED_NOTICE}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p) } : read === null ? { settled: null } : {};
+  const marked = { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  if (unfit) delete (marked as { settledMore?: unknown }).settledMore;
+  return marked;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
@@ -3949,11 +3963,15 @@ const isValidityPart = (p: unknown): p is ValidityPart => {
     && typeof m.by === "object" && m.by !== null && typeof m.by.id === "string" && (m.acceptedAt == null || typeof m.acceptedAt === "string")
     && typeof m.editedSince === "boolean" && typeof m.shownByInText === "boolean";
 };
-/** Why a found thought's mark was not read: each cause has a note of its own, below, said in this order. */
-const MARK_CAUSES = ["role", "missing", "refused", "lock", "read", "no_mark", "older_core", "shape"] as const;
-type MarkCause = (typeof MARK_CAUSES)[number];
-/** The causes this release's core names for a read of the parts that was tried and could not be made (validity.ts's MARK_UNREAD). */
-const MARK_READ_FAILED: readonly MarkCause[] = ["missing", "refused", "lock"];
+/**
+ * Why a found thought's mark was not read: the causes the core names (validity.ts's MarkUnread), and three only the
+ * reply can tell: `read`, a value that names no cause; `older_core`; `shape`. Each has a note of its own, below,
+ * and the notes' record is the order they are said in. Review pass 5: the words were typed here a second time and
+ * tied to the core's by a comment, so a cause added to the core's list compiled and got the note for "does not say
+ * why". By the type, a cause the core names has no note until one is written, which does not compile; and the
+ * causes of a read tried and not made are the core's own list (MARK_READ_FAILED).
+ */
+type MarkCause = MarkUnread | "read" | "older_core" | "shape";
 /** A found thought's mark as read: the parts listed and how many more stand, or each cause that holds for its not being read. */
 type MarkReading = { parts: ValidityPart[]; more: number } | { unread: MarkCause[] };
 /**
@@ -3975,7 +3993,10 @@ type MarkReading = { parts: ValidityPart[]; more: number } | { unread: MarkCause
  */
 const markRead = (t: ValidityFound, said: unknown): MarkReading => {
   const v = t.validity as { settled?: unknown; settledMore?: unknown };
-  if (Array.isArray(v.settled) && v.settled.every(isValidityPart) && typeof v.settledMore === "number" && Number.isSafeInteger(v.settledMore) && v.settledMore >= 0) return { parts: v.settled, more: v.settledMore };
+  // The count of the rest by the pages' one guard for a count (review pass 5: its three clauses were typed here
+  // again). An absent one is no count here, where a page reads it as none: this release's core always sends it.
+  const more = v.settledMore === undefined ? null : settledMoreRead(v.settledMore);
+  if (Array.isArray(v.settled) && v.settled.every(isValidityPart) && more !== null) return { parts: v.settled, more };
   const role: MarkCause[] = t.unread.includes("part") ? ["role"] : [];
   if (v.settled === undefined) return { unread: [...role, "settledMore" in v ? "no_mark" : "older_core"] };
   if (v.settled === null) return { unread: role.length ? role : [(Array.isArray(said) ? MARK_READ_FAILED.find((c) => said.includes(c)) : undefined) ?? "read"] };
@@ -3999,7 +4020,10 @@ const settledMark = (n: number | null): string => (n === null ? ", partly settle
 const validityPartLine = (self: string) => (p: ValidityPart): string => {
   // Its marks in the pages' own words, by the pages' own function (review pass 2: a second wording stood here, and
   // the reply gave no key for a part edited since judged, which every page gives).
-  const marks = settledMarks(p, self, NO_PAGE);
+  // …and no superseder: the mark's part carries the id alone of the thought that shows it (ValidityPart), so none
+  // is handed over (review pass 5: one that a core of another release sent was read through the pages' function
+  // and printed as it came, a line break and all, a fourth value beside the three review pass 4 put on their line).
+  const marks = settledMarks({ editedSince: p.editedSince, shownByInText: p.shownByInText, by: { id: p.by.id } }, self, NO_PAGE);
   // The two ids and the time as one line each (review pass 4: printed as they came, so a line break in one, from a
   // core of another release, began a line that read as another thought's).
   return `  - settled part ${snipText(p.id, 80)}: a statement of it ${settledSaid(p.group)} (the writer's word: ${snipText(p.word, 40)}), shown by ${snipText(p.by.id, 80)}, the ${p.otherIs} of the pair`
@@ -4062,10 +4086,17 @@ const PARTLY_SETTLED = `Partly settled: a reviewer accepted that another thought
  */
 const MARK_NOT_KNOWN = "so whether a statement of the thought is settled is not known; it may hold one.";
 const MARK_READ_NOT_RUN = `Partly settled not read: the brain's read of the parts standing on a thought could not be run, ${MARK_NOT_KNOWN}`;
+/**
+ * Where what Postgres said is, for the two causes this server names from the error's code alone (review pass 5):
+ * another fault under that read raises the same code, a row-level policy on the parts' table for one, and then
+ * got the function's remedy with nothing that named the fault. The core says the failure in its log, once a reason
+ * until a read of the parts succeeds, as the pages' note says of theirs.
+ */
+const MARK_SAID_IN_LOG = "That is read from Postgres's error code alone: if the remedy does not mend it, the server's log has what Postgres said, in a line written once for each cause until a read of the parts succeeds.";
 const MARK_UNREAD_NOTE: Record<MarkCause, string> = {
   role: `Partly settled not read: the server's role may not read settled_parts (\`part\` is under not read), ${MARK_NOT_KNOWN} The server group's grant gives it the table: preflight's settled parts row says how.`,
-  missing: `${MARK_READ_NOT_RUN} Migration 162's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back.`,
-  refused: `${MARK_READ_NOT_RUN} Migration 162's settled_parts_on, or a function under it, is closed to the server's role, which a grant of EXECUTE mends: preflight's validity row names the function.`,
+  missing: `${MARK_READ_NOT_RUN} Migration 162's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back. ${MARK_SAID_IN_LOG}`,
+  refused: `${MARK_READ_NOT_RUN} Migration 162's settled_parts_on, or a function under it, is closed to the server's role, which a grant of EXECUTE mends: preflight's validity row names the function. ${MARK_SAID_IN_LOG}`,
   lock: `Partly settled not read: the brain's read of the parts standing on a thought waited on a lock past the 200 ms it gives one, ${MARK_NOT_KNOWN} Nothing is missing: a migration or a table's maintenance holds the lock, and a call made once it is gone reads the parts.`,
   read: `${MARK_READ_NOT_RUN} The answer does not say why. Migration 162's settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back; or is closed to the server's role, which a grant of EXECUTE mends; or the read waited on a lock, and a later call reads the parts.`,
   no_mark: `Partly settled not read: the brain's validity read answered with no mark, ${MARK_NOT_KNOWN} Its thought_validity is from before migration 163 (db/migrations/163_partly_settled.sql). Where 163 is not applied, \`cd db && bun migrate.ts --url <url>\` applies it; where an earlier file's read was applied by hand over it, a plain run skips the recorded file, and \`cd db && bun migrate.ts --url <url> --reapply\` runs every file again, 163 last.`,
@@ -4087,7 +4118,7 @@ export const renderValidity = (o: Outcome<ValidityResult, ValidityCode>): Reply 
     // The key for a part edited since judged, where a line that is printed carries the mark: a thought's first
     // TEXT_RECORDS parts have lines (review pass 3: chosen from every part listed, it stood above no marked line).
     ...(read.some((m) => listedParts(m).slice(0, TEXT_RECORDS).some((p) => p.editedSince === true)) ? [SETTLED_EDITED_KEY] : []),
-    ...MARK_CAUSES.filter((c) => unread.has(c)).map((c) => MARK_UNREAD_NOTE[c]),
+    ...(Object.keys(MARK_UNREAD_NOTE) as MarkCause[]).filter((c) => unread.has(c)).map((c) => MARK_UNREAD_NOTE[c]),
     ...v.thoughts.flatMap((t) => validityLines(t, marks.get(t))),
   ].join("\n");
 },

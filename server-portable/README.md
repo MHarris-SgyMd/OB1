@@ -1194,6 +1194,11 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   MCP the title then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause;
   REST's answer carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 162's own bound,
   as 098's): past that it is not read.
+  - **Parts or a count this MCP server cannot read,** from a REST core of another build, are said the same way in
+    the title, by a note of their own that names no log, and the reply then carries `settled: null` and no count.
+    The title, the note and the value are one reading, the pages' with the part whole (PR 3c-3's review pass 5: a
+    count that was no count was said not read over a reply that carried the parts whole, and a list holding a null
+    threw for the whole reply).
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
   - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
     mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
@@ -2036,9 +2041,13 @@ REST and MCP alike:
     to the role, or it waited on a lock past the 200 ms it gives one. The rest of the
     answer stands each time.
   - **`settledUnread`**, beside `thoughts`, says why, each cause that holds: `role`,
-    `no_mark`, `missing`, `refused`, `lock`. It is absent where the mark was read. The
-    brain's read gives the state where it was tried and could not be made, and the core
-    says the failure once a reason in its log, as `fetch` and the pages say theirs.
+    `no_mark`, `missing`, `refused`, `lock`. It is absent where the mark was read, and
+    where no thought was found. The brain's read gives the state where it was tried and
+    could not be made, and the core says the failure once a reason in its log, as `fetch`
+    and the pages say theirs: under the same label and by the same key, so a failure one
+    of them said is not said again by another. What was said is forgotten where a found
+    thought carries its mark, and a call that found no thought forgets nothing (review
+    pass 5: such a call made every lasting failure a line in the log again).
     (Review pass 4: the causes were the answer's shape to tell, an absent key against a
     null one, which only MCP's text decoded; a function away and one closed answered
     alike; and a lock's timeout, which 162's read raises since PR 3c-1's fourth pass,
@@ -2054,7 +2063,11 @@ REST and MCP alike:
     keys a part edited since it was judged once a reply, as the pages do, and says once
     what the mark means. Parts that weren't read get a note for each cause that holds,
     each with its own remedy: a re-run for a function that is away, a grant for one that
-    is closed, and for a lock that nothing is missing.
+    is closed, and for a lock that nothing is missing. The first two are read from
+    Postgres's error code alone, which another fault under that read can raise too, so
+    each says that the server's log has what Postgres said (review pass 5). A part's line
+    names no superseder for the thought that shows it: the mark carries that thought's id
+    alone.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

@@ -6104,11 +6104,13 @@ state once the parts' store lands.
 - **It moves no state.** No state, found level or record of the three axes
   reads an accepted part. A superseded thought with one reads superseded,
   and an unchallenged one unchallenged. An undecided part is freshness's to
-  read, by its lineage row and 154's arm, as it was. The answer less the one
-  key is 154's, character for character.
-- **One read for the call**, before the loop over the thoughts and behind an
-  IF of its own: a role without the parts is never planned against the
-  table. It is the read `fetch` and the pages make, so the mark and the parts
+  read, by its lineage row and 154's arm, as it was. The answer less the
+  mark's key, and the envelope's where the read could not be made, is 154's,
+  character for character.
+- **One read for the call**, after the loop over the thoughts (before it
+  until review pass 5) and behind an IF of its own: a role without the parts
+  is never planned against the table. It is the read `fetch` and the pages
+  make, so the mark and the parts
   shown there cannot disagree. A part stands while its thought's text says
   the statement: a text unmoved since the part was judged is not judged
   again, and one that has moved is asked for whole words. So a statement
@@ -6117,12 +6119,34 @@ state once the parts' store lands.
   mark still is: SMD-4638), and a pending, stale or rejected part never is.
 - **It counts parts**, each one pair's judgement: a statement that two
   thoughts each show settled counts twice.
-- **The body is 154's, carried whole**, with three pieces added (three
-  variables, the read in a block of its own, and the key) and the answer
-  gathered another way: in
-  an array, made JSON once. 154's body appended each thought to a JSON
-  array, a copy of the whole answer every time. Its comment is 154's with
-  the key named and one sentence after.
+- **Under a lock** the call that waits answers whole (review pass 5). The
+  mark's read gives up on a lock after the 200 ms 162 gives one. Made before
+  the loop it was the call's first lock on `thoughts` and on
+  `settled_parts`: it gave up, the loop then waited for the same lock with
+  no bound, and the call answered without its mark for a lock that was gone.
+  Made after the loop it asks for locks the call holds already, wherever the
+  loop read the table. On PostgreSQL 16, another session holding ACCESS
+  EXCLUSIVE for 1.5 s:
+
+  | Lock on | A thought no part's lineage row names | A thought with a part's lineage row |
+  | -- | -- | -- |
+  | `settled_parts` | 207 ms, the mark not read (55P03) | 1,513 ms, the mark read |
+  | `thoughts` | 1,520 ms, the mark read | 1,521 ms, the mark read |
+
+  The fifth review ran the body that read first: the same four waits, and
+  the mark not read in every cell. The call also takes its locks in 154's
+  order again. Read first, it took `settled_parts` before every table the
+  loop reads after `thoughts`, and a transaction that held `derivations` and
+  then asked for `settled_parts` deadlocked with a running call (the
+  review's run: 40P01 after a second). It is granted now, as under 154's
+  body, and the call answers once it ends.
+- **The body is 154's, carried whole**, with two pieces added (four
+  declarations; and after the loop the read, in a block of its own, with the
+  answer's making, where each found thought takes its key and the envelope
+  its reason) and the answer gathered another way: in an array, made JSON
+  once. 154's body appended each thought to a JSON array, a copy of the
+  whole answer every time. The loop is 154's own but for that. Its comment
+  is 154's with the key named and two sentences after.
 - **Measured** on PostgreSQL 16, on the fixture 162 was measured on, about
   five parts standing on each thought, against 154's function called in turn
   with it on one connection. These are medians of 21 calls, in review pass 2,
@@ -6139,6 +6163,13 @@ state once the parts' store lands.
     bound").
   - **Three listed do not bound the read's own work:** 162 places every
     accepted part of a thought before it keeps the first few (SMD-4643).
+  - **Those figures are the body's that read first.** Since review pass 5
+    the mark is set where the answer is made, a `jsonb_set` a found thought.
+    The two bodies in turn on one connection (medians of 21, a hundred
+    thoughts of about 1,700 characters): 12.1 ms against 11.9 ms where no
+    thought holds a part, and 40.3 ms against 40.0 ms with five accepted
+    parts on each; 154's body took 14.5 ms and 25.4 ms. The two answer the
+    same text.
 - **The `validity` operation gives it** as `settled` and `settledMore`
   (`server-portable/README.md`, Validity).
 
