@@ -229,6 +229,9 @@ function selfCheck(): number {
   expect("withBrainKeys: a placeholder left over, in any case, is refused", throwsMatching(() => withBrainKeys(`${ingestFlow} __OB1_brain_key2__`, brainKeys), /still holds a placeholder/));
   // scripts/podman-forwarding.ts around the up (SMD-2929): when it is run and with what, and what its status says.
   const PODMANS = "Podman Engine|Conmon|OCI Runtime (crun)|Engine|";
+  // What after-up is handed for a candidate: its project, and for the probe its server image, the host as the
+  // kit's brain dials it and the brain's port.
+  const PROBED = "--project ob1-orch-n8n --image ob1-orch-n8n-server --reach host.docker.internal:11434 --port 8012";
   // A command as the cases compare it: what follows the script's path, or "not run".
   // One that is not this bun with --no-env-file on that script is marked "wrongly: "
   // and so equals no case's text: a failing case prints its name alone, never the mark.
@@ -239,9 +242,9 @@ function selfCheck(): number {
   };
   expect("forwarding: under Docker's own engine, and under one that answers nothing, the script is not run", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, "Engine|containerd|runc|")) === "not run" && tail(forwardingCommand("after-up", "ob1-orch-n8n", false, "")) === "not run");
   expect("forwarding: the docker CLI pointed at podman's engine runs it with the podman on PATH, without the kit's .env", tail(forwardingCommand("before-up", "ob1-orch-n8n", false, PODMANS)) === "before-up");
-  expect("forwarding: after the up it is handed the candidate's project", tail(forwardingCommand("after-up", "ob1-orch-n8n", false, PODMANS)) === "after-up --project ob1-orch-n8n");
-  expect("forwarding: a docker that lists podman's machines is podman under another name, and the podman the script is handed, whatever its engine answers", ["", PODMANS, "Engine|containerd|runc|"].every((server) => tail(forwardingCommand("after-up", "ob1-orch-n8n", true, server)) === "after-up --project ob1-orch-n8n --podman docker"));
-  expect("forwarding: after-up's 3 is the stop, and any other status but 0 a check that was not made", afterUpSays(0) === "forwards" && afterUpSays(3) === "forwards nothing" && [1, 2, 4, 127, 137, -1].every((c) => afterUpSays(c) === "not made"));
+  expect("forwarding: after the up it is handed the candidate's project and what its probe needs, and before the up neither", tail(forwardingCommand("after-up", "ob1-orch-n8n", false, PODMANS)) === `after-up ${PROBED}` && tail(forwardingCommand("before-up", "ob1-orch-n8n", false, PODMANS)) === "before-up" && tail(forwardingCommand("before-up", "ob1-orch-n8n", true, "")) === "before-up --podman docker");
+  expect("forwarding: a docker that lists podman's machines is podman under another name, and the podman the script is handed, whatever its engine answers", ["", PODMANS, "Engine|containerd|runc|"].every((server) => tail(forwardingCommand("after-up", "ob1-orch-n8n", true, server)) === `after-up ${PROBED} --podman docker`));
+  expect("forwarding: after-up's 3 is the stop, and any other status but 0 a check that was not made", afterUpSays(0) === "passed" && afterUpSays(3) === "failed" && [1, 2, 4, 127, 137, -1].every((c) => afterUpSays(c) === "not made"));
   console.log(failed ? `eval-orchestration self-check: ${failed} failed` : `eval-orchestration self-check: OK (${cases.length} cases)`);
   return failed ? 1 : 0;
 }
@@ -310,14 +313,16 @@ async function up(): Promise<void> {
   // The check after the up (SMD-2929): a network of this project that
   // forwards nothing is mended with nothing taken down, or named here, where
   // the waits below would time out on it; so too where a check found one and
-  // no check after the clean could be made. The stack is left up, for a
-  // look; --down takes it away.
+  // no check after the clean could be made. Once the check has passed the
+  // script probes: a container on each outward network reaches for the
+  // host, and the brain's port is asked for a byte; a probe that fails is
+  // named here too. The stack is left up, for a look; --down takes it away.
   const after = forwarding(tool, "after-up");
   if (after) {
     process.stdout.write(after.out);
     process.stderr.write(after.err);
     const says = afterUpSays(after.code);
-    if (says === "forwards nothing") throw new Error(`a network of ob1-orch-${tool} forwarded nothing, and no check after the clean passed (the lines above say which: it still does not forward, or that check could not be made; SMD-2929, netavark#1497): --down, \`bun ../scripts/podman-forwarding.ts clean\`, --up again (evals/README.md, "On a podman machine")`);
+    if (says === "failed") throw new Error(`a network of ob1-orch-${tool} failed its check after the up (the lines above say which and how: it forwarded nothing and no check after the clean passed, or a container on it did not reach the host, or the brain's port sent nothing back; SMD-2929, netavark#1497): --down, then --up again, with \`bun ../scripts/podman-forwarding.ts clean\` between the two where a line above names a bridge that does not forward (evals/README.md, "On a podman machine")`);
     if (says === "not made") console.error(`(podman-forwarding after-up: exit ${after.code}, so the check was not made. Going on.)`);
   }
   await waitFor("the brain's /health", brainHealthy);

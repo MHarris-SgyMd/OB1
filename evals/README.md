@@ -7795,13 +7795,18 @@ leaves three or four behind. Where the engine behind `docker` is podman's,
 the project's networks (it writes inside the podman machine: it removes the
 files of bridge names no network holds, and a `forwarding = 0` one on an
 outward network's bridge, turning forwarding back on) and
-`after-up --project ob1-orch-<tool>` once compose has brought the stack up. It
-stops there, leaving the stack up, where a network of the project forwarded
-nothing and no check after the script's clean passed: the lines above its
-error name the network, or say that check could not be made. A first check
-that was not made is said, and `--up` goes on. If `--up` fails so all the
-same: `--down`, run `bun ../scripts/podman-forwarding.ts clean` (from
-`evals/`, as the kit is run), then `--up` again.
+`after-up --project ob1-orch-<tool>` once compose has brought the stack up,
+with a probe: a container on each outward network of the project reaches for
+the host, and port 8012 is asked for a byte. It stops there, leaving the
+stack up, where a network of the project forwarded nothing and no check
+after the script's clean passed, or a probe failed: the lines above its
+error name the network or the port, or say that check could not be made. A
+first check that was not made, and a probe that could not be made, are
+said, and `--up` goes on. If `--up` fails so all the
+same, where a line above names a bridge that does not forward: `--down`,
+run `bun ../scripts/podman-forwarding.ts clean` (from `evals/`, as the kit
+is run), then `--up` again. A probe that failed on a network that reads as
+forwarding is not mended by a clean.
 `bun ../scripts/podman-forwarding.ts check --project ob1-orch-<tool>` (the
 kit's project, `ob1-orch-n8n` for n8n) reads whether that project's outward
 networks forward (`deploy/README.md`, "A fresh network that forwards

@@ -31,6 +31,8 @@ type FetchScenario = {
   brain?: "stable" | "canary" | "down";
   claim?: "claimed" | "closed" | "held" | "error";
   release?: "released" | "unattributed" | "error" | "closed-meanwhile";
+  /** Run when a release reaches the brain, before its answer reaches the runner (cut 3b-3b review pass 4: the record write after it failing). */
+  onRelease?: () => void;
   /** The renewal before a publish (cut 3b-2b), answered for publish.ts's real sequence; the week's renewal after it is always clean. */
   renew?: "clean" | "taken-over" | "refused";
 };
@@ -55,6 +57,7 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
       return resp(403, { code: "FORBIDDEN", message: "no" });
     }
     if (url.includes("/release") && method === "POST") {
+      s.onRelease?.();
       if (s.release === "error") throw new Error("ETIMEDOUT");
       if (s.release === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, message: "retry shortly" });
       if (s.release === "closed-meanwhile") return resp(200, { outcome: "already_released", claim: { id: "claim-1", issue: "SMD-9", piece: null, holder: "board-sync", holderKind: "operator", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t", releasedAt: "t", releasedBy: "board-sync", releasedByKind: "operator", releaseReason: "SMD-9 closed: Done", state: "released" }, message: "already released" });
@@ -470,8 +473,30 @@ export async function selfCheck(): Promise<number> {
       m.input.deps.run = async () => run;
       const r = await liveRun(m.input);
       const rec = readRecord(run.dir);
-      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(tokenPath(dir)) && !r.handedBack, "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why");
+      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(tokenPath(dir)) && !r.handedBack && rec.claimEnd === "ended", "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why (claimEnd)");
+      const relDir = join(root, "released-says");
+      const relM = makeInput(relDir, { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const relRun = runOf("released-says-run", "work-failure");
+      relM.input.deps.run = async () => relRun;
+      await liveRun(relM.input);
+      ok(readRecord(relRun.dir).claimEnd === "released" && !existsSync(tokenPath(relDir)), "a release that lands: the record says so (claimEnd), and the token is deleted");
       if (process.getuid?.() !== 0) {
+        // The record write that says the claim had ended fails: the token is kept for step 0, which then releases again
+        // and finds it ended, rather than reading a token gone as its own release landing (cut 3b-3b review pass 4).
+        const roDir = join(root, "ended-ro");
+        const ro = makeInput(roDir, { brain: "stable", claim: "claimed", release: "closed-meanwhile", onRelease: () => chmodSync(roRun.dir, 0o500) }, {}, null, { claimId: undefined });
+        const roRun = runOf("ended-ro-run", "work-failure");
+        ro.input.deps.run = async () => roRun;
+        await liveRun(ro.input);
+        chmodSync(roRun.dir, 0o700);
+        ok(existsSync(tokenPath(roDir)) && readRecord(roRun.dir).owed.some((o) => o.kind === "release"), "an ended release whose record write fails: the token kept, the release still owed in the record");
+        const relRoDir = join(root, "released-ro");
+        const relRo = makeInput(relRoDir, { brain: "stable", claim: "claimed", release: "released", onRelease: () => chmodSync(relRoRun.dir, 0o500) }, {}, null, { claimId: undefined });
+        const relRoRun = runOf("released-ro-run", "work-failure");
+        relRo.input.deps.run = async () => relRoRun;
+        await liveRun(relRo.input);
+        chmodSync(relRoRun.dir, 0o700);
+        ok(existsSync(tokenPath(relRoDir)) && readRecord(relRoRun.dir).owed.some((o) => o.kind === "release"), "a release that lands, its record write failing: the token kept too, its release still owed for step 0");
         const mark = publishing("mark-fails", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
         chmodSync(mark.run.dir, 0o500);
         await liveRun(mark.input);
@@ -540,6 +565,24 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("owed-comment", { published: true, pushed: true, prNumber: 78, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t" }], reason: "published draft PR #78" });
       const r = await liveRun(p.input);
       ok(r.stage === "published" && r.owed.some((o) => o.startsWith("comment:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "comment"), "the comment is owed in the result and the record, for step 0");
+      ok(readRecord(p.run.dir).pr === 78, "the PR's number is in the record though the publish's own write of it didn't land: step 0 won't find the PR again and owe its link twice");
+      // publish.ts owes the link's comment in the record itself, with the PR's number (cut 3b-3b review pass 1): not twice.
+      const q = publishing("owed-link-once", { published: true, pushed: true, prNumber: 79, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t", about: "pr-link" }], reason: "published draft PR #79" });
+      const inner = q.input.deps.publish!.publish!;
+      q.input.deps.publish!.publish = async (input, deps) => {
+        updateRecord(input.dir, (rec) => { rec.pr = 79; rec.owed.push({ kind: "comment", why: "comment the PR link on SMD-9", at: "t0", about: "pr-link" }); });
+        return inner(input, deps);
+      };
+      await liveRun(q.input);
+      ok(readRecord(q.run.dir).owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "a link's comment publish owed in the record is owed once, not again from its result");
+      const said = publishing("link-said", { published: true, pushed: true, prNumber: 80, prUrl: "u", commented: true, step: "done", reason: "published draft PR #80" });
+      const inner2 = said.input.deps.publish!.publish!;
+      said.input.deps.publish!.publish = async (input, deps) => {
+        updateRecord(input.dir, (rec) => { rec.pr = 80; rec.owed.push({ kind: "comment", why: "comment the PR link on SMD-9", at: "t0", about: "pr-link" }); });
+        return inner2(input, deps);
+      };
+      await liveRun(said.input);
+      ok(!readRecord(said.run.dir).owed.some((o) => o.kind === "comment" && o.about === "pr-link"), "a link publish said, its removal from the record not landed: not owed again");
     });
 
     await section("a failed In Progress move tells the check before publishing that the ticket's state is unknown (cut 3b-2b)", async () => {
