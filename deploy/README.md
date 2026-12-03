@@ -1817,6 +1817,8 @@ bun scripts/podman-forwarding.ts clean --dry-run              # what clean would
 bun scripts/podman-forwarding.ts clean                        # writes inside the machine
 bun scripts/podman-forwarding.ts before-up                    # what a launcher runs before its up
 bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
+bun scripts/podman-forwarding.ts probe --project open-brain \
+  --image open-brain-server --reach host.containers.internal:11434 --port 8000  # what the stack sees
 ```
 
 - **`check`** lists each outward bridge network (of the compose project
@@ -1867,6 +1869,36 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
   so too where it finds no network on the machine carrying NAME, the stack
   being on another engine than that machine's: it says so and writes
   nothing.
+- **`probe --project NAME`** is what the stack itself would see, beside the
+  read: a network can read as forwarding and still not carry a packet. With
+  `--image IMAGE --reach HOST:PORT`, a throwaway container on each outward
+  network of the project, from an image the machine already holds (the
+  stack's own server image, which has `bun`), opens one connection to
+  HOST:PORT. A connection that opens reaches. One refused at once passes
+  too, so a provider that is down fails no probe: a network that forwards
+  nothing gives no answer at all, not a refusal. Five seconds with no
+  answer says the network does not reach. bun 1.4.3 gives a connection with
+  no route the code of a refusal, so at a refusal the container reads its
+  own route table: where that holds no route to the address the network was
+  not probed, since a sound network can be made with no default route. A
+  name the container could not look up says nothing of the network either:
+  that probe was not made. HOST is one outside the container: `localhost`
+  and the 127 addresses are refused. With
+  `--port N`, this host asks `127.0.0.1:N` for a byte, three times at most:
+  a port that takes the connection and sends nothing back in seven seconds
+  is what a published port gives where its network forwards nothing (seven:
+  past either five-second deadline of `deploy/forwarder.ts`, and short of
+  the ten at which a podman machine gives a connection up). Each of the two
+  is made whatever became of the other. Exit 1 where a network does not
+  reach or the port is silent; exit 2 where a probe could not be made and
+  none failed (the image is not there, a name did not resolve, nothing
+  listens on the port yet).
+  The script writes nothing: each container is removed as it ends, and the
+  engine makes and removes what a run needs (the bridge of a network not
+  yet up, and its file). `after-up` takes the same options and probes once
+  a check has read the stack's networks forwarding: a probe that fails is
+  its exit 3 too, and one that could not be made is said and is no stop.
+  Where its check had nothing to read, it makes no probe.
 - **Who runs them:** `deploy/canary.sh up` (through `deploy/forwarding.sh`)
   and the eval kit's `--up`, where their engine is podman's: podman itself,
   under its own name or as a `docker` that lists podman's machines (a link
@@ -1876,7 +1908,14 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
   canary's answer, which would give up after minutes. A transient failure of
   the machine at the check after the clean also stops a canary whose network
   was mended, and the lines above the stop say which it was. A first check
-  that was not made is said, and that wait is what holds. Neither launcher can
+  that was not made is said, and that wait is what holds. Both hand
+  `after-up` a probe: the stack's server image, the host, and the stack's
+  published port. `canary.sh` reaches for the host as its REST core dials
+  it: the provider's own port where the provider is on the host, a port
+  nothing listens on where it is elsewhere, since a provider out on the
+  internet is no measure of the network. The eval kit reaches for
+  `host.docker.internal:11434`, as its own env file is first written. A
+  probe that fails stops the run as the check does. Neither launcher can
   name a machine: where podman's default one is stopped and another runs, each
   run says so and makes no check. A stack brought up by hand, stable's
   included, has the two run by hand.
@@ -1893,7 +1932,10 @@ killed for giving no answer in two minutes; a machine that stops after the
 write; a machine podman calls starting that is not up yet; the default
 machine stopped while another runs (name the one to read). A network list
 the script cannot place is refused: exit 2 too, as are a usage error and a
-fault of the script's own.
+fault of the script's own. One exception: the probe `after-up` makes once
+its check has passed. Podman or the machine failing there, or a fault of
+the script's own, is a probe not made, which is said and is no stop. And
+the verb `probe` asks its port of this host whatever became of the machine.
 
 ## Using smoke.sh against a real deployment
 
