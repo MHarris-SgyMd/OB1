@@ -138,9 +138,11 @@ export type RunRecord = {
   /**
    * A renewal of a run that stopped during its publish said its claim is no longer the runner's (taken over, revived
    * with another claim made meanwhile, its ticket closed), in the runner's words (cut 3b-3b review pass 3): said once,
-   * so kept here; the claim is renewed no more. A record without the field never had one say so.
+   * so kept here; the claim is renewed no more. `closed` when it was lost to the ticket's closing, so an owed publish's
+   * retry leaves the ticket as the person left it (cut 3b-3c review pass 1). A record without the field never had one
+   * say so.
    */
-  claimLost?: { at: string; why: string };
+  claimLost?: { at: string; why: string; closed?: true };
   /**
    * What a publish needs that the run had only in memory (cut 3b-3c), written with its step `publish`, before the first
    * try: the brief's title and description (the ticket's own text, which the check before a publish holds the ticket to),
