@@ -2883,7 +2883,9 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
   // the parts' listing prints them (review pass 1: they came with no word on or before them that said so).
   const parts = Array.isArray(v.settled) ? v.settled.length + (v.settledMore ?? 0) : 0;
-  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => p.by.trust === "ingested" ? { ...p, shownBy: `${INGESTED_NOTICE}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p) } : {};
+  // Whether a part's words are outside text is the helper's to say, as for every other notice in this file (review
+  // pass 6: this line compared the trust for itself; the two agree today, and would part if the helper's rule widened).
+  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }) } : {};
   return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : v.settled === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(v.settled === null ? { settledNote: SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
