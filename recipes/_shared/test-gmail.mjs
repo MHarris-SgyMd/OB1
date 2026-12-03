@@ -7,7 +7,7 @@
  * test-gmail-fixture.json holds synthetic Gmail messages and what each
  * recipe's own processEmail made of them on main before the reader was shared,
  * so cell 1 holds both recipes to that text byte for byte. One message,
- * "sent from my iphone", is re-recorded by SMD-4812's fix: cell 1 holds it to
+ * "sent from my iphone", is re-recorded for SMD-4812's fix: cell 1 holds it to
  * the re-recording, and cell 9 holds the fix itself.
  *
  * Run: bun recipes/_shared/test-gmail.mjs
@@ -473,12 +473,12 @@ console.log("\n[9] a phone's footer ends the email at its own line, and the line
   const twelve = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of the email.`).join("\n");
   const footers = ["Sent from my iPhone", "Sent from my iPad", "SENT FROM MY IPHONE", "  sent from my iPad  ", "Sent from my iPhone 15 Pro"];
   const kept = footers.filter((f) => stripSignature(`${twelve}\n\n${f}\n`) === twelve);
-  assert(kept.length === footers.length, `twelve lines above the footer all stay, for ${footers.map((f) => JSON.stringify(f.trim())).join(", ")} (kept ${kept.length})`);
+  assert(kept.length === footers.length, `twelve lines above the footer all stay, the footer gone, for ${footers.map((f) => JSON.stringify(f)).join(", ")} (kept ${kept.length})`);
   assert(stripSignature(`${twelve}\n\nSent from my iPhone\nGet the app: example.com/app`) === twelve, "what follows the footer goes with it");
 
   const midLine = `${twelve}\nI sent from my iPhone the photos you asked for.`;
-  assert(stripSignature(midLine) === midLine, "a line that only mentions the phone, not one that starts with the footer, is no cut");
-  assert(stripSignature(`${twelve}\n\nThanks,\nAlice`) === `${twelve}\n\nThanks,` && stripSignature(`${twelve}\nSent from Outlook for iOS\nmore`) === `${twelve}\nSent from Outlook for iOS`, "a sign-off line, another \"Sent from\" among them, is still kept and ends the email");
+  assert(stripSignature(midLine) === midLine, "a line that mentions the phone but doesn't start with the footer cuts nothing");
+  assert(stripSignature(`${twelve}\n\nThanks,\nAlice`) === `${twelve}\n\nThanks,` && stripSignature(`${twelve}\nSent from Outlook for iOS\nmore`) === `${twelve}\nSent from Outlook for iOS`, "sign-off lines, another \"Sent from\" among them, are still kept and end the email");
   assert(stripSignature(`${twelve}\n-- \nAlice`) === twelve, "and a -- signature is still cut");
 }
 

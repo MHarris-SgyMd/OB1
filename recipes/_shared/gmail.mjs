@@ -503,9 +503,9 @@ export function stripQuotedReplies(text) {
 
 /**
  * Cut a `--` signature, and in the last seven lines a phone's footer or what
- * follows a sign-off. A "Sent from my iPhone" or "Sent from my iPad" line ends
- * the text at itself, the lines above it kept; a sign-off line (Regards,
- * Thanks, another "Sent from …") is kept and ends it.
+ * follows a sign-off. A line starting "Sent from my iPhone" or "Sent from my
+ * iPad", in any case, ends the text and goes, the lines above it kept; a
+ * sign-off line (Regards, Thanks, another "Sent from …") is kept and ends it.
  */
 export function stripSignature(text) {
   const lines = text.split("\n");
