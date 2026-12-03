@@ -67,9 +67,9 @@ let registryAway = false;
 const ordersNow = new Map<string, { id: string; madeAt: number }>();
 /** The orders not read by that route while a row says so: its `ordersRead: false`, the standings answered all the same. */
 let ordersAway = false;
-/** The route's read of the orders, as api.ts wires the store's: the latest on each name asked of, with its age, never under nought. */
-/** How often that read has been asked for: once a request of a pass, so a row can make an order just after one. */
+/** How often that route's read of the orders has been asked for: once a request of a pass, so a row can make an order just after one. */
 let ordersAsked = 0;
+/** The route's read of the orders, as api.ts wires the store's: the latest on each name asked of, with its age, never under nought. */
 const ordersOfNow = async (names: readonly string[]) => {
   ordersAsked++;
   if (ordersAway) throw new Error("the orders are away, as a row of the pass has it");
@@ -2988,7 +2988,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await byStub.pass.run();
       assert(same(placedPass, { asked: 1, answered: 1, ended: 3 }) && same(placedAt, [[{ name: "caller-0", before: 8_909_500 }]]) && same(placedAgain, { asked: 1, answered: 1, ended: 1 }) && callsAfterAgain === 1 && same(revokedByStub, ["caller-1", "caller-1", "caller-1"])
         && orderedByStub.length === 2 && same(orderedByStub[1], [{ name: "caller-0", before: 9_100_000 }]) && byStub.lines.length === 0,
-        `an order is placed by its age, counted back from when the pass's request was sent and not from its answer, 7 s after: one 90.5 s old is 90.5 s before the request; the pass's count is the revoked and the ordered together; the order is asked for once, the next pass ending only the revoked; and a new order whose age is nought, with no \`at\` and an id of 64 characters, is placed at the request's sending (${JSON.stringify(placedPass)}, ${JSON.stringify(orderedByStub)})`);
+        `an order is placed by its age, counted back from when the pass's request was sent and not from its answer, 7 s after: one 90.5 s old is 90.5 s before the request; the pass's count is the revoked and the ordered together; the order is given to the app once, the next pass ending only the revoked; and a new order whose age is nought, with no \`at\` and an id of 64 characters, is placed at the request's sending (${JSON.stringify(placedPass)}, ${JSON.stringify(orderedByStub)})`);
       // An answer that does not give the orders: nothing is ended under one, its standings stand, and it is said by
       // its cause. `ordersRead` false; absent, or anything but true; and an order that is not of the route's shape.
       const A_GOOD_ORDER = { id: ORDER(11), at: AT, ageSeconds: 1 };
@@ -3078,8 +3078,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         && split.lines.length === 3 && /^listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests \(the REST core could not read them\)/.test(split.lines[0]) && same(split.said[0], { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 })
         && /^listen pass: the REST core did not say whether some callers stand, in 1 of its 2 requests/.test(split.lines[1]) && split.lines[2] === "listen pass: an operator's orders are read again, 1000 s after an answer first gave none",
         `a pass of two requests with one name in both: given two orders, the name is ended once, under the one made later, placed from its own request's sending; the next pass, given that order by both, ends nothing; given an order by a request that read the orders while the other did not, it is applied, and one line says that one of two gave none; and with one request unanswered the other's order is applied, whether the unanswered one comes before it or after, the outage's line saying the rest, the orders read again by the answer that came (${JSON.stringify([twoOrders, sameLater, oneUnread, oneUnanswered])}; ${JSON.stringify(splitCalls)}; ${JSON.stringify(split.lines.map((l) => l.slice(13, 70)))})`);
-      // No answer says nothing of the orders: a time of orders unread is neither begun nor ended by a pass without
-      // one. And an answer that comes once the stop's drain has ended applies no order.
+      // An outage met while the orders are unread has its own line. And an answer that comes once the stop's drain
+      // has ended applies no order.
       orderListed = many.slice(0, 1);
       const silent = passOver(orderStub, () => false, { now: () => orderClock });
       silent.the.answer = giving(() => ({}), { ordersRead: false });
@@ -3112,7 +3112,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await silent.pass.run();
       assert(same(linesInSilence, ["the REST core said which c", "the REST core did not say "]) && same(ofNoCaller, { asked: 1, answered: 1, ended: 0 }) && same(askedInSilence, ["listen-pass"]) && callsForNoCaller === 0 && linesOnceAnswered === 3
         && /^listen pass: answered again, /.test(silent.lines[2]) && silent.lines.length === 3 && same(atTheStop, { asked: 1, answered: 1, ended: 0 }) && orderedByStub.length === callsAtStop && stopping.lines.length === 0,
-        `an outage met while the orders are unread has its own line, and the orders' is not said again; with no stream held then, the pair that names no caller is asked of for the outage, which its answer ends; that answer gives the orders and an order on the pair's name, and neither is taken: nothing is given to the app; the time of orders unread was over with the last stream, and the next pass that asks of a caller and is given the orders says nothing of it (${callsForNoCaller} call(s); ${JSON.stringify(askedInSilence)}); and an order in an answer that comes once the stop's drain has ended is not applied (${JSON.stringify(linesInSilence)}; ${JSON.stringify(atTheStop)})`);
+        `an outage met while the orders are unread has its own line, and the orders' is not said again; with no stream held then, the pair that names no caller is asked of for the outage, which its answer ends; that answer gives the orders and an order on the pair's name, and neither is taken: nothing is given to the app; the time of orders unread was over with the last stream, and the next pass that asks of a caller and is given the orders says nothing of it; and an order in an answer that comes once the stop's drain has ended is not applied (${callsForNoCaller} call(s); ${JSON.stringify(askedInSilence)}; ${JSON.stringify(linesInSilence)}; ${JSON.stringify(atTheStop)})`);
       // A time of orders unread is of the streams held. With none held nothing is asked and it is over, unsaid; nine
       // days on, a stream held and the orders unread for another cause, it is said again with that cause, and
       // "read again" counts from then (left standing through the gap, the second failure wrote no line, and "read
@@ -3185,9 +3185,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         `an order's id is kept through a pass that finds no stream held and one with no answer: read again after them with an age of nought, it is given to the app no second time; and two names ordered, one in each of a pass's two requests, are both given to the app, in one call (${callsWhileKept} call(s); ${JSON.stringify(givenForTwoNames)}; ${JSON.stringify(twoNamesPass)})`);
       // A stream held under no digest beside a caller asked of does not end a time of orders unread, or have it said
       // at every pass; held alone, with no caller to ask of, it does end it, unsaid, as no stream held does.
-      let unaskedNow = 1;
       orderListed = many.slice(0, 1);
-      const besideNone = passOver({ ...orderStub, unasked: () => unaskedNow }, () => false, { now: () => orderClock });
+      const besideNone = passOver({ ...orderStub, unasked: () => 1 }, () => false, { now: () => orderClock });
       besideNone.the.answer = giving(() => ({}), { ordersRead: false });
       await besideNone.pass.run();
       await besideNone.pass.run();
@@ -3198,7 +3197,6 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const askedOfNoneAlone = besideNone.asked.length - askedBesideNone;
       orderListed = many.slice(0, 1);
       await besideNone.pass.run();
-      unaskedNow = 0;
       assert(same(saidBeside, ["unasked", "orders_unread"]) && askedOfNoneAlone === 0 && same(besideNone.said.map((said) => said.state), ["unasked", "orders_unread", "orders_unread"]),
         `a stream held under no digest beside a caller asked of leaves a time of orders unread as it is, said once; held alone, with no caller to ask of, nothing is asked and that time is over, unsaid, and it is said again when a caller is asked of again (${JSON.stringify(besideNone.said.map((said) => said.state))}; ${askedOfNoneAlone} request(s) with that stream alone)`);
       // A pass of three requests, one that could not read the orders, one with no answer and one that says nothing of

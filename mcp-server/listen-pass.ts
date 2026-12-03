@@ -21,8 +21,9 @@
 // The order is placed in time by its age, counted back from when the request that brought it was sent: no later
 // than it was made, so no stream opened after it is ended, and one opened in the moment before it can be missed
 // (on a clock that is not set back meanwhile: docs/mcp-listen-streams.md, decision 4, "Why that clock").
-// A caller answered `revoked` or `unknown` and ordered too has those streams ended as `revoked`, and what is left
-// under its name as ordered. With no answer no order is applied, and it waits for a pass that reads it.
+// A caller answered `revoked` or `unknown` and ordered too has the streams under its digest ended as `revoked`, and
+// what is left under its name by the order, as `ordered`. With no answer no order is applied, and it waits for a
+// pass that reads it.
 //
 // What it says: one line as an outage begins and one as it ends, where a line at each pass would be one a
 // minute; one line while streams are held for callers no digest was given for, which it cannot ask of; one
@@ -57,7 +58,7 @@ const BYTES_A_REQUEST = 768 * 1024;
 /**
  * The most names whose last order applied is remembered, the names ordered longest ago forgotten first: four times
  * the server's own bound on streams. A name is forgotten once 1,024 others have had an order applied since its own.
- * It then has its order read again, and is ended by it only where a stream of its own reads as opened before it.
+ * It then has its order applied again, and is ended by it only where a stream of its own reads as opened before it.
  */
 export const LISTEN_ORDERS_REMEMBERED = 1024;
 
@@ -221,7 +222,7 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // the REST core well.
     // Orders unread are no such case: with no caller to ask of nothing is asked for them, as agreed. A time of
     // orders unread is of the callers asked of: at a pass that finds none, no stream being held or only streams
-    // under no digest, which no order reaches, it is over, unsaid; and it is said again, as begun then, if a
+    // under no digest, which no order then reaches, it is over, unsaid; and it is said again, as begun then, if a
     // caller is asked of again and an answer still gives none.
     // (Left standing through such a time, a later failure to read them wrote no line, and "read again" counted days.)
     const noCaller = callers.length === 0;

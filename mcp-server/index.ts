@@ -98,9 +98,9 @@ const listenStreams = createListenStreams();
  * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each
  * caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each
  * name's latest order of an operator's, and the streams that name opened before it are ended, once for each order;
- * left without an answer, it asks on until it has one, a stream held or not. Made only where the server holds streams; its timer keeps no
- * process alive, and is stopped as the stop's drain ends. Each of its lines goes to stderr, and as a log record
- * where log records are sent.
+ * left without an answer, it asks on until it has one, a stream held or not. Made only where the server holds
+ * streams; its timer keeps no process alive, and is stopped as the stop's drain ends. Each of its lines goes to
+ * stderr, and as a log record where log records are sent.
  */
 const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); } }) : null;
 const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });

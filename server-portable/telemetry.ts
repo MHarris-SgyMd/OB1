@@ -1029,11 +1029,11 @@ export type ListenPassSaid =
 
 /**
  * A line of the pass as a log record, where log records are sent (SMD-4493; the maintainer's word of 2026-11-29
- * for the four kinds of line there were then, and the author's for the two of orders unread): named `ob1.listen_pass`, at WARN, or at INFO for the lines that say a pass was answered again and that the orders
- * are read again; its body the line
- * itself as `message` and what it says as fields; under no span. The line goes to the server's stderr all the same,
- * which the entry writes: this adds the record and nothing else, and throws nothing. A line carries no caller's
- * name and no digest, and neither does a record.
+ * for the four kinds of line there were then, and the author's for the two of orders unread): named
+ * `ob1.listen_pass`, at WARN, or at INFO for the lines that say a pass was answered again and that the orders are
+ * read again; its body the line itself as `message` and what it says as fields; under no span. The line goes to the
+ * server's stderr all the same, which the entry writes: this adds the record and nothing else, and throws nothing.
+ * A line carries no caller's name and no digest, and neither does a record.
  */
 export function sayListenPass(line: string, said: ListenPassSaid): void {
   try {

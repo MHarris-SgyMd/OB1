@@ -2439,18 +2439,19 @@ falls. If nothing has happened two minutes on: hold the name against `listen`,
 letter for letter; look in `mcp`'s log for a `listen pass:` line; and the
 restart is the other lever. What follows is each of those at length.
 
-The order is a row in the database. The MCP server reads it
-on the same once-a-minute asking, and ends the streams held under that name
-that were opened before the order, whatever key each was opened under: a
-minute at most, and that pass's requests. A caller whose streams are all
-held under no digest, as a REST core from before SMD-4493 gives none, is not
-asked of, and no order reaches it. Each is sent a closing frame, its
-place comes back, and its end is `ordered` (below). That end is the one record
-that an order was applied: the operation's answer says the order was made, not
-what it ended, and an order for a name that holds no stream ends none. A
-stream the caller opens after the order is kept, a clock set back aside
-(below). The order keeps no caller out: a client that is still there opens its stream again at once, one of its
-reopens in the hour, and to keep a caller out its key is revoked.
+The order is a row in the database. The MCP server reads it on the same
+once-a-minute asking, and ends the streams held under that name that were
+opened before the order, whatever key each was opened under: a minute at most,
+and that pass's requests. A caller whose streams are all held under no digest,
+as a REST core from before SMD-4493 gives none, is not asked of, and no order
+reaches it. Each stream the order ends is sent a closing frame, its place
+comes back, and its end is `ordered` (below). That end is the one record that
+an order was applied: the operation's answer says the order was made, not what
+it ended, and an order for a name that holds no stream ends none. A stream the
+caller opens after the order is kept, a clock set back aside (below). The
+order keeps no caller out: a client that is still there opens its stream again
+at once, one of its reopens in the hour, and to keep a caller out its key is
+revoked.
 
 What an order costs: the caller's live streams go with the dead, and each live
 client opens its stream again, one of the five reopens in an hour after which
@@ -2470,13 +2471,12 @@ before it, less than the pass's request took, can be missed, and the order is
 then spent: the next may be made once the 20 minutes have passed, and the
 restart is the other lever. The machine's clock set back around an order, or
 set either way while a pass is asking, can misplace the order by up to what
-it was set, either way: a stream opened after the order is ended, or one
-opened before it is missed (`docs/mcp-listen-streams.md`, decision 4, "Why
-that clock", has each case).
-An order made before `mcp` last started ends nothing: every stream
-that server holds was opened after it. A caller that no longer stands and is
-ordered too has the streams under its key ended as `revoked`, and any other
-under its name as `ordered`.
+it was set: a stream opened after the order is ended, or one opened before
+it is missed (`docs/mcp-listen-streams.md`, decision 4, "Why
+that clock", has each case). An order made before `mcp` last started ends
+nothing: every stream that server holds was opened after it. A caller that no
+longer stands and is ordered too has the streams under its key ended as
+`revoked`, and any other under its name as `ordered`.
 
 An order reaches `mcp` only on a pass that is answered. While the REST core
 does not say which callers stand (above), no order is applied, and the lever
@@ -2501,12 +2501,12 @@ Both lines are log records, as the pass's others are. No metric and no alert
 reads them, and keyed `/health` does not say them: an order that has ended
 nothing two minutes on is looked for in `mcp`'s log. The cause named is the
 first one met, and is not said again if it changes. With no stream held
-nothing is asked for the orders' sake, where an outage is asked after. A time
-of orders unread is over, with no line, at a pass that has no caller to ask
-of: no stream held, or only streams held under no digest. The first line is
-written again if a caller is asked of again and the orders are still not
-given. So the second line, where there is one, counts a time through which a
-caller was asked of at every pass.
+nothing is asked for the orders' sake, where through an outage the server goes
+on asking. A time of orders unread is over, with no line, at a pass that has
+no caller to ask of: no stream held, or only streams held under no digest. The
+first line is written again if a caller is asked of again and the orders are
+still not given. So the second line, where there is one, counts a time through
+which a caller was asked of at every pass.
 
 An order that was read and ended nothing writes nothing at all: no `ordered`
 end, and neither of the two lines. The name is taken as given, so a name
@@ -2580,10 +2580,11 @@ told nothing, its answer a 202. The server's bound is asked first, so a caller
 at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
 read the line against, as it is when asked, not as it was at the refusal. No
 setting changes the bounds. A place comes back when a client closes its
-stream, its connection ends, or the server ends the stream, of a caller that
-no longer stands or under an operator's order, and not before: a caller at
-its bound has that many streams open, or left open. Restarting `mcp` ends
-every stream, and is no lever to pull twice. What a client does when its stream ends is its own: Claude Code
+stream, its connection ends, or the server ends the stream, of a caller
+that no longer stands or under an operator's order, and not before: a
+caller at its bound has that many streams open, or left open. Restarting
+`mcp` ends every stream, and is no lever to pull twice. What a client
+does when its stream ends is its own: Claude Code
 asks again 6, 8 and 12 seconds on and then stops asking (measured, SMD-4347),
 its documentation says five reopens in an hour make it wait about six hours,
 and no other client has been measured. Of what the documentation says,
@@ -2619,7 +2620,7 @@ from the stream's opening to its end. `end` says how it ended.
 | `stop` | The server's stop closed it, or was about to: a stream still open as the stop's drain ends is the stop's, though its client may leave in the moment before it is closed. The line is written as the stop's drain ends, before its flush, so that a collector has it; the stream itself is closed after that flush where the drain finished. So `held_ms` is short of the real close by the flush: milliseconds as a rule, and up to 5 s where a collector is slow to answer |
 | `server` | The server ended it itself: a listen that asks for nothing this server sends is acknowledged and closed at once |
 | `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. No stream is ended so yet: no server holds one |
-| `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. It is the one record that an order was applied. No stream is ended so yet: no server holds one |
+| `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. No stream is ended so yet: no server holds one |
 
 None of the five says a failure by itself, and none is in the alert for
 failed requests ("Alerts" below): a `client` end is a client done and a
@@ -2666,11 +2667,11 @@ count for that name climbing, then a `LISTEN_CALLER_FULL` for each further
 ask. With a relay that hid a client's leaving from the server altogether, a
 caller reached its bound of 32 in 22 s (SMD-4459's third review); a close
 and a kill were hidden by none of a podman machine's port relay, the stack's
-forwarder, its proxy and a quick tunnel, each tried once. There are two levers. An
-operator's order ends that one caller's streams, the live with the dead
-(above), and is refused a second time on that name for 20 minutes; it needs
-the REST core, its registry and its database answering, and a pass that is
-answered. Restarting `mcp` ends every stream and needs none of them: each
+forwarder, its proxy and a quick tunnel, each tried once. There are two
+levers. An operator's order ends that one caller's streams, the live with the
+dead (above), and is refused a second time on that name for 20 minutes; it
+needs the REST core, its registry and its database answering, and a pass that
+is answered. Restarting `mcp` ends every stream and needs none of them: each
 session's client is left to open its stream again, one of its reopens in the
 hour, and it is no lever to pull twice (above).
 
