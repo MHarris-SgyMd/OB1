@@ -26,12 +26,12 @@ import { HUNG_MARK, PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl, quoteIdent, SU
 import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
-import { listParts, type PartPage, type PartPosition, type PartStatus } from "./part-listing.ts";
-import { partsOn, partsUnreadNow, SettledUnread, type PartsOn, type PartsUnread } from "./parts-on.ts";
+import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
+import { partsAnswerChanged, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -105,7 +105,7 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
   return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
 }
 
-/** How long a store remembers that 158's state of a claim was readable, before it asks the catalog again. */
+/** How long a store remembers that 158's state of a claim was readable, and that 162's read of a thought's parts was, before it asks the catalog again. */
 const WAITING_READABLE_MS = 60_000;
 
 /**
@@ -1807,7 +1807,7 @@ export class SqlStore implements ThoughtStore {
     return rows.map(normaliseDerivative);
   }
 
-  async listSupersessionProposals(opts: { status?: "pending" | "accepted" | "rejected" | "stale" | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage> {
+  async listSupersessionProposals(opts: { status?: SupersessionProposal["status"] | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage> {
     // Migration 029, under 110's seven-argument form. NULL status lists every
     // state, NULL lineage every pair, NULL judge key every pass, a NULL cursor
     // from the top; the function caps the limit after the selection. Seven
@@ -1878,7 +1878,7 @@ export class SqlStore implements ThoughtStore {
     return { proposals, next, remaining, reviewersRead: reviewers !== "no-114" };
   }
 
-  async listSettledParts(opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage> {
+  async listSettledParts(opts: PartsQuery): Promise<PartPage> {
     // Migration 161, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
     // columns by name, and a cursor whose time Postgres cannot read refused as the caller's.
     return listParts(this.sql, opts);
@@ -1898,20 +1898,22 @@ export class SqlStore implements ThoughtStore {
     return unread;
   }
 
-  async settledPartsAmong(ids: string[], per: number, words: boolean): Promise<Record<string, PartsOn>> {
+  async settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead> {
     // Migration 162, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
-    // The catalog is asked first (settledUnreadNow), and a read it rules out is refused as SettledUnread with no
-    // statement sent. A statement that fails all the same, "readable" remembered from before a migration was undone
-    // or a grant revoked, or any other fault (a lock's 55P03 among them), drops the memory: the next read asks again.
+    // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
+    // sent (PR 3c-1's review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
+    // same is thrown. Where its failure says the catalog's answer has changed, "readable" remembered from before a
+    // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
+    // a lock's 55P03 among them, leaves it (PR 3c-1's review pass 5: every failure dropped it).
     const asked = idList(ids);
-    if (asked.length === 0) return {};
+    if (asked.length === 0) return { unread: null, parts: {} };
     const unread = await this.settledUnreadNow();
-    if (unread !== null) throw new SettledUnread(unread);
+    if (unread !== null) return { unread, parts: null };
     try {
-      return await partsOn(this.sql, asked, per, words);
+      return { unread: null, parts: await partsOn(this.sql, asked, per, words) };
     } catch (e) {
-      this.settledReadableAt = 0;
+      if (partsAnswerChanged(e)) this.settledReadableAt = 0;
       throw e;
     }
   }

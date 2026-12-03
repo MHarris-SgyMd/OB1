@@ -434,6 +434,14 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     assert(selR.status === 400 && selR.body.code === "REFUSED_CURSOR" && selR.body.reason === "filters" && same(selR.body.made, made)
         && selM.isError && selM.sc?.reason === "filters" && same(selM.sc?.made, made) && selM.text.startsWith("Refused: that cursor was made with `status: all` and no other filter"),
       `a parts cursor passed with other filters: REST's 400 REFUSED_CURSOR and the tool's refusal, each naming the filters it was made under (${selR.status} ${String(selR.body.reason)}, ${selM.text.slice(0, 80)})`);
+    // Review pass 5. The operation is a read key's: asked with one it lists, through both doors, and a capture-only
+    // key is refused. Its scope was one line of the manifest, from which every per-scope expectation in the suites
+    // is made: with that line saying "write" a read key lost the listing and every suite passed.
+    const [asReader, asReaderMcp, asHook] = await Promise.all([rest("GET", "/v1/settled-parts?status=all", undefined, KEYS.reader), mcp("list_settled_parts", { status: "all" }, KEYS.reader).catch((e: unknown) => ({ isError: true, text: `the tool call threw: ${String(e)}` }) as unknown as Awaited<ReturnType<typeof mcp>>),
+      rest("GET", "/v1/settled-parts?status=all", undefined, KEYS.hook)]);
+    guarded(assert)(() => asReader.status === 200 && Array.isArray(asReader.body.parts) && asReader.body.parts.length === 2 && asReaderMcp.isError !== true && asReaderMcp.text.startsWith("2 settled part(s), oldest judged first.")
+        && asHook.status === 403 && asHook.body.code === "FORBIDDEN",
+      `a read key lists the settled parts through REST and through the tool; a capture-only key is refused (${asReader.status} ${asHook.status} ${String(asHook.body.code)})`);
   }
   // SMD-4446 PR 3a-2 review pass 3: an empty or blank `after` is no cursor for this listing either. It is refused
   // through both doors, never answered with the first page again (list_thoughts' row, above: no suite sent this
@@ -469,11 +477,17 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   // that value marked, the same whether the tool renders it or this suite renders REST's. The part is this block's
   // own, on the first two seeded thoughts, and is removed after, so the parts the other rows count are as seeded.
   {
-    const [{ r }] = await sql`SELECT record_settled_part(${ids[0]}::uuid, ${ids[1]}::uuid, 'older', 'first thought', 'second thought', 'updates', 'a part for fetch', 'consolidate:third+writer@p4d6',
-        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[0]}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[1]}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
-    const partId = String((r as { id?: string }).id);
-    const [{ d }] = await sql`SELECT review_settled_part(${partId}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb) AS d`;
+    // Review pass 5: the part is recorded and accepted inside the try, and only an answer that says `recorded` is
+    // taken. The store answers `stands`, with that part's id, where a part of the same statement already stands on
+    // the pair: the block would have accepted that part, shown it and deleted it after, with the row printing a pass.
+    let partId: string | null = null;
     try {
+      const [{ r }] = await sql`SELECT record_settled_part(${ids[0]}::uuid, ${ids[1]}::uuid, 'older', 'first thought', 'second thought', 'updates', 'a part for fetch', 'consolidate:third+writer@p4d6',
+          (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[0]}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[1]}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+      const recorded = r as { action?: string; id?: string };
+      if (recorded.action !== "recorded" || !recorded.id) throw new Error(`the block's own part was not recorded: ${JSON.stringify(recorded)}`);
+      partId = recorded.id;
+      const [{ d }] = await sql`SELECT review_settled_part(${partId}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb) AS d`;
       const fr = await rest("GET", `/v1/thoughts/${ids[0]}`), fm = await mcp("fetch", { id: ids[0] });
       const out = rendered((v) => say.renderFetch(ok(v as never)), fr.body);
       const settled = fr.body.settled as { id: string; group: string; word: string; statement: string; shownBy: string; otherIs: string; by: { id: string; title: string; supersededBy: string | null }; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean }[] | undefined;
@@ -510,7 +524,7 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
       // Review pass 3: a throw here is this row's failure, not the suite's end (the try had a finally and no catch).
       assert(false, `fetch and the pages on a thought an accepted part stands on ran to their end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
     } finally {
-      await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;
+      if (partId !== null) await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;
     }
   }
   // A limit is a whole number of thoughts, 1 to 1000: 0, -1, 1.5 and 1001 are the schema's refusal, not an empty page (review pass 1).

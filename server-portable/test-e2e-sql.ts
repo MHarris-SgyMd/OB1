@@ -23,7 +23,7 @@
  */
 
 import { SQL } from "bun";
-import { answersHealth, applyMigrations, childPort, createAssert, guarded, migrationFiles, plantLedger, plantLegacyRow, resetSchema, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
+import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, resetSchema, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
 import { readdirSync } from "node:fs";
 import { BRAIN_VERSION } from "../db/version.mjs";
 import { join, dirname } from "node:path";
@@ -1142,8 +1142,14 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   // The value: ids, words and flags, and no word of a thought; the cursor walks the queue and ends it.
   const { parsePartsCursor, partsCursor, proposalCursor } = await import("./core/list-cursor.ts");
   // A row that reads into a part of the reply fails where the part is another shape, and the suite goes on (review
-  // pass 4: these reads stood in assert()'s argument, where one that throws ends the suite with no tally).
+  // pass 4: these reads stood in assert()'s argument, where one that throws ends the suite with no tally). Review
+  // pass 5: the rows below that index a part behind a test of the page's length, find one by its id, or await a
+  // call inside their condition go through it too, the last through its awaited form; a row that reads by `?.`
+  // alone cannot throw, and stands as it was.
   const reads = guarded(assert);
+  const readsAwaited = guardedAwaited(assert);
+  /** A part of a reply's value by its id, whatever the value's shape. */
+  const partOf = (sc: Record<string, any> | undefined, id: string) => (Array.isArray(sc?.parts) ? (sc.parts as ({ id?: unknown } | null)[]).find((x) => x?.id === id) as Record<string, any> | undefined : undefined);
   const pg1 = await result("list_settled_parts", { limit: 1 });
   const pg2 = await result("list_settled_parts", { limit: 1, after: String(pg1.sc?.cursor) });
   const first = pg1.sc?.parts?.[0];
@@ -1154,7 +1160,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   // A first page with no cursor of this listing's fails the row below, where reading it threw (review pass 2).
   const at1 = parsePartsCursor(String(pg1.sc?.cursor));
   const ended = at1 ? await result("list_settled_parts", { after: partsCursor(at1.selection, "2999-01-01 00:00:00+00", at1.id) }) : { text: "page one gave no cursor of this listing's", sc: undefined as Record<string, any> | undefined };
-  assert(pg2.sc?.parts?.length === 1 && pg2.sc.parts[0].id === p2 && pg2.sc.cursor === null && pg2.sc.remaining === 0 && pg2.sc.pastCursor === true && /^1 pending settled part\(s\) past the cursor, oldest judged first\./.test(pg2.text)
+  reads(() => pg2.sc?.parts?.length === 1 && pg2.sc.parts[0].id === p2 && pg2.sc.cursor === null && pg2.sc.remaining === 0 && pg2.sc.pastCursor === true && /^1 pending settled part\(s\) past the cursor, oldest judged first\./.test(pg2.text)
       && ended.text === "No more pending settled parts past this cursor — the listing ends here." && ended.sc?.parts?.length === 0,
     "the cursor lists the next page, which says it follows one and ends the walk; past the last part the listing says it ends, not that the queue is empty");
   // A cursor that is not this listing's, one made under other filters, and one whose time Postgres cannot read.
@@ -1197,7 +1203,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql`SELECT review_settled_part(${p1}::uuid, 'reject', ${"not settled \x1b[31mred"}, ${{ name: "e2e-reviewer", via: "e2e" }}::jsonb)`;
   const rejected = await result("list_settled_parts", { status: "rejected" });
   const stillPending = await call("list_settled_parts", {});
-  assert(rejected.sc?.parts?.length === 1 && rejected.sc.parts[0].id === p1 && rejected.sc.parts[0].status === "rejected" && rejected.sc.parts[0].reviewer?.agentRecorded === false
+  await readsAwaited(async () => rejected.sc?.parts?.length === 1 && rejected.sc.parts[0].id === p1 && rejected.sc.parts[0].status === "rejected" && rejected.sc.parts[0].reviewer?.agentRecorded === false
       && /^1\. \[rejected [^\]]+\] done or settled/m.test(rejected.text) && rejected.text.includes("   decided by: e2e-reviewer, no agent id recorded") && rejected.text.includes("   note: not settled [31mred") && !rejected.text.includes("\x1b")
       && stillPending.startsWith("1 pending settled part(s), oldest judged first.") && !stillPending.includes(p1)
       && (await call("list_settled_parts", { status: "accepted" })) === "No accepted settled parts." && (await call("list_settled_parts", { status: "all" })).startsWith("2 settled part(s), oldest judged first."),
@@ -1211,7 +1217,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql`UPDATE thoughts SET supersedes = ${inside}::uuid WHERE id = ${third}::uuid`;
   const p3 = await part(outside, inside, "older", "the gate is open", "the gate was closed on Monday", "updates", "the gate's state");
   const marked = await result("list_settled_parts", { status: "all" });
-  const m3 = marked.sc?.parts?.find((x: { id: string }) => x.id === p3);
+  const m3 = partOf(marked.sc, p3);
   const markedLines = marked.text.split("\n");
   await sql`DELETE FROM thoughts WHERE id IN (${outside}::uuid, ${inside}::uuid, ${third}::uuid)`;
   reads(() => m3?.older?.trust === "ingested" && m3.older.supersededBy === null && m3.newer.supersededBy === third && m3.newer.trust !== "ingested" && m3.whole === null
@@ -1224,7 +1230,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`;
   const pre161 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
   await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_listing\.sql$/.test(f) });
-  assert(/list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre161)
+  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre161)
       && (await call("list_settled_parts", {})).startsWith("1 pending settled part(s)"),
     `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre161.replace(/\n/g, " ").slice(0, 160)})`);
 
@@ -3148,7 +3154,10 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
           // SMD-4446 PR 3a-3, review pass 3: and the settled parts' queue, the server group's SELECT on settled_parts
           // (151). The fact was read as the owner alone, and refused only under a role granted by hand.
           // Review pass 4: to the owner's own counts, as the proposals beside it are (it was held to "a queue was
-          // read" by three clauses that cannot fail once one was).
+          // read" by three clauses that cannot fail once one was). Review pass 5: what this clause holds is the
+          // grant, that the role's read answers. The table is empty here ([9b]'s parts went with their thoughts),
+          // so both counts are 0 and a read that swapped them passes: which status each count is, the preflight
+          // suite's queue row holds, over two pending parts and one stale.
           && f.settledParts?.pending === wantParts.pending && f.settledParts.stale === wantParts.stale,
         `a role granted capture and server alone reads the queue, the relations, what became of the findings posted and the settled parts' queue (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.settledParts)}, ${JSON.stringify(f.unread)})`);
     } finally {
@@ -3641,7 +3650,8 @@ console.log("\n[15] Every read tool answers its typed result beside the text, an
           (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer}::uuid), '{"deterministic": false}'::jsonb) AS r`;
       await sql`SELECT review_settled_part(${(rec as { id: string }).id}::uuid, 'reject', ${"a note of several words, not a token"}, ${JSON.stringify({ name: "a reviewer of several words" })}::text::jsonb)`;
       const parts1 = await result("list_settled_parts", { status: "all" });
-      const part1 = parts1.sc?.parts?.find((x: { id: string }) => x.id === (rec as { id: string }).id);
+      // (Review pass 5: found by its id whatever the value's shape; a page that held a null threw here, ahead of the row.)
+      const part1 = (Array.isArray(parts1.sc?.parts) ? (parts1.sc.parts as ({ id?: unknown } | null)[]).find((x) => x?.id === (rec as { id: string }).id) : undefined) as Record<string, any> | undefined;
       // (Review pass 3: the row said the reason is in the text, and no clause read it: a reply with no reason line passed.)
       assert(part1?.status === "rejected" && part1.holder === "newer" && part1.newer?.id === newer && parts1.sc?.status === "all" && parts1.text.includes("note: a note of several words, not a token") && !parts1.text.includes("\x1b")
           && parts1.text.split("\n").some((l: string) => l.startsWith("   reason: a reason of several words ") && l.endsWith("red")),

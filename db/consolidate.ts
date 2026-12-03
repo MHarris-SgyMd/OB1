@@ -269,8 +269,9 @@ import { actorPayload, isoDay, normaliseProposal, PROPOSAL_STATUS_WORDS, timeCas
 import { proposalRecipe } from "../server-portable/lineage.ts";
 import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/proposal-review.ts";
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
-import { isPartSelectionWord, PART_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
-import { listParts, PARTS_LISTING_HINT, PARTS_LISTING_MISSING } from "../server-portable/part-listing.ts";
+import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
+import { listParts, PARTS_LISTING_HINT, PARTS_LISTING_MISSING, PARTS_LISTING_SQL } from "../server-portable/part-listing.ts";
+import { visibleIn } from "../server-portable/one-line.ts";
 import { ingestedNotice, lapsesLine, partBlock, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, reportLost, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
@@ -297,7 +298,8 @@ const FLAGS = {
  * What --list takes: a proposal's statuses, from the store's one list of them, and the CLI's own three among them:
  * its lineage queue, every status, and the judged relations. The flag's hint and its refusal are made from this
  * (SMD-4446 PR 3a-2, review pass 4: all three were typed, so a status added to the store's list was taken by the
- * tool's input at once and refused here by a sentence that left it out).
+ * tool's input at once and refused here by a sentence that left it out). Review pass 5: --after's refusal names
+ * the selections that page, the core's own list (PROPOSAL_SELECTION_WORDS); it still typed the five.
  */
 const LIST_STATUSES: readonly string[] = [...PROPOSAL_STATUS_WORDS, "lineage", "all", "relations"];
 const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", dump: "<verdicts.jsonl>", list: `[${LIST_STATUSES.join("|")}]`, parts: `[${PART_SELECTION_WORDS.join("|")}]`, key: "<judge key> (with --list or --parts)", after: "<cursor> (with the --list or --parts, and the --key, of the page that printed it)", accept: "<proposal id>", reject: "<proposal id>", direction: "<newer|older>", note: "<text>", force: "(with --accept)" };
@@ -579,7 +581,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   }
   // SMD-3249: beside --list, --after is a proposal listing's — not relations' (another listing) nor lineage's (two
   // listings, pending then stale) — and one of its own cursors, refused here rather than read as a cast error.
-  if (parts === undefined && after !== undefined && (list === undefined || list === "relations" || list === "lineage")) return "--after goes with --list <pending|accepted|rejected|stale|all> or --parts: it lists the page after the one that printed the cursor.";
+  if (parts === undefined && after !== undefined && (list === undefined || list === "relations" || list === "lineage")) return `--after goes with --list <${PROPOSAL_SELECTION_WORDS.join("|")}> or --parts: it lists the page after the one that printed the cursor.`;
   const cursor = after === undefined || parts !== undefined ? undefined : parseProposalCursor(after);
   if (cursor === null) return "--after takes the cursor a --list page printed (next page: … --after <cursor>), as it was given.";
   // Review pass 1: a cursor carries the selection it was made under, and another selection's is refused rather than
@@ -1107,8 +1109,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    */
   const reviewerText = (r: Reviewer | undefined): string => {
     const kind = (k: Reviewer) => k.kind ?? (k.kindNow ? `${k.kindNow} — classified after it decided` : "a key the registry has not classified");
-    return r?.name && r.agentId ? `${snippet(r.name, 80)} (${kind(r)})`
-      : r?.name ? `${snippet(r.name, 80)}, no agent id recorded (run with no key, or a key that did not resolve)`
+    // A name that shows nothing names nobody, as the replies read one (SMD-4446 PR 3a-1, review pass 5: the raw name
+    // was tested here, so a decision under a name of white space printed "decided by: , no agent id recorded" from
+    // this door alone, once pass 4 had mended the replies' line).
+    const name = r?.name && visibleIn(r.name) ? snippet(r.name, 80) : "";
+    return r && name && r.agentId ? `${name} (${kind(r)})`
+      : name ? `${name}, no agent id recorded (run with no key, or a key that did not resolve)`
       : r?.agentId ? `agent ${r.agentId} (${kind(r)}), no name`
       : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
   };
@@ -1478,8 +1484,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       if (p.pending + w.stale + p.accepted + p.rejected > 0) {
         const waits = standing.words(w);
         // The listing is named, as the queue's line names --list (review pass 4: the line counted the parts and no line
-        // any tool printed said how to read one, but --parts' own refusals and its next-page line).
-        out(`  settled parts: ${p.pending} pending${w.moved ? ` (${w.moved} of them at a text that has moved since)` : ""}, ${w.stale} stale, ${p.accepted} accepted, ${p.rejected} rejected — --parts shows them${waits ? `; of the ${Number(w.stale) + Number(w.moved)} that wait, ${waits}` : ""}`);
+        // any tool printed said how to read one, but --parts' own refusals and its next-page line). Review pass 5: by
+        // the word that lists what the line counts, every status (a bare --parts lists the pending alone, so "--parts
+        // shows them" sent a reader of "0 pending, 1 stale" to "no pending settled parts"); and only where the brain
+        // holds the listing, as the queue's line asks after 110 before it names --list lineage.
+        const [{ lists }] = (await sql.unsafe(PARTS_LISTING_SQL)) as { lists: boolean }[];
+        out(`  settled parts: ${p.pending} pending${w.moved ? ` (${w.moved} of them at a text that has moved since)` : ""}, ${w.stale} stale, ${p.accepted} accepted, ${p.rejected} rejected — ${lists ? "--parts all lists them (--parts alone, the pending)" : PARTS_LISTING_HINT}${waits ? `; of the ${Number(w.stale) + Number(w.moved)} that wait, ${waits}` : ""}`);
       }
     }
     // 084 (SMD-1873 PR 2): the relations the pass judged, standing.
