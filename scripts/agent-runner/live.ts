@@ -173,7 +173,7 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   if (unreviewed !== null) lines.push(unreviewed);
   lines.push(
     result.outcome === null && unpublished?.over
-      ? `The run passed the gate, but it was not published: ${unpublished.words}. A person or another holder has acted on the ticket since the run began, so the runner ${unpublished.released ? "released its claim" : "let go of its claim (the release is owed, and retried)"}, ${relabelled === true ? "labelled the ticket for a person" : relabelled === false ? "is to label the ticket for a person (that is owed, and retried)" : "left its labels as they were set"}, and left its state as it is.`
+      ? `The run passed the gate, but it was not published: ${unpublished.words}. A person or another holder has acted on the ticket since the run began, so the runner ${unpublished.released === "lost" ? "let go of its claim (its token was gone, so it couldn't release it: the claim ends when its lease does)" : unpublished.released ? "released its claim" : "let go of its claim (the release is owed, and retried)"}, ${relabelled === true ? "labelled the ticket for a person" : relabelled === false ? "is to label the ticket for a person (that is owed, and retried)" : "left its labels as they were set"}, and left its state as it is.`
       : result.outcome === null && unpublished !== null
       ? `The run passed the gate, but it was not published: ${unpublished.words}. ${labelSentence(relabelled)}`
       : result.outcome === null
@@ -495,7 +495,8 @@ async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, c
  * ticket is relabelled for a person and its state left as it is) rather than handed back to Backlog, and whether its
  * claim's release landed before the comment was written.
  */
-export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean };
+/** `released`: the claim released, its release owed (false), or not releasable, its token gone (`lost`, cut 3b-3c review pass 2). */
+export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean | "lost" };
 
 /** An owed step for the run's record, its words masked of tokens and cut short; a move's target, a release's reason and whether its hand-back stands, a branch's commit and a comment's kind kept whole beside them. */
 export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason" | "stands" | "sha" | "about"> = {}): OwedStep {
@@ -548,11 +549,11 @@ function settle(dir: string, f: Parameters<typeof updateRecord>[1]): boolean {
  * What stopped a publish, in the runner's own words: where it stopped (`step`), whether a retry could have mended it,
  * and, at a final stop at the check or the renewal, whether it was someone's act (`acted`).
  */
-export function stopWords(res: PublishResult): string {
+export function stopWords(res: PublishResult, triesRanOut = false): string {
   const final = res.handToPerson;
-  // A stop a retry may mend reaches a hand-back only once the runner's tries ran out (step 0, cut 3b-3c), or when its
-  // record couldn't be written to keep it owed.
-  const later = "the runner's tries didn't get it done, so the ticket comes back to a person";
+  // A stop a retry may mend reaches a hand-back once step 0's tries ran out (`triesRanOut`, cut 3b-3c); before step 0
+  // runs, or with its record unwritable, after the one try (review pass 2).
+  const later = triesRanOut ? "the runner's tries didn't get it done, so the ticket comes back to a person" : "it couldn't be done now, so the ticket comes back to a person";
   switch (res.step) {
     case "error":
       return "the publish stopped on an error in the runner";

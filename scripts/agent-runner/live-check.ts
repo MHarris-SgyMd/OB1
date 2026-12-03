@@ -746,6 +746,7 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(p.input);
       const rec = readRecord(p.run.dir);
       ok(r.stage === "ran" && r.outcome === "work-failure" && r.handedBack && !existsSync(tokenPath(p.dir)) && rec.outcome === "work-failure" && !rec.owed.some((o) => o.kind === "publish") && commentBody(p.gqlCalls).includes("may have reached GitHub"), "handed back as a work failure, released, the comment saying the push may have reached GitHub");
+      ok(commentBody(p.gqlCalls).includes("it couldn't be done now") && !commentBody(p.gqlCalls).includes("tries") && !releaseBody(p.fetchCalls).includes("tries"), "its comment and release say it couldn't be done now, never that the runner's tries ran out after one (review pass 2)");
     });
 
     await section("a publish stopped in a way no retry mends is handed back, in the runner's words (cut 3b-2b)", async () => {
