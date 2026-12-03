@@ -26224,6 +26224,24 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     assert([...wordsOf("status")].sort().join() === [...PROPOSAL_STATUS_WORDS].sort().join() && wordsOf("status").length === 4
         && [...wordsOf("verdict")].sort().join() === [...PROPOSAL_VERDICT_WORDS].sort().join() && wordsOf("verdict").length === 3,
       `the proposals' CHECKs on a status and on a verdict name the store's two lists of them, no word more and none fewer (${wordsOf("status").join()}; ${wordsOf("verdict").join()})`);
+    // PR 3a-2, review pass 6. A part's eight words and its two groups are the pass's list and the listing's
+    // (PART_WORDS, PART_GROUP_WORDS), which this cut's value, its block and its tool's description read; the
+    // description's row takes the first four words for one group and the last four for the other, by position. 151's
+    // CHECK names the same eight in the list's order, and its generated column files them so. (No row compared them:
+    // a group added by a later file reached the reply as null, and a list reordered turned the description's row red
+    // with a sentence that files words under the wrong group.)
+    const { PART_WORDS } = await import("../server-portable/consolidate-decide.ts");
+    const { PART_GROUP_WORDS } = await import("../server-portable/part-listing.ts");
+    const wordCheck = (await one<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'settled_parts_word'`))?.d ?? "";
+    const groupExpr = (await one<{ e: string }>(`SELECT pg_get_expr(d.adbin, d.adrelid) AS e FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+                                                  WHERE d.adrelid = 'settled_parts'::regclass AND a.attname = 'word_group'`))?.e ?? "";
+    const quoted = (t: string) => [...t.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]);
+    // The column's CASE, an arm a group: the words of its WHEN, then the group of its THEN.
+    const arms = [...groupExpr.matchAll(/WHEN (.*?) THEN '([a-z_]+)'::text/g)].map((m) => ({ group: m[2], words: quoted(m[1]) }));
+    assert(quoted(wordCheck).join() === PART_WORDS.join() && PART_WORDS.length === 8
+        && arms.map((a) => a.group).join() === Object.keys(PART_GROUP_WORDS).join() && arms.length === 2
+        && arms[0].words.join() === PART_WORDS.slice(0, 4).join() && arms[1].words.join() === PART_WORDS.slice(4).join(),
+      `151's CHECK on a part's word names the pass's eight in its order, and its group column files the first four under the listing's first group and the last four under its second (${quoted(wordCheck).join()}; ${arms.map((a) => `${a.group}: ${a.words.join(" ")}`).join("; ")})`);
 
     // The listing asks that rule of each text as it stands. A context that reaches its text's edge exactly is not
     // cut; a statement the text says first inside a longer word is shown at its first place as whole words.

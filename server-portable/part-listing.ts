@@ -96,7 +96,9 @@ const text = (v: unknown): string | null => (v == null ? null : String(v));
  * The thought that holds a part's statement, as every reader takes it: `newer`, or else `older`. 151's CHECK admits
  * the two words alone; a value off the wire can carry another, and it is read as the older thought's. One rule for
  * the listing's row, the block and the reply's value (SMD-4446 PR 3a-2, review pass 4: each had typed it, and the
- * two in render.ts had each read the raw word once in an earlier pass).
+ * two in render.ts had each read the raw word once in an earlier pass). "Every reader" is this server's: the SQL of
+ * 151 and of the listing reads `older`, or else `newer`, so a third word would be the newer thought's there. No row
+ * holds one, and the two are left as they are (review pass 6).
  */
 export const holderOf = (p: { holder?: unknown }): "older" | "newer" => (p.holder === "newer" ? "newer" : "older");
 /** The quote a part takes from one side: the statement from its holder, the words that show it from the other thought. */

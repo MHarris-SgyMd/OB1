@@ -1204,7 +1204,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   const rejected = await result("list_settled_parts", { status: "rejected" });
   const stillPending = await call("list_settled_parts", {});
   await readsAwaited(async () => rejected.sc?.parts?.length === 1 && rejected.sc.parts[0].id === p1 && rejected.sc.parts[0].status === "rejected" && rejected.sc.parts[0].reviewer?.agentRecorded === false
-      && /^1\. \[rejected [^\]]+\] done or settled/m.test(rejected.text) && rejected.text.includes("   decided by: e2e-reviewer, no agent id recorded") && rejected.text.includes("   note: not settled [31mred") && !rejected.text.includes("\x1b")
+      && /^1\. \[rejected [^\]]+\] done or settled/m.test(rejected.text) && rejected.text.split("\n").includes("   decided by: e2e-reviewer, no agent id recorded") && rejected.text.includes("   note: not settled [31mred") && !rejected.text.includes("\x1b")
       && stillPending.startsWith("1 pending settled part(s), oldest judged first.") && !stillPending.includes(p1)
       && (await call("list_settled_parts", { status: "accepted" })) === "No accepted settled parts." && (await call("list_settled_parts", { status: "all" })).startsWith("2 settled part(s), oldest judged first."),
     "a rejected part is listed under its status with who decided it and the note, cleaned; the pending listing no longer holds it; a status with none says so, and all lists both");

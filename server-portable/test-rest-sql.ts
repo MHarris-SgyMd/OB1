@@ -223,6 +223,10 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   // Each case names what makes its page non-empty, so no comparison is two empty pages.
   type Case = [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown, render: (v: never) => say.Reply, filled: (v: Record<string, unknown>) => boolean];
   const has = (key: string) => (v: Record<string, unknown>) => Array.isArray(v[key]) && (v[key] as unknown[]).length > 0;
+  // The settled parts' page as the REST document's own clauses name it, for the case that reads the page's keys.
+  const { openApiDocument } = await import("./rest/openapi.ts");
+  const partsAnswer = String((openApiDocument() as { paths: Record<string, { get?: { responses?: Record<string, { description?: unknown }> } }> }).paths["/v1/settled-parts"]?.get?.responses?.["200"]?.description ?? "");
+  const PARTS_PAGE_WORDS = partsAnswer.slice(0, Math.max(0, partsAnswer.indexOf("each with its"))) + partsAnswer.slice(Math.max(0, partsAnswer.indexOf("never directions. ")));
   const cases: Case[] = [
     ["search", { query: "alpha" }, "POST", "/v1/search/compat", { query: "alpha" }, (v) => say.renderSearch(ok(v)), has("results")],
     ["fetch", { id: ids[1] }, "GET", `/v1/thoughts/${ids[1]}`, undefined, (v) => say.renderFetch(ok(v)), (v) => v.id === ids[1]],
@@ -239,7 +243,11 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     // SMD-4446 PR 3a: the settled parts' listing (161), every status, and one pass's by its judge key, the key's + encoded.
     ["list_settled_parts", { status: "all" }, "GET", "/v1/settled-parts?status=all", undefined, (v) => say.renderSettledParts(ok(v)), has("parts")],
     ["list_settled_parts", { judge_key: "consolidate:stub+writer@p4d6" }, "GET", "/v1/settled-parts?judge_key=consolidate%3Astub%2Bwriter%40p4d6", undefined, (v) => say.renderSettledParts(ok(v)),
-      (v) => v.judgeKey === "consolidate:stub+writer@p4d6" && Array.isArray(v.parts) && v.parts.length === 1 && (v.parts as { judgeKey: string }[])[0].judgeKey === "consolidate:stub+writer@p4d6"],
+      // SMD-4446 PR 3a-2, review pass 6: the part read by `?.` (it was indexed behind a test of the page's length, inside
+      // assert's argument, where a page that held a null ended the suite), and the page's keys as this value has them:
+      // six, each named in the page's own clauses of the REST document, which test-server [38] holds to six names.
+      (v) => v.judgeKey === "consolidate:stub+writer@p4d6" && Array.isArray(v.parts) && v.parts.length === 1 && (v.parts as ({ judgeKey?: string } | null)[])[0]?.judgeKey === "consolidate:stub+writer@p4d6"
+        && Object.keys(v).length === 6 && Object.keys(v).every((k) => PARTS_PAGE_WORDS.includes(`\`${k}\``))],
     ["thought_stats", {}, "GET", "/v1/stats", undefined, (v) => say.renderThoughtStats(ok(v)), (v) => typeof v.total === "number" && v.total > 0],
     ["thought_changes", { limit: 10, actions: ["capture"] }, "GET", "/v1/changes?limit=10&actions=capture", undefined, (v) => say.renderThoughtChanges(ok(v)), has("changes")],
     ["worker_status", {}, "GET", "/v1/workers", undefined, (v) => say.renderWorkerStatus(ok(v)), has("pools")],

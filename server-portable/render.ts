@@ -618,20 +618,27 @@ export function headShown(head: string, more: boolean): string {
   return `${ownMarks(cut)}${cut !== t || more ? "…" : ""}`;
 }
 
-/**
- * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
- * listing names the side in capitals, and adds what an accept of the third needs).
- */
+// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here. The typecheck
+// reaches this table and no further (review pass 6: this read as if it held every wording). The proposals' listing
+// below, db/consolidate.ts --list and db/board-findings.ts each word a verdict by an else-chain of their own, where
+// a word they do not know still reads as the conflict with no direction: one table for them all is SMD-4826.
 const WHOLE_VERDICT_WORDS: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], string> = {
   newer_supersedes_older: "the newer thought supersedes the older",
   older_supersedes_newer: "the older thought supersedes the newer",
   conflict_undirected: "one is out of date, which not stated",
 };
-// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here, and one this
-// server does not know is said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch,
-// so any other word read as the conflict with no direction, beside a null verdict in the value).
-const wholeVerdictWords = (v: string): string =>
-  Object.hasOwn(WHOLE_VERDICT_WORDS, v) ? WHOLE_VERDICT_WORDS[v as keyof typeof WHOLE_VERDICT_WORDS] : "a verdict this server does not know";
+/**
+ * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
+ * listing names the side in capitals, and adds what an accept of the third needs). One this server does not know is
+ * said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch, so any other word read as
+ * the conflict with no direction, beside a null verdict in the value). The word is taken by the value's own picker
+ * (review pass 6: asked as a key of the table, a list of one known word read as that word here and as no verdict in
+ * the value).
+ */
+const wholeVerdictWords = (v: unknown): string => {
+  const known = oneOf(PROPOSAL_VERDICT_WORDS, v);
+  return known === null ? "a verdict this server does not know" : WHOLE_VERDICT_WORDS[known];
+};
 
 /**
  * Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. Undecided
@@ -1479,6 +1486,8 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
 /** What every listing of settled parts says first of what a part is, the CLI's --parts and the tool's reply alike. */
 export const PARTS_ARE = "Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought";
 
+/** The groups' own words, for the value's picker (review pass 5: the group alone was tested as a key of an object). */
+const PART_GROUPS = Object.keys(PART_GROUP_WORDS) as (keyof typeof PART_GROUP_WORDS)[];
 /**
  * list_settled_parts: per part its ids, status, holder, word and group, dates and the pass that judged it, whether
  * each thought's text has moved and still holds its quote, each side's trust and the thought that supersedes it, the
@@ -1490,10 +1499,9 @@ export const PARTS_ARE = "Each is a statement in one thought that the other thou
  * lists and not from a copy (review pass 1: a ninth word added there would have printed in the text and come out
  * null in the value). A whole-thought proposal's statuses and verdicts are its own, read from the store's lists
  * (PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS: review pass 3, which found them typed again here. Review pass 4:
- * this stood as a comment above two constants that pass removed, attached to nothing).
+ * this stood as a comment above two constants that pass removed, attached to nothing. Review pass 6: and pass 5 put
+ * a constant of its own between this and the value, which is above this block now).
  */
-/** The groups' own words, for the value's picker (review pass 5: the group alone was tested as a key of an object). */
-const PART_GROUPS = Object.keys(PART_GROUP_WORDS) as (keyof typeof PART_GROUP_WORDS)[];
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
   cursor: v.cursor, remaining: v.remaining, pastCursor: v.pastCursor,
@@ -1540,8 +1548,12 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     : unknownRefusal(r), safeParts);
 }
 
-/** The grant command a hint of the parts' listing gives: the group to add, and how. */
-const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups ${group})`;
+/**
+ * The grant command a hint gives, the parts' listing's three and the decision's (reviewHint): the group to add, and
+ * how, with the connection named as every other hint of this server names it (review pass 6: "<the owner's
+ * connection>", where forty other lines say "connection string").
+ */
+const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups ${group})`;
 /** The hint for the parts' own table and the proposals', which one group grants. */
 const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 /**
@@ -1569,7 +1581,8 @@ const PARTS_DENIED = new Map<string, string>([
  * deniedObject, where three patterns were typed here, and this hint's three sentences word the grant's command once
  * (grantGroup). Review pass 4: this said deniedObject is the one reader of that message and the command is worded
  * once, of a file that holds other patterns over a denial and a hint that types the command for itself
- * (reviewHint); and the comment stood above grantGroup, two declarations before the hint it describes.
+ * (reviewHint, which words it through grantGroup since review pass 5); and the comment stood above grantGroup, two
+ * declarations before the hint it describes.
  */
 export const partsHint = (msg: string): string => {
   if (PARTS_LISTING_MISSING.test(msg)) return ` — ${PARTS_LISTING_HINT}`;
@@ -2750,7 +2763,9 @@ export function renderReviewProposal(o: Outcome<ProposalReview, ProposalReviewCo
  * decision; a database before 029 has no queue.
  */
 export const reviewHint = (msg: string): string =>
-  /permission denied for (table|relation) supersession_proposals/.test(msg)
+  // The table's name to its end (review pass 6: a longer name that begins the same, `supersession_proposals_old`,
+  // took this hint, the fault review pass 2 mended in the parts' hints).
+  /permission denied for (table|relation) supersession_proposals(?![A-Za-z0-9_])/.test(msg)
     ? ` — this server's database role may not decide a proposal: ${grantGroup("server")}, which holds UPDATE on supersession_proposals since SMD-3338`
     : /review_supersession_proposal|supersession_proposals/.test(msg) && /does not exist|could not find/i.test(msg)
       ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied"
