@@ -993,9 +993,9 @@ print("OTLP=" + (env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or ""))
 # For the probe after the up (SMD-2929): the image a container is run from on
 # each outward network, and the host as the REST core dials it. Where its
 # provider is on the host, that host and port. Elsewhere the host by the name
-# an engine gives it, at a port nothing listens on: a refusal is an answer of
-# the host too, and a provider out on the internet is no measure of this
-# network. (No apostrophe here: this is one single-quoted word of the shell.)
+# an engine gives it, at a port nothing listens on: a refusal is an answer
+# too, and a provider out on the internet is no measure of this network.
+# (No apostrophe here: this is one single-quoted word of the shell.)
 HOSTS = ("host.containers.internal", "host.docker.internal")
 try:
     url = urlparse(env.get("OB1_LLM_BASE_URL") or "")
