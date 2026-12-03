@@ -141,6 +141,17 @@ export type RunRecord = {
    * so kept here; the claim is renewed no more. A record without the field never had one say so.
    */
   claimLost?: { at: string; why: string };
+  /**
+   * What a publish needs that the run had only in memory (cut 3b-3c), written with its step `publish`, before the first
+   * try: the brief's title and description (the ticket's own text, which the check before a publish holds the ticket to),
+   * where the move to In Progress left the ticket, the claim's piece and its day's lease. The PR body, built from the
+   * worker's report, the review's findings, the resume and the diff's stat, is kept beside the record whole
+   * (`prBodyFile`): it fences model text, which the record never holds. Step 0 retries an owed publish from these. A
+   * record without the field never began a publish, or began one before this cut.
+   */
+  publishInput?: { title: string; description: string; leftIn: "In Progress" | "unknown"; piece: string | null; leaseSeconds: number };
+  /** How many times the publish has been tried, the live run's own first (cut 3b-3c): step 0 counts each retry before it is made, and stops at its cap (reconcile.ts PUBLISH_TRIES). A record without the field tried once, if at all. */
+  publishTries?: number;
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */
@@ -180,6 +191,8 @@ export const clonePath = (dir: string): string => join(dir, "clone");
 export const reviewCheckout = (dir: string): string => join(dir, "review");
 export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
+/** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */
+export const prBodyFile = (dir: string): string => join(dir, "pr-body.md");
 
 /** A run id from a time: the ISO string with ':' and '.' made '-', so it is a safe, sortable directory name. */
 export const runId = (at: Date = new Date()): string => at.toISOString().replace(/[:.]/g, "-");

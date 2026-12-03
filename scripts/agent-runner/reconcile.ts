@@ -13,7 +13,8 @@
  *     ticket assigned or delegated), its claim released; still open, its claim renewed, and CI's result on the head
  *     the runner pushed said once; a claim taken meanwhile stops the runner's part, the ticket labelled for a person;
  *   - a run that stopped during its publish has its PR looked for on GitHub, and is published once the App's PR from
- *     its branch is found; without one its publish is left for the owed-publish retry (cut 3b-3c);
+ *     its branch is found; without one its owed publish is retried from its record (cut 3b-3c), up to
+ *     PUBLISH_TRIES tries in all, then handed back as a stopped publish;
  *   - a run whose record never named its claim is settled with nothing to hand back (its claim's token is then an
  *     orphan's, below), and a record whose claim was released but which never said how it ended is settled with
  *     nothing written to Linear;
@@ -25,7 +26,7 @@
  *
  * A dead run's hand-back is written into its record ahead, with its outcome, before any of it is tried, as live.ts
  * writes its own, and so is what a published run's PR settles it to: a stop partway leaves exactly what is still owed.
- * An owed publish (cut 3b-3c) is a later cut's: it stays owed, as an owed capture does. It takes the claim client,
+ * An owed publish is retried through the live run's own publish (live.ts publishWith). It takes the claim client,
  * GitHub, Linear and the process table through injected deps, so its self-check (reconcile-check.ts) drives it
  * offline. Never throws.
  */
@@ -33,9 +34,9 @@
 import { existsSync, realpathSync } from "node:fs";
 import { brainReady, claimsDir, deleteToken, hasToken, listClaims, listTokens, readToken, releaseClaim, releaseOf, renewClaim, tokenState, writeToken, type ClaimReply } from "./claims.ts";
 import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } from "./board.ts";
-import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, stopWords, type Relabelled, type Unpublished } from "./live.ts";
+import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, clonePath, isFinished, listRuns, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { bundleFile, clonePath, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
 import { cleanup } from "./run.ts";
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
@@ -97,6 +98,12 @@ export type ReconcileDeps = {
   github?: PublishedGitHub;
   /** Delete a run's clone and review checkout, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
   removeWorkTrees?: (dir: string) => string | null;
+  /**
+   * The publish's own wiring, the live run's (live.ts LivePublish: the App's client, the check before a publish bound to
+   * its readers, the bot's login, the base branch), for an owed publish's retry (cut 3b-3c). Without it a run whose
+   * publish is owed has only its claim renewed.
+   */
+  publish?: LivePublish;
   now?: () => Date;
 };
 
@@ -379,9 +386,9 @@ function handBackKind(o: Outcome): "work" | "env" | "label" | null {
 }
 
 /** The steps a hand-back owes, written ahead (as live.ts writes its own): the release, the Linear write by kind, the comment. */
-function handBackSteps(r: RunRecord, kind: "work" | "env" | "label" | null, reason: string, withComment: boolean): OwedStep[] {
+function handBackSteps(r: RunRecord, kind: "work" | "env" | "label" | null, reason: string, withComment: boolean, stands = false): OwedStep[] {
   return [
-    ...(r.claimId === null ? [] : [owedStep("release", `release claim ${r.claimId}`, { reason })]),
+    ...(r.claimId === null ? [] : [owedStep("release", `release claim ${r.claimId}`, stands ? { reason, stands: true } : { reason })]),
     ...(kind === "work" || kind === "env" ? [owedStep("move", `hand ${r.ticket} back (${kind})`, { to: "Backlog" })] : []),
     ...(kind === "work" || kind === "label" ? [owedStep("label", `hand ${r.ticket} back (${kind}): relabel for a person`)] : []),
     ...(withComment ? [owedStep("comment", `comment on ${r.ticket}`)] : []),
@@ -450,10 +457,15 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
         did.push("left for the next tick: its leftover processes couldn't be ended");
       } else if (kind === "publishing") {
         if (!d.github) did.push("it stopped during its publish, so its branch or PR may be on GitHub: left until GitHub can be read");
-        else if (await adopt(d, dir, r, did)) {
-          kind = "published";
-          await publishedRun(d, dir, readRecord(dir), brain, now, did);
-        } else await keepHeld(d, dir, r, brain, now, did);
+        else {
+          const found = await adopt(d, dir, r, did);
+          if (found === "adopted") {
+            kind = "published";
+            await publishedRun(d, dir, readRecord(dir), brain, now, did);
+          } else if (found === "none" && d.publish && r.publishInput) await retryPublish(d, dir, r, brain, now, did);
+          // A lookup that failed retries nothing: a PR it couldn't see may be there, and a try would be counted for it.
+          else await keepHeld(d, dir, r, brain, now, did);
+        }
       } else if (kind === "published" && d.github) {
         // Its PR read first (docs): what it owed before (its PR link, its move to In Progress) is retried after, so a
         // PR that merged or was handed over meanwhile drops a move it no longer wants.
@@ -778,20 +790,21 @@ async function retryOwed(d: ReconcileDeps, dir: string, r: RunRecord, brain: Bra
  * run's, so the run is published, as its publish would have left it: the PR's number recorded and its link owed on the
  * ticket (its claim's lease raised to a week by the published run's renewal, as every open PR's is). An earlier run's
  * PR from the same branch name (its branch deleted once its PR closed, so a later run of the ticket could push there
- * again) was opened before this run began, and is not this run's. True when it was. Without one, its publish is left
- * for the owed-publish retry (cut 3b-3c), its claim held.
+ * again) was opened before this run began, and is not this run's. `adopted` when it was; `none` when GitHub has none,
+ * the owed publish then retried (retryPublish, cut 3b-3c); `unread` when the lookup failed, its claim then held and
+ * nothing retried, since a PR the lookup couldn't see may be there.
  */
-async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[]): Promise<boolean> {
+async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[]): Promise<"adopted" | "none" | "unread"> {
   const found = await d.github!.prsFrom(r.branch);
   if (!found.ok) {
     did.push(`it stopped during its publish, and its branch's PRs couldn't be read (${found.detail}): tried again next tick`);
-    return false;
+    return "unread";
   }
   const began = Date.parse(r.startedAt);
   const pr = found.prs.find((p) => p.createdAt !== null && Number.isFinite(began) && Date.parse(p.createdAt) >= began);
   if (!pr) {
-    did.push("it stopped during its publish, and GitHub has no PR of the App's from its branch opened since the run began: its publish is left for the owed-publish retry");
-    return false;
+    did.push("it stopped during its publish, and GitHub has no PR of the App's from its branch opened since the run began: its publish is owed");
+    return "none";
   }
   updateRecord(dir, (rec) => {
     rec.pr = pr.number;
@@ -800,7 +813,113 @@ async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[])
     if (!rec.owed.some((o) => o.kind === "comment" && (o.about === undefined || o.about === "pr-link"))) rec.owed.push(owedStep("comment", `comment PR #${pr.number}'s link on ${r.ticket}`, { about: "pr-link" }));
   });
   did.push(`it stopped during its publish, but GitHub has the App's PR #${pr.number} from its branch: published`);
-  return true;
+  return "adopted";
+}
+
+/** How many times a publish is tried in all, the live run's own first (cut 3b-3c): past it, the run is handed back as a stopped publish is. */
+export const PUBLISH_TRIES = 5;
+
+/** Where a publish stopped, as the record keeps it (`stop`), and whether its branch reached GitHub (`pushed`), from a result or an earlier stop. */
+function stopOf(res: Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent">, was: RunRecord["pushed"]): { stop: NonNullable<RunRecord["stop"]>; pushed: RunRecord["pushed"] } {
+  const now: RunRecord["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : undefined;
+  // A push an earlier try landed, or may have, stays so: a later try that stopped before its push says nothing of it.
+  const pushed = now === "yes" || was === "yes" ? "yes" : now ?? was;
+  return { stop: { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent }, pushed };
+}
+
+/**
+ * Retry a run's owed publish from its record (cut 3b-3c), once its PR isn't on GitHub (adopt read that first): the
+ * brief's text, where the move left the ticket, the claim's piece and lease, the PR body kept beside the record, and
+ * the run's own branch, commit, claim and start, through the live run's own publish (live.ts publishWith). The try is
+ * counted in the record before it is made, so a stop during it still counts it. Then it settles as the live run's would:
+ *   - published: its record names its PR, and the next tick reads it as a published run's;
+ *   - owed again (a retry may mend it): left owed, what stopped it kept, until the tries run out (PUBLISH_TRIES), when
+ *     it is handed back as a stopped publish is, its comment saying the runner's tries didn't get it done;
+ *   - the ticket closed before it: its claim released, the ticket left as the person left it (`no-op`);
+ *   - someone's act stopped it: handed over, relabelled for a person, its state left (`handed-over`);
+ *   - any other final stop: handed back to Backlog, relabelled for a person (`work-failure`).
+ * A claim a renewal said was lost (`claimLost`) is handed over without a try. A record whose commit or PR body is gone
+ * can't be published, and is handed back. What a settle owes is written ahead, then done as any owed step is.
+ */
+async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<void> {
+  const pub = d.publish!;
+  const input = r.publishInput!;
+  const tries = r.publishTries ?? 1;
+  const where = (pushed: RunRecord["pushed"]): string => pushed === "yes" ? `branch ${r.branch} pushed to GitHub, a draft PR from it unconfirmed` : pushed === "maybe" ? `branch ${r.branch} may have reached GitHub, no draft PR opened` : `branch ${r.branch} in the bare repository, not pushed`;
+  const settleStop = async (res: Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent" | "closed">, why: string): Promise<void> => {
+    const { stop, pushed } = stopOf(res, r.pushed);
+    const outcome: Outcome = res.closed ? "no-op" : res.handToPerson && res.acted ? "handed-over" : "work-failure";
+    const kind = res.closed ? null : outcome === "handed-over" ? "label" : "work";
+    const words = stopWords({ published: false, pushed: res.pushed, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: res.handToPerson, closed: res.closed, acted: res.acted, unsent: res.unsent, step: res.step, reason: "" });
+    const reason = cut(`agent-runner passed the gate but was not published (${words}) — run ${r.run}, ${where(pushed)}${outcome === "handed-over" ? "; its state is left as it is" : ""}`);
+    const at = now().toISOString();
+    updateRecord(dir, (rec) => {
+      rec.outcome = outcome;
+      rec.endedAt = at;
+      rec.stop = stop;
+      if (pushed !== undefined) rec.pushed = pushed;
+      rec.owed = rec.owed.filter((o) => o.kind !== "publish");
+      // A claim recorded lost stands its hand-back: an end of it found at the release is no reason to leave the ticket.
+      rec.owed.push(...handBackSteps(r, kind, reason, !res.closed, r.claimLost !== undefined));
+      rec.notes.push(`step 0: ${why}`);
+    });
+    did.push(`${why}: settled ${outcome}`);
+    await retryOwed(d, dir, readRecord(dir), brain, did);
+  };
+
+  if (r.claimLost) return settleStop({ step: "renew", handToPerson: true, acted: true, pushed: r.pushed === "yes", unsent: false, closed: false }, `its claim was recorded lost (${r.claimLost.why}), so its publish isn't retried`);
+  const last = r.stop ?? { step: "push", final: false, acted: false, pushed: r.pushed === "yes", unsent: false };
+  if (tries >= PUBLISH_TRIES) return settleStop({ step: last.step as PublishResult["step"], handToPerson: false, acted: false, pushed: last.pushed, unsent: last.unsent === true, closed: false }, `its publish was tried ${tries} times, the runner's cap, without a PR`);
+  let body: string;
+  try {
+    if (!r.head || !r.claimId) throw new Error("its record names no commit or claim");
+    body = readNoFollow(prBodyFile(dir));
+  } catch (e) {
+    return settleStop({ step: "error", handToPerson: true, acted: false, pushed: r.pushed === "yes", unsent: false, closed: false }, `its publish can't be retried: ${errLine(e, 160)}`);
+  }
+  const tokens = claimsDir(d.runnerDir);
+  let token: string;
+  try {
+    const stored = readToken(tokens, r.claimId);
+    if (stored.id !== r.claimId) throw new Error(`it holds claim ${stored.id}'s token`);
+    token = stored.token;
+  } catch (e) {
+    did.push(`its publish is owed, but its token can't be read (${errLine(e, 120)}): not retried this tick`);
+    return;
+  }
+  const b = await brain();
+  if (!b.ok) {
+    did.push(`its publish is owed, but the brain isn't ready (${b.detail}): not retried this tick`);
+    return;
+  }
+  // Counted before it is made: a stop during the try still counts it, so a try that stops the runner every time ends.
+  updateRecord(dir, (rec) => { rec.publishTries = tries + 1; });
+  const res = await publishWith(pub, d, b.base, { dir, ticket: r.ticket, claimId: r.claimId, token, branch: r.branch, head: r.head, startedAt: r.startedAt, input, body });
+  const try_ = `try ${tries + 1} of ${PUBLISH_TRIES}`;
+  if (res.published) {
+    const n = res.prNumber;
+    updateRecord(dir, (rec) => {
+      if (rec.pr === null && n !== null) rec.pr = n;
+      rec.owed = rec.owed.filter((o) => o.kind !== "publish");
+      delete rec.stop;
+      delete rec.pushed;
+      rec.notes.push(`step 0: its owed publish opened draft PR #${n} (${try_})`);
+    });
+    did.push(`its owed publish opened draft PR #${n} (${try_}): published`);
+    return;
+  }
+  if (!res.handToPerson && res.owed.some((o) => o.kind === "publish")) {
+    if (tries + 1 >= PUBLISH_TRIES) return settleStop({ ...res, closed: false }, `its publish was tried ${tries + 1} times, the runner's cap, without a PR`);
+    const { stop, pushed } = stopOf(res, r.pushed);
+    updateRecord(dir, (rec) => {
+      rec.owed = [...rec.owed.filter((o) => o.kind !== "publish"), ...res.owed.filter((o) => o.kind === "publish")];
+      rec.stop = stop;
+      if (pushed !== undefined) rec.pushed = pushed;
+    });
+    did.push(`its publish is owed again (${try_}): ${stopWords(res)}`);
+    return;
+  }
+  return settleStop(res, `its owed publish stopped (${try_}): ${stopWords(res)}`);
 }
 
 /**
@@ -808,12 +927,14 @@ async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[])
  * claim is held meanwhile, as a published run's is through a GitHub outage, so it doesn't lapse a day after step 8
  * (cut 3b-3b review pass 2). A renewal saying the claim is no longer the runner's (taken over, revived with another
  * claim made meanwhile, its ticket closed) is kept in the record (`claimLost`), and the claim renewed no more: the
- * owed-publish retry (cut 3b-3c) reads it, and so does the published-run read if its PR turns up (review pass 3).
+ * owed publish's retry (cut 3b-3c) hands the run over on it, and the published-run read takes it if its PR turns up
+ * (review pass 3). It holds, too, a run whose publish can't be retried: no publish wiring, or a record from before
+ * what a retry needs was kept.
  */
 async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<void> {
   if (r.claimId === null) return;
   if (r.claimLost) {
-    did.push(`its claim is no longer the runner's to hold (${r.claimLost.why}): not renewed, left for the owed-publish retry`);
+    did.push(`its claim is no longer the runner's to hold (${r.claimLost.why}): not renewed, left until its publish is retried or its PR found`);
     return;
   }
   let stored;
@@ -832,7 +953,7 @@ async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brai
   const v = renewalOf(await renewClaim(d.fetch, b.base, d.brainKey, { id: r.claimId, token: stored.token, lease_seconds: stored.lease_seconds }));
   if ("taken" in v) {
     // Its answer is said once (a revival names the claims made meanwhile only in that reply): kept in the record, and
-    // the claim renewed no more, so the owed-publish retry (cut 3b-3c), or its PR if one turns up, reads it (review
+    // the claim renewed no more, so the owed publish's retry (cut 3b-3c), or its PR if one turns up, reads it (review
     // pass 3).
     const why = v.closed ? "The ticket closed before its PR was found" : v.taken;
     updateRecord(dir, (rec) => { rec.claimLost = { at: now().toISOString(), why }; rec.notes.push(`step 0: ${why}; its claim is renewed no more`); });

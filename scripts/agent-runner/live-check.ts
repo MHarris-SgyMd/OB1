@@ -19,7 +19,7 @@ import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, isFinished, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
+import { bundleFile, diffFile, isFinished, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord, prBodyFile } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -697,15 +697,47 @@ export async function selfCheck(): Promise<number> {
       ok(rec.pushed === "yes", "and the record says the branch reached GitHub");
     });
 
-    await section("an owed publish is handed back too, until cut 3b-3 retries it, and nothing is left owed for it (cut 3b-2b)", async () => {
+    await section("an owed publish is left owed for step 0, its claim held, its record keeping what a retry needs (cut 3b-3c)", async () => {
       const p = publishing("owed", { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" });
       const r = await liveRun(p.input);
-      ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push didn't complete") && commentBody(p.gqlCalls).includes("until the runner retries publishes"), "handed back, saying the push couldn't be done now and why the ticket comes back");
-      ok(!r.owed.some((o) => o.startsWith("publish")) && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "no publish is left owed: the ticket is a person's now");
-      ok(commentBody(p.gqlCalls).includes("may have reached this repo") && releaseBody(p.fetchCalls).includes("may have reached GitHub") && readRecord(p.run.dir).pushed === "maybe" && readRecord(p.run.dir).stop?.unsent === false && commentBody(p.gqlCalls).includes("the ticket can be run again only once the branch is deleted"), "a push that didn't finish may have landed: the comment, the release and the record say so (its stop not unsent), and the comment that only deleting the branch lets the ticket run again");
+      const rec = readRecord(p.run.dir);
+      ok(r.stage === "owed" && r.outcome === null && r.released === "held" && existsSync(tokenPath(p.dir)) && r.owed.some((o) => o.startsWith("publish")), "left owed: no outcome, its claim held, its token kept");
+      ok(!p.gqlCalls.some((g) => (g.query.includes("issueUpdate") && ((g.variables.input as { stateId?: string; labelIds?: string[] })?.stateId === "st-bl" || (g.variables.input as { labelIds?: string[] })?.labelIds !== undefined)) || g.query.includes("commentCreate")) && !p.fetchCalls.some((c) => c.url.includes("/release")), "nothing handed back: no release, no move to Backlog or relabel, no comment");
+      ok(rec.outcome === null && rec.step === "publish" && rec.owed.some((o) => o.kind === "publish") && rec.pushed === "maybe" && rec.stop?.step === "push" && rec.stop.final === false && rec.stop.unsent === false, "its record owes the publish, says where it stopped, and that the push may have landed");
+      ok(rec.publishTries === 1 && rec.publishInput?.title === "t" && rec.publishInput.leftIn === "In Progress" && rec.publishInput.leaseSeconds === 86400 && existsSync(prBodyFile(p.run.dir)) && readFileSync(prBodyFile(p.run.dir), "utf8").includes("SMD-9"), "with what a retry needs: the brief's text, where the move left the ticket, the lease, one try counted, and the PR body kept beside it");
       const u = publishing("unsent", { step: "push", unsent: true, owed: [{ kind: "publish", why: "the push failed: no token", at: "t" }], reason: "the push failed: no token" });
-      const ru = await liveRun(u.input);
-      ok(ru.outcome === "work-failure" && commentBody(u.gqlCalls).includes("the push couldn't start, so nothing reached GitHub") && commentBody(u.gqlCalls).includes("it was not pushed") && !commentBody(u.gqlCalls).includes("may have reached") && !releaseBody(u.fetchCalls).includes("may have reached") && readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran (no token) reached nothing: the comment says it was not pushed, neither it nor the release says it may have, and its record holds no push and says unsent");
+      await liveRun(u.input);
+      ok(readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran: owed, its record holding no push and saying unsent");
+      const OWED_PUSH: Partial<PublishResult> = { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" };
+      const pc = publishing("owed-piece", OWED_PUSH);
+      pc.input.piece = "PR 2";
+      await liveRun(pc.input);
+      ok(readRecord(pc.run.dir).publishInput?.piece === "PR 2", "the claim's piece kept for a retry");
+      const fo = publishing("final-owing", { ...OWED_PUSH, handToPerson: true });
+      const fr = await liveRun(fo.input);
+      ok(fr.stage !== "owed" && fr.outcome === "work-failure" && fr.handedBack, "a final stop is handed back, though its result owes a publish too");
+      const nb = publishing("body-unwritable", OWED_PUSH);
+      mkdirSync(prBodyFile(nb.run.dir));
+      const nr = await liveRun(nb.input);
+      ok(nb.pubSeen.input === null && nr.stage !== "owed" && nr.handedBack, "a PR body that can't be kept: nothing goes to GitHub, the pass handed back");
+      if (process.getuid?.() !== 0) {
+        const ro = publishing("owed-unwritable", OWED_PUSH);
+        const realPublish = ro.input.deps.publish!.publish!;
+        ro.input.deps.publish!.publish = async (i, dd) => {
+          const res = await realPublish(i, dd);
+          chmodSync(ro.run.dir, 0o500);
+          return res;
+        };
+        const rr = await liveRun(ro.input);
+        chmodSync(ro.run.dir, 0o700);
+        ok(rr.stage !== "owed" && !readRecord(ro.run.dir).owed.some((o) => o.kind === "publish"), "an owed publish whose record can't be written then isn't said owed: it goes to the hand-back");
+      }
+    });
+
+    await section("a publish stopped in a way no retry mends is handed back, in the runner's words (cut 3b-2b)", async () => {
+      const p = publishing("final-push", { step: "push", handToPerson: true, reason: "the push was refused: not a fast-forward" });
+      const r = await liveRun(p.input);
+      ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push was refused") && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "handed back, saying the push was refused, no publish owed");
     });
 
     await section("a branch pushed with no draft PR: the comment and the release say it was pushed (cut 3b-2b)", async () => {
