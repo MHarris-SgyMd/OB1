@@ -1,6 +1,6 @@
 /**
  * fragments.ts — read and validate a changes/smd-NNNN.md release fragment
- * (SMD-1804).
+ * (SMD-1804), or one pull request's changes/smd-NNNN-<piece>.md (SMD-4630).
  *
  * One definition of what a fragment is — its parts AND its rules
  * (fragmentProblems) — shared by the check that validates them
@@ -8,7 +8,7 @@
  * them (assemble-release.ts), so the two cannot disagree and a cut refuses
  * what CI would (SMD-1917). Plain string work, no Bun API.
  */
-import { ticketsOf } from "./changes-index.ts";
+import { FRAGMENT, ticketsOf } from "./changes-index.ts";
 
 /** Front matter as parsed: a scalar per key, or a list for `[a, b]` / `- item` forms. */
 export type FragmentFrontMatter = Record<string, string | string[]>;
@@ -86,6 +86,15 @@ function headingAt(body: string, name: string): number {
   return unfenced.search(new RegExp(`(?:^|\\n)## ${name}[ \\t]*(?:\\n|$)`));
 }
 
+/**
+ * A record's title: its first line, a heading mark off (check 16 refuses one;
+ * the writer strips it anyway). What the cut writes after `# N. `, and what
+ * check 15 holds to one record (SMD-4630).
+ */
+export function recordTitle(record: string): string {
+  return record.trim().split("\n")[0].replace(/^#+\s*/, "").trim();
+}
+
 export const FRAGMENT_TYPES = new Set(["added", "changed", "deprecated", "removed", "fixed", "security"]);
 export const BUMPS = new Set(["major", "minor", "patch"]);
 
@@ -109,10 +118,11 @@ export function fragmentProblems(text: string, name?: string): string[] {
   const parsed = parseFragment(text);
   if (!parsed) { problems.push("no `---` front matter"); return problems; }
   const { fm, body } = parsed;
-  // The name's ticket (changes/smd-NNNN.md) is one the front matter lists: the
-  // index and the duplicate rule read the name, the changelog and the pairing the
-  // front matter, and the two must not disagree.
-  const named = name && /^smd-(\d+)\.md$/.exec(name);
+  // The name's ticket (changes/smd-NNNN.md, or a piece's smd-NNNN-<piece>.md) is
+  // one the front matter lists: the cut's order and a reader of the directory go
+  // by the name, the changelog and the pairing by the front matter, and the two
+  // must not disagree.
+  const named = name ? FRAGMENT.exec(name) : null;
   if (named && Array.isArray(fm.tickets) && !fm.tickets.includes(`SMD-${Number(named[1])}`)) problems.push(`is named for SMD-${Number(named[1])}, which its \`tickets:\` does not list`);
   if (typeof fm.type !== "string" || !FRAGMENT_TYPES.has(fm.type)) problems.push(`type must be one of ${[...FRAGMENT_TYPES].join("|")}, got ${JSON.stringify(fm.type ?? null)}`);
   if (typeof fm.bump !== "string" || !BUMPS.has(fm.bump)) problems.push(`bump must be one of ${[...BUMPS].join("|")}, got ${JSON.stringify(fm.bump ?? null)}`);
@@ -173,7 +183,10 @@ export function fragmentProblems(text: string, name?: string): string[] {
   // and rewrites no mention of one. Five pending fragments held eight such paths,
   // six to fragments 2.0.0 numbers and two to one 1.9.0 had (SMD-2047). Name the
   // ticket; a path pinned to a commit still resolves.
-  const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/smd-\d+\.md/g)].filter((m) => !m[1]).map((m) => m[0]))];
-  if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record") instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
+  // What opens as a fragment's path is found by a pattern with one repeat (a
+  // long near-match costs its length once), and is a path to a fragment when
+  // its name is one FRAGMENT takes: a stray's name, quoted, points at no record.
+  const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/(smd-\d[a-z0-9-]*\.md)/g)].filter((m) => !m[1] && FRAGMENT.test(m[2])).map((m) => m[0]))];
+  if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record", or "SMD-NNNN's record of PR 2" for one pull request's) instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
   return problems;
 }

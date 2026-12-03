@@ -19,7 +19,8 @@
  *      or skip-permissions flag, alias or mode; no allow rule granting all of
  *      Bash or a prefix of a network client or interpreter; no spawn through a
  *      shell in any spelling — in every non-binary file under the contribution
- *      directories, with counted per-(file, hazard) exceptions
+ *      directories and each category's _shared/, with counted per-(file,
+ *      hazard) exceptions
  *   7. vendored SQL never redefines, drops or re-comments a function the core
  *      migrations own, nor re-comments a thoughts column whose comment a
  *      migration writes — in every non-binary file under the seven category
@@ -120,12 +121,14 @@
  *      file or a row of the 1–17 table — lists and wrapped lines included, a
  *      thousands group, a decimal, a date or a number before a unit word
  *      excluded, and a slugged path (or a relative link inside the record)
- *      naming the file as it is. A changes/smd-NNNN.md fragment (16) is held to
- *      the name and the cap here, and is not in the index: the block renders
+ *      naming the file as it is. A changes/smd-NNNN.md fragment (16), or one
+ *      pull request's changes/smd-NNNN-<piece>.md, is held here to the name,
+ *      the cap and a title no other record has (SMD-4630), and is not in the
+ *      index: the block renders
  *      from the numbered files alone, so a PR that adds a fragment leaves the
  *      index untouched and the block moves when a numbered file does — at a
  *      release cut or a retitle (SMD-1917, SMD-2084)
- *  16. every changes/smd-NNNN.md fragment is well-formed — one of Keep a
+ *  16. every changes/smd-NNNN.md fragment, a piece's included, is well-formed — one of Keep a
  *      Changelog's six types, a bump the migrations it lists allow (a `patch`
  *      that ships a migration fails), an SMD-#### ticket list; exactly one
  *      `## Changelog` (one to three plain lines naming every listed ticket and
@@ -137,8 +140,8 @@
  *      reads a released ticket from that title) and no numbered heading of its
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
- *      fragmentProblems, which the release step runs too; the file's name and
- *      line cap are check 15's
+ *      fragmentProblems, which the release step runs too; the file's name,
+ *      title and line cap are check 15's
  *  17. CHANGELOG.md follows Keep a Changelog 1.1.0 (Unreleased first, versions
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
@@ -682,8 +685,23 @@
  *  58. the Chrome capture extension's data/sensitivity-patterns.json is what
  *      scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts,
  *      and its lib/sensitivity.js reads each of the generator's probes (one
- *      at least for every rule of the core) as sensitivityOf does (SMD-4721).
- *      Its probe: the file with the core's first rule dropped fails
+ *      at least for every rule of the core) as sensitivityOf does (SMD-4721);
+ *      and gmail-smart-pull's tagger, which imports the core, gives
+ *      sensitivityOf's verdict, its contact rules adding personal reasons
+ *      alone. Its probes: the file with the core's first rule dropped, a
+ *      tagger that reads everything standard, and one that adds an email
+ *      where none is, each fail
+ *  59. the recipes spawn the Claude CLI in one place: no JavaScript,
+ *      TypeScript, Python or shell file under recipes/ but
+ *      recipes/_shared/claude-cli.mjs reads CLAUDE_CLI_PATH, calls a spawn
+ *      with `claude` first, opens an argv with it, hands an exec a command
+ *      string that runs it, or (in shell, read by a tokenizer) runs it with a
+ *      flag; and that file still holds its spawn line (SMD-1317). A
+ *      heuristic: a name held in a variable set elsewhere, or a command
+ *      assembled from parts, passes. Each shape's probes pin it, its
+ *      non-probes what it passes, its file probes which files it reads and
+ *      as what, a two-line probe the line it reports, and a long line of
+ *      prefixes that the shell reader stays linear
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55 and 56 parse YAML with Bun.YAML,
@@ -697,9 +715,9 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, classifyChanges, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { fragmentProblems } from "./fragments.ts";
+import { RECORD_HEADINGS, fragmentProblems, fragmentRecord, parseFragment, recordTitle } from "./fragments.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -1129,7 +1147,7 @@ const SHELL_HAZARD_EXCEPTIONS = new Map<string, Record<string, CountedException>
   // Prose that names the deleted flag in order to say it was deleted: exactly
   // this many lines, for exactly this hazard.
   ["recipes/atomizer/README.md", { "codex-bypass": { why: "the warning that documents the codex provider's removal", lines: 1 } }],
-  ["recipes/atomizer/lib/atomize-text.mjs", { "codex-bypass": { why: "the header note that documents the same removal", lines: 1 } }],
+  ["recipes/_shared/atomize-text.mjs", { "codex-bypass": { why: "the header note that documents the same removal", lines: 1 } }],
 ]);
 // Text is scanned by construction (checks 6 and 7): only known binary shapes
 // and lockfiles are skipped, so an extensionless Dockerfile, Procfile or CNAME
@@ -1180,10 +1198,13 @@ function checkShellHazards(dirs: ContribDir[]) {
     const [name] = hazardsIn(text);
     if (name) fail(SELF, `shell-hazard pattern '${name}' catches ordinary text it must not: ${text}`);
   }
-  // Only the contribution directories — not their `_template` placeholders,
-  // which contributionDirs() already skips — so this never depends on the
-  // display filter below to hide a placeholder's hits.
-  const counts = scanLines(textFilesUnder(dirs), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
+  // The contribution directories, and each category's _shared/, the code they
+  // import (contributionDirs() skips both _shared and the _template
+  // placeholders): the recipes' one Claude CLI spawn lives in
+  // recipes/_shared/ (SMD-1317), and a spawn there is shipped as much as one
+  // in a recipe. Never the placeholders, so this never depends on the display
+  // filter below to hide a placeholder's hits.
+  const counts = scanLines(textFilesUnder([...dirs, ...sharedDirs()]), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
     name,
     re,
     fileRe,
@@ -1214,6 +1235,233 @@ function textFilesUnder(dirs: { dir: string; rel: string }[]) {
   ignoredFiles ??= gitIgnoredFiles(SCANNED_ROOTS);
   return dirs.flatMap((d) => walk(d.dir, [], /./))
     .filter((f) => !BINARY_FILES.test(f) && !ignoredFiles!.has(relOf(f))); // assigned by the ??= above; the closure does not see that narrowing
+}
+
+/** Each category's _shared/ directory that exists: the code its contributions import, which contributionDirs() skips. */
+function sharedDirs() {
+  return CATEGORIES.map((c) => ({ dir: join(ROOT, c, "_shared"), rel: `${c}/_shared` })).filter((d) => existsSync(d.dir));
+}
+
+// ── 59: the recipes spawn the Claude CLI in one place, recipes/_shared/claude-cli.mjs (SMD-1317) ──
+//
+// atomizer and gmail-smart-pull each carried a Claude CLI spawn, and SMD-1251's
+// fixes to it (no shell, the synchronous throw, the Windows hints, the
+// redaction) were each made twice; one copy also stripped a session variable
+// the other did not. The spawn now lives once, and this keeps a second from
+// growing back. It reads the code files under recipes/: JavaScript and
+// TypeScript in each extension, Python, shell, and an extensionless script by
+// its #! line (dotfiles, PowerShell, .cmd and package.json scripts are not
+// read). Comments are blanked: a whole-line one, and a trailing one after white
+// space that holds no quote, so a `#` or `//` inside a string keeps the code
+// after it. It looks for what a copy of the spawn carries:
+//   - a read of CLAUDE_CLI_PATH (`env.X`, `env["X"]`, a destructure from env,
+//     Python's environ and getenv, shell's `$X`); a string that only names it,
+//     a hint or an `export X=` that configures the shared spawn, passes;
+//   - a spawn call (Node's, Bun's, Deno's, execa's, Python's exec and asyncio
+//     forms) with `claude` first;
+//   - an argv that opens with `claude` and a flag, a spread or a concatenation;
+//   - a command string handed to an exec or a shell template that runs
+//     `claude` with a flag, first or after `&&`, `||`, `;` or a pipe;
+//   - in a shell file, a command that runs `claude` with a flag, after any
+//     assignments and prefix commands (env, timeout, nohup, command, exec,
+//     xargs, time, sudo, nice, a keyword or a brace), their options, an
+//     option's argument and a duration. Shell is read by a tokenizer, a line
+//     and its segments at a time, so no input can make it backtrack; a
+//     heredoc's body is skipped.
+// A call, an argv and a command string may span lines. It is a heuristic, not
+// a proof: a spawn of a name held in a variable set elsewhere, or of a command
+// assembled from parts, passes it. Only the home may match, and the home must
+// still hold its spawn line, so the rule cannot pass because the spawn moved or
+// was renamed out from under it.
+const CLAUDE_SPAWN_HOME = "recipes/_shared/claude-cli.mjs";
+/** The home's spawn: the line that must stay there. */
+const CLAUDE_SPAWN_HOME_LINE = /\bspawn\(\s*process\.env\.CLAUDE_CLI_PATH\s*\|\|\s*["']claude["']/;
+type SpawnLang = "js" | "py" | "sh";
+/** The language check 59 reads a file as, by its extension or an extensionless file's #! line; null for a file it does not read. */
+function spawnLang(rel: string, text: string): SpawnLang | null {
+  if (/\.[mc]?[jt]sx?$/.test(rel)) return "js";
+  if (/\.py$/.test(rel)) return "py";
+  if (/\.(?:sh|bash|zsh)$/.test(rel)) return "sh";
+  if (/(?:^|\/)[^/.]+$/.test(rel)) {
+    const bang = /^#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(\S+)/.exec(text)?.[1] ?? "";
+    if (/^(?:ba|z|da)?sh$/.test(bang)) return "sh";
+    if (/^python\d?(?:\.\d+)?$/.test(bang)) return "py";
+    if (/^(?:node|bun|deno|tsx|ts-node)$/.test(bang)) return "js";
+  }
+  return null;
+}
+/** `claude`, or a path ending in it, as an executable name. */
+const CLAUDE_EXE = String.raw`(?:[^"'\`\s]*[/\\])?claude(?:\.exe|\.cmd)?`;
+/** One shell word that names the executable. */
+const CLAUDE_WORD = /^(?:\S*[/\\])?claude(?:\.exe|\.cmd)?$/;
+const Q = String.raw`["'\`]`;
+/** The commands a shell line may put before the one it runs. */
+const SHELL_PREFIX = new Set(["env", "timeout", "nohup", "command", "exec", "xargs", "time", "sudo", "nice", "if", "then", "do", "else", "elif", "while", "until", "!", "{"]);
+/**
+ * The 1-based lines of shell `code` that run `claude` with a flag: each line,
+ * split at `;`, `&&`, `||`, `|`, `(`, `$(` and backticks, is read a word at a
+ * time — assignments and prefix commands skipped, with their options, an
+ * option's argument and a duration — and matches when the first word left
+ * names it and the next opens with `-`. Linear in the text. A heredoc's body
+ * is skipped.
+ */
+function shellSpawnLines(code: string) {
+  const found: number[] = [];
+  let heredoc: string | null = null;
+  code.split("\n").forEach((line, i) => {
+    if (heredoc !== null) {
+      if (line.replace(/^\t+/, "") === heredoc) heredoc = null;
+      return;
+    }
+    for (const segment of line.split(/;|&&|\|\||\||\$\(|\(|`/)) {
+      const words = segment.trim().split(/[ \t]+/).filter(Boolean);
+      let j = 0;
+      let prefixed = false;
+      while (j < words.length) {
+        const w = words[j];
+        if (/^[A-Za-z_]\w*=/.test(w)) { j++; continue; }
+        if (SHELL_PREFIX.has(w)) { prefixed = true; j++; continue; }
+        if (prefixed && /^-[A-Za-z]$/.test(w)) { j++; if (j < words.length && !CLAUDE_WORD.test(words[j])) j++; continue; }
+        if (prefixed && (/^-/.test(w) || /^\d/.test(w) || w === "{}")) { j++; continue; }
+        break;
+      }
+      if (j + 1 < words.length && CLAUDE_WORD.test(words[j]) && /^-{1,2}\w/.test(words[j + 1])) found.push(i + 1);
+    }
+    const open = /(?<!<)<<(?!<)-?[ \t]*(["']?)(\w+)\1/.exec(line);
+    if (open) heredoc = open[2];
+  });
+  return found;
+}
+/** A shape: a pattern over the comment-blanked text, or a scanner of it, for the languages it reads (all when unset). */
+type SpawnShape = { name: string; langs?: SpawnLang[]; re?: RegExp; scan?: (code: string) => number[] };
+const CLAUDE_SPAWN_SHAPES: SpawnShape[] = [
+  { name: "variable", langs: ["js"], re: /\benv\s*(?:\.\s*|\[\s*["'`])CLAUDE_CLI_PATH\b|\{[^{}]*\bCLAUDE_CLI_PATH\b[^{}]*\}\s*=\s*(?:process\.)?env\b/g },
+  { name: "variable", langs: ["py"], re: /\b(?:environ\s*(?:\.\s*get\s*\(|\[)|getenv\s*\()\s*["']CLAUDE_CLI_PATH["']/g },
+  { name: "variable", langs: ["sh"], re: /\$\{?CLAUDE_CLI_PATH\b/g },
+  { name: "spawn call", langs: ["js", "py"], re: new RegExp(String.raw`(?:\b(?:spawn|spawnSync|execFile\w*|execa|execaSync|create_subprocess_exec|execvp|execlp|execv|execl)\(|\bDeno\.Command\(|\bBun\.spawn(?:Sync)?\(\s*(?:\{\s*cmd\s*:\s*)?\[)\s*${Q}${CLAUDE_EXE}${Q}`, "g") },
+  { name: "argv", langs: ["js", "py"], re: new RegExp(String.raw`\[\s*${Q}${CLAUDE_EXE}${Q}\s*(?:,\s*(?:${Q}-|\*|\.\.\.)|\]\s*\+)`, "g") },
+  { name: "command string", langs: ["js", "py"], re: new RegExp(String.raw`(?:\$|\b(?:exec\w*|system|popen|Popen|run|call|check_call|check_output|getoutput|getstatusoutput|create_subprocess_shell)\(\s*)${Q}\s*(?:[^"'\`\n]*?(?:&&|\|\||[;|])\s*)?${CLAUDE_EXE}[ \t]+-{1,2}\w`, "g") },
+  { name: "shell command", langs: ["sh"], scan: shellSpawnLines },
+];
+/** A whole-line comment, by language: prose may name the variable. A Python docstring is not blanked. A JS line opening with a closed block comment and code after it is read. */
+const COMMENT_LINE: Record<SpawnLang, RegExp> = { js: /^\s*(?:\/\/|\*|\/\*(?!.*\*\/\s*\S))/, py: /^\s*#/, sh: /^\s*#/ };
+/** A trailing comment, after white space and holding no quote, by language; blanking it keeps the line. */
+const TRAILING_COMMENT: Record<SpawnLang, RegExp> = { js: /\s\/\/[^"'`]*$/, py: /\s#[^"'`]*$/, sh: /\s#[^"'`]*$/ };
+/** Each shape's probes, as [shape, language, text]: deleting a shape fails its own. */
+const CLAUDE_SPAWN_PROBES: [string, SpawnLang, string][] = [
+  ["variable", "js", 'child = spawn(process.env.CLAUDE_CLI_PATH || "claude", args, {'],
+  ["variable", "js", "const { CLAUDE_CLI_PATH } = process.env;"],
+  ["variable", "js", '  #bin = process.env["CLAUDE_CLI_PATH"] || "claude";'],
+  ["variable", "py", 'cli = os.environ.get("CLAUDE_CLI_PATH", "claude")'],
+  ["variable", "py", "cli = os.getenv('CLAUDE_CLI_PATH') or 'claude'"],
+  ["variable", "sh", '"${CLAUDE_CLI_PATH:-claude}" < "$f"'],
+  ["spawn call", "js", 'const child = spawn(\n  "claude",\n  args,\n  { stdio: "pipe" },\n);'],
+  ["spawn call", "js", "execFile('/usr/local/bin/claude', args, done)"],
+  ["spawn call", "js", 'await execFileAsync("claude", ["-p"])'],
+  ["spawn call", "js", 'await execa("claude", args)'],
+  ["spawn call", "js", "Bun.spawn(['claude', prompt])"],
+  ["spawn call", "js", 'new Deno.Command("claude.cmd", { args: ["-p"] })'],
+  ["spawn call", "js", 'const sep = " // "; spawn("claude", args)'],
+  ["spawn call", "js", '/* eslint-disable */ spawn("claude", args)'],
+  ["spawn call", "py", 'proc = await asyncio.create_subprocess_exec("claude", "-p")'],
+  ["spawn call", "py", 'os.execvp("claude", ["claude", "-p"])'],
+  ["argv", "js", 'Bun.spawn({ cmd: ["claude", "-p"] })'],
+  ["argv", "js", 'const argv = ["claude", ...flags];'],
+  ["argv", "py", 'subprocess.run(["claude", "-p"], input=prompt, text=True)'],
+  ["argv", "py", 'subprocess.run(["claude"] + args)'],
+  ["argv", "py", 'x = "a #b"; subprocess.run(["claude", *flags])'],
+  ["argv", "js", 'const argv = [\n  "C:\\\\Tools\\\\claude.exe",\n  "--print",\n];'],
+  ["command string", "js", "const out = await Bun.$`claude -p < ${file}`.text();"],
+  ["command string", "js", 'execSync(\n  "claude -p",\n  { input, env, timeout },\n)'],
+  ["command string", "js", "execSync(`\n  claude --print < ${file}\n`)"],
+  ["command string", "js", 'await execAsync("cd /tmp && claude -p x")'],
+  ["command string", "py", 'subprocess.run(\n    "claude --print",\n    shell=True,\n)'],
+  ["shell command", "sh", 'claude -p "$PROMPT" > out.json'],
+  ["shell command", "sh", 'out=$(claude --print < "$f")'],
+  ["shell command", "sh", "out=`claude -p < \"$f\"`"],
+  ["shell command", "sh", 'CLAUDECODE= CLAUDE_CODE_ENTRYPOINT= claude -p "$1" < "$2"'],
+  ["shell command", "sh", 'env -u CLAUDECODE claude --print < "$2"'],
+  ["shell command", "sh", 'timeout -k 5 60 claude --print < "$f"'],
+  ["shell command", "sh", 'if claude -p "$x" > /dev/null; then'],
+  ["shell command", "sh", "find . -name '*.txt' | xargs -I {} claude -p {}"],
+  ["shell command", "sh", 'sudo -u bob nice claude --print < "$f"'],
+  ["shell command", "sh", '{ time claude -p "$x"; } 2> t.log'],
+  ["shell command", "sh", 'echo "step #1"; claude -p "$x"'],
+];
+/** Text check 59 must pass, as [language, text]. */
+const CLAUDE_SPAWN_NON_PROBES: [SpawnLang, string][] = [
+  ["js", "// CLAUDE_CLI_PATH must be a bare executable path"],
+  ["js", " * spawned with CLAUDE_CLI_PATH, or `claude` on PATH"],
+  ["js", "const x = 1; // the CLI is found from CLAUDE_CLI_PATH"],
+  ["js", 'throw new Error("set CLAUDE_CLI_PATH to the native claude.exe");'],
+  ["js", "const env = { ...process.env, CLAUDE_CLI_PATH: fake };"],
+  ["py", "# set CLAUDE_CLI_PATH to the native claude.exe"],
+  ["sh", "  # CLAUDE_CLI_PATH=/opt/claude claude -p runs it"],
+  ["sh", "export CLAUDE_CLI_PATH=/opt/claude/bin/claude"],
+  ["sh", 'cat <<EOF\nUsage:\n  claude -p "prompt"\nEOF\necho done'],
+  ["sh", 'echo "claude -p is not installed"'],
+  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], buildCleanEnv(), timeoutMs, fullPrompt);'],
+  ["js", 'const SOURCES = ["claude", "chatgpt", "perplexity"];'],
+  ["js", 'const vendor = opts.vendor || "claude";'],
+  ["js", 'anthropicModel = "claude-sonnet-4-5",'],
+  ["js", 'if (provider === "claude-cli") {'],
+  ["js", 'console.log("install the claude CLI first");'],
+  ["js", 'console.error("if this fails, run `claude --version` in a terminal");'],
+  ["js", "const USAGE = `Usage:\n  claude --print < prompt.txt\n`;"],
+];
+/** The 1-based lines of `text`, read as `lang`, that check 59's shapes (all, or those given) match, comments blanked. */
+function claudeSpawnLines(text: string, lang: SpawnLang, shapes = CLAUDE_SPAWN_SHAPES) {
+  const code = text.split("\n").map((line) => (COMMENT_LINE[lang].test(line) ? "" : line.replace(TRAILING_COMMENT[lang], ""))).join("\n");
+  const lines = new Set<number>();
+  for (const { re, scan, langs } of shapes) {
+    if (langs && !langs.includes(lang)) continue;
+    if (scan) for (const line of scan(code)) lines.add(line);
+    if (re) {
+      for (const m of code.matchAll(re)) {
+        // The line the executable's name (or the variable's) is on, not where a
+        // leading call, bracket or brace began.
+        const at = m.index + Math.max(0, m[0].search(/claude/i));
+        lines.add(code.slice(0, at).split("\n").length);
+      }
+    }
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+function checkOneClaudeSpawn() {
+  for (const [name, lang, probe] of CLAUDE_SPAWN_PROBES) {
+    const shape = CLAUDE_SPAWN_SHAPES.filter((s) => s.name === name);
+    if (shape.length === 0 || claudeSpawnLines(probe, lang, shape).length === 0) fail(SELF, `check 59's shape '${name}' no longer catches its probe: ${probe}`);
+  }
+  for (const [lang, text] of CLAUDE_SPAWN_NON_PROBES) {
+    if (claudeSpawnLines(text, lang).length > 0) fail(SELF, `check 59 catches ordinary text it must not: ${text}`);
+  }
+  // Which files it reads, and as what: each extension, and an extensionless script by its #! line.
+  const LANG_PROBES: [string, string, SpawnLang | null][] = [
+    ["r/a.mts", "", "js"], ["r/a.cjs", "", "js"], ["r/a.jsx", "", "js"], ["r/a.py", "", "py"], ["r/a.zsh", "", "sh"],
+    ["r/run", "#!/usr/bin/env bash\n", "sh"], ["r/run", "#! /bin/sh\n", "sh"], ["r/run", "#!/usr/bin/env -S python3\n", "py"],
+    ["r/run", "#!/usr/bin/env bun\n", "js"], ["r/run", "#!/usr/bin/env tsx\n", "js"], ["r/README", "Read me.\n", null], ["r/a.md", "", null],
+  ];
+  for (const [rel, text, want] of LANG_PROBES) {
+    if (spawnLang(rel, text) !== want) fail(SELF, `check 59 reads ${rel}${text ? ` (${text.trim()})` : ""} as ${spawnLang(rel, text)}, not ${want}`);
+  }
+  // A command is read within its line, and the line reported is the command's.
+  const at = claudeSpawnLines('echo "x"\nclaude -p foo', "sh");
+  if (JSON.stringify(at) !== "[2]") fail(SELF, `check 59 reports a shell command after a quoted line at lines ${JSON.stringify(at)}, not [2]`);
+  // No line can make the shell reader backtrack: a long run of prefix words still lets it find the next line's spawn, at once.
+  const long = `${"timeout -k nohup ".repeat(5000)}zz\nenv -i if -i ${"env -i if -i ".repeat(5000)}\nclaude -p x\n`;
+  const started = performance.now();
+  const after = claudeSpawnLines(long, "sh");
+  if (JSON.stringify(after) !== "[3]" || performance.now() - started > 1000) fail(SELF, `check 59's shell reader took ${Math.round(performance.now() - started)} ms over a long line of prefixes and found ${JSON.stringify(after)}, not [3]`);
+  let home = false;
+  for (const file of textFilesUnder([{ dir: join(ROOT, "recipes"), rel: "recipes" }])) {
+    const rel = relOf(file);
+    const text = readFileSync(file, "utf8");
+    if (rel === CLAUDE_SPAWN_HOME) { home = CLAUDE_SPAWN_HOME_LINE.test(text); continue; }
+    const lang = spawnLang(rel, text);
+    if (!lang) continue;
+    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, `spawns the Claude CLI, or reads the path it is spawned from — the recipes' one spawn is ${CLAUDE_SPAWN_HOME}: import spawnClaudeCli from it (check 59, SMD-1317)`);
+  }
+  if (!home) fail(CLAUDE_SPAWN_HOME, "no longer holds the recipes' Claude CLI spawn (`spawn(process.env.CLAUDE_CLI_PATH || \"claude\", …)`) — it moved or was renamed; point CLAUDE_SPAWN_HOME and CLAUDE_SPAWN_HOME_LINE at its new home (check 59, SMD-1317)");
 }
 
 // ── 7: vendored SQL never redefines or drops a function a migration owns ─────
@@ -2064,9 +2312,9 @@ const OWN_DATABASE = (what: string): CountedException => ({ why: `${what} — Da
 const THOUGHT_WRITE_EXCEPTIONS = new Map([
   // The guide that shows upstream's upsert_thought body: the INSERT is the function's own (check 7 excepts the same lines).
   ["recipes/content-fingerprint-dedup/README.md", { why: "the INSERT inside the upsert_thought definition migration 003 was extracted from, kept as its record", lines: 1 }],
-  // Two that own their database, built from the guide's shape.
+  // One that owns its database, built from the guide's shape (schema-aware-routing's own project went with its fold into
+  // professional-crm, SMD-3320).
   ["recipes/vercel-neon-telegram/src/lib/db.ts", OWN_DATABASE("its own Neon database, built by sql/001-create-thoughts.sql")],
-  ["recipes/schema-aware-routing/index.ts", OWN_DATABASE("its own five-table project, built by its README's SQL (a `thoughts` with domain/status/source columns)")],
   // The fixture: a row as an older write left it — fingerprint and label by hand — for the writer under test to move.
   ["integrations/test-writes.ts", { why: "plants a thought as an older write left it, fingerprint and label supplied by hand, for the writer under test to move whole", lines: 1 }],
 ]);
@@ -2939,6 +3187,7 @@ for (const d of dirs) {
 checkSqlGuards();
 await checkMigrationNumbers();
 checkShellHazards(dirs);
+checkOneClaudeSpawn();
 checkCoreFunctions();
 checkCredentialCompares();
 checkThoughtWritesAround();
@@ -3237,15 +3486,18 @@ async function checkToolsManifest() {
 }
 await checkToolsManifest();
 
-// ── 58: the Chrome extension's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
+// ── 58: the Chrome extension's and gmail-smart-pull's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
 /**
  * The Chrome capture extension refuses a capture in the browser by the brain's
  * own sensitivity patterns. Its data file is generated from db/sensitivity.ts,
  * and is held to exactly what the generator renders; its reader,
  * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
- * probes, one at least for every rule of the core. Its probe: the rendered file
- * with the core's first rule dropped must fail the reader's row. Bun-only, as
- * the tools.json round-trip is.
+ * probes, one at least for every rule of the core. gmail-smart-pull's tagger
+ * imports the core under Bun; it is held to sensitivityOf's verdict, its own
+ * contact rules (email, phone) adding personal reasons alone. Its probes: the
+ * rendered file with the core's first rule dropped must fail the reader's
+ * row, and a tagger reading everything standard, or adding an email where
+ * none is, the recipe's. Bun-only, as the tools.json round-trip is.
  */
 async function checkSensitivityPatterns() {
   let gen: typeof import("./gen-sensitivity-patterns.ts");
@@ -3265,6 +3517,21 @@ async function checkSensitivityPatterns() {
   const dropped = JSON.parse(rendered) as { restricted: unknown[] };
   dropped.restricted.shift();
   if ((await gen.sensitivityProblems(reader, JSON.stringify(dropped))).length === 0) fail(SELF, "check 58 no longer catches its probe: the extension's file with the core's first rule dropped reads as the core does");
+  // gmail-smart-pull imports the core under Bun; its own contact rules add email or phone, as personal, and nothing else (SMD-4721 PR 3).
+  let recipe: { detectSensitivity?: unknown };
+  try {
+    recipe = await import(join(ROOT, gen.RECIPE_SENSITIVITY_FILE));
+  } catch (e) {
+    return fail(gen.RECIPE_SENSITIVITY_FILE, `does not import (${(e as Error).message.split("\n")[0]}) — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)`);
+  }
+  if (typeof recipe.detectSensitivity !== "function") return fail(gen.RECIPE_SENSITIVITY_FILE, "exports no detectSensitivity — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)");
+  const detect = recipe.detectSensitivity as (t: string) => { tier: string; reasons: string[] };
+  for (const problem of gen.recipeSensitivityProblems(detect)) fail(gen.RECIPE_SENSITIVITY_FILE, `${problem} (check 58, SMD-4721)`);
+  const mutants: [string, typeof detect][] = [
+    ["reads every text standard", () => ({ tier: "standard", reasons: [] })],
+    ["adds an email where none is", (t) => { const r = detect(t); return r.tier === "restricted" ? r : { tier: "personal", reasons: [...r.reasons, "email"] }; }],
+  ];
+  for (const [what, mutant] of mutants) if (gen.recipeSensitivityProblems(mutant).length === 0) fail(SELF, `check 58 no longer catches its probe: a tagger that ${what} passes the recipe's row`);
 }
 await checkSensitivityPatterns();
 
@@ -4070,11 +4337,22 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   const { numbered, other } = changes;
   for (const o of other) at(`${CHANGES_DIR}/${o.name}`, "bad-name", o.text === null
     ? "is not a regular file (a directory, a symlink, a pipe) — changes/ holds change files and fragments alone"
-    : "is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md) — the index cannot list it");
-  const byTicket = new Map<string, string>();
+    : `is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (${FRAGMENT_NAME_RULE}) — the index cannot list it`);
+  // A title of its own (SMD-4630): two records with one title are one line twice in the index, and the release step
+  // reads a fragment titled as a numbered file as a cut that stopped half-way. A fragment with no record to read is
+  // check 16's to refuse.
+  const titled = new Map<string, string>();
+  for (const c of numbered) if (c.heading) titled.set(c.heading.title, c.name);
   for (const f of changes.fragments) {
-    if (byTicket.has(f.ticket)) at(`${CHANGES_DIR}/${f.name}`, "duplicate-fragment", `is a second fragment for ${f.ticket} beside ${CHANGES_DIR}/${byTicket.get(f.ticket)} — one PR, one fragment; the release step would number both`);
-    else byTicket.set(f.ticket, f.name);
+    const parsed = parseFragment(f.text);
+    const record = parsed ? fragmentRecord(parsed.body) : null;
+    const title = record ? recordTitle(record) : "";
+    if (!title) continue;
+    const other = titled.get(title);
+    if (other) at(`${CHANGES_DIR}/${f.name}`, "duplicate-title", NUMBERED_NAME.test(other)
+      ? `has the title of ${CHANGES_DIR}/${other} — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, \`bun scripts/assemble-release.ts\` says how to undo it`
+      : `and ${CHANGES_DIR}/${other} have one title — each record has a title of its own, which says what its pull request ships; give the newer of the two its own, or delete it if it is the other over again`);
+    else titled.set(title, f.name);
   }
   if (numbered.length === 0) { at(CHANGES_DIR, "no-files", `holds no numbered change file — every change from ${FIRST_FILED} on is one`); }
   const byN = new Map<number, NumberedChange>();
@@ -4095,7 +4373,7 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
     } else if (ceiling !== undefined) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${c.n} (ceiling ${ceiling}) but ${CHANGES_DIR}/${c.name} is ${c.lines} lines, under the cap — drop the entry`);
   }
   for (const n of Object.keys(ceilings).map(Number)) if (!byN.has(n)) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${n}, which has no file — drop the entry`);
-  for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row (changes/README.md)`);
+  for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)`);
   for (const [where, text] of [[FRONT_DOOR, frontText], [FORK_RECORD, forkText]] as const) {
     const sec = /^(#{1,6}) (\d+)\. /m.exec(text.replace(/^```[\s\S]*?^```/gm, "")); // a `# 1. fetch` comment in a fenced snippet is not a section
     if (sec) at(where, "section-in-fork", `carries a \`${sec[1]} ${sec[2]}.\` section — a numbered change is a file, ${CHANGES_DIR}/${String(sec[2]).padStart(3, "0")}-<slug>.md, and ${INDEX_FILE} lists it`);
@@ -4119,6 +4397,39 @@ const LAYOUT_ENTRIES = (...files: [string, string | null][]): ChangeEntry[] => f
 const CH = (n: number, title = "A thing — a consequence (SMD-1)", body = "Body.\n"): [string, string] => [`${String(n).padStart(3, "0")}-a-thing.md`, `# ${n}. ${title}\n\n${body}`];
 const INDEX_FOR = (entries: ChangeEntry[], extra = "") => `# changes/\n\nintro\n\n${INDEX_START}\n${renderIndex(classifyChanges(entries).numbered)}${INDEX_END}\n\ntail\n${extra}`;
 const LONG = "line\n".repeat(200);
+/**
+ * Names FRAGMENT must not take, at least one for each part of the pattern. In a piece: capitals (the first letter, later
+ * in the first word, in a later word), an empty piece, one ending in a dash, a dot or an underscore in a word, a doubled
+ * dash before the piece or inside it, no dash before it, a digit first. In the ticket's number: none, a letter, a zero
+ * alone, a dot in it. A leading zero on the ticket's number or on a number in the piece, after a dash or a letter, at
+ * the name's end or before more of it, a number of zeros alone among them. No dash after `smd` or two, capitals in it,
+ * another word for it; an underscore for the dash before the piece; no dot before `md`, another character in the dot's
+ * place, capitals in `md`, letters after it. And a fragment's name with more before it (on its line or on the line
+ * above) or after it.
+ */
+const NOT_FRAGMENT_NAMES = [
+  "smd-9-Pr.md", "smd-9-pR.md", "smd-9-PR2.md", "smd-9-pr-3B.md", "smd-9-.md", "smd-9-pr-.md", "smd-9-pr.2.md", "smd-9-pr-2.x.md", "smd-9-pr_2.md", "smd-9-pr-2_b.md",
+  "smd-9--pr.md", "smd-9-pr--2.md", "smd-9pr.md", "smd-9-2.md", "smd-9-2b.md", "smd-1301-1302.md",
+  "smd-.md", "smd--pr-2.md", "smd-9a.md", "smd-0.md", "smd-9.5.md",
+  "smd-09.md", "smd-09-pr-2.md", "smd-9-pr-02.md", "smd-9-pr-3b-01.md", "smd-9-part02.md", "smd-9-pr-00.md", "smd-9-pr-02-b.md", "smd-9-pr-007.md", "smd-9-a01b.md", "smd-9-a02.md",
+  "smd9.md", "smd--9.md", "SMD-9.md", "amd-9.md", "smd-9_pr.md", "smd-9md", "smd-9-md", "smd-9xmd", "smd-9.MD", "smd-9.mdx",
+  "old-smd-9-pr-2.md", "x\nsmd-9.md", "smd-9-pr-2.md.orig",
+];
+/**
+ * The order fragments come back in, and are numbered in when they landed in one merge (SMD-4630): [label, names handed
+ * over out of order, the order they must come back in]. Here because CI runs this file.
+ */
+const FRAGMENT_ORDER_PROBES: [string, string[], string][] = [
+  ["by ticket number, not by the name's letters", ["smd-10.md", "smd-9.md", "smd-100-pr-1.md"], "smd-9.md,smd-10.md,smd-100-pr-1.md"],
+  ["a ticket's own file before its pieces", ["smd-9-pr-1.md", "smd-9-a.md", "smd-9.md"], "smd-9.md,smd-9-a.md,smd-9-pr-1.md"],
+  ["a piece's numbers read as numbers, at each place", ["smd-9-pr-10.md", "smd-9-pr-3c-1.md", "smd-9-pr-2.md", "smd-9-pr-3b-10.md", "smd-9-pr-3b-2.md"], "smd-9-pr-2.md,smd-9-pr-3b-2.md,smd-9-pr-3b-10.md,smd-9-pr-3c-1.md,smd-9-pr-10.md"],
+  ["pieces not numbered alike, by the alphabet", ["smd-9-verify.md", "smd-9-pr-1.md", "smd-9-follow-up.md"], "smd-9-follow-up.md,smd-9-pr-1.md,smd-9-verify.md"],
+  ["the alphabet as English has it: aa before b", ["smd-9-b.md", "smd-9-aa.md", "smd-9-z.md"], "smd-9-aa.md,smd-9-b.md,smd-9-z.md"],
+  ["a zero that leads no number is a fragment's", ["smd-10-pr-20.md", "smd-10-pr-0.md", "smd-10-pr-3b-10.md", "smd-10-part10.md", "smd-10-pr-100.md"], "smd-10-part10.md,smd-10-pr-0.md,smd-10-pr-3b-10.md,smd-10-pr-20.md,smd-10-pr-100.md"],
+  ["letters that other alphabets place elsewhere, in English's order, and a dash before a letter", ["smd-9-z.md", "smd-9-y.md", "smd-9-w.md", "smd-9-v.md", "smd-9-t.md", "smd-9-nz.md", "smd-9-ng.md", "smd-9-lz.md", "smd-9-ll.md", "smd-9-j.md", "smd-9-i.md", "smd-9-h.md", "smd-9-d.md", "smd-9-cz.md", "smd-9-ch.md", "smd-9-pr-3b.md", "smd-9-pr-3-b.md"], "smd-9-ch.md,smd-9-cz.md,smd-9-d.md,smd-9-h.md,smd-9-i.md,smd-9-j.md,smd-9-ll.md,smd-9-lz.md,smd-9-ng.md,smd-9-nz.md,smd-9-pr-3-b.md,smd-9-pr-3b.md,smd-9-t.md,smd-9-v.md,smd-9-w.md,smd-9-y.md,smd-9-z.md"],
+];
+/** A fragment's text with this title, under `## Record` or the heading a record had before SMD-3765. */
+const FR = (title: string, heading = "Record") => `---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## ${heading}\n${title}\n\nBody.\n`;
 const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   // [label, args, expected kinds]
   ["a consistent layout", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19), ["README.md", "x"], ["smd-1804.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {}, citations: [{ where: "a.ts:1", n: 19 }, { where: "b.md:2", n: 3 }] }; }, []],
@@ -4156,7 +4467,13 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a directory (or symlink, or pipe) under changes/", () => { const en = LAYOUT_ENTRIES(CH(18), ["drafts", null]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
   ["a numbered file below 18", () => { const en = LAYOUT_ENTRIES(CH(18), ["005-below.md", "# 5. Below (SMD-1)\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["below-first"]],
   ["a dotfile the OS left", () => { const en = LAYOUT_ENTRIES(CH(18), [".DS_Store", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
-  ["two fragments for one ticket", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-09.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
+  // A ticket that lands as several pull requests: each may ship a fragment named for its piece (SMD-4630).
+  ["a ticket's fragment and its pieces' beside it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-9-pr-2.md", "---\n"], ["smd-9-pr-3b-1.md", "---\n"], ["smd-9-part2.md", "---\n"], ["smd-10-pr-2.md", "---\n"], ["smd-123456.md", "---\n"], ["smd-123456-pr-10.md", "---\n"], ["smd-9-pr-0.md", "---\n"], ["smd-9-v10b20.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["a fragment titled as another fragment", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", FR("One thing — it holds (SMD-9)")], ["smd-9-pr-2.md", FR("One thing — it holds (SMD-9)")], ["smd-9-pr-3.md", FR("Another thing — it holds (SMD-9)")], ["smd-9-pr-4.md", FR("Another thing — it holds (SMD-9)")], ["smd-9-pr-5.md", FR("Another thing — it holds otherwise (SMD-9)")]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-title", "duplicate-title"]],
+  ["a fragment titled as a numbered file, under either heading and with a heading mark", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-1.md", FR("A thing — a consequence (SMD-1)")], ["smd-1-pr-2.md", FR("### A thing — a consequence (SMD-1)", RECORD_HEADINGS[1])], ["smd-1-pr-3.md", FR("A thing — another consequence (SMD-1)")]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-title", "duplicate-title"]],
+  ["fragments with titles of their own, and two with no record to read", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", FR("One thing (SMD-9)")], ["smd-9-pr-2.md", FR("One thing, its second cut (SMD-9)")], ["smd-7.md", "---\n"], ["smd-8.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["names that are no fragment's, one for each part of the pattern", () => { const en = LAYOUT_ENTRIES(CH(18), ...NOT_FRAGMENT_NAMES.map((name): [string, string] => [name, "---\n"])); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, NOT_FRAGMENT_NAMES.map(() => "bad-name")],
+  ["a piece's fragment over the cap", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["oversize"]],
   ["a stale index (a numbered file added, the index untouched)", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19)); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, ["index-stale"]],
   // A PR adds a fragment and nothing else; the index is as main left it (SMD-2084).
   ["a fragment added, the index untouched", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, []],
@@ -4240,6 +4557,24 @@ function checkForkLayout() {
     const got = forkLayoutProblems({ frontText: "", forkText: "", ...args() }).map((p) => p.kind);
     if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 15's layout decision reports [${got}] for ${label}, expected [${want}] (its own probe)`);
   }
+  for (const [label, names, want] of FRAGMENT_ORDER_PROBES) {
+    const got = classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments.map((f) => f.name).join();
+    if (got !== want) fail(SELF, `check 15's order of fragments is ${got} for ${label}, expected ${want} (its own probe)`);
+    // Each neighbouring pair, asked both ways round: a comparison that reads its two names differently fails here.
+    const inOrder = classifyChanges(want.split(",").map((name) => ({ name, text: "---\n" }))).fragments;
+    for (let i = 0; i + 1 < inOrder.length; i++) if (!(fragmentOrder(inOrder[i], inOrder[i + 1]) < 0 && fragmentOrder(inOrder[i + 1], inOrder[i]) > 0)) fail(SELF, `check 15's order does not put ${inOrder[i].name} before ${inOrder[i + 1].name} both ways round, for ${label} (its own probe)`);
+  }
+  // What each refusal of a fragment says, whole: of which file, and what to do.
+  const said = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG], ["smd-9.md", "---\n"], ["smd-7-PR2.md", "---\n"], ["smd-5.md", FR("A thing — a consequence (SMD-1)")], ["smd-6.md", FR("Another thing (SMD-6)")], ["smd-6-pr-2.md", FR("Another thing (SMD-6)")]), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "", forkText: "", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
+  const mustSay = [
+    `changes/smd-7-PR2.md is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (${FRAGMENT_NAME_RULE}) — the index cannot list it`,
+    "changes/smd-5.md has the title of changes/018-a-thing.md — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, `bun scripts/assemble-release.ts` says how to undo it",
+    "changes/smd-6-pr-2.md and changes/smd-6.md have one title — each record has a title of its own, which says what its pull request ships; give the newer of the two its own, or delete it if it is the other over again",
+    "changes/smd-9-pr-2.md is 201 lines; a fragment becomes a change file and is held to the same 150 — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)",
+  ];
+  if (JSON.stringify([...said].sort()) !== JSON.stringify([...mustSay].sort())) fail(SELF, `check 15's refusals of four faulty fragments are ${JSON.stringify(said)}, expected ${JSON.stringify(mustSay)} (its own probe)`);
+  const ruleInWords = "smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2; no number with a leading zero";
+  if (FRAGMENT_NAME_RULE !== ruleInWords) fail(SELF, `the name's rule in words is "${FRAGMENT_NAME_RULE}", expected "${ruleInWords}": two refusals quote it (check 15's own probe)`);
 
   const [indexText, frontText, forkText] = [INDEX_FILE, FRONT_DOOR, FORK_RECORD].map((rel) => readFileSync(join(ROOT, rel), "utf8"));
   // Each text is the file it is passed as: the layout decision is pure, so a swap or a dropped argument
@@ -4333,13 +4668,25 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\n### A title (SMD-1)\n\nbody\n", "a heading as the `## Record` body's title"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Record\nA title (SMD-1)\n\nbody\n\n## Changelog\nx (SMD-1)\n", "a Changelog after the `## Record` body"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\nIts sibling `changes/smd-2.md` says why.\n", "a path to another fragment, which points at nothing once the cut numbers it (SMD-2047)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nIts sibling `changes/smd-2-pr-3c-1.md` says why.\n", "a path to a piece's fragment, which the cut numbers as any other (SMD-4630)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1804]\n---\n\n## Changelog\nx (SMD-1804)\n\n## Record\nA title (SMD-1804)\n\nbody\n", "a piece's fragment named for a ticket its front matter does not list (SMD-4630)", "smd-1805-pr-2.md"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nIts sibling is at `ab:changes/smd-2.md`.\n", "a path with two hex digits and a colon before it, which pin it to no commit"],
   ]) if (fragmentProblems(probe, name).length === 0) fail(SELF, `check 16 no longer catches ${why} (its own probe)`);
-  for (const [probe, why] of [
+  for (const [probe, why, name] of [
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\n```bash\n# 1. install\n```\n\n#1. not a heading\n\n1. a list item\n\n## Measured after\n\nA second-level heading inside the record is kept, as changes 19 and 79 keep theirs.\n", "a numbered comment in a fenced block, a `#1.`, a list item and a `## ` sub-heading inside the record"],
     ["---\ntype: added        # one of the six\nbump: minor        # the rules\ntickets: [SMD-1804]        # one or more\nmigrations: [044]          # or [] for none\n---\n\n## Changelog\n\nx (SMD-1804, migration 044).\n\n## Record\n\nA title (SMD-1804)\n\nbody\n", "the README's template copied with its inline comments"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nThe old shape, quoted:\n\n```markdown\n## FORK\nold\n```\n", "a record quoting `## FORK` in a fence (SMD-3765)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\nThe mutant lists are at `fbedb39c:changes/smd-1.md`, and SMD-2's record says why; `changes/smd-NNNN.md` is the pattern.\n", "a fragment path pinned to a commit, a ticket named instead of a path, and the pattern written with letters"],
-  ]) if (fragmentProblems(probe).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe).join("; ")} (its own non-probe)`);
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nbody\n", "a fragment named for one piece of its ticket (SMD-4630)", "smd-1-pr-3c-2.md"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nPass 2's mutants are at `fbedb39c:changes/smd-1-pr-2.md`; `changes/smd-NNNN-<piece>.md` is a piece's pattern.\n", "a piece's fragment path pinned to a commit, and its pattern written with letters (SMD-4630)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nNames that are no fragment's: `changes/smd-1301-1302.md`, `changes/smd-9-pr-02.md`, `changes/smd-9-.md`, `changes/smd-09.md`.\n", "names FRAGMENT does not take, quoted as paths (SMD-4630)"],
+  ]) if (fragmentProblems(probe, name).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe, name).join("; ")} (its own non-probe)`);
+  // A path to a fragment after a long run that only opens as one is still found, and in time that grows with the
+  // run's length, not its square.
+  const longRun = `---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\n${"changes/smd-" + "9".repeat(200_000)} and changes/smd-2-pr-3.md\n`;
+  const began = performance.now();
+  if (!fragmentProblems(longRun).some((p) => p.includes("changes/smd-2-pr-3.md"))) fail(SELF, "check 16 no longer finds a path to a fragment after 200,000 digits that only open as one (its own probe)");
+  if (performance.now() - began > 2_000) fail(SELF, `check 16 took ${Math.round(performance.now() - began)} ms to read past 200,000 digits that only open as a fragment's path: the path rule repeats within a repeat (its own probe)`);
 
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
   for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
@@ -7291,7 +7638,6 @@ const TRUST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/entity-wiki/generate-wiki.mjs", { why: "a rerun rewrites an existing dossier's text with a raw PATCH, and a failed upsert_thought call (any error, not only a missing function) falls back to a raw insert: both stamped from the key's kind, so a regenerated dossier reads as the key's and not `agent`; only the first capture's call declares (SMD-2143 moves the script onto the shim, through update_thought and upsert_thought)", lines: 2 }],
   ["recipes/wiki-synthesis/scripts/backfill-gmail-wikis.mjs", { why: RAW_FALLBACK, lines: 1 }],
   ["recipes/vercel-neon-telegram/src/lib/db.ts", { why: RAW_OWN_DATABASE, lines: 1 }],
-  ["recipes/schema-aware-routing/index.ts", { why: RAW_OWN_DATABASE, lines: 1 }],
   ["integrations/test-writes.ts", { why: "the fixture check 10 counts: rows planted as an older write left them — test rows, not captures", lines: 1 }],
 ]);
 
@@ -7838,6 +8184,9 @@ const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
   ["server-portable/test-server.ts", 'OB1_LISTEN_HOST: "" }', "the MCP server's blank child: on every address on purpose, asked only at the second loopback address"],
   ["server-portable/test-support.ts", "Bun.serve({ port, hostname, fetch: () => new Response(null) })", "quietPort: a port is quiet only where both 127.0.0.1 and every address bind, so it binds each in turn and frees it (SMD-3296)"],
   ["db/test-connect.ts", "Bun.listen({ hostname: lan,", "the counted refusals' listener: on this machine's own non-loopback address, remote to the database rule and reachable, so a connection opened before the guard is seen"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(0, "0.0.0.0", r)', "[3]'s control: on every address on purpose, so the probe that then finds the Gmail consent callback unreachable at this machine's own non-loopback address is shown able to reach a listener there (SMD-3406)"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(squatPort, "::1"', "[3]'s squatter: another process's listener on [::1] alone, the one the Gmail consent callback must refuse to share a port with, since `localhost` may resolve there first (SMD-3406)"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(0, "::1"', "[3]'s IPv6 probe: a listener on [::1] alone, bound and closed at once, to learn whether the host has an IPv6 loopback for the callback to hold (SMD-3406)"],
   ["server-portable/test-local-provider.ts", "SLOTS_CHANNEL, (k) =>", "a Postgres LISTEN on the background slots' channel (Bun's SQL listen, SMD-3379 PR 2c-1): a subscription on a database connection, no port bound"],
 ];
 
@@ -10567,7 +10916,7 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, and by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (not in its self-check)" },
+  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, and by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's)" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read" },
@@ -11881,9 +12230,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["primitives/rls/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["primitives/troubleshooting/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/adaptive-capture-classification/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["recipes/adaptive-capture-classification/classifier_prompt.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/adaptive-capture-classification/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/atomizer/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/atomizer/backfill-gmail-correspondents.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
@@ -11898,8 +12244,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/entity-wiki/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/gmail-smart-pull/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
+  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/gmail-smart-pull/sql/001_merge_thought_metadata.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/google-activity-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
@@ -11911,7 +12256,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/provenance-chains/backfill.mjs", { fork: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
   ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/schema-aware-routing/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["recipes/session-capture-hook/test-session-capture.mjs", { fork: { why: KEPT.DATA, lines: 14 }, name: { why: KEPT.DATA, lines: 2 } }],
   ["recipes/source-filtering/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
@@ -11951,9 +12295,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["server-portable/propose.ts", { name: { why: KEPT.BOARD, lines: 2 } }],
   ["server-portable/test-preflight.ts", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["server-portable/test-thoughts.ts", { fork: { why: KEPT.DATA, lines: 1 } }],
-  ["skills/auto-capture-claude-code/README.md", { name: { why: KEPT.UPSTREAM, lines: 6 } }],
-  ["skills/auto-capture-claude-code/SKILL.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
-  ["skills/auto-capture-claude-code/session-end-capture.mjs", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["skills/deleting-thoughts/SKILL.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
 ]);
 

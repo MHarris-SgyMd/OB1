@@ -15,7 +15,7 @@
  * and a model, is cut 2c-3 (it needs SMD-4089's keys and stable's `/api`).
  */
 
-import { closeSync, constants, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
 import { isObject } from "./guard.ts";
@@ -211,6 +211,35 @@ export async function renewClaim(fetchImpl: Fetch, base: string, key: string, in
   return refusal(r.status, r.body);
 }
 
+/** How many pages of a ticket's claims `listClaims` reads before it says there are more than it reads. */
+const LIST_PAGES = 10;
+
+/**
+ * A ticket's claims, lapsed and released ones among them (GET /v1/claims, `include_ended`, paged to the end): CLAUDE.md
+ * step 4's check when a claim may have lapsed, for a claim made or renewed on its work after its lease ran out (cut 3b-3b
+ * review pass 1), and the read of a claim whose token is gone while its release is owed (review pass 5). A claim row
+ * that can't be read, or a page past the tenth, is a problem, never a shorter list.
+ */
+export async function listClaims(fetchImpl: Fetch, base: string, key: string, ticket: string): Promise<{ ok: true; claims: ClaimRow[] } | { ok: false; detail: string }> {
+  const claims: ClaimRow[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < LIST_PAGES; page++) {
+    const query = `ticket=${encodeURIComponent(ticket)}&include_ended=true&limit=100${after === null ? "" : `&after=${encodeURIComponent(after)}`}`;
+    const r = await call(fetchImpl, `${base}/v1/claims?${query}`, init(key, "GET"));
+    if ("error" in r) return { ok: false, detail: `list_claims failed: ${r.error}` };
+    if (r.status !== 200 || !isObject(r.body) || !Array.isArray(r.body.claims)) return { ok: false, detail: `list_claims answered ${r.status} in a shape the runner doesn't know` };
+    for (const c of r.body.claims) {
+      const row = rowOf(c);
+      if (!row || typeof row.claimedAt !== "string") return { ok: false, detail: "list_claims answered a claim the runner can't read" };
+      claims.push(row);
+    }
+    if (r.body.truncated !== true) return { ok: true, claims };
+    after = str(r.body.cursor);
+    if (after === null) return { ok: false, detail: "list_claims said more follow, with no cursor" };
+  }
+  return { ok: false, detail: `the ticket has more claims than the runner reads (${LIST_PAGES} pages)` };
+}
+
 /**
  * Release a claim at merge or hand-back (docs steps 9 and 12): the id, the token, and a reason. A claim board-sync
  * already ended answers `already_released`, which is the release done; the caller then deletes the token file.
@@ -228,6 +257,41 @@ export async function releaseClaim(fetchImpl: Fetch, base: string, key: string, 
   return refusal(r.status, r.body);
 }
 
+/**
+ * What a stamp came to (SMD-4596). A stamp says whose move a claim is; it is not a renewal and moves no lease, so no
+ * reply here changes what the runner does with the claim. `no-route` is a brain from before the stamps (a release
+ * without migrations 158 and 159): its REST core answers 404 `NO_ROUTE` to the path.
+ */
+export type StampReply =
+  /** The brain took it: `changed` false when the claim's last stamp already said the same and nothing was written. */
+  | { kind: "stamped"; changed: boolean }
+  /** The brain has no such route yet. */
+  | { kind: "no-route" }
+  /** The brain refused it by a code: CLAIM_RELEASED, CLAIM_NOT_YOURS, CLAIM_UNATTRIBUTED, CLAIM_NOT_FOUND, REFUSED_CLAIM_INPUT, FORBIDDEN. */
+  | { kind: "refused"; code: string; detail: string }
+  /** A transport failure, a fault, or an answer in a shape the client doesn't know. */
+  | { kind: "error"; detail: string };
+
+/**
+ * Stamp a claim the runner holds as waiting on the maintainer (`POST /v1/claims/{id}/waiting`, SMD-4596): the id, the
+ * token, and a note saying what is asked. The runner stamps when it publishes (publish.ts); the session it starts does
+ * not stamp, as it does not renew or release. Never throws, and never carries the token in a reply.
+ */
+export async function stampWaiting(fetchImpl: Fetch, base: string, key: string, input: { id: string; token: string; note: string }): Promise<StampReply> {
+  const r = await call(fetchImpl, `${base}/v1/claims/${encodeURIComponent(input.id)}/waiting`, init(key, "POST", { state: "maintainer", token: input.token, note: input.note }));
+  if ("error" in r) return { kind: "error", detail: `set_claim_waiting failed: ${r.error}` };
+  const b = isObject(r.body) ? r.body : {};
+  if (r.status === 200) {
+    const outcome = str(b.outcome);
+    if (outcome === "stamped" || outcome === "unchanged") return { kind: "stamped", changed: outcome === "stamped" };
+    return { kind: "error", detail: "set_claim_waiting answered 200 in a shape the runner doesn't know" };
+  }
+  const code = str(b.code) ?? "";
+  if (r.status === 404 && code === "NO_ROUTE") return { kind: "no-route" };
+  if (/^(CLAIM_[A-Z_]+|REFUSED_[A-Z_]+|FORBIDDEN)$/.test(code)) return { kind: "refused", code, detail: detail(str(b.message) ?? str(b.problem) ?? `status ${r.status}`) };
+  return { kind: "error", detail: detail(`the brain answered ${r.status}${code ? ` ${code}` : ""}${str(b.message) ? `: ${str(b.message)}` : ""}`) };
+}
+
 // ── The token files, under <RUNNER_DIR>/claims/ (decision 6) ──────────────────────────────────────────────────────
 
 /** The directory the runner keeps its claim tokens in, beside its secrets. */
@@ -242,13 +306,60 @@ const tokenFile = (dir: string, id: string): string => join(dir, `${id}.json`);
  */
 export function writeToken(dir: string, t: StoredToken): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const fd = openSync(tokenFile(dir, t.id), constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+  // Whole or not at all (cut 3b-3a review pass 3), as a run's record is: a temp file beside it, written in full and
+  // synced, renamed over it. A torn token could neither be renewed nor released, and a published run holds its claim a
+  // week. The temp's name doesn't end `.json`, so listTokens never reads one.
+  const file = tokenFile(dir, t.id);
+  const tmp = `${file}.${process.pid}.tmp`;
+  const text = Buffer.from(`${JSON.stringify(t)}\n`);
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    writeSync(fd, `${JSON.stringify(t)}\n`);
-  } finally {
+    for (let at = 0; at < text.length; ) at += writeSync(fd, text, at, text.length - at);
+    fsyncSync(fd);
     closeSync(fd);
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      closeSync(fd);
+    } catch {
+      // Closed already.
+    }
+    rmSync(tmp, { force: true });
+    throw e;
   }
 }
+
+/**
+ * Whose a release's answer says the claim's end was (cut 3b-3a review pass 3). `released`: the brain released it now,
+ * or had already released it with this very reason (the runner's own earlier release, whose answer was lost: the brain
+ * answers any second release `already_released`, the holder's own included). `ended`: the brain had ended it some other
+ * way (board-sync after its ticket closed, an operator, a take-over after it lapsed), so its work may be someone else's
+ * now. null: not released now (owed).
+ */
+export function releaseOf(reply: ClaimReply, reason: string): "released" | "ended" | null {
+  if (reply.kind === "ended") return "ended";
+  if (reply.kind !== "released") return null;
+  if (!reply.alreadyEnded) return "released";
+  return reply.claim?.releaseReason === reason ? "released" : "ended";
+}
+
+/**
+ * What is at a claim's token path, read without following a link (cut 3b-3a): a file, nothing, or something odd (a
+ * link, a directory). Step 0's reconcile reads it so: a run that died still holds its claim, its token kept; one that
+ * ended released it first, its token deleted once the release landed. Something odd there is never taken for a release
+ * that landed: the claim is read as held, and its token as one that can't be read.
+ */
+export function tokenState(dir: string, id: string): "file" | "none" | "odd" {
+  try {
+    return lstatSync(tokenFile(dir, id)).isFile() ? "file" : "odd";
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "none" : "odd";
+  }
+}
+
+/** Whether a claim's token file is there (tokenState's `file`). */
+export const hasToken = (dir: string, id: string): boolean => tokenState(dir, id) === "file";
 
 /** Read a claim's token file, never through a link; throws if it isn't there or isn't a token. */
 export function readToken(dir: string, id: string): StoredToken {

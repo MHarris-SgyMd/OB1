@@ -95,6 +95,40 @@ export async function handBack(gql: Gql, cfg: Config, input: { identifier: strin
 }
 
 /**
+ * Linear's answer for an issue that doesn't exist (deleted), in both forms db/linear-api.ts throws it: as a GraphQL
+ * error (`strict`), or with HTTP 400 and the error in the body, as db/board-findings.ts reads it.
+ */
+export function entityNotFound(message: string): boolean {
+  return /^Linear GraphQL error: .*\bEntity not found\b/i.test(message) || (/^Linear returned HTTP 400\b/.test(message) && /"message"\s*:\s*"Entity not found/i.test(message));
+}
+
+/** Someone a ticket is assigned or delegated to (cut 3b-3b): Linear's name for them, when it gave one. */
+export type Person = { name: string | null };
+/**
+ * A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an
+ * owed move or relabel, so a late retry never undoes what a person did meanwhile, and whom it is assigned or delegated
+ * to, a published run's hand-over (cut 3b-3b). `gone` when Linear has no such ticket (deleted), or answers it under
+ * another identifier (moved to another team): a person's act, so what was owed on it is dropped.
+ */
+export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true };
+const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds assignee { id name } delegate { id name } } }`;
+export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow> {
+  try {
+    type Who = { id?: unknown; name?: unknown } | null | undefined;
+    const data = await strict<{ issue: { identifier: string; state: { name: string; type: string } | null; labelIds: string[]; assignee?: Who; delegate?: Who } | null }>(gql, TICKET_NOW_QUERY, { id: identifier });
+    const issue = data.issue;
+    if (issue && issue.identifier !== identifier) return { ok: false, detail: `${identifier} is ${cut(String(issue.identifier))} now`, gone: true };
+    if (!issue) return { ok: false, detail: `Linear has no ${identifier}`, gone: true };
+    if (!issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}` };
+    const person = (w: Who): Person | null => (w && typeof w === "object" ? { name: typeof w.name === "string" && w.name.trim() ? cut(w.name, 80) : null } : null);
+    return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds, assignee: person(issue.assignee), delegate: person(issue.delegate) };
+  } catch (e) {
+    const detail = `reading ${identifier}'s state failed: ${oneLine(e)}`;
+    return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : { ok: false, detail };
+  }
+}
+
+/**
  * Comment on the ticket on a hand-back (docs, "On a failure"; decision 12): the runner's computed text, no model text,
  * one `commentCreate` over the runner's key. Resolves the issue's uuid first (`CommentCreateInput.issueId` is the uuid,
  * as the update's `id` is). Never throws — a Linear outage is a `{ ok: false }` the orchestrator records as owed. The

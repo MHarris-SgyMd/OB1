@@ -106,7 +106,9 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // the `d` flag records the group's indices (SMD-2127). A value that begins
   // with `[` is a placeholder — `[YOUR_API_KEY]`, `[redacted]`, this script's
   // own marker — not a value: the marker must not be a hit on the second scan.
-  ["url with a password", /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4663: the rule starts at the `://` and reads the scheme back from there, so a long run of words joined by `.`,
+  // `-` or `+` is read once. Tried at each word, it read to the run's end each time, and 400 KB took seconds.
+  ["url with a password", /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
@@ -127,7 +129,14 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // name — `your-api-key-goes-here`, `REPLACE_WITH_YOUR_KEY`, `********`,
   // `get_random_secret_key()` — each refused a whole session (thirteenth); a
   // real key without a digit is rare, and the entropy rule reads one of 32+.
-  ["credential assignment", /(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|(?:[A-Z0-9]+_)*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?)|(?:[A-Z0-9]+_)+token|bearer)\b["']?\s*[:=]\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
+  // SMD-4663: no unbounded loop over a name's prefix. The old loops only moved where a match began: tried after each
+  // `_` of a long run, they read to the run's end each time, and on 400 KB went past JSC's backtracking limit and found
+  // nothing, not even a key after the run. The lookbehind lets a name start after `_`, so `MY_API_KEY` is found from
+  // its `API_KEY`. A prefixed `token` reads at most eight words before it. A match can start at any of them, so any
+  // bound matches the same texts, but not within JSC's limit: with a bound of one (one word and `_token`) the rule
+  // passed it sooner than an unbounded chain did, after 56,000 lines of `X_TOKEN=a.b.c.d.e.f.g.h` (review pass 2),
+  // and two was enough. Eight leaves room above two.
+  ["credential assignment", /(?<![A-Za-z0-9])(?:x-brain-key|MCP_ACCESS_KEY|OB1_[A-Z_]*KEY|OB1_SMOKE_KEY|api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?(?:access[_-]?)?key)?(?:[_-]?base)?|(?:[A-Z0-9]+_){1,8}token|bearer)\b["']?\s*[:=]\s*(?<q>["'`‘“«])?(?<v>(?!\$|<|%|\{|\[|process\.env\b|os\.environ\b|Deno\.env\b|import\.meta\.env\b|[A-Za-z_]\w*(?:\.\w+)+[,;)]?(?:\s|$))(?=[^\s"'`‘’“”«»]*\d)[^\s"'`‘’“”«»]{16,})/di],
   // A credential handed to a command by flag: `--api-key <value>` has no `=`
   // (twelfth review pass). Hyphenated compounds (`--client-secret`,
   // `--refresh-token`), `=` as well as a space; not a path, a `%VAR%`, or
@@ -168,6 +177,11 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // hex later on that line, a key included). The gap is whitespace on its line, never a line break (SMD-4546:
   // `\s{2}` read a blank line as the gap, and a bare key on its own line before one went out); a non-breaking or
   // other Unicode space is a gap still, as db/sensitivity.ts reads it after its fold (review pass 3).
+  // SMD-4767: the rule looks for a hex digit where it stands before it reads back. Bun's JIT skips to the next place a
+  // match can start, but not when the rule's first text of a width (one-byte or two-byte) holds hex in certain shapes
+  // (a run of 16 hex digits, a short git sha): then, in text of that width, each place in a run of white space
+  // ran the lookbehinds, each reading back over the run, and 400 KB took over 90 s. The lookahead keeps every match:
+  // each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
   // A work claim's token (migration 115, SMD-3598): `wc_` and 64 lowercase hex digits, which proves a claim to any
   // agent under the key that holds it. The 64-hex rule never sees it — its lookbehind refuses a run after `_` — and
   // the entropy rule skips hex (SMD-3615). Read on the raw text, a URL's included. An underscore beside it does not
@@ -177,7 +191,7 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // hex as no token): the run of 64 or more is the token, blanked whole. A name ending in `wc` right before `_` and a
   // digest is unlikely, and a shorter run is still no token.
   ["work-claim token", /wc\\?_[0-9a-f]{64,}/i], // `wc\_` as markdown escapes it (SMD-3602)
-  ["64-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["64-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
   // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in
   // these spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6
@@ -185,10 +199,11 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
   // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
   // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // It looks for a hex digit before it reads back, as the 64-hex rule does (SMD-4767, above).
   // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
   // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
   // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
-  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */

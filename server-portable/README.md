@@ -1372,6 +1372,26 @@ and MCP alike:
   the claim still reads `parked`, and the stamp shows as `waiting.under`. A
   lapsed claim not yet released takes a stamp. Never a token in any answer.
 
+**Who stamps** (SMD-4596 PR 4). Three clients, each where it knows the state:
+
+- **A session's hook stamps `work`** when a prompt arrives, where the claims hook
+  is pasted (`recipes/session-capture-hook/`, 1.13.0) and the worktree holds one
+  live claim: a prompt means work has resumed. With several claims in one
+  worktree it stamps none, since a prompt does not say which it is about, and
+  the agent stamps each. It stamps nothing at a turn's end, since a turn can end
+  while the session waits on its own run.
+- **The agent stamps `maintainer`** when it hands back and the next move is the
+  maintainer's, with a `note` saying what is asked and, for a pull request
+  stacked on another, the work it waits behind (CLAUDE.md and AGENTS.md, "Claim
+  your work", step 5). An agent whose client has no such hook stamps `work`
+  itself when it resumes.
+- **The agent runner stamps `maintainer`** over REST when it publishes its draft
+  pull request (`scripts/agent-runner/publish.ts`), best-effort.
+
+A brain whose release predates the stamps has no `set_claim_waiting`. Each
+client then skips the stamp and carries on, and starts stamping by itself once
+the brain has it. `parked` and `lifted` stay the operator's.
+
 **A claim's `waiting`** is `{state, source, since, by, byKind, note, behind, under}`
 on every claim `list_claims` lists and on `set_claim_waiting`'s answer:
 
@@ -1465,6 +1485,8 @@ calls does.
 | `REFUSED_CLAIM_KEY` | 403 | An ingested (importer's) key, which cannot claim. |
 | `CLAIM_CAP_UNATTRIBUTED` | 503 | `set_work_claim_cap` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `PRIORITY_UNATTRIBUTED`, for the cap setter (SMD-3606 PR 1b). |
 | `RELEASE_HOLDER_UNATTRIBUTED` | 503 | `release_holder_claims` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for the holder-release (SMD-3606 PR 3). |
+| `LISTEN_ORDER_UNATTRIBUTED` | 503 | `end_listen_streams` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for an order that ends one caller's listen streams (SMD-4493 PR 3a). |
+| `LISTEN_ORDER_TOO_SOON` | 409 | `end_listen_streams`: the name's latest order is younger than the least time between two orders on one name, 20 minutes. `orderId` is that order and `orderedAt` when it was made, `leastSeconds` the least time, and `againAt` when the next may be made. Not retryable as it stands: wait until then (SMD-4493 PR 3a). |
 | `SUBJECT_REPO_UNATTRIBUTED` | 503 | `set_subject_repo` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong or refusing (`registry_misconfigured`, `registry_refused`: not retryable until an operator acts). |
 | `SUBJECT_REPO_TOO_MANY_KEYS` | 409 | `set_subject_repo`'s mapping would move more keys than one mapping takes: `keys`, `targets` (null where the keys alone passed the cap) and `max`. Nothing is set; batching is SMD-4559. |
 | `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
@@ -1569,6 +1591,37 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `{holder, released, claims}`: `released` the count ended, `claims` each ended claim's id,
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
+- **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PRs 3a
+  and 3b, migration 160): the operator orders one caller's listen streams ended, the lever short
+  of restarting `mcp` (`docs/mcp-listen-streams.md`, decision 4). `name` is the caller's
+  whole name, 1 to 512 characters, exactly as keyed `/health` shows it under `listen`; it
+  is taken as given, white space and case counting, and is not looked up, so an order for
+  a name that holds no stream is taken and ends nothing. `reason`, 500 characters
+  at most, is kept with the order, its white space collapsed, and may not be blank
+  once cleaned of control and zero-width characters; neither may hold a NUL or a
+  lone surrogate. The order is a row in `listen_stream_orders`, kept for ever; no
+  operation lists the orders, and a reader of the database does. The answer says the
+  order was made, never what it ended: `{order: {id, name, reason, orderedBy,
+  orderedAt}, leastSeconds, againAt}` over REST; the tool's value carries the order's
+  `id` and `orderedAt`, and its `caller` and `orderedBy` where each is a plain name
+  (printable ASCII with no space, 200 characters at most) and null otherwise, the text
+  giving the name whole, in quotes. Each order has every live client of the caller open
+  its stream again, so a second on one name inside 20 minutes is refused
+  `LISTEN_ORDER_TOO_SOON` (409) with the order in the way and `againAt`: five orders then
+  span 80 minutes at the least, under the five reopens in an hour after which a client
+  waits. Past the scope, the database admits a key the operator classified `operator`, by
+  its agent id, alone, a token caller so classified among them: any other is refused
+  `REFUSED_NOT_OPERATOR` (403), before anything of the name's orders is read; while the registry
+  cannot give the key's agent id the call is refused `LISTEN_ORDER_UNATTRIBUTED` (503,
+  retryable where the registry is away), and the lever is the restart again. The MCP
+  server reads the order on its once-a-minute pass and ends the streams that name
+  opened before it, once for each order, each recorded `ordered`
+  (`deploy/README.md`, "An operator can order one caller's streams ended"): the
+  REST core holds no stream, and an order made while the pass has no answer, or
+  cannot read the orders, waits for the pass that reads it. No MCP server holds
+  a listen stream yet (SMD-4347 turns them on), so until one does an order is
+  recorded and has nothing to end; the tool's description and its text say so
+  first, and that ticket's last change takes those sentences out.
 - **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
   migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
   GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
@@ -2040,7 +2093,23 @@ stripped (`X-Forwarded-Prefix`).
   by a lock ends the read at 250 ms. From the forwarder's own lookup, which
   meets the fault first when the REST core has no cached answer for the
   forwarder, it is `BUSY` with `credential: "forwarder"`, after that lookup's
-  retries, some two seconds. A name has no bound but the body's, 1 MiB, so 256
+  retries, some two seconds. Each pair also carries `order` where an operator
+  has ordered that name's listen streams ended (`end_listen_streams`,
+  migration 160): the name's latest order, as `{id, at, ageSeconds}`, its age
+  as its row was read, by the database's clock as `at` is. `ordersRead`
+  is true where every order on a name asked of is in the answer, and false
+  where the orders could not be read. They are read after the revocations,
+  their lock wait capped at 250 ms and the read at a second, and are never
+  the answer's failure: where they cannot be read (a database before 160,
+  a role without the server group's grant on `listen_stream_orders`, a
+  held table) every pair is answered with its standing and no order,
+  `ordersRead` is false, and the REST core says so in one line as that
+  begins and one as it ends. (Behind a pooler in statement mode the
+  revocations' own read fails first, and the answer is the 503.) A name
+  that holds a NUL can have no order and is left out of the read; a
+  question of such names alone reads nothing and is answered `ordersRead:
+  true`, which says nothing of whether the orders can be read. A name has
+  no bound but the body's, 1 MiB, so 256
   names of some four thousand characters each are a 413 for all of them. A
   digest read as revoked also loses the REST core's cached answer, so its key's
   next request is looked up and refused then, not up to
@@ -2087,7 +2156,9 @@ stripped (`X-Forwarded-Prefix`).
   (SMD-4493), where a key or a bearer token in a caller's header is refused
   403, whatever it is. So a holder of a forwarder key can ask of any digest
   whether its key is revoked or still listed, and so try guesses at a key, 256
-  a request. Guessing finds no key `keygen.ts` minted; it could find an old
+  a request; and of any caller's name, whether an operator has ordered that
+  name's listen streams ended, with the order's id and when. Guessing finds no
+  key `keygen.ts` minted; it could find an old
   single key someone chose.
   The public `/api` route deletes the header, so it is read only inside the
   stack (`rest-client/` sends it, and nothing in the stack does until the MCP

@@ -1,0 +1,2707 @@
+{
+  "about": "Synthetic Gmail format=full messages, and what each recipe's own processEmail made of them on main at ddc6b928186238a3595a3cfbd10f3c4e477aa651, before SMD-4730 shared the reader. smartPull is gmail-smart-pull's (its labelMap: Label_7 is Projects/Alpha); historyImport is email-history-import's.",
+  "messages": [
+    {
+      "name": "plain with sig dash-dash and quoted reply",
+      "message": {
+        "id": "18c0000000000001",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767229200000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 266,
+            "data": "SGkgQm9iLAoKV2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgoKTGV0IG1lIGtub3cgaWYgdGhhdCB3b3Jrcy4KCi0tIApBbGljZSBFeGFtcGxlCkRpcmVjdG9yCgpPbiBNb24sIEphbiA1LCAyMDI2IGF0IDk6MDAgQU0gQm9iIDxib2JAZXhhbXBsZS5vcmc-IHdyb3RlOgo-IGVhcmxpZXIgdGV4dAo"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Quarterly review"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m1@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000001",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Quarterly review",
+          "date": "2026-01-01T01:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Hi Bob,\n\nWe agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\n\nLet me know if that works.",
+          "wordCount": 32,
+          "messageId": "<m1@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000001",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Quarterly review",
+        "date": "2026-01-01T01:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Hi Bob,\n\nWe agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\n\nLet me know if that works.",
+        "wordCount": 32
+      }
+    },
+    {
+      "name": "html only, entities and lists",
+      "message": {
+        "id": "18c0000000000002",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767232800000",
+        "payload": {
+          "mimeType": "multipart/alternative",
+          "body": {
+            "size": 0
+          },
+          "parts": [
+            {
+              "mimeType": "text/html",
+              "body": {
+                "size": 325,
+                "data": "PGh0bWw-PGJvZHk-PGRpdj5IaSB0ZWFtLDwvZGl2PjxwPkhlcmUgaXMgdGhlIGFnZW5kYSAmYW1wOyB0aGUgbm90ZXMgZm9yIFRodXJzZGF5JiMzOTtzIHJldmlldzo8L3A-PHVsPjxsaT5CdWRnZXQgJmx0O2RyYWZ0Jmd0OzwvbGk-PGxpPkhpcmluZyAmcXVvdDtwbGFuJnF1b3Q7PC9saT48L3VsPjxoMj5OZXh0Jm5ic3A7c3RlcHM8L2gyPjxwPlBsZWFzZSAgIHJlYWQJYmVmb3JlIHRoZSBtZWV0aW5nIGFuZCBicmluZyBxdWVzdGlvbnMuPC9wPjxici8-PHRhYmxlPjx0cj48dGQ-YTwvdGQ-PC90cj48dHI-PHRkPmI8L3RkPjwvdHI-PC90YWJsZT48L2JvZHk-PC9odG1sPg"
+              }
+            }
+          ],
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Agenda &amp; notes"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m2@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000002",
+          "threadId": "18c00000000ff003",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Agenda &amp; notes",
+          "date": "2026-01-01T02:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Hi team,\nHere is the agenda & the notes for Thursday's review:\n\n- Budget <draft>\n- Hiring \"plan\"\nNext steps\n\nPlease read before the meeting and bring questions.\n\na\nb",
+          "wordCount": 30,
+          "messageId": "<m2@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000002",
+        "threadId": "18c00000000ff003",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Agenda &amp; notes",
+        "date": "2026-01-01T02:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Hi team,\nHere is the agenda & the notes for Thursday's review:\n\n- Budget <draft>\n- Hiring \"plan\"\nNext steps\n\nPlease read before the meeting and bring questions.\n\na\nb",
+        "wordCount": 30
+      }
+    },
+    {
+      "name": "alternative: plain wins over html",
+      "message": {
+        "id": "18c0000000000003",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767236400000",
+        "payload": {
+          "mimeType": "multipart/alternative",
+          "body": {
+            "size": 0
+          },
+          "parts": [
+            {
+              "mimeType": "text/plain",
+              "body": {
+                "size": 146,
+                "data": "UGxhaW4gYm9keSB3aW5zIGhlcmUuIFdlIGFncmVlZCB0byBtb3ZlIHRoZSBxdWFydGVybHkgcmV2aWV3IHRvIFRodXJzZGF5IHNvIHRoZSBmaW5hbmNlIHRlYW0gY2FuIGpvaW4sIGFuZCBJIHdpbGwgc2VuZCB0aGUgZGVjayBieSBXZWRuZXNkYXkgbm9vbi4"
+              }
+            },
+            {
+              "mimeType": "text/html",
+              "body": {
+                "size": 148,
+                "data": "PHA-SFRNTCBib2R5IGxvc2VzLiBXZSBhZ3JlZWQgdG8gbW92ZSB0aGUgcXVhcnRlcmx5IHJldmlldyB0byBUaHVyc2RheSBzbyB0aGUgZmluYW5jZSB0ZWFtIGNhbiBqb2luLCBhbmQgSSB3aWxsIHNlbmQgdGhlIGRlY2sgYnkgV2VkbmVzZGF5IG5vb24uPC9wPg"
+              }
+            }
+          ],
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Both parts"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m3@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000003",
+          "threadId": "18c00000000ff004",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Both parts",
+          "date": "2026-01-01T03:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Plain body wins here. We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 28,
+          "messageId": "<m3@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000003",
+        "threadId": "18c00000000ff004",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Both parts",
+        "date": "2026-01-01T03:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Plain body wins here. We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 28
+      }
+    },
+    {
+      "name": "nested mixed with attachment and two plain parts",
+      "message": {
+        "id": "18c0000000000004",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767240000000",
+        "payload": {
+          "mimeType": "multipart/mixed",
+          "body": {
+            "size": 0
+          },
+          "parts": [
+            {
+              "mimeType": "multipart/alternative",
+              "body": {
+                "size": 0
+              },
+              "parts": [
+                {
+                  "mimeType": "text/plain",
+                  "body": {
+                    "size": 143,
+                    "data": "Rmlyc3QgcGxhaW4gcGFydC4gV2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgo"
+                  }
+                },
+                {
+                  "mimeType": "text/html",
+                  "body": {
+                    "size": 8,
+                    "data": "PHA-eDwvcD4"
+                  }
+                }
+              ]
+            },
+            {
+              "mimeType": "application/pdf",
+              "filename": "deck.pdf",
+              "body": {
+                "size": 1234,
+                "attachmentId": "ANGjdJ_x"
+              }
+            },
+            {
+              "mimeType": "text/plain",
+              "body": {
+                "size": 49,
+                "data": "U2Vjb25kIHBsYWluIHBhcnQgYXBwZW5kZWQgYWZ0ZXIgdGhlIGF0dGFjaG1lbnQuCg"
+              }
+            }
+          ],
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Nested"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m4@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000004",
+          "threadId": "18c00000000ff001",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Nested",
+          "date": "2026-01-01T04:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "First plain part. We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\nSecond plain part appended after the attachment.",
+          "wordCount": 34,
+          "messageId": "<m4@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000004",
+        "threadId": "18c00000000ff001",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Nested",
+        "date": "2026-01-01T04:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "First plain part. We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\nSecond plain part appended after the attachment.",
+        "wordCount": 34
+      }
+    },
+    {
+      "name": "wrapped On ... wrote across lines",
+      "message": {
+        "id": "18c0000000000005",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767243600000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 252,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgpUaGFua3MgZm9yIHRoZSBxdWljayB0dXJuYXJvdW5kIG9uIHRoaXMgb25lLgoKT24gVHVlLCBKYW4gNiwgMjAyNiBhdCAxMToxNSBBTSBSb2JlcnQgRXhhbXBsZQo8Ym9iQGV4YW1wbGUub3JnPiB3cm90ZToKPiBxdW90ZWQK"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Wrapped attribution"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m5@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000005",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Wrapped attribution",
+          "date": "2026-01-01T05:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\nThanks for the quick turnaround on this one.",
+          "wordCount": 32,
+          "messageId": "<m5@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000005",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Wrapped attribution",
+        "date": "2026-01-01T05:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\nThanks for the quick turnaround on this one.",
+        "wordCount": 32
+      }
+    },
+    {
+      "name": "original message separator",
+      "message": {
+        "id": "18c0000000000006",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767247200000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 176,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgoKLS0tLS1PcmlnaW5hbCBNZXNzYWdlLS0tLS0KRnJvbTogQm9iClNlbnQ6IE1vbmRheQo"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Outlook style"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m6@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000006",
+          "threadId": "18c00000000ff003",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Outlook style",
+          "date": "2026-01-01T06:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m6@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000006",
+        "threadId": "18c00000000ff003",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Outlook style",
+        "date": "2026-01-01T06:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    },
+    {
+      "name": "forwarded message",
+      "message": {
+        "id": "18c0000000000007",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767250800000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 159,
+            "data": "Rm9yd2FyZGluZyB0aGlzIGZvciBjb250ZXh0LCB0aGUgc2Vjb25kIHBhcmFncmFwaCBtYXR0ZXJzIG1vc3QgZm9yIHRoZSBwbGFubmluZyBjYWxsLgoKLS0tLS0tLS0tLSBGb3J3YXJkZWQgbWVzc2FnZSAtLS0tLS0tLS0KRnJvbTogRGFuIDxkYW5AZXhhbXBsZS5jb20-CmJvZHkK"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Fwd: thing"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m7@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000007",
+          "threadId": "18c00000000ff004",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Fwd: thing",
+          "date": "2026-01-01T07:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Forwarding this for context, the second paragraph matters most for the planning call.",
+          "wordCount": 13,
+          "messageId": "<m7@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000007",
+        "threadId": "18c00000000ff004",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Fwd: thing",
+        "date": "2026-01-01T07:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Forwarding this for context, the second paragraph matters most for the planning call.",
+        "wordCount": 13
+      }
+    },
+    {
+      "name": "From: line after content",
+      "message": {
+        "id": "18c0000000000008",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767254400000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 178,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgoKRnJvbTogQm9iIEV4YW1wbGUgPGJvYkBleGFtcGxlLm9yZz4KU2VudDogeWVzdGVyZGF5Cg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Inline From"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m8@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000008",
+          "threadId": "18c00000000ff001",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Inline From",
+          "date": "2026-01-01T08:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m8@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000008",
+        "threadId": "18c00000000ff001",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Inline From",
+        "date": "2026-01-01T08:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    },
+    {
+      "name": "underscore rule",
+      "message": {
+        "id": "18c0000000000009",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767258000000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 172,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgpfX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fXwpGcm9tOiBzb21lb25lCg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Rule"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m9@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000009",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Rule",
+          "date": "2026-01-01T09:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m9@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000009",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Rule",
+        "date": "2026-01-01T09:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    },
+    {
+      "name": "quote marker after content",
+      "message": {
+        "id": "18c0000000000010",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767261600000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 146,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgo-IHF1b3RlZCBsaW5lCj4gbW9yZQo"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Quote"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m10@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000010",
+          "threadId": "18c00000000ff003",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Quote",
+          "date": "2026-01-01T10:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m10@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000010",
+        "threadId": "18c00000000ff003",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Quote",
+        "date": "2026-01-01T10:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    },
+    {
+      "name": "leading quote kept",
+      "message": {
+        "id": "18c0000000000011",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767265200000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 185,
+            "data": "PiBhIGxlYWRpbmcgcXVvdGUgbGluZSBzdGF5cyBiZWNhdXNlIG5vdGhpbmcgY2FtZSBiZWZvcmUgaXQKV2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgo"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Leading quote"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m11@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000011",
+          "threadId": "18c00000000ff004",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Leading quote",
+          "date": "2026-01-01T11:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "> a leading quote line stays because nothing came before it\nWe agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 35,
+          "messageId": "<m11@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000011",
+        "threadId": "18c00000000ff004",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Leading quote",
+        "date": "2026-01-01T11:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "> a leading quote line stays because nothing came before it\nWe agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 35
+      }
+    },
+    {
+      "name": "sent from my iphone",
+      "message": {
+        "id": "18c0000000000012",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767268800000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 146,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgoKU2VudCBmcm9tIG15IGlQaG9uZQo"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Mobile"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m12@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "empty_after_strip"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "closing word kept then cut",
+      "message": {
+        "id": "18c0000000000013",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767272400000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 229,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLgpNb3JlIGRldGFpbCBvbiB0aGUgZmlndXJlcyBmb2xsb3dzIGluIHRoZSBhdHRhY2hlZCBzaGVldC4KClRoYW5rcywKQWxpY2UKRGlyZWN0b3Igb2YgVGhpbmdzCisxIDU1NSAwMTAwCg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Closing"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m13@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000013",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Closing",
+          "date": "2026-01-01T13:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\nMore detail on the figures follows in the attached sheet.\n\nThanks,",
+          "wordCount": 35,
+          "messageId": "<m13@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000013",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Closing",
+        "date": "2026-01-01T13:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\nMore detail on the figures follows in the attached sheet.\n\nThanks,",
+        "wordCount": 35
+      }
+    },
+    {
+      "name": "CRLF lines",
+      "message": {
+        "id": "18c0000000000014",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767276000000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 189,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg0KU2Vjb25kIGxpbmUgb2YgdGhlIG1lc3NhZ2UgYm9keSwgYWxzbyB3aXRoIENSTEYuDQoNCi0tDQpBbGljZQ0K"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Windows client"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m14@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000014",
+          "threadId": "18c00000000ff003",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Windows client",
+          "date": "2026-01-01T14:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\r\nSecond line of the message body, also with CRLF.",
+          "wordCount": 33,
+          "messageId": "<m14@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000014",
+        "threadId": "18c00000000ff003",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Windows client",
+        "date": "2026-01-01T14:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.\r\nSecond line of the message body, also with CRLF.",
+        "wordCount": 33
+      }
+    },
+    {
+      "name": "utf-8 accents emoji cjk",
+      "message": {
+        "id": "18c0000000000015",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767279600000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 133,
+            "data": "UsOpdW5pb24gw6AgWsO8cmljaDogbmHDr3ZlIGZhw6dhZGUsIGNvw7ZwZXJhdGUuIOadseS6rOOBp-S8muOBhOOBvuOBl-OCh-OBhuOAgiBFbW9qaSDwn46J8J-RjfCfj70gYW5kIG1vcmUgd29yZHMgdG8gcGFzcyB0aGUgZmxvb3IuCg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Résumé — café ☕"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m15@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000015",
+          "threadId": "18c00000000ff004",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Résumé — café ☕",
+          "date": "2026-01-01T15:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Réunion à Zürich: naïve façade, coöperate. 東京で会いましょう。 Emoji 🎉👍🏽 and more words to pass the floor.",
+          "wordCount": 16,
+          "messageId": "<m15@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000015",
+        "threadId": "18c00000000ff004",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Résumé — café ☕",
+        "date": "2026-01-01T15:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Réunion à Zürich: naïve façade, coöperate. 東京で会いましょう。 Emoji 🎉👍🏽 and more words to pass the floor.",
+        "wordCount": 16
+      }
+    },
+    {
+      "name": "base64url - and _ alphabet",
+      "message": {
+        "id": "18c0000000000016",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767283200000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 176,
+            "data": "Qnl0ZXMgdGhhdCBlbmNvZGUgdG8gZGFzaCBhbmQgdW5kZXJzY29yZTogfn5-Pz8_Pj4-IFdlIGFncmVlZCB0byBtb3ZlIHRoZSBxdWFydGVybHkgcmV2aWV3IHRvIFRodXJzZGF5IHNvIHRoZSBmaW5hbmNlIHRlYW0gY2FuIGpvaW4sIGFuZCBJIHdpbGwgc2VuZCB0aGUgZGVjayBieSBXZWRuZXNkYXkgbm9vbi4"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Alphabet"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m16@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000016",
+          "threadId": "18c00000000ff001",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Alphabet",
+          "date": "2026-01-01T16:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Bytes that encode to dash and underscore: ~~~???>>> We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 32,
+          "messageId": "<m16@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000016",
+        "threadId": "18c00000000ff001",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Alphabet",
+        "date": "2026-01-01T16:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Bytes that encode to dash and underscore: ~~~???>>> We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 32
+      }
+    },
+    {
+      "name": "padding len mod 3 = 1",
+      "message": {
+        "id": "18c0000000000017",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767286800000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 126,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLiB4"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Pad1"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m17@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000017",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Pad1",
+          "date": "2026-01-01T17:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon. x",
+          "wordCount": 25,
+          "messageId": "<m17@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000017",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Pad1",
+        "date": "2026-01-01T17:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon. x",
+        "wordCount": 25
+      }
+    },
+    {
+      "name": "padding len mod 3 = 2",
+      "message": {
+        "id": "18c0000000000018",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767290400000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 127,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLiB4eQ"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Pad2"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m18@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000018",
+          "threadId": "18c00000000ff003",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Pad2",
+          "date": "2026-01-01T18:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon. xy",
+          "wordCount": 25,
+          "messageId": "<m18@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000018",
+        "threadId": "18c00000000ff003",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Pad2",
+        "date": "2026-01-01T18:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon. xy",
+        "wordCount": 25
+      }
+    },
+    {
+      "name": "malformed utf-8 bytes",
+      "message": {
+        "id": "18c0000000000019",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767294000000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 210,
+            "data": "TGVhZCB3b3JkcyBiZWZvcmUgYnJva2VuIGJ5dGVzIMMoIGxvbmUg_yB0cnVuY2F0ZWQg8J-YIG92ZXJsb25nIMCvIHN1cnJvZ2F0ZSDtoIAgdGFpbCBXZSBhZ3JlZWQgdG8gbW92ZSB0aGUgcXVhcnRlcmx5IHJldmlldyB0byBUaHVyc2RheSBzbyB0aGUgZmluYW5jZSB0ZWFtIGNhbiBqb2luLCBhbmQgSSB3aWxsIHNlbmQgdGhlIGRlY2sgYnkgV2VkbmVzZGF5IG5vb24u"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Broken bytes"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m19@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000019",
+          "threadId": "18c00000000ff004",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Broken bytes",
+          "date": "2026-01-01T19:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "Lead words before broken bytes �( lone � truncated � overlong �� surrogate ��� tail We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 39,
+          "messageId": "<m19@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000019",
+        "threadId": "18c00000000ff004",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Broken bytes",
+        "date": "2026-01-01T19:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "Lead words before broken bytes �( lone � truncated � overlong �� surrogate ��� tail We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 39
+      }
+    },
+    {
+      "name": "auto-submitted header",
+      "message": {
+        "id": "18c0000000000020",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767297600000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 124,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Weekly report"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m20@example.com>"
+            },
+            {
+              "name": "Auto-Submitted",
+              "value": "auto-generated"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "auto_generated"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "auto-submitted no",
+      "message": {
+        "id": "18c0000000000021",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767301200000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 124,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Not auto"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m21@example.com>"
+            },
+            {
+              "name": "Auto-Submitted",
+              "value": "no"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000021",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Not auto",
+          "date": "2026-01-01T21:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m21@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000021",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Not auto",
+        "date": "2026-01-01T21:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    },
+    {
+      "name": "noreply sender",
+      "message": {
+        "id": "18c0000000000022",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767304800000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 124,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Service <no-reply@service.example>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Hello"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m22@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "auto_generated"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "receipt subject",
+      "message": {
+        "id": "18c0000000000023",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767308400000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 124,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Your receipt from Example"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m23@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "auto_generated"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "subject unsubscribe",
+      "message": {
+        "id": "18c0000000000024",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767312000000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 124,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "unsubscribe"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m24@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "auto_generated"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "reacted via gmail",
+      "message": {
+        "id": "18c0000000000025",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767315600000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 148,
+            "data": "QWxpY2UgcmVhY3RlZCB2aWEgR21haWwgV2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Re: plan"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m25@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "auto_generated"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "css heavy body",
+      "message": {
+        "id": "18c0000000000026",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767319200000",
+        "payload": {
+          "mimeType": "text/html",
+          "body": {
+            "size": 327,
+            "data": "PHN0eWxlPi5jMHtjb2xvcjpyZWR9IC5jMXtjb2xvcjpyZWR9IC5jMntjb2xvcjpyZWR9IC5jM3tjb2xvcjpyZWR9IC5jNHtjb2xvcjpyZWR9IC5jNXtjb2xvcjpyZWR9IC5jNntjb2xvcjpyZWR9IC5jN3tjb2xvcjpyZWR9IC5jOHtjb2xvcjpyZWR9IC5jOXtjb2xvcjpyZWR9IC5jMTB7Y29sb3I6cmVkfSAuYzExe2NvbG9yOnJlZH08L3N0eWxlPjxwPldlIGFncmVlZCB0byBtb3ZlIHRoZSBxdWFydGVybHkgcmV2aWV3IHRvIFRodXJzZGF5IHNvIHRoZSBmaW5hbmNlIHRlYW0gY2FuIGpvaW4sIGFuZCBJIHdpbGwgc2VuZCB0aGUgZGVjayBieSBXZWRuZXNkYXkgbm9vbi48L3A-"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Newsletter"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m26@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "auto_generated"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "too short",
+      "message": {
+        "id": "18c0000000000027",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767322800000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 26,
+            "data": "U291bmRzIGdvb2QsIHNlZSB5b3UgdGhlbi4"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Short"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m27@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "too_short",
+        "wordCount": 5
+      },
+      "historyImport": null
+    },
+    {
+      "name": "nine words: one under the floor",
+      "message": {
+        "id": "18c0000000000028",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767326400000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 45,
+            "data": "T25lIHR3byB0aHJlZSBmb3VyIGZpdmUgc2l4IHNldmVuIGVpZ2h0IG5pbmUu"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Nine"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m28@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "too_short",
+        "wordCount": 9
+      },
+      "historyImport": null
+    },
+    {
+      "name": "ten words: at the floor",
+      "message": {
+        "id": "18c0000000000029",
+        "threadId": "18c00000000ff002",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767330000000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 49,
+            "data": "T25lIHR3byB0aHJlZSBmb3VyIGZpdmUgc2l4IHNldmVuIGVpZ2h0IG5pbmUgdGVuLg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Ten"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m29@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000029",
+          "threadId": "18c00000000ff002",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Ten",
+          "date": "2026-01-02T05:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "One two three four five six seven eight nine ten.",
+          "wordCount": 10,
+          "messageId": "<m29@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000029",
+        "threadId": "18c00000000ff002",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Ten",
+        "date": "2026-01-02T05:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "One two three four five six seven eight nine ten.",
+        "wordCount": 10
+      }
+    },
+    {
+      "name": "empty body",
+      "message": {
+        "id": "18c0000000000030",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767333600000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 6,
+            "data": "ICAgCiAg"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Empty"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m30@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "empty_body"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "no text parts",
+      "message": {
+        "id": "18c0000000000031",
+        "threadId": "18c00000000ff004",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767337200000",
+        "payload": {
+          "mimeType": "multipart/mixed",
+          "body": {
+            "size": 0
+          },
+          "parts": [
+            {
+              "mimeType": "image/png",
+              "filename": "a.png",
+              "body": {
+                "size": 9,
+                "attachmentId": "x"
+              }
+            }
+          ],
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Attachment only"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m31@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "empty_body"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "empty after strip",
+      "message": {
+        "id": "18c0000000000032",
+        "threadId": "18c00000000ff001",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767340800000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 83,
+            "data": "T24gTW9uLCBKYW4gNSwgMjAyNiBhdCA5OjAwIEFNIEJvYiA8Ym9iQGV4YW1wbGUub3JnPiB3cm90ZToKPiBldmVyeXRoaW5nIGlzIHF1b3RlZAo"
+          },
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Only quote"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m32@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": false,
+        "reason": "empty_after_strip"
+      },
+      "historyImport": null
+    },
+    {
+      "name": "no headers at all",
+      "message": {
+        "id": "18c0000000000033",
+        "threadId": "18c00000000ff002",
+        "labelIds": [],
+        "internalDate": "1767344400000",
+        "payload": {
+          "mimeType": "text/plain",
+          "body": {
+            "size": 124,
+            "data": "V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLg"
+          },
+          "headers": []
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000033",
+          "threadId": "18c00000000ff002",
+          "from": "",
+          "to": "",
+          "cc": "",
+          "fromParsed": [],
+          "toParsed": [],
+          "ccParsed": [],
+          "subject": "",
+          "date": "2026-01-02T09:00:00.000Z",
+          "labels": [],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": null,
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000033",
+        "threadId": "18c00000000ff002",
+        "from": "",
+        "to": "",
+        "subject": "",
+        "date": "2026-01-02T09:00:00.000Z",
+        "labels": [],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    },
+    {
+      "name": "html with plain empty string part",
+      "message": {
+        "id": "18c0000000000034",
+        "threadId": "18c00000000ff003",
+        "labelIds": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "internalDate": "1767348000000",
+        "payload": {
+          "mimeType": "multipart/alternative",
+          "body": {
+            "size": 0
+          },
+          "parts": [
+            {
+              "mimeType": "text/plain",
+              "body": {
+                "size": 0
+              }
+            },
+            {
+              "mimeType": "text/html",
+              "body": {
+                "size": 131,
+                "data": "PHA-V2UgYWdyZWVkIHRvIG1vdmUgdGhlIHF1YXJ0ZXJseSByZXZpZXcgdG8gVGh1cnNkYXkgc28gdGhlIGZpbmFuY2UgdGVhbSBjYW4gam9pbiwgYW5kIEkgd2lsbCBzZW5kIHRoZSBkZWNrIGJ5IFdlZG5lc2RheSBub29uLjwvcD4"
+              }
+            }
+          ],
+          "headers": [
+            {
+              "name": "From",
+              "value": "Alice Example <alice@example.com>"
+            },
+            {
+              "name": "To",
+              "value": "Bob Example <bob@example.org>, carol@example.net"
+            },
+            {
+              "name": "Cc",
+              "value": ""
+            },
+            {
+              "name": "Subject",
+              "value": "Empty plain"
+            },
+            {
+              "name": "Message-ID",
+              "value": "<m34@example.com>"
+            }
+          ]
+        }
+      },
+      "smartPull": {
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000034",
+          "threadId": "18c00000000ff003",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Empty plain",
+          "date": "2026-01-02T10:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m34@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
+      },
+      "historyImport": {
+        "gmailId": "18c0000000000034",
+        "threadId": "18c00000000ff003",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Empty plain",
+        "date": "2026-01-02T10:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
+    }
+  ]
+}

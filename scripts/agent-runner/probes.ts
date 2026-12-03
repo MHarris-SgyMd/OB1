@@ -29,7 +29,7 @@ import { randomBytes } from "node:crypto";
 import { START_FLAGS, shownText, type Role } from "./guard.ts";
 import { callId, requestText, startMock, type Mock, type Step } from "./mock-api.ts";
 import { guardLog, profileHashes, settingsFor, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { fileSha256, runSession, type Pinned, type SessionOutcome } from "./session.ts";
+import { fileSha256, runSession, writeNoFollow, type Pinned, type SessionOutcome } from "./session.ts";
 import { buildBrief, type BriefTicket } from "./brief.ts";
 import { branchFor } from "./record.ts";
 
@@ -726,6 +726,11 @@ export async function hostStamp(bun: string, git: string): Promise<Host> {
 /** The stamp the probes leave when every one passed: what a run checks before it starts a session. */
 export type Stamp = { at: string; claude: Pinned; host: Host; install: string; profile: Record<string, string>; probes: string[] };
 
+/** Writes the stamp a sweep earned, owner-only and never through a link (SMD-4773): a link at its path throws, and nothing lands where it points. */
+export function writeStamp(path: string, stamp: Stamp): void {
+  writeNoFollow(path, `${JSON.stringify(stamp, null, 2)}\n`);
+}
+
 /**
  * The reason a stamp doesn't cover this binary, host and install, or null: the pinned Claude Code, Bun, git and the
  * macOS build, the install, every profile file's current hash, and that it recorded every probe `expectedProbes` names.
@@ -803,7 +808,7 @@ async function probeMain(opts: ProbeOpts): Promise<number> {
       return 1;
     }
     const stamp: Stamp = { at: new Date().toISOString(), claude: pinned, host: await hostStamp(process.execPath, opts.git), install: opts.install, profile: hashesBefore, probes: probes.map((p) => p.name) };
-    writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`, { mode: 0o600 });
+    writeStamp(stampPath, stamp);
     console.log(`every probe passed; stamp written to ${stampPath}`);
   } else {
     console.log(failed ? `${failed} of ${probes.length} probes failed; no stamp written` : `${probes.length} probes passed; no stamp written for a run of some probes alone (--only)`);

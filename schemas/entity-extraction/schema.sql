@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS public.thought_entities (
 -- ============================================================
 -- 4. ENTITY EXTRACTION QUEUE
 --    Async queue for thoughts waiting to be processed by the
---    entity extraction worker. One row per thought.
+--    entity extraction worker (retired, SMD-3319). One row per thought.
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS public.entity_extraction_queue (

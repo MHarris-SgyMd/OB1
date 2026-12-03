@@ -23238,7 +23238,7 @@ if (want("18")) {
         try { await sql.unsafe(readFileSync(join(CONTRIB_DIR, f), "utf8")); }
         catch (e) { contribFailed.push(`${f}: ${(e as Error).message.split("\n")[0]}`); await sql.unsafe("ROLLBACK").catch(() => {}); }
       }
-      assert(contribFiles.length === 6 && contribFailed.length === 0, `…and so does every listed recipe schema after them, with no auth schema either (${contribFiles.length} files; failed: ${contribFailed.join(" | ") || "none"})`);
+      assert(contribFiles.length === 5 && contribFailed.length === 0, `…and so does every listed recipe schema after them, with no auth schema either (${contribFiles.length} files; failed: ${contribFailed.join(" | ") || "none"})`);
 
       // After: --grant issues the whole community group, over TCP, in one
       // transaction — views as tables, sequences and functions spelled as GRANT
@@ -26637,6 +26637,23 @@ if (want("29")) {
       const A = await tagged("[29] A, the text the tags were made from");
       await move(A, "[29] A, the text moved under its tags");
       const [{ r: rebuilt }] = (await sql`SELECT rebuild_derived(${A}::uuid, 'live: raw move') AS r`) as { r: { ok: boolean; unqueued: number } }[];
+      // Preflight's lineage row counts A's marked row now, and none once a run has re-tagged it (the Verify's last
+      // clause, SMD-2298 PR 5): server-portable/preflight.ts against this database, under [29]'s base settings. Its
+      // provider probe reaches the stub, so the stub's record of calls is put back as it was: the worker's are counted.
+      // The count, or what preflight said instead — the clause around it, or the end of its output (review pass 1).
+      const lineageMarked = async (): Promise<string> => {
+        const penv: Record<string, string | undefined> = { ...base, OB1_STORE: "sql", MCP_ACCESS_KEY: "x".repeat(64) };
+        for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
+        const dir = join(HERE, "..", "server-portable");
+        const calls = bodies.length;
+        const { out } = await runScript(["bun", join(dir, "preflight.ts")], { env: penv as Record<string, string>, cwd: dir });
+        bodies.length = calls;
+        const row = out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l));
+        if (row === undefined) return `no lineage row: ${out.trim().slice(-300)}`;
+        const at = row.indexOf("marked for a re-run");
+        return /(\d+) marked for a re-run by rebuild_derived/.exec(row)?.[1] ?? (at >= 0 ? row.slice(Math.max(0, at - 120), at + 120) : row.trim().slice(0, 300));
+      };
+      const markedBefore = await lineageMarked();
       const M = await tagged("[29] M, marked at its own text");
       await sql`UPDATE derivations SET stale_since = now(), stale_reason = 'live: marked by hand' WHERE artifact_kind = 'metadata' AND artifact_id = ${M}::uuid`;
       const S = await tagged("[29] S, the tags' text");
@@ -26691,6 +26708,9 @@ if (want("29")) {
         `under OB1_EGRESS_DENY=marker:secret-29 the run re-tags the rest and fails R naming the term, nothing of it sent, exit 1 (${gatedRun.code}: ${line(gatedRun.out, "re-tagged (")}; R ${byId.get(R)?.status}: ${byId.get(R)?.last_error?.slice(0, 90)})`);
       assert(JSON.stringify(aMeta.topics) === '["ledger"]' && aMeta.type === "task" && JSON.stringify(aMeta.people) === '["Ada"]' && settled(await tagsRow(A)) && settled(await tagsRow(M)) && settled(await tagsRow(S)),
         `A's tags rewritten from its moved text, and A's, M's and S's rows re-recorded at the text under the extractor's recipe, stale_since NULL (${JSON.stringify(await tagsRow(A))})`);
+      const markedAfter = await lineageMarked();
+      assert(markedBefore === "1" && markedAfter === "0",
+        `preflight's lineage row counts A's row marked by rebuild_derived, 1, and none once the run re-tagged it, 0 (SMD-2298's Verify; ${markedBefore} → ${markedAfter})`);
       assert(settled(await tagsRow(B)) && canon(bMeta) === canon(ANSWER) && bAfter.events === bBefore.events && bAfter.updated_at.getTime() === bBefore.updated_at.getTime(),
         `B, tagged before 061 with the stub's own answer, gets its row (148), its tags, updated_at and audit events as they were (${bBefore.events} → ${bAfter.events} event(s))`);
       assert(eMeta.metadata_extraction_failed === null && JSON.stringify(eMeta.topics) === '["ledger"]' && settled(await tagsRow(E)),
@@ -39267,6 +39287,51 @@ if (want("51")) {
       const pass5Misread = pass5.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       assert(shapeOf(SECRET_SHAPES) === shapeOf(SECRET_PATTERNS) && SECRET_SHAPES.length === Object.keys(shapeSamples).length && unsampled.length === 0 && pass5Misread.length === 0,
         `the copied table is the hook's, rule for rule (${SECRET_SHAPES.length} rules), each restricting its own sample (${unsampled.join("; ") || "all do"}); review pass 5's near-misses standard, a hex id in a URL or base64 payload blanked as the hook blanks it and nothing else, the Arabic letter mark and a tag character dropped (${pass5Misread.join("; ") || "none misread"})`);
+      // SMD-4663: 384,000 characters of words joined by `.` or `_`, upper-cased, then a secret. The URL rule took
+      // several seconds here, and the assignment rule's read went past JSC's backtracking limit: a prefixed name's key
+      // (`MY_API_KEY=`), which the brain's own `api_key` pattern does not read, was standard.
+      const run4663 = (sep: string) => Array.from({ length: 80_000 }, (_, i) => ["alpha", "beta", "io", "x9", "README"][i % 5]).join(sep);
+      const long4663 = ([[".", " postgres://user:zqpw1234@db.example.test/x", "url with a password"], ["_", " MY_API_KEY=abcd1234efgh5678ijkl", "credential assignment"]] as const).map(([sep, tail, label]) => {
+        const text = run4663(sep).toUpperCase() + tail, t0 = performance.now(), got = sensitivityOf(text), ms = Math.round(performance.now() - t0);
+        return { sep, ms, ok: got.tier === "restricted" && got.labels.join() === label };
+      });
+      assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
+      // SMD-4767, as the hook's suite reads it: when a hex rule's first text of a width held hex in certain shapes, a run
+      // of white space of that width was quadratic (64 KB about 3 s). Since the first text decides, each
+      // width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
+      // space and an em dash, which keeps sensitivityOf's NFKC-folded text two-byte): there, 64 KB of spaces, tabs or
+      // mixed white space is read by each hex rule in under 50 ms, and by sensitivityOf, standard, in under 0.5 s. A copy
+      // of the 64-hex rule without its lookahead, warmed the same way, must take 20 ms or more on 16 KB of such white
+      // space: if a later Bun no longer goes slow after this warm-up, the test could not fail, and says so.
+      const units4767 = (twoByte: boolean) => (twoByte ? [" ", "\t", " \t" + String.fromCharCode(0xa0, 0x2003)] : [" ", "\t", " \t \n\r\f\v "]);
+      const child4767 = (twoByte: boolean) => `
+        const { SECRET_SHAPES, sensitivityOf } = await import(${JSON.stringify(join(HERE, "sensitivity.ts"))});
+        const wide = ${JSON.stringify(twoByte ? String.fromCharCode(0x2003, 0x2014) : "")}, hex = "0123456789abcdef" + (wide && " " + wide);
+        const rules = SECRET_SHAPES.filter(([name]) => /hex token/.test(name));
+        for (const [, re] of rules) re.test(hex);
+        sensitivityOf("seen " + hex + " ok");
+        const unfixed = new RegExp(rules[0][1].source.replace("(?=[0-9a-f])", ""), rules[0][1].flags);
+        unfixed.test(hex);
+        const c0 = performance.now(); unfixed.test("key " + " ".repeat(16_384) + wide + " end"); const unfixedMs = Math.round(performance.now() - c0);
+        const texts = ${JSON.stringify(units4767(twoByte))}.map((u) => "key " + u.repeat(65_536 / u.length) + wide + " end");
+        let slow = "";
+        for (const [name, re] of rules) for (const [i, t] of texts.entries()) {
+          if (slow) break;
+          const t0 = performance.now(); re.test(t); const ms = performance.now() - t0;
+          if (ms >= 50) slow = name.split(" (")[0] + ", text " + i + ": " + Math.round(ms) + " ms";
+        }
+        for (const [i, t] of texts.entries()) {
+          if (slow) break;
+          const t0 = performance.now(), tier = sensitivityOf(t).tier, ms = performance.now() - t0;
+          if (ms >= 500 || tier !== "standard") slow = "whole text " + i + ": " + Math.round(ms) + " ms, " + tier;
+        }
+        console.log(JSON.stringify({ rules: rules.length, slow, unfixedMs }));`;
+      const runs4767 = [false, true].map((twoByte) => {
+        const r = Bun.spawnSync([process.execPath, "-e", child4767(twoByte)], { timeout: 300_000 });
+        try { return { twoByte, ...JSON.parse(r.stdout.toString().trim().split("\n").pop() ?? "") }; } catch { return { twoByte, rules: 0, slow: `exit ${r.exitCode}: ${r.stderr.toString().slice(0, 200)}` }; }
+      });
+      assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and by sensitivityOf, standard, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
+      assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;

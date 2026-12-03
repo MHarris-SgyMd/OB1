@@ -43,6 +43,7 @@ import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./d
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { ValidityFound, ValidityRecord, ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
+import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
 import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/workers.ts";
 import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } from "./core/threads.ts";
 import { subjectKeyValid } from "./subject.ts";
@@ -112,6 +113,10 @@ function guard(v: unknown, key = ""): unknown {
   // A setting's setter (set_priority_weights, set_work_claim_cap, set_subject_repo): a key's name too (review pass 1 of
   // SMD-3887 PR 3b-2: the token rule nulled `claude-code@laptop` and an OAuth principal).
   if (typeof v === "string" && key === "setBy") return HOLDER.test(v) ? v : null;
+  // An order's maker and the caller it names (end_listen_streams, SMD-4493 PR 3a): each a key's name, held as a claim's
+  // holder is, to printable ASCII with no space, 200 characters at most. An order takes its caller's name as given, so
+  // any other name is nulled here; the text has it whole, in quotes.
+  if (typeof v === "string" && (key === "orderedBy" || key === "caller")) return HOLDER.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -2223,6 +2228,33 @@ export const setSubjectRepoHint = (msg: string): string =>
     ? " — apply db/migrations/155_subject_key_links.sql"
     : /permission denied for (table|function) /i.test(msg)
     ? " — the server's role needs the structure group's grants (subject_repo_settings, thought_facets and the lineage a mapping writes; db/README.md, Grants for a capturing role; migrate.ts --grant issues them)"
+    : "";
+
+// ── end_listen_streams (SMD-4493 PRs 3a and 3b, migration 160) ───────────────
+export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCode>): Reply {
+  return render(o, (v) =>
+    // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
+    // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
+    // most, by the schema). A zero-width character is not escaped, and stays unseen here.
+    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
+  (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+      ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
+    : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
+    : r.code === "LISTEN_ORDER_UNATTRIBUTED"
+      ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}. Until it does, the lever is restarting the MCP server.`
+    : r.code === "LISTEN_ORDER_TOO_SOON"
+      ? `Refused: an order on this name (${r.orderId}) was made at ${r.orderedAt}, and the least time between two is ${r.leastSeconds} seconds, since each order has every live client of the caller open its stream again. The next may be made after ${r.againAt}.`
+    : unknownRefusal(r),
+  // The order's id, its caller and its maker by name, and its time: the reason is its maker's own sentence, and stays out of the value.
+  (v) => ({ order: { id: v.order.id, caller: v.order.name, orderedBy: v.order.orderedBy, orderedAt: v.order.orderedAt }, leastSeconds: v.leastSeconds, againAt: v.againAt }));
+}
+
+/** end_listen_streams' fault: a database before 160 has neither the function nor its table, and a role without the server group's grant cannot write the order. */
+export const endListenStreamsHint = (msg: string): string =>
+  /order_listen_streams_end|listen_stream_orders/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 160 (db/migrations/160_listen_stream_orders.sql) is not applied"
+    : /permission denied for (table listen_stream_orders|function order_listen_streams_end)/i.test(msg)
+    ? " — the server's role needs the server group's grant on listen_stream_orders (db/README.md, Grants for a capturing role; migrate.ts --grant issues it)"
     : "";
 
 /** release_holder_claims' fault: a database before 145 has no such function. */

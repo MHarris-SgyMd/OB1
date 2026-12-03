@@ -6,7 +6,7 @@
     "name": "Alan Shurafa",
     "github": "alanshurafa"
   },
-  "version": "1.2.1",
+  "version": "1.2.3",
   "requires": {
     "open_brain": true,
     "services": ["REST core of the brain, at /api (SMD-1931)"],
