@@ -326,7 +326,7 @@ Claude Code names itself by a client metadata document, `https://claude.ai/oauth
 
 Kept, 13:51:00, on the stack before the scratch change: the client's own authorization URL, fetched once, was answered 400, `{"error":"invalid_redirect_uri","error_description":"redirect_uri did not match any of the client's registered redirect_uris"}`.
 
-The scenes ran on a copy of `deploy/auth/server.ts` with one change, in the validator of a client's metadata: a client whose id is an `https://` address and all of whose redirect addresses are `http://` on `localhost`, `127.0.0.1` or `[::1]` is marked `native`. That change is not in the repository, and nothing here decides whether the brain should admit this client. `deploy/README.md` says that claude.ai and Claude Code register themselves with the authorization server. This client, at this version, made no request at the registration endpoint in the second and third scenes: it named itself by its document, and is refused as above. No ticket has this as it is written.
+The scenes ran on a copy of `deploy/auth/server.ts` with one change, in the validator of a client's metadata: a client whose id is an `https://` address and all of whose redirect addresses are `http://` on `localhost`, `127.0.0.1` or `[::1]` is marked `native`. That change is not in the repository, and nothing here decides whether the brain should admit this client. `deploy/README.md` says that claude.ai and Claude Code register themselves with the authorization server. This client, at this version, made no request at the registration endpoint in the second and third scenes: it named itself by its document, and is refused as above. SMD-4813 has it.
 
 ### How, and what is thin
 
