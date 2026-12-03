@@ -4,6 +4,7 @@ A plugin adds operations to the brain itself (SMD-2310). It runs inside the brai
 
 | Plugin | What it does |
 | --- | --- |
+| [adaptive-capture](adaptive-capture/) | Classification before capture: the brain's model proposes a type, a title, tags, a project and a due date with its confidence, a threshold each type learns gates whether to file it at once or ask the person, and each verdict moves that threshold. Ported from the Adaptive Capture Classification recipe (SMD-3320) |
 | [agent-memory](agent-memory/) | An agent runtime's governed memory: write back what a task decided and learnt (each memory a thought, waiting for review unless a person confirmed it), recall a workspace's memories by meaning ranked by provenance and review, record which were used, and review them. Ported from the Agent Memory API integration's server and the Agent Memory schema (SMD-2690) |
 | [example](example/) | The fullest example: a read operation over the core, notes pinned to thoughts in a table of its own, a GUI page and a webhook. An extension's plugin starts from [extensions/_template/plugin/](../extensions/_template/plugin/) |
 | [family-calendar](family-calendar/) | The household's members, their weekly and dated activities, and the dates to remember: the learning path's Extension 3 (SMD-2311) |
@@ -11,7 +12,7 @@ A plugin adds operations to the brain itself (SMD-2310). It runs inside the brai
 | [household-knowledge](household-knowledge/) | Facts about the things in the home and the vendors who work on it: the learning path's Extension 1 (SMD-2311) |
 | [job-hunt](job-hunt/) | A job search's companies, postings, applications, interviews and contacts, and the pipeline at a glance: the learning path's Extension 6 (SMD-2311) |
 | [meal-planning](meal-planning/) | Recipes, the week's meals and the shopping list made from them: the learning path's Extension 4 (SMD-2311) |
-| [professional-crm](professional-crm/) | Contacts, their interactions and opportunities, and the brain's thoughts linked to them: the learning path's Extension 5 (SMD-2311) |
+| [professional-crm](professional-crm/) | Contacts, their interactions and opportunities, and the brain's thoughts linked to them: the learning path's Extension 5 (SMD-2311). A captured note routed to them, its to-dos the brain's own open items: the Schema-Aware Routing recipe, folded in (SMD-3320) |
 | [readwise](readwise/) | Readwise's highlights as thoughts: a webhook Readwise posts each new highlight to, captured once by its id as outside text, and the highlights it captured, by book. Ported from the Readwise Capture integration's server (SMD-2690) |
 | [smart-ingest](smart-ingest/) | A document's durable thoughts: extracted by the brain's model, matched by meaning against the thoughts the brain holds, and added, skipped, appended as evidence or written as revisions through the core, optionally after a dry run that shows each decision. Ported from the Smart Ingest integration's server and schema (SMD-2690) |
 
