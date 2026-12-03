@@ -10,7 +10,7 @@
  * meet, and the normalisers below keep each row shape in one place.
  */
 
-import type { PartPage, PartPosition, PartStatus } from "./part-listing.ts";
+import type { PartPage, PartsQuery } from "./part-listing.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
 import type { DatabaseFacts, ReadOptions, ReadProgress, readHeartbeats } from "./brain-info.ts";
@@ -3685,7 +3685,7 @@ export interface ThoughtStore {
    * the tool names the migration.
    */
   /** `lineage` true selects the proposals standing on a lineage pair, false the rest, absent every pair (migration 070, SMD-2313). */
-  listSupersessionProposals(opts: { status?: "pending" | "accepted" | "rejected" | "stale" | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage>;
+  listSupersessionProposals(opts: { status?: SupersessionProposal["status"] | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage>;
 
   /**
    * The settled parts in one status (null: every status), oldest judged first, each with its two quotes as its
@@ -3693,7 +3693,7 @@ export interface ThoughtStore {
    * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 161, and
    * ListCursorRefused for a cursor whose time Postgres cannot read; the tool names the migration.
    */
-  listSettledParts(opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage>;
+  listSettledParts(opts: PartsQuery): Promise<PartPage>;
 
   /**
    * Migration 052's change feed (SMD-1296): one page of thought_audit, oldest

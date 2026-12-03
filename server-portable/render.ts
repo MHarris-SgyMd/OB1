@@ -621,12 +621,24 @@ export function headShown(head: string, more: boolean): string {
  * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
  * listing names the side in capitals, and adds what an accept of the third needs).
  */
+const WHOLE_VERDICT_WORDS: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], string> = {
+  newer_supersedes_older: "the newer thought supersedes the older",
+  older_supersedes_newer: "the older thought supersedes the newer",
+  conflict_undirected: "one is out of date, which not stated",
+};
+// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here, and one this
+// server does not know is said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch,
+// so any other word read as the conflict with no direction, beside a null verdict in the value).
 const wholeVerdictWords = (v: string): string =>
-  v === "newer_supersedes_older" ? "the newer thought supersedes the older" : v === "older_supersedes_newer" ? "the older thought supersedes the newer" : "one is out of date, which not stated";
+  Object.hasOwn(WHOLE_VERDICT_WORDS, v) ? WHOLE_VERDICT_WORDS[v as keyof typeof WHOLE_VERDICT_WORDS] : "a verdict this server does not know";
 
-/** Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. */
+/**
+ * Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. Undecided
+ * is the two statuses that are: a status this server does not know waits for nothing it can say (review pass 5 of
+ * PR 3a-2: every status but the two decided ones read as undecided, so such a part at a moved text printed WAITS).
+ */
 export const partWaits = (p: SettledPart): boolean =>
-  p.status !== "accepted" && p.status !== "rejected" && (p.status === "stale" || p.older.edited || p.newer.edited);
+  p.status === "stale" || (p.status === "pending" && (p.older.edited || p.newer.edited));
 /**
  * What WAITS means, said once by a listing that shows a waiting part (the CLI's --parts and the tool's reply), under
  * its headline. Review pass 2 of PR 3a-2 measured the sentence under every waiting part at a fifth of a stale page's
@@ -1479,6 +1491,8 @@ export const PARTS_ARE = "Each is a statement in one thought that the other thou
  * (PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS: review pass 3, which found them typed again here. Review pass 4:
  * this stood as a comment above two constants that pass removed, attached to nothing).
  */
+/** The groups' own words, for the value's picker (review pass 5: the group alone was tested as a key of an object). */
+const PART_GROUPS = Object.keys(PART_GROUP_WORDS) as (keyof typeof PART_GROUP_WORDS)[];
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
   cursor: v.cursor, remaining: v.remaining, pastCursor: v.pastCursor,
@@ -1490,7 +1504,7 @@ const safeParts: Safe<PartsResult> = (v) => ({
     // side's quote, so both sides took the showing words'.
     const holder = holderOf(p);
     return {
-      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: Object.hasOwn(PART_GROUP_WORDS, p.group) ? p.group : null,
+      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: oneOf(PART_GROUPS, p.group),
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, sideQuote(p, "older").inText), newer: side(p.newer, sideQuote(p, "newer").inText),
@@ -1512,7 +1526,7 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     if (!parts.length) {
       if (pastCursor) return `No more ${selected} past this cursor — the listing ends here.`;
       if (judgeKey !== undefined) return `No ${selected}. Either that pass has none in this selection, or no pass has exactly this key: the match is exact, and each part names the key that judged it (judged by consolidate:…).`;
-      return `No ${selected}.${status === "pending" || status === "all" ? " A decide-mode consolidation pass records them: cd db && bun consolidate.ts --url $DATABASE_URL, with OB1_CONSOLIDATE_DECIDER set." : ""}`;
+      return `No ${selected}.${status === "pending" || status === "all" ? " A decide-mode consolidation pass records them: cd db && bun consolidate.ts --url $DATABASE_URL, with OB1_CONSOLIDATE_DECIDER set and a tier that serves it (OB1_CONSOLIDATE_DECIDER_URL or OB1_JEV_BASE_URL)." : ""}`;
     }
     // What WAITS means, once a page that shows a waiting part (review pass 2: every waiting part's block carried the
     // sentence, a fifth of a stale page's text at the default ten).
@@ -1527,13 +1541,13 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
 
 /** The grant command a hint of the parts' listing gives: the group to add, and how. */
 const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups ${group})`;
+/** The hint for the parts' own table and the proposals', which one group grants. */
+const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 /**
  * What the hint says for each of the four tables the listing reads, by the table Postgres names in the denial. The
  * group each names is one that holds SELECT on the table in db/config.mjs's ROLE_GRANTS, which test-server [38]
- * holds it to (review pass 4: the pairs were a copy nothing tied to the grants, and the fourth was added to a
- * three-key object by a statement after it).
+ * holds it to, and each sentence whole.
  */
-const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 const PARTS_DENIED = new Map<string, string>([
   ["settled_parts", PARTS_OF_BOTH],
   ["supersession_proposals", PARTS_OF_BOTH],
@@ -1546,7 +1560,9 @@ const PARTS_DENIED = new Map<string, string>([
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
  * fourth table, ob1_agents, which the listing reads for the kind of the agent that decided a part, had no hint, and
- * a table's name was matched with nothing after it, so a longer name that begins the same would have taken its hint.
+ * a table's name was matched with nothing after it, so a longer name that begins the same would have taken its hint
+ * (a name is read to its last letter, digit or underscore: one that goes on with another character, `thoughts$old`,
+ * is read as the shorter name, which no table the listing reads has beside it; review pass 5).
  * The denial is matched in Postgres's English words, which the shipped image gives. REST answers a fault as it was
  * thrown, with no hint, as it does for every operation. Review pass 3: the denial's table is read by brain-info.ts's
  * deniedObject, where three patterns were typed here, and this hint's three sentences word the grant's command once
@@ -2710,7 +2726,7 @@ export function renderReviewProposal(o: Outcome<ProposalReview, ProposalReviewCo
  */
 export const reviewHint = (msg: string): string =>
   /permission denied for (table|relation) supersession_proposals/.test(msg)
-    ? " — this server's database role may not decide a proposal: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds UPDATE on supersession_proposals since SMD-3338"
+    ? ` — this server's database role may not decide a proposal: ${grantGroup("server")}, which holds UPDATE on supersession_proposals since SMD-3338`
     : /review_supersession_proposal|supersession_proposals/.test(msg) && /does not exist|could not find/i.test(msg)
       ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied"
       : "";

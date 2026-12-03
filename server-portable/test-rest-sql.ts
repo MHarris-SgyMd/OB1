@@ -434,6 +434,14 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     assert(selR.status === 400 && selR.body.code === "REFUSED_CURSOR" && selR.body.reason === "filters" && same(selR.body.made, made)
         && selM.isError && selM.sc?.reason === "filters" && same(selM.sc?.made, made) && selM.text.startsWith("Refused: that cursor was made with `status: all` and no other filter"),
       `a parts cursor passed with other filters: REST's 400 REFUSED_CURSOR and the tool's refusal, each naming the filters it was made under (${selR.status} ${String(selR.body.reason)}, ${selM.text.slice(0, 80)})`);
+    // Review pass 5. The operation is a read key's: asked with one it lists, through both doors, and a capture-only
+    // key is refused. Its scope was one line of the manifest, from which every per-scope expectation in the suites
+    // is made: with that line saying "write" a read key lost the listing and every suite passed.
+    const [asReader, asReaderMcp, asHook] = await Promise.all([rest("GET", "/v1/settled-parts?status=all", undefined, KEYS.reader), mcp("list_settled_parts", { status: "all" }, KEYS.reader).catch((e: unknown) => ({ isError: true, text: `the tool call threw: ${String(e)}` }) as unknown as Awaited<ReturnType<typeof mcp>>),
+      rest("GET", "/v1/settled-parts?status=all", undefined, KEYS.hook)]);
+    guarded(assert)(() => asReader.status === 200 && Array.isArray(asReader.body.parts) && asReader.body.parts.length === 2 && asReaderMcp.isError !== true && asReaderMcp.text.startsWith("2 settled part(s), oldest judged first.")
+        && asHook.status === 403 && asHook.body.code === "FORBIDDEN",
+      `a read key lists the settled parts through REST and through the tool; a capture-only key is refused (${asReader.status} ${asHook.status} ${String(asHook.body.code)})`);
   }
   // SMD-4446 PR 3a-2 review pass 3: an empty or blank `after` is no cursor for this listing either. It is refused
   // through both doors, never answered with the first page again (list_thoughts' row, above: no suite sent this

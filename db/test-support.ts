@@ -1111,11 +1111,25 @@ export function createAssert(): {
  * one that throws while reading fails the row. Written inside assert()'s argument, the same read throws before
  * assert is called, and the suite ends at a TypeError with no tally and no later row (SMD-4446 PR 3a-2, review pass
  * 4: three passes had each mended such reads with an idiom of their own, in one suite at a time).
+ * The condition answers a boolean, and only `true` holds: an async condition is refused by the typecheck, and a
+ * promise handed over at run time fails the row (review pass 5: `() => unknown` took a promise as held, so a row
+ * written to await passed whatever it found, and its rejection went unhandled). What a condition threw is said
+ * after the failed row's label, so a value of another shape is told from one that was read and was wrong.
  */
-export const guarded = (assert: (cond: unknown, label: string) => void) => (cond: () => unknown, label: string): void => {
-  let held: unknown = false;
-  try { held = cond(); } catch { /* the row fails */ }
-  assert(held, label);
+const threwWords = (label: string, threw: unknown): string =>
+  `${label} [threw: ${(threw instanceof Error ? threw.message : String(threw)).replace(/\s+/g, " ").slice(0, 300)}]`;
+export const guarded = (assert: (cond: unknown, label: string) => void) => (cond: () => boolean, label: string): void => {
+  let held = false;
+  let threw: unknown;
+  try { held = cond() === true; } catch (e) { threw = e ?? "nothing"; }
+  assert(held, threw === undefined ? label : threwWords(label, threw));
+};
+/** The same for a condition that awaits: a rejection fails the row, and so does anything it resolves to but `true`. */
+export const guardedAwaited = (assert: (cond: unknown, label: string) => void) => async (cond: () => Promise<boolean>, label: string): Promise<void> => {
+  let held = false;
+  let threw: unknown;
+  try { held = (await cond()) === true; } catch (e) { threw = e ?? "nothing"; }
+  assert(held, threw === undefined ? label : threwWords(label, threw));
 };
 
 /**

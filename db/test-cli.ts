@@ -16,6 +16,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blankProblem, commandLine, flagList, readNumber, scanArgs, type Args, type FlagSpec } from "./cli.ts";
 import { parseArgs as graphArgs } from "./graph-centrality.ts";
+import { PROPOSAL_STATUS_WORDS } from "../server-portable/store.ts";
+import { PART_SELECTION_WORDS } from "../server-portable/core/list-cursor.ts";
 
 let pass = 0;
 let fail = 0;
@@ -246,6 +248,10 @@ const entries = sources.filter((f) => {
   // --help anywhere, and a script's note with the list.
   const helpLate = run("consolidate.ts", "--dry-run", "--help");
   ok(helpLate.code === 0 && /usage: bun db\/consolidate\.ts/.test(helpLate.out), `--help after another flag still prints the list and exits 0 (exit ${helpLate.code})`);
+  // SMD-4446 PR 3a-2, review pass 5: the two listing flags' hints name every word their refusals take, from the
+  // same lists (the hint typed again without a status passed every suite).
+  ok(helpLate.out.includes(`--list [${[...PROPOSAL_STATUS_WORDS, "lineage", "all", "relations"].join("|")}]`) && helpLate.out.includes(`--parts [${PART_SELECTION_WORDS.join("|")}]`),
+    `consolidate.ts's help names every word --list and --parts take (${/--list \[[^\]]*\]/.exec(helpLate.out)?.[0]}; ${/--parts \[[^\]]*\]/.exec(helpLate.out)?.[0]})`);
   const benchHelp = run("bench-keyword.ts", "--help");
   ok(benchHelp.code === 0 && /flags: none/.test(benchHelp.out) && /OB1_BENCH_\* environment variables/.test(benchHelp.out), `a script's note prints with --help (exit ${benchHelp.code})`);
   const idsHint = run("reembed.ts", "--bogus");

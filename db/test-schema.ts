@@ -25768,7 +25768,9 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
   const NUM = file.slice(0, 3);
   const SIG = "list_settled_parts(text, int, text, timestamptz, uuid, int)";
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
-  await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
+  // settle_stale_part's file among them: it amends three of the catalog comments the parts' own file writes, and
+  // restored without it they stood as that file left them to the suite's end (review pass 5).
+  await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "settle_stale_part", "record_supersession_proposal", "update_thought");
   // Two of this section's thoughts begin with white space (the row that reads a page's own fingerprint): the
   // cleanup reads past it. Left standing, their part's lineage row fails the next section's restore of an older
   // file, whose CHECK on a lineage row's kind names no part.
@@ -26030,7 +26032,8 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // word sends it on to a later one, by a pattern in which no character of the quote is the pattern's own: each
     // case with a mark in it has a wrong place an unescaped mark would find. Review pass 2: an end that is a mark
     // the pass takes into a run untested (an emphasis mark, a link's bracket before, the parenthesis closing its
-    // target after) is not asked what stands beside it, and every other end is. (The cases were also held to a copy
+    // target after) is not asked what stands beside it. Review pass 5: by the quote's one character, so an opening
+    // bracket or a closing parenthesis of no link is not asked either; every other end is. (The cases were also held to a copy
     // of the pass's rule written out here, which read code points where the pass reads UTF-16 units and took no
     // case through the pass's functions: the row after this one asks the pass itself.)
     const placeOf = async (t: string | null, quote: string | null) => (await one<{ at: number | null }>(`SELECT ob1_quote_place($1::text, $2::text) AS at`, [t, quote])).at;
@@ -26041,6 +26044,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
       ["ab\\d and \\d", "\\d", 10], ["ab{2} then b{2}", "b{2}", 12], ["ab? no: b?", "b?", 9], ["xone\nline and one\nline", "one\nline", 15],
       // A mark the pass takes in untested, at an end: not asked. Any other end is: a full stop before a digit, a per cent sign.
       ["Config: we set retry_count to 5 for the exporter.", "_count to 5", 21], ["Config: we set retry_count to 52 for the exporter.", "_count to 5", 0],
+      ["the cost (est.)imated today", "the cost (est.)", 1], ["a[b]c and [b]", "[b]", 11],
       ["It is un**locked** door stays shut", "**locked** door stays", 9], ["see[the form](https://x.example/f)s here", "[the form](https://x.example/f)", 4],
       ["a `code`x and b", "`code`", 3], ["a`code` and b", "`code`", 2], ["x~~gone~~y", "~~gone~~", 2], ["snake_case_name here", "_case_", 6], ["**bold**ly said", "**bold**", 1],
       ["the count is 5.2 now, was 5. then", "is 5.", 0], ["the count is 5.2 now, it is 5. then", "is 5.", 26], ["it is 80%x and 80% y", "80%", 16],
@@ -26185,7 +26189,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     assert([...statusCheck.matchAll(/'([a-z]+)'::text/g)].map((m) => m[1]).join() === PART_STATUSES.join() && PART_STATUSES.length === 4,
       `151's CHECK on a part's status names the reader's four, in its order (${statusCheck})`);
     // PR 3a-2, review pass 4. A whole-thought proposal's statuses and verdicts are the store's two lists, from which
-    // the settled parts' value, the proposals' selection and each tool's input are made: the table's own CHECKs name
+    // the settled parts' value, the proposals' selection and the proposals tool's input are made: the table's own CHECKs name
     // the same words, read here as 151's is above. (The lists were compared with words typed in a test, and the
     // status CHECK read by a pattern that a fifth word also matches: a status added by a later file passed.)
     const { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } = await import("../server-portable/store.ts");
@@ -26229,6 +26233,8 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     };
     assert((await edge(9)) === JSON.stringify(["[146] ab ", false, " cd", false, "[146] ", false, "", false]) && (await edge(8)) === JSON.stringify(["146] ab ", true, " cd", false, "[146] ", false, "", false])
         && (await edge(6)) === JSON.stringify(["6] ab ", true, " cd", false, "[146] ", false, "", false])
+        // Review pass 5: one character short of what stands before the showing words (the flag was read at 6 and at 3).
+        && (await edge(5)) === JSON.stringify(["] ab ", true, " cd", false, "146] ", true, "", false])
         && (await edge(3)) === JSON.stringify(["ab ", true, " cd", false, "6] ", true, "", false]) && (await edge(2)) === JSON.stringify(["b ", true, " c", true, "] ", true, "", false])
         && (await edge(0)) === JSON.stringify(["", true, "", true, "", true, "", false]),
       `more text is said before a context that stops short of the text's start and after one that stops short of its end, and not at a context that reaches the edge exactly, for either quote and whatever its length; with no context asked for, wherever text stands beside the quote (9: ${await edge(9)}; 6: ${await edge(6)}; 2: ${await edge(2)})`);
@@ -26361,6 +26367,53 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     const heads = byId(await list("pending", 100, JUDGE)).get(pH)!;
     assert(H200.length === 200 && H201.length === 201 && heads.older_head === H200 && heads.older_head_more === false && heads.newer_head === H201.slice(0, 200) && heads.newer_head_more === true,
       `a thought of 200 characters is all in its head, and one of 201 goes on beyond it (${heads.older_head.length}: ${heads.older_head_more}; ${heads.newer_head.length}: ${heads.newer_head_more})`);
+    // Review pass 5. Each side's flag at both lengths: the row above puts the 200 on the older side and the 201 on the
+    // newer alone, so a newer text of exactly 200 said to go on, and an older one of 201 said not to, each passed.
+    const HEAD_O2 = await raw(`[146] exactly  ${"g".repeat(186)}`), HEAD_N2 = await raw(`[146] exact ${"h".repeat(188)}`);
+    const pHead2 = await part(HEAD_O2, HEAD_N2, "older", "exactly", "exact", "updates", "[146] reason head twin");
+    const heads2 = byId(await list("pending", 100, JUDGE)).get(pHead2);
+    assert(heads2?.older_head.length === 200 && heads2.older_head_more === true && heads2.newer_head.length === 200 && heads2.newer_head_more === false,
+      `…and the other way round: an older thought of 201 characters goes on beyond its head, and a newer one of 200 does not (${heads2?.older_head_more}; ${heads2?.newer_head_more})`);
+    // Review pass 5. The newer side's trust and superseder: the rows above give both to the older side alone, and
+    // with the newer side's two columns read as NULL every row passed. Its showing words stand at another place than
+    // the statement, with nine characters after them: what follows them is counted from their own place.
+    const GATE_N_TEXT = "[146] a later page an importer copied in says the gate is shut, for now";
+    const GATE_O = await cap("[146] the gate was open on Friday", 130), GATE_N = await cap(GATE_N_TEXT, 131, "ingested");
+    const pGate = await part(GATE_O, GATE_N, "older", "the gate was open on Friday", "the gate is shut", "updates", "[146] reason gate");
+    const gateLater = await later("14100000-0000-4000-8000-000000000009", "[146] a thought that replaces the later page", "2031-08-01T00:00:00Z", GATE_N);
+    const gate = async (context: number) => byId(await list("pending", 100, JUDGE, { context })).get(pGate);
+    const mirrored = await gate(12), follows = GATE_N_TEXT.length - (GATE_N_TEXT.indexOf("the gate is shut") + "the gate is shut".length);
+    assert(mirrored?.newer_trust === "ingested" && mirrored.older_trust === (await trustOf(GATE_O)) && mirrored.older_trust !== "ingested"
+        && mirrored.newer_superseded_by === gateLater && mirrored.older_superseded_by === null
+        && follows === 9 && (await gate(follows))?.shown_by_more_after === false && (await gate(follows - 1))?.shown_by_more_after === true,
+      `the newer side carries its own trust and the thought that supersedes it, as the older side does, and what follows the showing words is counted from their own place (${mirrored?.older_trust}/${mirrored?.newer_trust}; ${mirrored?.newer_superseded_by === gateLater}; ${follows} follow)`);
+    // Review pass 5. A quote at its text's first character: every other text here begins "[146] " ahead of its quote,
+    // and twelve readings of a place of 1 as no place passed. Both quotes here begin their texts; 22 characters
+    // follow the showing words, so a context of 21 is cut and one of 22 reaches the text's end.
+    const KILN_O = await cap("[146] the kiln is hot today", 132), KILN_N = await cap("[146] the kiln cooled by noon, and the rest", 133);
+    const pKiln = await part(KILN_O, KILN_N, "older", "[146] the kiln is hot", "[146] the kiln cooled", "updates", "[146] reason first");
+    const kiln = async (context: number) => {
+      const r = byId(await list("pending", 100, JUDGE, { context })).get(pKiln);
+      return JSON.stringify(r ? [r.statement_in_text, r.statement_before, r.statement_more_before, r.statement_after, r.statement_more_after, r.shown_by_in_text, r.shown_by_before, r.shown_by_more_before, r.shown_by_after, r.shown_by_more_after] : "not listed");
+    };
+    assert((await kiln(12)) === JSON.stringify([true, "", false, " today", false, true, "", false, " by noon, an", true])
+        && (await kiln(21)) === JSON.stringify([true, "", false, " today", false, true, "", false, " by noon, and the res", true])
+        && (await kiln(22)) === JSON.stringify([true, "", false, " today", false, true, "", false, " by noon, and the rest", false]),
+      `a quote that begins its text is in it, with an empty context before it that is not cut, and what follows it is cut or whole by the text's own length (${await kiln(12)})`);
+    // …and through the fold: each text written again in other capitals still says its quote, from its first character.
+    await edit(KILN_O, "[146] THE KILN is hot today");
+    await edit(KILN_N, "[146] THE KILN cooled by noon, and the rest");
+    assert((await kiln(12)) === JSON.stringify([true, null, null, null, null, true, null, null, null, null]),
+      `…and one its text holds from its first character in other capitals is in its text too, with no context (${await kiln(12)})`);
+    // Review pass 5. A moved text is read as it is written, through 016's fold of capitals and white space alone, and
+    // not through the fold of markup and typography the pass reads a quote by: an edit that only sets one word of the
+    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-4529 has the cure.
+    const VANE_O = await cap("[146] the vane points north today", 134), VANE_N = await cap("[146] the vane was turned south at noon", 135);
+    const pVane = await part(VANE_O, VANE_N, "older", "the vane points north", "the vane was turned south", "updates", "[146] reason vane");
+    await edit(VANE_O, "[146] the **vane** points north today");
+    const vane = byId(await list("pending", 100, JUDGE)).get(pVane);
+    assert(vane?.older_edited === true && vane.statement_in_text === false && vane.statement_before === null && vane.shown_by_in_text === true && vane.newer_edited === false,
+      `a statement whose text an edit only re-marked, one word set in bold, reads as no longer in its text: a moved text is read by its characters and 016's fold, not by the pass's fold of markup (${vane?.older_edited}, ${vane?.statement_in_text})`);
 
     // Review pass 2. The page's fingerprint is 016's rule written out, a measured trade, and nothing held the copy to
     // the function. Texts a fold could read another way each read unmoved against content_fingerprint_of's own
