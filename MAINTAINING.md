@@ -392,11 +392,11 @@ among the run's annotations, `<job>'s list holds every tracked folder (N)`:
 such a path anywhere then runs the job. That costs time and risks nothing, and
 nothing else says it: the job passes, and its list is used as before. (Beside
 a warning that the watch was lost or never began, it says only what the list
-holds: no pull request is judged by that list.) A job
-makes its list whenever it runs, so the warning shows first on the run of the
-pull request that caused it, where the cause is in its diff; once that merges,
-each run of the job says it again. With no such change, look at the runner
-image and its buildx. What has listed every folder, or could:
+holds: no pull request is judged by that list.) A job makes its list whenever
+it runs, so the warning shows first on the run of the pull request that caused
+it, where the cause is in its diff; once that merges, each run of the job says
+it again. With no such change, look at the runner image and its buildx. What
+has listed every folder, or could:
 
 - a pattern character in an exception of the root `.dockerignore`, which
   check 57 refuses, or an ignore file named for a Dockerfile

@@ -263,10 +263,11 @@ if mine():
     write(b'watch.status', (lost or b'ok ' + me) + b'\n')
 PY
 
-# tracked_folders: the folders of HEAD's tree, NUL-separated and relative to the top, "." the top first. The
-# watch's folders, the d rows there can be and the total a list is counted against are these, so the three are
-# one while HEAD is where it was at the marker: the watch's are named at the marker, the other two at the list.
-# It fails when git cannot name them.
+# tracked_folders: the folders of HEAD's tree, NUL-separated and relative to
+# the top, "." the top first. The watch's folders, the d rows there can be
+# and the total a list is counted against are these, so the three are one
+# while HEAD is where it was at the marker: the watch's are named at the
+# marker, the other two at the list. It fails when git cannot name them.
 tracked_folders() { printf '.\0'; git -C "$top" ls-tree -r -d --name-only -z HEAD 2> /dev/null; }
 
 # running PID: a process is there, and not one that has ended and waits only
@@ -547,9 +548,9 @@ list() {
     lost) echo "::warning title=reads.sh::the watch was lost ($why), so $job${cell:+ ($cell)}'s list holds what access times show alone" ;;
     none) echo "::warning title=reads.sh::no watch began ($why), so $job${cell:+ ($cell)}'s list holds what access times show alone" ;;
   esac
-  # A list with a row for each tracked folder: the header has why it is said, and of which jobs. Whatever became
-  # of the watch, since a walk by a step of the runner's shows by access times too. Where git cannot name the
-  # folders now, the total is no number, and the line below says `of ?` and not of a count git never gave.
+  # A list with a row for each tracked folder: this file's opening comment has why it is said, and of which jobs.
+  # Whatever became of the watch, since a walk by a step of the runner's shows by access times too. Where git cannot
+  # name the folders now, the total is no number, and the summary line says `of ?` and not of a count git never gave.
   all=$(tracked_folders | tr -cd '\0' | wc -c | tr -d ' ') || all='?'
   if [ -n "$watch" ] && [ "$dirs" = "$all" ]; then
     echo "::warning title=reads.sh::$job${cell:+ ($cell)}'s list holds every tracked folder ($dirs), as after a walk of the whole checkout: where pull requests are judged by this list, a path added or deleted anywhere, or one whose mode changes, runs the job (MAINTAINING.md, \"A watching job's list that holds every folder\", says what to look for)"
@@ -1127,9 +1128,9 @@ self_check() {
   # A watching job's list that holds every tracked folder, the top and the seven under it, says so in a warning
   # (SMD-4627), under a watch that stood ok, one that never began and one that was lost. One folder short it says
   # nothing, and nothing of a job that does not watch. Where git cannot name the folders when the list is made,
-  # the line says `of ?` and no warning is given. The watch is a stand-in, so the cases need no inotify: it heard
-  # this file opened and one folder, gone/, which neither every nor short lists. So one of every's eight rows is the
-  # watch's alone, and the folders counted are the list's, whichever witness gave them.
+  # the summary line says `of ?` and no warning is given. The watch is a stand-in, so the cases need no inotify:
+  # it heard this file opened and one folder, gone/, which neither `every` nor `short` lists. So one of `every`'s
+  # eight rows is the watch's alone, and the folders counted are the list's, whichever witness gave them.
   mkdir -p "$dir/stub27" "$dir/stub27.unheard"
   # shellcheck disable=SC2016
   printf '#!/bin/sh\necho "1 $6" > "$4/watch.ready"\nn=0\nwhile [ ! -e "$4/watch.stop" ]; do n=$((n + 1)); [ "$n" -lt 100 ] || exit 1; sleep 0.1; done\nprintf "tool/reads.sh\\0" > "$4/watch.files"; printf "gone\\0" > "$4/watch.dirs"; : > "$4/watch.under"\necho "ok $6" > "$4/watch.status"\n' > "$dir/stub27/python3" && chmod +x "$dir/stub27/python3"
@@ -1138,7 +1139,7 @@ self_check() {
     fresh
     # Each case's own: the folders listed, the mark's word, the watch's stand-in, the git the list alone runs
     # under, and the job's name with its cell. P22's watch is the one that falls and P11's git the one that
-    # names no folder; unheard's job has no cell, as none of the workflow's three has.
+    # names no folder; `unheard`'s job has no cell, as none of the workflow's three has.
     v='. read left walked deep deep/er gone tool' how=--watch stub="$dir/stub27" at='' name="job walk.$w"
     case "$w" in
       every) v='. read left walked deep deep/er tool' ;;
