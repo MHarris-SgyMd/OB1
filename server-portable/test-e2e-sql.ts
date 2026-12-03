@@ -1204,7 +1204,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   const rejected = await result("list_settled_parts", { status: "rejected" });
   const stillPending = await call("list_settled_parts", {});
   await readsAwaited(async () => rejected.sc?.parts?.length === 1 && rejected.sc.parts[0].id === p1 && rejected.sc.parts[0].status === "rejected" && rejected.sc.parts[0].reviewer?.agentRecorded === false
-      && /^1\. \[rejected [^\]]+\] done or settled/m.test(rejected.text) && rejected.text.includes("   decided by: e2e-reviewer, no agent id recorded") && rejected.text.includes("   note: not settled [31mred") && !rejected.text.includes("\x1b")
+      && /^1\. \[rejected [^\]]+\] done or settled/m.test(rejected.text) && rejected.text.split("\n").includes("   decided by: e2e-reviewer, no agent id recorded") && rejected.text.includes("   note: not settled [31mred") && !rejected.text.includes("\x1b")
       && stillPending.startsWith("1 pending settled part(s), oldest judged first.") && !stillPending.includes(p1)
       && (await call("list_settled_parts", { status: "accepted" })) === "No accepted settled parts." && (await call("list_settled_parts", { status: "all" })).startsWith("2 settled part(s), oldest judged first."),
     "a rejected part is listed under its status with who decided it and the note, cleaned; the pending listing no longer holds it; a status with none says so, and all lists both");
@@ -1320,7 +1320,7 @@ try {
   try { pre162 = await fetched(older); } catch (e) { pre162Threw = (e as Error).message; }
   finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const back = await fetched(older);
-  assert(pre162 !== null && pre162.v.settled === null && pre162.v.title.startsWith("[settled parts not read] ") && (pre162.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why, in a line it writes once for each cause until a read succeeds, so the line may be from an earlier read (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and`)
+  assert(pre162 !== null && pre162.v.settled === null && pre162.v.title.startsWith("[settled parts not read] ") && (pre162.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and`)
       && pre162.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
     `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre162 ? pre162.v.title.slice(0, 40) : `the fetch faulted: ${pre162Threw.slice(0, 120)}`})`);
 
@@ -1490,7 +1490,7 @@ try {
   // faults here is the row's failure, not the suite's end, and the file is applied again whatever happened (review
   // pass 1: a faulted reply threw out of the row, with no tally and the read left dropped, as [9c]'s did).
   await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
-  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why, in a line it writes once for each cause until a read succeeds, so the line may be from an earlier read (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`;
+  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`;
   let unreadSays = false, unreadFault = "", unreadNot: string[] = [];
   try {
     const unread = [await result("search_thoughts", ASK), await result("search_thoughts_keyword", { query: "zq7" }), await result("list_thoughts", { limit: 50 }),

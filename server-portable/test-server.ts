@@ -931,9 +931,11 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // SMD-4446 PR 3a-3, review pass 5. A failed read's entry keeps that SQLSTATE beside the reason and the message's
   // first line; an error with none, or with an errno that is no SQLSTATE (a socket's number), keeps no such key.
   const { unreadOf } = await import("./brain-info.ts");
-  const entries = [pgError("canceling statement due to lock timeout\nCONTEXT: a second line", "55P03"), pgError("permission denied for table t", "42501"), new Error("boom"), Object.assign(new Error("connect ECONNREFUSED"), { errno: -61 })].map((e) => JSON.stringify(unreadOf(e)));
-  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"}',
-    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one of five characters (${entries.join(" ")})`);
+  const entries = [pgError("canceling statement due to lock timeout\nCONTEXT: a second line", "55P03"), pgError("permission denied for table t", "42501"), new Error("boom"), Object.assign(new Error("connect ECONNREFUSED"), { errno: -61 }),
+    // Review pass 6: nor a number of five digits, which read as a state while `errno` was made a string first.
+    Object.assign(new Error("connect refused"), { errno: 10061 }), Object.assign(new Error("odd"), { errno: 42501 })].map((e) => JSON.stringify(unreadOf(e)));
+  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"} {"reason":"error","message":"connect refused"} {"reason":"error","message":"odd"}',
+    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one as a string of five characters; a number is none, and gives no reason of a state's (${entries.join(" ")})`);
 
   // A fake client answering by statement text, in one transaction with a
   // savepoint per guarded read: ob1_entities refused, the ledger timed out,
@@ -1252,6 +1254,13 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   ].map((r) => { try { return JSON.stringify(proposalsValue(r)); } catch { return "threw"; } });
   assert(qShapes.join("|") === '{"pending":0,"stale":0,"oldestPendingS":null,"boardPairs":null}|{"pending":3,"stale":0,"oldestPendingS":13,"boardPairs":null}|{"pending":0,"stale":1,"oldestPendingS":null,"boardPairs":null}|{"pending":1,"stale":0,"oldestPendingS":0,"boardPairs":null}|threw|threw|threw|threw|threw',
     `the queue's counts are counts and its age whole seconds, or the read did not answer (${qShapes.join("|")})`);
+  // SMD-4446 PR 3a-3, review pass 6. The read's name in an odd answer's message is a parameter since this cut's third
+  // pass made one body of the two queues' reads, and no row read it for the proposals: with that call naming the
+  // parts' read, a proposals read that answered no count was reported as the settled parts', and every row passed.
+  const oddAnswer = (f: () => unknown) => { try { f(); return "answered"; } catch (e) { return (e as Error).message; } };
+  assert(oddAnswer(() => proposalsValue({ pending: -1, stale: 0, oldest_s: null })) === "the proposals read answered a value that is not a count"
+      && oddAnswer(() => proposalsValue({ pending: 1, stale: 0, oldest_s: "soon" })) === "the proposals read answered an age that is not a number",
+    `the proposals' read names itself where its answer is no count or no age (${oddAnswer(() => proposalsValue({ pending: -1, stale: 0, oldest_s: null }))})`);
   const rShapes = [{ related: 1, evolves: 0, duplicate: 0, distinct: 2 }, { related: 1, evolves: null, duplicate: 0, distinct: 0 }, { related: "1; DROP", evolves: 0, duplicate: 0, distinct: 0 }, { related: 1, evolves: 0, duplicate: 0 }, { related: 1, evolves: 0, duplicate: 0, distinct: -1 }, undefined]
     .map((r) => { try { return JSON.stringify(relationsValue(r)); } catch { return "threw"; } });
   const bShapes = [{ n: 4 }, { n: "4" }, { n: -1 }, { n: null }, {}, undefined].map((r) => { try { return String(boardPairsValue("x", r)); } catch { return "threw"; } });
@@ -1795,9 +1804,10 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
       && /^Settled parts: +\? \(settled_parts not readable by this role\)$/m.test(partsLost) && /^Not read: +settledParts — not readable by this role: permission denied for table settled_parts$/m.test(partsLost),
     `the table's Settled parts row stands under the Proposals row and says the queue, the record carrying its counts; with no table one sentence that names preflight's row, whatever the ledger says or whether it was read; ? and a Not read entry where the role may not read it (${partsTable[partsAt]} | ${line(readText, "Settled parts")} | ${line(partsLost, "Settled parts")})`);
   // Review pass 1. A record from a core built before the row has no such fact: the table leaves the row out and
-  // stands, where it threw for every row; a record that says null still says why. Review pass 2: the record is cut
-  // to what the last released core sends, v2.2.0, which has neither this fact nor the subject repository's (the row
-  // deleted the one key, and stayed green while the table threw over that core at the other). And each fact alone.
+  // stands, where it threw for every row; a record that says null still says why. Review pass 2: the last released
+  // core, v2.2.0, sends neither this fact nor the subject repository's (the row deleted the one key, and stayed green
+  // while the table threw over that core at the other). Each fact alone is asked here; the record cut to that
+  // release's own keys is the next row's, since review pass 5 (review pass 6: this still said it is cut here).
   const recordLess = (...facts: string[]) => {
     const db = Object.fromEntries(Object.entries(partsInfo.database as Record<string, unknown>).filter(([k]) => !facts.includes(k)));
     try { return renderBrainInfo({ ...partsInfo, database: db } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
@@ -7468,9 +7478,13 @@ console.log("\n[32] review_supersession_proposal's reply, branch by branch: what
   const odd = refused({ code: "NOT_FOUND", id: "x\nID: forged" });
   assert(odd.startsWith('No proposal with id "x ID: forged"') && !odd.includes("\n"), `no such proposal: the id quoted, on one line (${odd.slice(0, 60)})`);
   // The grant's hint: the server group alone, added — not every group.
+  // SMD-4446 PR 3a-2, review pass 6: the hint whole, since pass 5 made it of the parts' hints' one command and left
+  // this row reading it from its group's word on; and a table whose name only begins as the proposals' gets none.
   const hint = reviewHint("permission denied for table supersession_proposals");
-  assert(hint.includes("--grant <role> --groups server") && reviewHint("function review_supersession_proposal(uuid) does not exist").includes("migration 029") && reviewHint("connection refused") === "",
-    `the grant's hint adds the server group alone; 029 missing is named; anything else nothing (${hint})`);
+  assert(hint === " — this server's database role may not decide a proposal: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds UPDATE on supersession_proposals since SMD-3338"
+      && reviewHint("permission denied for relation supersession_proposals") === hint && reviewHint("permission denied for table supersession_proposals_old") === ""
+      && reviewHint("function review_supersession_proposal(uuid) does not exist").includes("migration 029") && reviewHint("connection refused") === "",
+    `the grant's hint adds the server group alone, in the one command every grant hint gives; a table whose name only begins as the proposals' gets none; 029 missing is named; anything else nothing (${hint})`);
 }
 
 console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's token in its `claimed` reply, text and value, and in no other reply or refusal; each refusal said with its holder, its rule or its end; another key's piece kept to one line");
@@ -10005,7 +10019,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     // The knowledge read's labels pass the marks' answer on (review pass 3): out of time, labelHitsRead says so.
     const { labelHitsRead } = await import("./core/reads.ts");
     answers[`thought:${hitRow.id}`] = ans("thought", hitRow.id, 2);
-    const anyStore = new Proxy(store({}) as unknown as Record<string, unknown>, { get: (t, k) => (k in t || k === "then" ? t[k as string] : async () => (k === "supersededAmong" ? {} : [])) });
+    const anyStore = new Proxy(store({}) as unknown as Record<string, unknown>, { get: (t, k) => (k in t || k === "then" ? t[k as string] : async () => (k === "supersededAmong" ? {} : k === "settledPartsAmong" ? { unread: null, parts: {} } : [])) });
     const labelled = await labelHitsRead({ store: async () => anyStore } as never, { name: "k", scope: "read" } as never, [hitRow] as never, undefined, { leftMs: () => 0 });
     assert(labelled.unread === "deadline" && labelled.hits[0]?.priority?.[0]?.unreviewed === null && labelled.hits[0].priority[0].effective === 2,
       `labelHitsRead hands plan_context the marks' answer: out of the knowledge's time, "deadline", the hit's priority kept and its mark null (${labelled.unread})`);
@@ -10687,7 +10701,8 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
 
 console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the listing's row as a value, its cursor, a quote in its thought's text and the block every listing prints");
 {
-  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES, PARTS_LISTING_HINT } = await import("./part-listing.ts");
+  const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES } = await import("./part-listing.ts");
+  const { PARTS_LISTING_HINT } = await import("./consolidate-decide.ts");
   const { parsePartsCursor, partsCursor, samePartSelection, PART_SELECTION_WORDS, proposalCursor: proposalsCur, listCursor: thoughtsCur } = await import("./core/list-cursor.ts");
   const { partBlock, partQuoteText, partWaits, PARTS_WAIT_KEY, INGESTED_NOTICE } = await import("./render.ts");
   const { visibleIn } = await import("./one-line.ts");
@@ -10977,6 +10992,35 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   for (let c = 0; c <= 0xffff; c++) { const ch = String.fromCodePoint(c); if (visibleIn(cleanedLine(ch)) !== visibleIn(ch)) unlike++; }
   assert(unlike === 0 && visibleIn("a") && visibleIn(` ${UNSEEN}a`) && !visibleIn("") && !visibleIn(UNSEEN) && !visibleIn(` \n\t${BEL}`) && visibleIn(String.fromCodePoint(0x1f600)),
     `a text shows something exactly when its cleaned line does, for every character of the Basic Multilingual Plane (${unlike} differ)`);
+  // Review pass 6. Who decided is asked by one question at every reader, of the name as the row holds it (nameShown).
+  // The replies' sentence asked whether the cleaned name was empty, and the cleaner keeps a zero-width space: a
+  // proposal decided under one was nobody to --list and a name to the tool's text. And a part's line was the
+  // proposals': a name with no agent named the CLI and a worker, and neither decides a part. The sentence in its
+  // three forms, a proposal's listing, a decision's reply and a part's line, for a row that names nobody, a name
+  // that shows nothing with and without an agent, and a name with no agent.
+  const { reviewerText, nameShown } = await import("./render.ts");
+  const NOBODY_SAID = "not recorded — no actor named the decision";
+  const listedBy = (name: string | null, agentRecorded: boolean) => ({ name, agentRecorded, kind: agentRecorded ? "agent" : null, kindNow: null });
+  const UNSEEN_NAMES = [...SHOW_NOTHING, String.fromCodePoint(0xad), UNSEEN.repeat(40)];
+  assert(UNSEEN_NAMES.every((n) => nameShown(n) === ""
+        && reviewerText(listedBy(n, false)) === `${NOBODY_SAID} (a raw call)` && reviewerText(listedBy(n, false), "me") === NOBODY_SAID && reviewerText(listedBy(n, false), undefined, "part") === NOBODY_SAID
+        && reviewerText(listedBy(n, true)) === "an agent with no name, agent" && reviewerText(listedBy(n, true), undefined, "part") === "an agent with no name, agent")
+      && nameShown(null) === "" && nameShown(undefined) === "" && nameShown(" op\nkey ") === "op key"
+      && reviewerText(null) === `${NOBODY_SAID} (a raw call), or it was made before migration 114 and wrote no pointer` && reviewerText(null, "me") === NOBODY_SAID && reviewerText(null, undefined, "part") === NOBODY_SAID
+      && reviewerText(listedBy("op-key", false)) === "op-key, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)"
+      && reviewerText(listedBy("op-key", false), "me") === "op-key, no agent id recorded (the key did not resolve in the registry)"
+      && reviewerText(listedBy("op-key", false), undefined, "part") === "op-key, no agent id recorded"
+      && reviewerText(listedBy("op-key", true), "op-key") === "op-key (your key), agent" && reviewerText(listedBy("op-key", true), undefined, "part") === "op-key, agent",
+    `who decided, in the sentence's three forms: a name that shows nothing is none in each (${UNSEEN_NAMES.length} names), with an agent it is an agent with no name; a row that names nobody says so, the proposals' listing adding the cause a part cannot have; a name with no agent says why in a proposal's listing and in a decision's reply, and no more than the row does on a part's line (${reviewerText(listedBy("op-key", false), undefined, "part")})`);
+  // The name is asked whole, as the row asks it, and printed cut. One whose first 80 characters show nothing and a
+  // later one something is a reviewer to the row and a name to the line, which prints its cut; one of unseen
+  // characters alone, however long, is nobody to both (its cut's own ellipsis is not asked).
+  const cutOf = (n: string) => { const l = cleanedLine(n), k = [...l].slice(0, 80).join(""); return k === l ? l : `${k}…`; };
+  const lateName = `${UNSEEN.repeat(27)}k`, longUnseen = UNSEEN.repeat(30);
+  assert(cutOf(lateName).endsWith("…") && !cutOf(lateName).includes("k") && nameShown(lateName) === cutOf(lateName)
+      && decider({ reviewed_by: lateName, reviewed_by_agent: false })?.name === lateName && decidedBy({ reviewed_by: lateName, reviewed_by_agent: false }) === `   decided by: ${cutOf(lateName)}, no agent id recorded`
+      && [...cleanedLine(longUnseen)].length > 80 && nameShown(longUnseen) === "" && decider({ reviewed_by: longUnseen, reviewed_by_agent: false }) === null && decidedBy({ reviewed_by: longUnseen, reviewed_by_agent: false }) === NOBODY,
+    `a name is asked whole and printed cut: one that shows a letter past its 80th character is a reviewer to the row and to the line, and one of ${[...cleanedLine(longUnseen)].length} unseen characters is nobody to both`);
   // Review pass 4, what no row held of the block's first line and of a whole's verdict. A status is cut at twenty
   // code points and says so (the row above reads one that fits); a whole with no direction is worded as neither
   // direction (the second phrase in place of the third printed a direction no judge gave).
@@ -11032,6 +11076,20 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   await guardedAwaited(hear)((async () => "yes") as never, "answers a word");
   assert(JSON.stringify(heard) === JSON.stringify([[false, "throws [threw: boom at a read]"], [true, "holds"], [false, "a promise"], [false, "a word"], [false, "rejects [threw: gone]"], [false, "answers false"], [true, "answers true"], [false, "answers a word"]]),
     `the guarded form fails a row whose condition throws, saying what was thrown, and one that answers anything but true; its awaited form reads a rejection and a false answer so (${heard.map(([c]) => String(c)).join(" ")})`);
+  // Review pass 6. The form's own words cannot throw. A thrown value with no prototype, one whose toString throws and
+  // an Error whose message is no string each fail the row: each made the form throw after its catch, with no row
+  // and no tally. What was thrown is cut at 300 characters, and a throw of nothing is said as that.
+  const heard6: [unknown, string][] = [];
+  const hear6 = (cond: unknown, label: string) => { heard6.push([cond, label]); };
+  const noProto = Object.create(null) as object, noWords = { toString() { throw new Error("no words"); } };
+  const noMessage = Object.assign(new Error("x"), { message: noWords });
+  for (const thrown of [noProto, noWords, noMessage, undefined, null, new Error("m".repeat(400))]) guarded(hear6)(() => { throw thrown; }, "row");
+  await guardedAwaited(hear6)(async () => { throw noProto; }, "awaited");
+  const UNPRINTED = "[threw: a thrown object that cannot be printed]";
+  assert(heard6.length === 7 && heard6.every(([c]) => c === false)
+      && heard6.slice(0, 3).every(([, l]) => l === `row ${UNPRINTED}`) && heard6[3][1] === "row [threw: nothing]" && heard6[4][1] === "row [threw: nothing]"
+      && heard6[5][1] === `row [threw: ${"m".repeat(300)}]` && heard6[6][1] === `awaited ${UNPRINTED}`,
+    `the guarded form fails its row whatever was thrown: a value that cannot be printed is said to be one, nothing is said as nothing, and a long message is cut at 300 (${heard6.map(([, l]) => l.length).join(" ")})`);
   const page = (over: Record<string, unknown> = {}) => ({ ok: true, value: { status: "pending", parts: [plain, normalisePart(row({ id: W, statement: "the count stands at 40", reason: "a later count" }))], cursor: null, remaining: 0, pastCursor: false, ...over } }) as never;
   const said = renderSettledParts(page());
   const next = renderSettledParts(page({ cursor: cur, remaining: 3, judgeKey: "consolidate:h2o+writer@p4d6", status: "all" }));
@@ -11161,7 +11219,16 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && !unknownWords.content[0].text.includes("WAITS") && unknownPart?.status === null && unknownPart.whole?.verdict === null && unknownPart.whole?.status === "pending"
       && partWaits(normalisePart(row({ status: "pending", older_edited: true }))) && partWaits(normalisePart(row({ status: "stale" }))) && !partWaits(normalisePart(row({ status: "pending" })))
       && !partWaits(normalisePart(row({ status: "accepted", older_edited: true }))) && !partWaits(normalisePart(row({ status: "frozen", newer_edited: true }))),
-    `a verdict this server does not know is said to be one, where it read as the conflict with no direction, and a part in a status that is none waits for nothing the reply can say (${unknownWords.content[0].text.split("\n").find((l) => l.includes("WHOLE"))?.trim().slice(0, 90)})`);
+    `a verdict this server does not know is said to be one, where it read as the conflict with no direction, and a part in a status that is none waits for nothing the reply can say (${unknownWords.content?.[0]?.text?.split("\n").find((l) => l.includes("WHOLE"))?.trim().slice(0, 90)})`);
+  // Review pass 6. The text takes a verdict by the value's own picker. A verdict that is a list of one known word, as a
+  // core of another build could send it, read as that word in the text and as no verdict in the value (the row above
+  // read its label's line outside the form, too: a label is an argument, read before the form runs).
+  const listed6 = (verdict: unknown) => { const p = normalisePart(row({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older" })); return renderSettledParts(page({ status: "all", parts: [{ ...p, whole: { ...p.whole, verdict } }] })); };
+  const wholeLine = (o: ReturnType<typeof listed6>) => o.content?.[0]?.text?.split("\n").find((l) => l.includes("WHOLE")) ?? "no WHOLE line";
+  const verdictOf = (o: ReturnType<typeof listed6>) => (o.structuredContent as { parts?: { whole?: { verdict?: unknown } }[] }).parts?.[0]?.whole?.verdict;
+  reads(() => [["newer_supersedes_older"], "constructor", "toString", 7, null].every((v) => wholeLine(listed6(v)).includes("pending (a verdict this server does not know)") && verdictOf(listed6(v)) === null)
+      && wholeLine(listed6("newer_supersedes_older")).includes("pending (the newer thought supersedes the older)") && verdictOf(listed6("newer_supersedes_older")) === "newer_supersedes_older",
+    `a verdict's words and its value come from one picker: a list of a known word, a name every object has, a number and null are each no verdict in both, and a known one is itself in both (${wholeLine(listed6(["newer_supersedes_older"])).trim().slice(0, 90)})`);
   // Review pass 2. What WAITS means is said once a page that shows a waiting part, after what a part is, and each
   // part's block carries its short line alone; a page with no waiting part says nothing of it (the row above).
   const waiting = normalisePart(row({ newer_edited: true })), staleOne = normalisePart(row({ id: W, status: "stale" }));
@@ -11187,12 +11254,26 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const whole1 = normalisePart(row({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older" }));
   // Review pass 5: read in this operation's own answer. The whole document was searched, where another operation's
   // words named seven of a part's sixteen keys, and a field added under a name any description has read as named.
+  // Review pass 6: and in the part's own clause, as a set. The answer names four of a part's keys a second time
+  // further on (`status`, `reason`, `judgeKey`, `reviewNote`), so one of those dropped from the part's list passed,
+  // and so did a name the list gives that the value has not. And the page's own six names were held by nothing.
   const answer = String((openApiDocument() as { paths: Record<string, { get?: { responses?: Record<string, { description?: unknown }> } }> }).paths["/v1/settled-parts"]?.get?.responses?.["200"]?.description ?? "");
-  const unnamed = Object.keys(whole1).filter((k) => !answer.includes(`\`${k}\``));
+  const namesIn = (clause: string) => [...clause.matchAll(/`([A-Za-z_]+)`/g)].map((m) => m[1]);
+  const between = (from: string, to: string) => { const at = answer.indexOf(from), end = answer.indexOf(to, at); return at < 0 || end < 0 ? "" : answer.slice(at, end); };
+  const sameNames = (x: string[], y: string[]) => x.length === y.length && [...x].sort().join() === [...y].sort().join();
+  // A part's five fields that are shapes of their own, each named by the clause that opens its shape; the rest are the part's own.
+  const PART_SHAPES = ["statement", "shownBy", "older", "newer", "whole"];
+  const partOwn = Object.keys(whole1).filter((k) => !PART_SHAPES.includes(k));
+  const partNamed = namesIn(between("each with its", "; `statement` and `shownBy`"));
+  const pageNamed = [...namesIn(between("A page (SMD-4446):", "each with its")), ...between("never directions. ", " A cursor that is none").split("; ").flatMap((c) => namesIn(c).slice(0, 1))];
   reads(() => described.includes(GROUPS_SAID) && PART_WORDS.length === 8 && Object.keys(PART_GROUP_WORDS).length === 2
-      && documented.includes(`each ${fieldsOf(whole1.statement)}`) && documented.includes(`each ${fieldsOf(whole1.older)}`) && documented.includes(`${fieldsOf(whole1.whole as object)} or null`) && unnamed.length === 0
-      && answer.includes(fieldsOf(decidedRow.reviewer as object)) && answer.includes("`judgeKey` and a reviewer's `name` are given as recorded"),
-    `the tool's description names the two groups and the eight words as the lists have them, and the REST document a part's own fields, a quote's, a side's and a whole's as the value has them (${GROUPS_SAID}; a side: ${fieldsOf(whole1.older)}; not named: ${unnamed.join(", ") || "none"})`);
+      && documented.includes(`each ${fieldsOf(whole1.statement)}`) && documented.includes(`each ${fieldsOf(whole1.older)}`) && documented.includes(`${fieldsOf(whole1.whole as object)} or null`)
+      && sameNames(partNamed, partOwn) && partOwn.length === 11 && sameNames(Object.keys(whole1), [...partOwn, ...PART_SHAPES])
+      && answer.includes("; `statement` and `shownBy`, its two quotes, each `{") && answer.includes("; `older` and `newer`, the pair's thoughts as they are now, each `{") && answer.includes("; and `whole`, the whole-thought proposal on the same pair, `{")
+      && pageNamed.join() === "status,judgeKey,parts,cursor,remaining,pastCursor"
+      && answer.includes(fieldsOf(decidedRow.reviewer as object)) && answer.includes("`judgeKey` and a reviewer's `name` are given as recorded")
+      && answer.includes("`created_at` its capture time, or null where its row has none") && answer.includes("`trust` its `metadata.trust` as stored, or null"),
+    `the tool's description names the two groups and the eight words as the lists have them, and the REST document a part's own fields as a set, a quote's, a side's and a whole's as the value has them, and the page's six (${GROUPS_SAID}; a side: ${fieldsOf(whole1.older)}; a part's own: ${partNamed.join(", ")}; the page's: ${pageNamed.join(", ")})`);
   // The refusals, each in the listing's own words, and the hint a brain without the listing gets.
   const refusal = (r: Record<string, unknown>) => renderSettledParts({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "x", ...r } } as never);
   const shape = refusal({ reason: "shape" }), filters = refusal({ reason: "filters", made: KEYED }), plainFilters = refusal({ reason: "filters", made: SEL });
@@ -11209,13 +11290,13 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       // and a name was matched with nothing after it).
       // Review pass 5: each hint whole (they were read from the group's word on, so the command before it and what
       // the hint says was denied were held by nothing).
-      && partsHint("permission denied for table settled_parts") === " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
+      && partsHint("permission denied for table settled_parts") === " — this server's database role may not list the settled parts: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds SELECT on settled_parts and on supersession_proposals"
       && partsHint("permission denied for table supersession_proposals") === partsHint("permission denied for table settled_parts")
       // Review pass 3: the denial's table is read by brain-info.ts's deniedObject. A denial that names a function, or
       // says it in other words, gets no hint.
       && partsHint("ERROR: permission denied for table settled_parts") === partsHint("permission denied for table settled_parts") && partsHint("permission denied for function list_settled_parts") === "" && partsHint("permission denied for function thoughts") === "" && partsHint("no permission on settled_parts") === ""
-      && partsHint("permission denied for table thoughts") === " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups capture)"
-      && partsHint("permission denied for table ob1_agents") === " — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on it, as the capture group does"
+      && partsHint("permission denied for table thoughts") === " — this server's database role may not read thoughts, where the listing reads each part's two texts: add the capture group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture)"
+      && partsHint("permission denied for table ob1_agents") === " — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds SELECT on it, as the capture group does"
       && ["thoughts_archive", "settled_parts_old", "supersession_proposals2", "ob1_agents_log", "thought_audit"].every((t) => partsHint(`permission denied for table ${t}`) === ""),
     "a cursor that is none of this listing's, and one made under other filters, with a key or without, are refused in the listing's own words with the filters in the value; an error that names the missing listing gets the hint the CLI gives, naming its file as the tree numbers it; a permission denied on the parts, the proposals, the thoughts or the agents names a group that grants it; no other error gets a hint, a table whose name only begins as one of those among them");
   // Review pass 4. The group each hint names is one that holds SELECT on the denied table in the grants themselves
@@ -11320,7 +11401,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // read holds (a queue, an entry, neither). Passes 3 and 4 had the arms in preflight's block, where only a run on
   // Postgres reached them, and three were held by no row.
   const REMEDY = "<the remedy the ledger gives for 151>";
-  const RENAME = "First look for the table under another name. If it still stands, rename it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts): a re-run beside it makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails. If it stands under no name:";
+  const RENAME = "First look for the table under another name, and in another schema. If it still stands, put it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts, or ALTER TABLE <that schema>.settled_parts SET SCHEMA public): a re-run beside a renamed table makes a new, empty settled_parts, the indexes 151 and the files after it make keep their names on the old table, so the new one is made without them, and every part's write then fails; a re-run beside a table in another schema makes a whole one in public, empty, over which this row reads ok while the parts stay where they are, and the move back is then refused. If it stands under no name and in no schema:";
   const FAULTS = "every read and write of a settled part faults";
   type Entry = { reason: string; message: string; sqlstate?: string };
   const check = (stands: boolean | { error: string }, recorded: boolean | { unread: string }, queue: ReturnType<typeof queueOf> | null, entry?: Entry) =>
@@ -11328,8 +11409,14 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const refusedEntry: Entry = { reason: "refused", message: "permission denied for table settled_parts" };
   const hiddenEntry: Entry = { reason: "invisible", message: "settled_parts exists (schema vault) but does not resolve for this role — not on its search_path, or no USAGE on that schema" };
+  // Review pass 6: the entry's other three reasons too. With the made-between arm widened to fire over a timeout's
+  // entry, a deadline's or an error's, every row passed, and a lock on the table then read as a table "made between
+  // this run's two reads".
+  const OTHER_ENTRIES: Entry[] = [{ reason: "timeout", message: "canceling statement due to lock timeout", sqlstate: "55P03" }, { reason: "timeout", message: "canceling statement due to statement timeout", sqlstate: "57014" },
+    { reason: "deadline", message: "not read by the deadline" }, { reason: "error", message: "boom" }];
   const LEDGERS: (boolean | { unread: string })[] = [true, false, { unread: "this role cannot read schema_migrations" }];
-  const RECORDS: [ReturnType<typeof queueOf> | null, Entry | undefined][] = [[null, undefined], [null, refusedEntry], [null, hiddenEntry], [queueOf(3, 2, 75), undefined]];
+  const RECORDS: [ReturnType<typeof queueOf> | null, Entry | undefined][] = [[null, undefined], [null, refusedEntry], [null, hiddenEntry], [queueOf(3, 2, 75), undefined],
+    ...OTHER_ENTRIES.map((e): [null, Entry] => [null, e])];
   const cellsOff = unheld({
     "the question failed: a warning with its message, whatever the ledger and the record say": LEDGERS.every((l) => RECORDS.every(([q, u]) => same(check({ error: "permission denied for schema public" }, l, q, u),
       { status: "warn", detail: "could not verify: permission denied for schema public", fix: "The check asks the catalog whether settled_parts stands in public; the message says why it failed." }))),
@@ -11339,11 +11426,13 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       { status: "warn", detail: `settled_parts missing, and this role cannot read schema_migrations, so whether migration 151 is recorded is unknown; if it is, ${FAULTS}`, fix: `${RENAME} ${REMEDY}` })),
     "no table and 151 not recorded: the skip with no remedy, whatever another schema holds under the name": RECORDS.every(([q, u]) => same(check(false, false, q, u), { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" })),
     "the table stands: the record's row, whatever the ledger says": LEDGERS.every((l) => same(check(true, l, queueOf(3, 2, 75)), partRows[6]) && same(check(true, l, null, refusedEntry), partRows[1]) && same(check(true, l, null, hiddenEntry), partRows[3])),
+    "the table stands and the read timed out, met the deadline or failed: the record's row for that, never made-between": LEDGERS.every((l) => OTHER_ENTRIES.every((e) =>
+      same(check(true, l, null, e), unreadPart(e.reason, e.message, e.sqlstate)) && !check(true, l, null, e).detail.includes("made between"))),
     "the table stands and the record saw none: made between the two reads, a warning to run again": LEDGERS.every((l) => same(check(true, l, null),
       { status: "warn", detail: "could not verify: settled_parts was made between this run's two reads (the brain's facts found no table, the catalog then one), as a migration committing makes it", fix: "Run preflight again once the migrator has finished." })),
   });
   assert(cellsOff.length === 0,
-    `preflight's settled parts row, every cell of the function that decides it: a question that failed warns with its message; no table fails where the ledger records 151, warns where the ledger was not read and skips where it does not record it, whatever the record holds, the remedy leading with the rename; a table that stands is the record's row; and one the record did not see is a warning to run again (${cellsOff.length ? `NOT HELD: ${cellsOff.join("; ")}` : `${LEDGERS.length} ledgers by ${RECORDS.length} records by 3 answers`})`);
+    `preflight's settled parts row, every cell of the function that decides it: a question that failed warns with its message; no table fails where the ledger records 151, warns where the ledger was not read and skips where it does not record it, whatever the record holds, the remedy leading with the table put back, from another name or another schema; a table that stands is the record's row; and one the record did not see is a warning to run again (${cellsOff.length ? `NOT HELD: ${cellsOff.join("; ")}` : `${LEDGERS.length} ledgers by ${RECORDS.length} records by 3 answers`})`);
 
   // The read (PR 3c-1): the accepted parts that stand on a thought, as fetch carries them. The row as a value; the
   // label, best-effort; the fields fetch gives; and the marks its reply adds.
@@ -11399,7 +11488,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
         acceptedAt: "2026-11-28T09:00:00.000Z", editedSince: false, shownByInText: true })
       && hit.settled[1].group === null && hit.settled[1].word === "a word of a later brain" && hit.settled[1].by.trust === "ingested"
       && noHits !== null && Object.keys(noHits).length === 0 && asked.length === nothingAsked,
-    `fetch's label: one read for the one thought, twenty of its parts with the other thought's words, and one for the thoughts superseding those that show a part, each asked once; a thought's parts as fetch shows them, with how many more stand; a thought with none absent; a group this server does not know not given, and the word kept as data; no hit, no read (${hit?.settled.length} + ${hit?.settledMore}; ${asked.length}/${supersededAsked.length})`);
+    `fetch's label: one read for the one thought, twenty of its parts with the other thought's words, and one for the thoughts superseding those that show a part, each asked once; a thought's parts as fetch shows them, with how many more stand; a group this server does not know not given, and the word kept as data; no hit, no read (${hit?.settled.length} + ${hit?.settledMore}; ${asked.length}/${supersededAsked.length})`);
   // A thought whose parts name no other thought to look up: the superseding read is not made.
   const before = supersededAsked.length;
   const bareLabel = await awaited(settledOnPage(partsStore({}), [{ id: O }]));
@@ -11429,8 +11518,8 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   } catch { /* said by the row below */ } finally { console.error = realError; }
   assert(failed === null && failedAfter === null && ruledOut === null && loggedParts.length === 3
       && loggedParts[0] === "settled: the settled parts read failed (42883): function settled_parts_on(uuid[], integer) does not exist; results carry settled: null" && loggedParts[1].startsWith("settled: the settled parts read failed (42501): permission denied for table thoughts")
-      && loggedParts[2] === "settled: the settled parts read failed (ungranted): this server's role holds no SELECT on settled_parts: preflight's settled parts row has the grant; results carry settled: null"
-      && ruledOutAsked === 0 && PARTS_UNREAD_WHY.no_function === "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
+      && loggedParts[2] === "settled: the settled parts read failed (ungranted): this server's role holds no SELECT on the settled_parts table (a grant of its columns alone is not counted): preflight's settled parts row has the grant; results carry settled: null"
+      && ruledOutAsked === 0 && PARTS_UNREAD_WHY.no_function === "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts), or it is recorded and the function was dropped since (bun db/migrate.ts --reapply runs every file again)",
     `a parts read that fails, on a brain without the function, gives null, not read, and so does a store whose superseding read throws, and one the store answered as ruled out from the catalog, with nothing asked after it; the log says why once a read, a ruled-out one by its reason (${loggedParts.map((l) => l.slice(0, 60)).join(" | ")})`);
   // Review pass 2: a failed read is said once a reason until a read succeeds. Every page read makes this read, so a
   // line a failure was a line a search on a brain before migration 162.
@@ -11464,7 +11553,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     ruledCounts = `${three.every((r) => r === null)}/${afterThree}/${afterOther}/${ruledSaid.length}`;
     await settledOnPage(partsStore({}), [{ id: O }]);
   } catch { /* said by the row below */ } finally { console.error = realError; }
-  assert(ruledCounts === "true/1/2/3" && ruledSaid[0] === "settled: the settled parts read failed (no_function): no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts); results carry settled: null",
+  assert(ruledCounts === "true/1/2/3" && ruledSaid[0] === "settled: the settled parts read failed (no_function): no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts), or it is recorded and the function was dropped since (bun db/migrate.ts --reapply runs every file again); results carry settled: null",
     `a read the catalog rules out is not read and said once a reason, by the line a failed read is said in: three of one reason one line, the other reason a line of its own, and after a read that succeeds the reason is said again (${ruledCounts}; ${(ruledSaid[0] ?? "").slice(0, 70)})`);
   // fetch's fields: only where the thought holds a part, the count of the rest only where there is one, and null when not read.
   reads(() => JSON.stringify(settledResult(null, O)) === '{"settled":null}' && JSON.stringify(settledResult(labelled, N)) === "{}" && JSON.stringify(settledResult({}, O)) === "{}"
@@ -11519,7 +11608,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && fetchedMarked.settled[0].shownBy === "the exporter shipped on Thursday" && fetchedMarked.settled[1].shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday`
       && fetchedMarked.settled[1].statement === "the count stands at 40" && JSON.stringify(fetchedMarked).split(INGESTED_NOTICE).length === 2 && hit!.settled[1].shownBy === "the exporter shipped on Thursday"
       && !("settledNote" in fetchedMarked) && plainFetch.title === "A title" && !("settled" in plainFetch) && !("settledNote" in plainFetch)
-      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why, in a line it writes once for each cause until a read succeeds, so the line may be from an earlier read (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`
+      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
     `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
   // Review pass 3: the title's mark is one helper's, for a related thought and for the thought that shows a part.
@@ -11560,11 +11649,20 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     ["a part whose other thought has no id", reply({ settled: [{ ...whole5[0], by: { ...whole5[0]?.by, id: undefined } }] })],
     ["a part with no words that show it", reply({ settled: [{ ...whole5[0], shownBy: undefined }] })],
     ["a part whose other thought has no title", reply({ settled: [{ ...whole5[0], by: { ...whole5[0]?.by, title: undefined } }] })],
-    ["no list", reply({ settled: { total: 1 } })]];
+    ["no list", reply({ settled: { total: 1 } })],
+    // PR 3c-3's review pass 6 (the review's sweep): every part of the list is asked. Each shape above is one part, so
+    // a reading that asked the first alone passed, and titled a whole part beside one with no words as two parts.
+    ["a whole part, then one with no words that show it", reply({ settled: [whole5[0], { ...whole5[1], shownBy: undefined }] })]];
   const shapes5Off = shapes5.filter(([, r]) => !(r.title === "[settled parts not read] A title" && r.settled === null && r.settledNote === unfitNote && !("settledMore" in r))).map(([name, r]) => `${name}: ${r.title.slice(0, 60)} ${JSON.stringify(r.settled)?.slice(0, 30)}`);
-  assert(shapes5Off.length === 0 && shapes5.length === 10 && whole5.length === 2 && unread.settledNote !== unfitNote && !("settledMore" in unread)
+  assert(shapes5Off.length === 0 && shapes5.length === 11 && whole5.length === 2 && unread.settledNote !== unfitNote && !("settledMore" in unread)
       && asNumber.settled?.length === 2 && (asNumber as { settledMore?: unknown }).settledMore === 2 && fetchedMarked.settled?.length === 2,
     `fetch's title, note and value are one reading: parts or a count this server does not read are said not read in the title, by the note for a form it does not read, with no part and no count in the value and no fault; a read the core did not make keeps its own note; a count that is one rides with its parts (${shapes5Off.join("; ") || `${shapes5.length} shapes, each said not read`})`);
+  // PR 3c-3's review pass 6: nor a count beside parts the core did not read. The count was taken out for a form not
+  // read alone, so `settled: null` beside a count, from a core of another build, kept the count as it came: a number,
+  // a text, one below none, under a comment that said the value carries no count of any.
+  const nullCounted = [reply({ settled: null, settledMore: 5 }), reply({ settled: null, settledMore: "3" }), reply({ settled: null, settledMore: -1 })];
+  assert(nullCounted.every((r) => r.title === "[settled parts not read] A title" && r.settled === null && r.settledNote === unread.settledNote && !("settledMore" in r)) && typeof unread.settledNote === "string",
+    `fetch's value carries no count beside parts the core did not read, whatever came as one, a number, a text or one below none, and the note is the one for a read the core did not make (${nullCounted.map((r) => JSON.stringify((r as { settledMore?: unknown }).settledMore) ?? "no count").join()})`);
 
   // Review pass 3: these rows are a try, so a label that throws or a row that reads past what a value holds is a
   // failed row and not the suite's end with no tally (PR 3c-1's pass did the same for its own). The body is the
@@ -11601,6 +11699,19 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   console.error = (l: unknown) => { leanSaid.push(String(l)); };
   let leanFetch: Awaited<ReturnType<typeof settledOnFetch>> | "threw" = "threw";
   try { leanFetch = await settledOnFetch(partsStore({ [O]: { total: 1, parts: [leanOn] } }), { id: O }); } catch { /* said by the row below */ } finally { console.error = realError; }
+  // Review pass 6: each half of that guard alone. The one part that reached it lacked both the words and the other
+  // thought's first words, so either half taken out, or the two asked together, passed every row.
+  const halfSaid: string[] = [];
+  console.error = (l: unknown) => { halfSaid.push(String(l)); };
+  const halves: unknown[] = [];
+  try {
+    for (const lacks of [(({ shown_by: _w, ...rest }) => rest)(onRow()), (({ other_head: _h, ...rest }) => rest)(onRow())]) {
+      await settledOnPage(partsStore({}), [{ id: O }]);
+      halves.push(await settledOnFetch(partsStore({ [O]: { total: 1, parts: [normalisePartOn(lacks)] } }), { id: O }).catch(() => "threw"));
+    }
+  } finally { console.error = realError; }
+  assert(halves.length === 2 && halves.every((h) => h === null) && halfSaid.length === 2 && halfSaid.every((l) => l.startsWith("settled: the settled parts read failed (no code): the read gave a part without the other thought's words")),
+    `a part read without the other thought's words, or without that thought's first words, each alone, is a failed read too (${halves.map((h) => (h === null ? "null" : "read")).join()}; ${halfSaid.length} line(s))`);
   assert(leanFetch === null && leanSaid.length === 1 && leanSaid[0].startsWith("settled: the settled parts read failed (no code): the read gave a part without the other thought's words"),
     `a fetch whose read gives a part without the other thought's words is not read, and the log says why: no part with empty words (${leanFetch === null ? "null" : JSON.stringify(leanFetch).slice(0, 80)}; ${leanSaid.join(" | ").slice(0, 90)})`);
 
@@ -11609,8 +11720,13 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // failed, because a whole part is built through the mark. A part whose other thought no longer holds the words,
   // on a text edited since it was judged: both reach the page's mark as the row has them, beside a part with neither.
   const flaggedPage = await awaited(settledOnPage(partsStore({ [O]: { total: 1, parts: [normalisePartOn(onRow({ shown_by_in_text: false, holder_edited: true }))] } }), [{ id: O }]));
-  reads(() => flaggedPage?.[O]?.settled[0].shownByInText === false && flaggedPage[O].settled[0].editedSince === true && paged?.[O]?.settled[0].shownByInText === true && paged[O].settled[0].editedSince === false,
-    "a page's mark carries the part's two flags as its row has them: the other thought no longer holding the words that showed it, and the result's text edited since the part was judged");
+  // Review pass 6: and a part with the one flag and not the other. The two fixtures above move the flags as one, so a
+  // mark that read each from the other's column passed this suite whole.
+  const goneOnly = await awaited(settledOnPage(partsStore({ [O]: { total: 1, parts: [normalisePartOn(onRow({ shown_by_in_text: false, holder_edited: false }))] } }), [{ id: O }]));
+  const editedOnly = await awaited(settledOnPage(partsStore({ [O]: { total: 1, parts: [normalisePartOn(onRow({ shown_by_in_text: true, holder_edited: true }))] } }), [{ id: O }]));
+  reads(() => flaggedPage?.[O]?.settled[0].shownByInText === false && flaggedPage[O].settled[0].editedSince === true && paged?.[O]?.settled[0].shownByInText === true && paged[O].settled[0].editedSince === false
+      && goneOnly?.[O]?.settled[0].shownByInText === false && goneOnly[O].settled[0].editedSince === false && editedOnly?.[O]?.settled[0].shownByInText === true && editedOnly[O].settled[0].editedSince === true,
+    "a page's mark carries the part's two flags as its row has them, each apart from the other: the other thought no longer holding the words that showed it, and the result's text edited since the part was judged");
 
   const noteMeta = { type: "note" };
   const hitO = { id: O, content: "Plan for the exporter. We ship the exporter by Friday. The count stands at 40.", metadata: noteMeta, created_at: "2026-11-20T10:00:00.000Z", ...settledLabel(paged, O) };
@@ -11692,7 +11808,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     `a statement that holds a line break, an ID: line and a result's header starts no line of the reply; a long one is cut at 160 characters with an ellipsis and one of 160 is whole; and a statement's own guillemets are shown as single ones, so only a part's quote stands between the marks (${forgedLine.length} characters)`);
   // Not read: the page says so once, and prints no line.
   const unreadHit = { ...hitO, settled: null, settledMore: 0 };
-  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why, in a line it writes once for each cause until a read succeeds, so the line may be from an earlier read (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`;
+  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`;
   // Review pass 5: a value the core sent and this server could not read has a note of its own. It got the note
   // above, which sends the reader to a log that has no line for it and names two causes that are not the cause.
   const UNFIT = "Settled parts were sent in a form this server does not read: a result without a `⚠ Settled in part` line may still hold a settled statement. That is a REST core and an MCP server of different builds; no log has a line for it.";
@@ -11719,6 +11835,12 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const laterPart = (later.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0];
   assert(laterPart !== undefined && laterPart.group === null && laterPart.word === null && laterPart.id === P && later.content[0].text.includes("⚠ Settled in part: «We ship the exporter by Friday» is settled, shown by "),
     "a part whose group and word this server does not know, each a single word: the page's value gives neither, and its line says the statement is settled");
+  // Review pass 6: nor a trust this server does not know, which the value gave as it came (the listing's value picks
+  // a side's trust by the trust words; a page's did not).
+  const oddTrust = searched([{ ...hitO, settled: [{ ...hitO.settled![0], by: { ...hitO.settled![0].by, trust: "godlike" } }], settledMore: 0 }]);
+  const oddTrustPart = (oddTrust.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0];
+  assert(oddTrustPart !== undefined && oddTrustPart.by.trust === null && oddTrustPart.by.id === N && oddTrust.content[0].text.includes("⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by "),
+    "a part whose showing thought's trust is no word this server knows: the page's value gives no trust, and its line is printed");
   // Review pass 2: the text half takes `settled` as the value half does. Any value that was no array threw there, and
   // the whole reply became the tool's fault: a count, which plan_context's lean value gives under the same name,
   // prints no line and is said not read (review pass 3: it printed no note, where the value said null); and a part
@@ -11749,6 +11871,12 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     // …and parts that are not read beside a count that is one: the value carries no count of the rest then (it
     // carried the count the core sent, 3 beside null).
     ["a null among the parts, beside a count of three", [null], 3],
+    // Review pass 6. The half of a part the value gives and the line does not read was not asked, and rode in as
+    // sent; an id in capitals passed and was then looked up as written; and a count stood beside no part.
+    ["a part whose own id is a number", [{ ...part0, id: 5 }], 0], ["a part of neither thought of its pair", [{ ...part0, otherIs: "sideways" }], 0],
+    ["a time of acceptance that is a number", [{ ...part0, acceptedAt: 7 }], 0], ["a showing thought's time that is an object", [{ ...part0, by: { ...part0.by, created_at: {} } }], 0],
+    ["a showing thought's trust that is a number", [{ ...part0, by: { ...part0.by, trust: 7 } }], 0], ["a showing thought's id in capitals", [{ ...part0, by: { ...part0.by, id: N.toUpperCase() } }], 0],
+    ["a superseder's id in capitals", [{ ...part0, by: { ...part0.by, supersededBy: W.toUpperCase() } }], 0], ["no part beside a count of two", [], 2],
     // Review pass 5. A count of null, which is how JSON carries a count that was no number: the line read it as
     // none more and printed, while the note and the value read it as no count. And an id asked to be an id: a text
     // was enough, so one holding a line break began lines of its own in the reply, and an empty one printed
@@ -11781,7 +11909,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // count that is not given as none more.
   const { settledMore: _countless, ...noCount } = { ...hitO, settled: [part0] };
   const countless = linesOf(searched([noCount])).find((l) => l.includes("Settled in part")) ?? "";
-  assert(offSaid.length === 0 && offShapes.length === 24 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),
+  assert(offSaid.length === 0 && offShapes.length === 32 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),
     `a \`settled\` that is no list of parts, whose count is no count, or that names a thought by what is no id, is not read, on each of the four pages: no line, the note for a form this server does not read, once, null in the value, and the page answers; a part with no count given reads as none more (${offSaid.join("; ") || `${offShapes.length} shapes, each said not read`})`);
   // Review pass 3, what no row held of the pages' value and of two pages' lines (six mutants passed every suite). The
   // value's `otherIs` and `shownByInText` were each read at one value. A result whose core sends no `settled` at all,
@@ -11856,11 +11984,16 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     // Review pass 5: nor does a rejection that cannot be made text throw inside the catch: an object with no
     // prototype, and a code whose toString is no function. Each is not read.
     const unmade = [await rejecting(Object.create(null)), await rejecting({ errno: { toString: 1 }, message: "m" })];
-    keyCounts = `${alike}/${unlike}/${cut === `settled: the settled parts read failed (08006): ${"m".repeat(200)}; results carry settled: null`}/${bare.join()}/${bareSaid}/${unmade.join()}`;
+    // Review pass 6: nor does one whose own fields throw as they are read, which stood outside the guard: a code's
+    // getter, a message's getter, and a revoked proxy. Each is not read.
+    const gone = Proxy.revocable({}, {});
+    gone.revoke();
+    const thrown = [await rejecting({ get errno(): unknown { throw new Error("no code to read"); }, message: "m" }), await rejecting({ errno: "57014", get message(): unknown { throw new Error("no words to read"); } }), await rejecting(gone.proxy)];
+    keyCounts = `${alike}/${unlike}/${cut === `settled: the settled parts read failed (08006): ${"m".repeat(200)}; results carry settled: null`}/${bare.join()}/${bareSaid}/${unmade.join()}/${thrown.join()}`;
     await settledOnPage(partsStore({}), [{ id: O }]);
   } catch (e) { keyCounts = `threw: ${String(e).slice(0, 80)}`; } finally { console.error = realError; }
-  assert(keyCounts === "1/2/true/null,null/(no code): undefined|(no code): null/null,null",
-    `a reason is the code and the first 80 characters of the message, each half of it; the line's message is cut at 200 characters; a rejection that is no object is not read and said; and one that cannot be made text is not read either (${keyCounts})`);
+  assert(keyCounts === "1/2/true/null,null/(no code): undefined|(no code): null/null,null/null,null,null",
+    `a reason is the code and the first 80 characters of the message, each half of it; the line's message is cut at 200 characters; a rejection that is no object is not read and said; one that cannot be made text is not read either; nor is one whose code or message throws as it is read, or a revoked proxy (${keyCounts})`);
   // Review pass 4: the stated-status label's own said-once, which review pass 3 rebuilt on the store's rule with no
   // row that reads it. Said once a code until its own read succeeds; a brain before 095 (42883) never; and another
   // label's read that succeeds leaves it as it was, as its own reads leave the others'.
@@ -11871,6 +12004,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   try {
     labelReadOk();
     labelReadFailed("55P03", "canceling statement due to lock timeout"); labelReadFailed("55P03", "canceling statement due to lock timeout");
+    // Review pass 6: and under other words. Every repeat carried one message, so the label keyed on the code and the
+    // message's head, as the settled label is, passed this row.
+    labelReadFailed("55P03", "another message under the same code");
     labelReadFailed("42883", "function ticket_status_inputs(uuid[], text[]) does not exist");
     const once = warned.length;
     await settledOnPage(partsStore({}), [{ id: O }]);
@@ -11892,7 +12028,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
 
 console.log("\n[39] The validity read's partly settled mark in the value and the words (SMD-4446 PR 3c-3, migration 163): the database's {total, parts} read whole into the pages' names, the rest counted; none an empty list; null and an answer without the key both not read; a mark or a part this server cannot read a fault that carries nothing of the row; the text's mark beside the state, its part lines, and a note a cause where the parts were not read");
 {
-  const { normaliseValidity, VALIDITY_PARTS } = await import("./validity.ts");
+  const { normaliseValidity, VALIDITY_PARTS, MARK_READ_FAILED } = await import("./validity.ts");
   const { renderValidity } = await import("./render.ts");
   const { readdirSync, readFileSync } = await import("node:fs");
   // The mark's file, by its name in the tree: the note names its number and its path, and a renumber that leaves the
@@ -11993,7 +12129,7 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   const NOT_RUN_HEAD = "Partly settled not read: the brain's read of the parts standing on a thought could not be run, so whether a statement of the thought is settled is not known; it may hold one.";
   // Review pass 5: a function away and one closed are read from the error's code alone, and another fault under the
   // read raises the same code. Their notes say where what Postgres said is; a lock's, whose code is its own, does not.
-  const SAID_IN_LOG = "That is read from Postgres's error code alone: if the remedy does not mend it, the server's log has what Postgres said, in a line written once for each cause until a read of the parts succeeds.";
+  const SAID_IN_LOG = "That is read from Postgres's error code alone: if the remedy does not mend it, the server's log has what Postgres said, in a line written once for each reason until a read of the parts succeeds, twenty reasons at most.";
   const UNREAD_MISSING = `${NOT_RUN_HEAD} Migration ${ON_FILE.slice(0, 3)}'s settled_parts_on, or a function under it, is missing, which \`cd db && bun migrate.ts --url <url> --reapply\` puts back. ${SAID_IN_LOG}`;
   const UNREAD_REFUSED = `${NOT_RUN_HEAD} Migration ${ON_FILE.slice(0, 3)}'s settled_parts_on, or a function under it, is closed to the server's role, which a grant of EXECUTE mends: preflight's validity row names the function. ${SAID_IN_LOG}`;
   const UNREAD_LOCK = "Partly settled not read: the brain's read of the parts standing on a thought waited on a lock past the 200 ms it gives one, so whether a statement of the thought is settled is not known; it may hold one. Nothing is missing: a migration or a table's maintenance holds the lock, and a call made once it is gone reads the parts.";
@@ -12078,6 +12214,14 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   assert(byState.length === 0 && said4 === "role | no_mark | role,no_mark |  |  | threw: thought_validity answered a reason for an unread mark this server does not read | threw: thought_validity answered a reason for an unread mark this server does not read"
       && unnamed.every((l) => l === UNREAD_READ),
     `the call says why its mark was not read, and the reply says that cause's note alone: a function away, EXECUTE refused, a lock's timeout, each from the state the brain's read gave, the role and a read from before the mark by what the answer holds, and none where the mark was read or no thought was found; a state this server was not told of is no answer it reads; a value that names no cause gets the note for all three (${byState.join("; ") || "three states, each its note"}; ${said4.slice(0, 60)})`);
+  // Review pass 6: a value that names several of the three gets the first one's note, by the order the list is written
+  // in: missing, refused, lock. The list was the values of an object keyed by state, and JavaScript gives the keys
+  // that are whole numbers first and by number, so refused (42501) stood before missing (42883): a value naming
+  // both got the closed function's note. This release's core names one a call.
+  const several = (causes: string[]) => { try { return renderValidity({ ok: true, value: { cap: 100, thoughts: norm([dbThought(T1, null)]), settledUnread: causes } } as never).content[0].text.split("\n")[1]; } catch { return "threw"; } };
+  assert(MARK_READ_FAILED.join() === "missing,refused,lock" && several(["refused", "missing"]) === UNREAD_MISSING && several(["lock", "refused"]) === UNREAD_REFUSED
+      && several(["lock", "missing", "refused"]) === UNREAD_MISSING && several(["lock"]) === UNREAD_LOCK,
+    `the causes of a read tried and not made are listed in the order written, and a value that names several gets the first one's note: missing before refused, refused before a lock (${MARK_READ_FAILED.join()}; ${several(["refused", "missing"])?.slice(60, 130)})`);
   // Review pass 5: the value's reading of the role's cause is `part` among what was not read, as the reply's is. No
   // row held it: with any kind unread taken for the role, every row passed. A thought whose role could not read its
   // lineage, the mark read, names no cause; with the mark not read for a lock, the lock alone.
@@ -12094,6 +12238,20 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   assert(roleOnly[1] === UNREAD_ROLE && roleOnly[2] === NOT_READ(T1) && roleOnly.filter((l) => l.startsWith("Partly settled")).length === 1
       && noMarkOnly[1] === UNREAD_NO_MARK && noMarkOnly[2] === NOT_READ(T1) && line(noMarkOnly, 3) === "  not read: lineage" && noMarkOnly.filter((l) => l.startsWith("Partly settled")).length === 1,
     `the note says which it was: a role that may not read the parts' table, or an answer with no mark, whose note names the mark's file as the tree numbers it (${MARK_FILE}) and the command for each of its two states, the second a re-apply since a plain run skips a recorded file; neither note is said for the other's cause`);
+  // Review pass 6 (the review's sweep), two branches no row held. The role's note beside an older core's: a value
+  // with neither key, from a role that may not read the parts, gets both notes (with the role's dropped there, every
+  // row passed). And the mark's place on the line of a thought whose state is unknown: after its found level, which
+  // belongs to the state (with the mark put before it, every row passed).
+  const olderAndRole = (() => {
+    try {
+      const old = norm([dbThought(T1, { total: 0, parts: [] }, { unread: ["part"] })]).map((th) => { const { settled: _s, settledMore: _m, ...validity } = th.validity; return { ...th, validity }; });
+      return renderValidity({ ok: true, value: { cap: 100, thoughts: old } } as never).content[0].text.split("\n");
+    } catch (e) { return [`threw: ${(e as Error).message}`]; }
+  })();
+  const unknownMarked = lines([dbThought(T1, undefined, { validity: { state: "unknown", found: "superseded", records: [], settled: { total: 1, parts: [dbPart()] } } })]);
+  assert(olderAndRole[1] === UNREAD_ROLE && olderAndRole[2] === UNREAD_OLDER_CORE && olderAndRole.filter((l) => l.startsWith("Partly settled not read")).length === 2
+      && unknownMarked.includes(`- ${T1}: validity unknown (found superseded), partly settled (1 part); review none; freshness none; version ffffffffffff, seq 7`),
+    `an older core's answer from a role that may not read the parts gets both notes, the role's first; and the mark follows an unknown state's found level (${olderAndRole.filter((l) => l.startsWith("Partly settled not read")).length} notes; ${unknownMarked.find((l) => l.startsWith("- ")) ?? "no line"})`);
   // No part anywhere: neither note, and the reply is as it was before the file.
   const plain = lines([dbThought(T1, { total: 0, parts: [] }), { id: T2, found: false, forgotten: false, forgotten_at: null, unread: [] }]);
   assert(plain.length === 3 && plain[1] === `- ${T1}: validity unchallenged; review none; freshness none; version ffffffffffff, seq 7` && plain[2] === `- ${T2}: not a thought` && !plain.join("\n").includes("artly settled"),
@@ -12138,16 +12296,25 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
     ["a count sent as text", rawText([goodPart], "2")],
     ["a part with no id", rawText([{ ...goodPart, id: undefined }])], ["a part whose other thought is null", rawText([{ ...goodPart, by: null }])], ["a part whose other thought has no id", rawText([{ ...goodPart, by: {} }])],
     ["a part not said edited or not", rawText([{ ...goodPart, editedSince: undefined }])], ["a count of two and a half", rawText([goodPart], 2.5)], ["a count below none", rawText([goodPart], -1)],
-    ["a time that is a number", rawText([{ ...goodPart, acceptedAt: 5 }])], ["a time that is an object", rawText([{ ...goodPart, acceptedAt: {} }])]];
+    ["a time that is a number", rawText([{ ...goodPart, acceptedAt: 5 }])], ["a time that is an object", rawText([{ ...goodPart, acceptedAt: {} }])],
+    // Review pass 6: each id is asked to be an id as a core writes one, the pages' pattern. A text was enough, and
+    // the line printed it cut to one line: an empty one printed "shown by , the newer of the pair" under a count
+    // that said the mark was read, and free text printed as an id.
+    ["a part's id that holds a line break", rawText([{ ...goodPart, id: `${P}\n- ${T2}: validity superseded` }])], ["a showing thought's id that holds a line break", rawText([{ ...goodPart, by: { id: `${N}\n- ${T3}: validity superseded` } }])],
+    ["a part's id that is empty", rawText([{ ...goodPart, id: "" }])], ["a showing thought's id that is free text", rawText([{ ...goodPart, by: { id: "the thought about the exporter" } }])],
+    ["a part's id in capitals", rawText([{ ...goodPart, id: P.toUpperCase() }])], ["a showing thought's id in capitals", rawText([{ ...goodPart, by: { id: N.toUpperCase() } }])],
+    // …and every element of the list is asked (the review's sweep: each shape above is one element, so a reading
+    // that asked the first alone passed, and a part followed by a null threw for the whole reply).
+    ["a part, then a null", rawText([goodPart, null])]];
   const shapesOff = shapes.filter(([, t]) => !(t.split("\n")[1] === UNREAD_SHAPE && t.includes(`- ${T1}: validity unchallenged, partly settled not read; review none`) && !t.includes("  - settled part")
     && t.split("\n").filter((l) => l.startsWith("Partly settled")).length === 1 && !t.includes("undefined"))).map(([name, t]) => `${name}: ${t.split("\n")[1]?.slice(0, 70)}`);
-  // A line prints each id and the time on the line they are on: one that holds a line break, from a core of another
-  // release, begins no line of the reply.
+  // A line prints the time on the line it is on: one that holds a line break, from a core of another release, begins
+  // no line of the reply. (Review pass 6: the two ids rode this row too, and are shapes above now.)
   const BROKEN = `2026-11-28T09:00:00.123Z\n- ${T2}: validity superseded`;
-  const brokenLines = rawText([{ ...goodPart, id: `${P}\n- ${T2}: validity superseded`, by: { id: `${N}\n- ${T3}: validity superseded` }, acceptedAt: BROKEN }]).split("\n");
-  assert(shapesOff.length === 0 && shapes.length === 15 && rawText([goodPart], 2).includes("partly settled (3 parts)") && rawText({ total: 1 }, 0, ["part"]).split("\n").slice(1, 3).join("|") === `${UNREAD_ROLE}|${UNREAD_SHAPE}`
+  const brokenLines = rawText([{ ...goodPart, acceptedAt: BROKEN }]).split("\n");
+  assert(shapesOff.length === 0 && shapes.length === 22 && rawText([goodPart], 2).includes("partly settled (3 parts)") && rawText({ total: 1 }, 0, ["part"]).split("\n").slice(1, 3).join("|") === `${UNREAD_ROLE}|${UNREAD_SHAPE}`
       && brokenLines.filter((l) => l.startsWith("- ")).length === 1 && brokenLines.filter((l) => l.startsWith("  - settled part")).length === 1,
-    `a mark this server did not normalise and does not read, an object, a list of anything but parts, or a count that is no number, is said not read by its own note, with no part line, no fault and no other cause's note; one this server reads is counted; and a role's note stands beside it where both hold (${shapesOff.join("; ") || `${shapes.length} shapes, each said not read`})`);
+    `a mark this server did not normalise and does not read, an object, a list in which anything is no part, a part whose id or whose showing thought's id is no id, or a count that is no number, is said not read by its own note, with no part line, no fault and no other cause's note; one this server reads is counted; a role's note stands beside it where both hold; and a time that holds a line break begins no line (${shapesOff.join("; ") || `${shapes.length} shapes, each said not read`})`);
   // Review pass 5: the mark's part carries the id alone of the thought that shows it, so the line prints no
   // superseder. One that a core of another release sent was read through the pages' marks and printed as it came: a
   // line break in it began a line that read as another thought's, and a number printed as an id. And a list of parts
@@ -12202,9 +12369,11 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   // - A call that found no thought forgets nothing. It names no cause, and "no cause" was taken for "the mark was
   //   read": on a brain whose every read of the parts fails, each validity call for an id that is no thought made
   //   the next failure a line in the log again.
-  // - The failure is kept under the settled label's name, by the key the pages' read keeps one by: what a page said
-  //   is not said again by a validity call, and a validity call whose mark was read makes the page's next one said.
-  //   With a label of the validity read's own, every row passed.
+  // - The failure is kept under the settled label's name, by the key a page's thrown failure is kept by: what a page
+  //   said of one is not said again by a validity call, and a validity call whose mark was read makes the page's
+  //   next one said. With a label of the validity read's own, every row passed. (Review pass 6: the page here is
+  //   this suite calling the rule with that key. The row after this one makes a page's read, and holds what the key
+  //   is not.)
   // - Once a REASON: a second cause under one SQLSTATE is said, and so is the same words under another state. With
   //   the key cut to the state, or to the words, or made one constant, every row passed.
   const { SETTLED_LABEL: LABEL39, settledReason: reason39 } = await import("./core/settled.ts");
@@ -12235,7 +12404,54 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
     core5 = `${pageSaid}/${afterPage}/${afterWords}/${afterState}/${afterNoneFound}/${pageAgain}`;
   } catch (e) { core5 = `threw: ${String(e).slice(0, 80)}`; } finally { console.error = realError39; readAgain39(LABEL39); }
   assert(core5 === "true/0/1/2/2/true",
-    `the core keeps a failed read of the mark under the settled label's name, by the pages' key: what a page said is not said again, a second cause under one state is said once and so is the same words under another state, a call that found no thought forgets none of it, and a call whose mark was read makes the page's next failure said (${core5}; ${coreSaid5.length} lines)`);
+    `the core keeps a failed read of the mark under the settled label's name, by the key of a page's thrown failure: what a page said is not said again, a second cause under one state is said once and so is the same words under another state, a call that found no thought forgets none of it, and a call whose mark was read makes the page's next failure said (${core5}; ${coreSaid5.length} lines)`);
+  // Review pass 6, what that row did not hold.
+  // - A page's read. The "page" above is this suite calling the said-once rule with the key function under test, so a
+  //   validity key typed again with its words cut at 40 passed every row. Here the label's own reader is called
+  //   over a store whose statement Postgres refuses: what it said, a validity call with the same state and words
+  //   does not say again.
+  // - What the key is not. A read the catalog rules out is kept under the catalog's word, which the pages' store
+  //   alone asks. After a page said `no_function`, a validity call's 42883 is said too: a line each for the one
+  //   cause. Pass 5 wrote "the same key" of every failure.
+  // - The forgetting rule's two halves. An answer with no mark, a thought_validity from before the mark's file,
+  //   forgets nothing (with "not null" for "a list", every row passed); and a call that found one thought with its
+  //   mark and missed another forgets (with "every thought asked" for "some found thought", every row passed).
+  const { settledOnPage: pageRead39 } = await import("./core/settled.ts");
+  const MISSING39 = "function settled_parts_on(uuid[], integer) does not exist";
+  const coreSaid6: string[] = [];
+  console.error = (l: unknown) => { coreSaid6.push(String(l)); };
+  let core6 = "threw";
+  try {
+    let answer: unknown = {};
+    const core = coreFor39({ env: () => ({}) as never, store: async () => ({ thoughtValidity: async () => answer }) as never, door: "test" });
+    const ask = async () => { await core.validity({ name: "reader", scope: "read" } as never, { ids: [T1, T2] }); };
+    const failed = () => ({ ok: true, cap: 100, thoughts: norm([dbThought(T1, null)]), settledUnread: ["missing"], markFailed: { state: "42883", message: MISSING39 } });
+    const refusing = { settledPartsAmong: async () => { throw Object.assign(new Error(MISSING39), { errno: "42883" }); }, supersededAmong: async () => ({}) };
+    const ruledOut = { settledPartsAmong: async () => ({ unread: "no_function", parts: {} }), supersededAmong: async () => ({}) };
+    readAgain39(LABEL39);
+    const paged = await pageRead39(refusing as never, [{ id: T1 }]);
+    const pageSaid6 = coreSaid6.length;
+    answer = failed(); await ask();
+    const sameKey = coreSaid6.length;
+    await pageRead39(ruledOut as never, [{ id: T1 }]);
+    const catalogWord = coreSaid6.length;
+    readAgain39(LABEL39);
+    await pageRead39(ruledOut as never, [{ id: T1 }]);
+    answer = failed(); await ask();
+    const lineEach = coreSaid6.length - catalogWord;
+    const before = coreSaid6.length;
+    answer = { ok: true, cap: 100, thoughts: norm([dbThought(T1, undefined)]), settledUnread: ["no_mark"] }; await ask();
+    answer = failed(); await ask();
+    const afterNoMark = coreSaid6.length - before;
+    answer = { ok: true, cap: 100, thoughts: [...norm([dbThought(T1, { total: 0, parts: [] })]), { id: T2, found: false, forgotten: false, forgottenAt: null, unread: [] }] }; await ask();
+    answer = failed(); await ask();
+    const afterOneFound = coreSaid6.length - before;
+    core6 = `${paged === null}/${pageSaid6}/${sameKey}/${catalogWord}/${lineEach}/${afterNoMark}/${afterOneFound}`;
+  } catch (e) { core6 = `threw: ${String(e).slice(0, 80)}`; } finally { console.error = realError39; readAgain39(LABEL39); }
+  assert(core6 === "true/1/1/2/2/0/1" && coreSaid6[0] === `settled: the settled parts read failed (42883): ${MISSING39}; results carry settled: null`
+      && (coreSaid6[1] ?? "").startsWith("settled: the settled parts read failed (no_function): no settled_parts_on is on this brain: ")
+      && coreSaid6[3] === `validity: the partly settled mark's read failed (42883): ${MISSING39}; thoughts carry settled: null`,
+    `a failure a page's read threw is not said again by a validity call whose mark failed the same way; a read the catalog rules out is kept under the catalog's word, so a function that is away is a line from each; an answer with no mark forgets nothing, and a call that found one thought with its mark beside one it missed forgets (${core6}; ${coreSaid6.length} lines)`);
   // The value is the read's JSON: the mark rides in it as normalised; and a value with no mark at all (a REST core
   // from before the mark, behind this renderer) is said not read, never a fault. A read or a renderer that throws on
   // either is this row's failure, not the suite's end.
@@ -12588,12 +12804,17 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && emptyPage(`status=accepted&after=${cursor}`).empty === "No more accepted settled parts past this page." && emptyPage(`status=all&after=${cursor}`).empty === "No more settled parts past this page.",
     `an empty page says which empty it is: none in the status asked, or the walk's end past a cursor (${emptyPage("").empty} | ${emptyPage(`status=accepted&after=${cursor}`).empty})`);
 
-  // Review pass 5. What is asked of a text is what is printed of it. A thought's whole cleaned head was asked whether
-  // it shows anything and its first 99 code points printed: a head of 99 or more unseen characters followed by words
-  // was a link of an ellipsis alone, which names nothing. A decider's name was cut at 80 and then asked, and the
-  // cut's own ellipsis is a character a reader can see: a name of 81 or more unseen characters was a name of "…".
-  // The row's own rule (PR 3a-1's) now gives the page no reviewer for such a name, so the page's rule is asked with
-  // a reviewer handed to it, as a core before that pass gives one.
+  // Review pass 5. What is asked of a thought's first words is what is printed of them. The whole cleaned head was
+  // asked whether it shows anything and its first 99 code points printed: a head of 99 or more unseen characters
+  // followed by words was a link of an ellipsis alone, which names nothing.
+  // A decider's name is asked whole, as the row holds it: the listing's rule since PR 3a-1's review pass 6
+  // (render.ts's nameShown), which the page follows. This cut's review pass 5 asked what is kept of it after the
+  // cut (the cut's own ellipsis is a character a reader can see, and a name of 81 or more unseen characters had
+  // been a name of "…"), and so answered apart from the row for a name whose first characters show nothing and a
+  // later one something: a reviewer to the row, nobody to the page. Such a name is somebody's to both now, printed
+  // as the page cuts a line, and one of unseen characters alone is nobody however long. The row's own rule gives
+  // the page no reviewer for a name that shows nothing, so the page's rule is asked with a reviewer handed to it,
+  // as a core before that pass gives one.
   const ZWSP = ch(0x200b);
   const begins = (n: number, more = false) => gui.beginsShown(`${ZWSP.repeat(n)}Release notes`, more);
   const handed = (name: string) => gui.partRow({ ...part(DECIDED), reviewer: { name, agentRecorded: false, kind: null, kindNow: null } } as never).decidedBy;
@@ -12601,9 +12822,8 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && gui.beginsShown(`${ZWSP.repeat(98)}R`, false) === `${ZWSP.repeat(98)}R` && gui.beginsShown(`${ZWSP.repeat(98)}R`, true) === `${ZWSP.repeat(98)}R…`
       && [1, 79, 80, 81, 200].every((n) => handed(ZWSP.repeat(n)) === "not recorded: no actor named the decision")
       && handed(`${ZWSP.repeat(78)}k${"x".repeat(40)}`) === `${ZWSP.repeat(78)}k…, no agent id recorded` && handed(`${ZWSP.repeat(79)}k`) === `${ZWSP.repeat(79)}k, no agent id recorded`
-      && handed(`${ZWSP.repeat(79)}k${"x".repeat(40)}`) === "not recorded: no actor named the decision"
-      && gui.seenLine("  a  b ", 80) === "a b" && gui.seenLine(null, 80) === "" && gui.seenLine("abcdef", 4) === "abc…" && gui.seenLine(`${ZWSP.repeat(3)}abc`, 4) === "",
-    `a thought's first words and a decider's name are asked whether they show anything on what is printed of them: unseen characters to the cut and words past it are no first words and no name, and the cut's own mark is not a character of the text (${JSON.stringify([97, 98, 99].map((n) => begins(n).replace(/\u200b/g, "")))}; ${handed(ZWSP.repeat(81))})`);
+      && handed(`${ZWSP.repeat(79)}k${"x".repeat(40)}`) === `${ZWSP.repeat(79)}…, no agent id recorded`,
+    `a thought's first words are asked whether they show anything on what is printed of them: unseen characters to the cut and words past it are no first words, and the cut's own mark is not a character of the text; a decider's name is asked whole and printed as the page cuts a line: one of unseen characters alone is nobody however long, and one that shows a letter past the cut is a name (${JSON.stringify([97, 98, 99].map((n) => begins(n).replace(/\u200b/g, "")))}; ${handed(ZWSP.repeat(81))}; ${String(handed(`${ZWSP.repeat(79)}k${"x".repeat(40)}`)).replace(/\u200b/g, "")})`);
   // One reader of a cursor off an address for both lists, trimmed as the core's reader trims one. The thoughts page
   // read `after` and each entry of its trail untrimmed, under a comment that called the two pages' rule one: white
   // space at a cursor's edge opened page one with the damaged address kept, and a trail entry so damaged was dropped,

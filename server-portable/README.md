@@ -911,12 +911,16 @@ alone where the read's error was a lock's timeout (its SQLSTATE, 55P03, not
 the message's words). It skips before 151. And it **fails**, which
 stops a start, where `settled_parts` is missing from `public` though the
 ledger records 151: every read and write of a settled part faults there. Its
-remedy leads with the rename: where the table still stands under another
-name, rename it back and run nothing more, since the migrator's re-run beside
-it makes a new, empty table without the old one's indexes; where it stands
-under no name, the re-run. Where the role cannot
-read the ledger the same state is a warning that names both remedies
-(review passes 3 and 4). A question to the catalog that fails is a warning
+remedy leads with putting the table back: where it still stands under
+another name or in another schema, rename it or move it back and run nothing
+more, since the migrator's re-run beside it makes a new, empty table. Beside
+a renamed table that one lacks the old one's indexes, and every part's write
+fails; beside a table in another schema it is whole, this row then reads ok
+over it, and the parts stay where they are (review pass 6, run on PostgreSQL
+16: the remedy named the rename alone). Where it stands under no name and in
+no schema, the re-run. Where the role cannot read the ledger the same state
+is a warning whose remedy gives all three: the table put back, else the file
+applied, else the re-run (review passes 3 and 4). A question to the catalog that fails is a warning
 with its message, and a table made between the run's two reads of it is a
 warning to run again (review pass 5).
 `Findings` is what became of the findings board-sync posted to the board
@@ -977,7 +981,8 @@ than waiting again. The
 read is one transaction whose statements are capped at 800 ms and whose lock
 waits at 300 ms (never above a stricter setting the role already has), a read
 that does not answer is named in `unread` with its reason (`refused`,
-`timeout`, `deadline`, `invisible`, `error`), the facts read by the deadline
+`timeout`, `deadline`, `invisible`, `error`), its message's first line and,
+where its error carried one, its `sqlstate`, the facts read by the deadline
 are kept, and a database whose catalog has not answered by then is
 `database.error`. Concurrent probes share one read, and requests of one key share
 one agent-registry lookup (at /health and the MCP route alike), so a burst during
@@ -1200,7 +1205,8 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
     the title, by a note of their own that names no log, and the reply then carries `settled: null` and no count.
     The title, the note and the value are one reading, the pages' with the part whole (PR 3c-3's review pass 5: a
     count that was no count was said not read over a reply that carried the parts whole, and a list holding a null
-    threw for the whole reply).
+    threw for the whole reply). Nor does a reply whose parts the core did not read carry a count: one sent beside
+    `settled: null`, by a core of another build, is left out (PR 3c-3's review pass 6: it rode as it came).
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
   - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
     mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
@@ -1224,14 +1230,18 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on. The log
     says why once a reason, until a read succeeds: every page read asks, so a line a read would be a line a search
     (review pass 2). A reason is the error's code and the head of its message, so a second cause under one code
-    is said too (review pass 3). The page's note says the log has the cause, in the words fetch's note says it.
+    is said too (review pass 3), and one cause can be said under two; the log keeps twenty reasons, and a
+    twenty-first is not written until a read succeeds (review pass 6: the note promised a line for each cause).
+    The page's note says the log has the cause, in the words fetch's note says it.
   - **A part of another core's shape is not read either.** Over MCP a result's parts are taken whole or not at all:
-    each part's statement, both flags, the showing thought's id and its superseder, each an id, and the count of the
-    rest. One that does not fit prints no line, and the page answers and says the parts were sent in a form this
-    server does not read: a REST core and an MCP server of different builds, which no log has a line for (review
-    pass 4: a part was taken on two fields, and one of another shape printed a mark it does not have or failed the
-    page; review pass 5: one reading of a result for its line, the notes and the value, a count of null no count,
-    and that note in place of the one that names the log).
+    each part's statement, both flags, its own id, the showing thought's id and its superseder, each an id in lower
+    case, which thought of the pair shows it, the times and the trust as texts or none, and the count of the rest,
+    which stands only beside the parts shown (review pass 6: the value's half rode in unasked). One that does not
+    fit prints no line, and the page answers and says the parts were sent in a form this server does not read: a
+    REST core and an MCP server of different builds, which no log has a line for (review pass 4: a part was taken
+    on two fields, and one of another shape printed a mark it does not have or failed the page; review pass 5: one
+    reading of a result for its line, the notes and the value, a count of null no count, and that note in place of
+    the one that names the log).
 - **`plan_context`'s knowledge hits** are `search_thoughts`' hits: they print the same line, held to the reply's
   budget (one part a hit, its statement as one line, cut to 80 characters and an ellipsis where it is longer, the
   rest counted), and its lean value counts the parts on each by the same reading (`settled`, null when not read).
@@ -1241,9 +1251,12 @@ The read needs SELECT on `settled_parts`, which the server group holds since 151
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
 remembers for a minute that it could read, so neither sends a statement to fail at every fetch and every page read
 (PR 3c-1's review pass 4). It asks for the function by its name, so a brain whose later migration widened the read
-is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it forgets what
-it remembered only where a statement's failure says the catalog's answer has changed, the function gone or the
-table's grant (PR 3c-1's review pass 5).
+is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it asks the
+catalog again only where a statement's failure may say its answer has changed, a function not there or a privilege
+refused (PR 3c-1's review pass 5), and once for the same failure: where the catalog still says the read can be
+made, as with EXECUTE revoked on the function or a helper of it gone, that failure does not ask it again within
+the minute (PR 3c-1's review pass 6). The grant it asks after is the table's own `SELECT`; a role granted the
+read's columns alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 
@@ -2046,10 +2059,16 @@ REST and MCP alike:
     `no_mark`, `missing`, `refused`, `lock`. It is absent where the mark was read, and
     where no thought was found. The brain's read gives the state where it was tried and
     could not be made, and the core says the failure once a reason in its log, as `fetch`
-    and the pages say theirs: under the same label and by the same key, so a failure one
-    of them said is not said again by another. What was said is forgotten where a found
-    thought carries its mark, and a call that found no thought forgets nothing (review
-    pass 5: such a call made every lasting failure a line in the log again).
+    and the pages say theirs: under the same label, and by the key a page's thrown failure
+    is kept by, so a failure Postgres raised that one of them said is not said again by
+    another. A read the catalog rules out is kept under the catalog's word, which the
+    pages' store alone asks: where 162's function itself is away the pages say
+    `no_function` and a validity call Postgres's 42883, a line each (review pass 6: this
+    said "by the same key" of every failure). The log keeps twenty reasons until a read of
+    the parts succeeds. What was said is forgotten where a found thought carries its mark,
+    and a call that found no thought forgets nothing (review pass 5: such a call made
+    every lasting failure a line in the log again); since review pass 6 the brain's read
+    makes no read of the parts for such a call.
     (Review pass 4: the causes were the answer's shape to tell, an absent key against a
     null one, which only MCP's text decoded; a function away and one closed answered
     alike; and a lock's timeout, which 162's read raises since PR 3c-1's fourth pass,
@@ -2067,9 +2086,13 @@ REST and MCP alike:
     each with its own remedy: a re-run for a function that is away, a grant for one that
     is closed, and for a lock that nothing is missing. The first two are read from
     Postgres's error code alone, which another fault under that read can raise too, so
-    each says that the server's log has what Postgres said (review pass 5). A part's line
-    names no superseder for the thought that shows it: the mark carries that thought's id
-    alone.
+    each says that the server's log has what Postgres said (review pass 5), in a line
+    written once for each reason, twenty reasons at most (review pass 6: "once for each
+    cause"). A value that names several of the three gets the first one's note, in the
+    order `missing`, `refused`, `lock`. A part's line names no superseder for the thought
+    that shows it: the mark carries that thought's id alone. A part whose id, or whose
+    showing thought's id, is no id in lower case makes the mark a shape this server does
+    not read, as on a page (review pass 6: a text was enough, and an empty one printed).
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

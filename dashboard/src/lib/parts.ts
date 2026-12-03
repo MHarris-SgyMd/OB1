@@ -123,17 +123,6 @@ export function shownLine(text: string | null | undefined, max: number): string 
 }
 
 /**
- * shownLine, or nothing where what it would print of the text shows nothing a reader can see (one-line.ts's
- * visibleIn). The cut's own ellipsis is the page's mark and no character of the text. Review pass 5: a decider's name
- * was cut and then asked, so one of 81 or more unseen characters was printed as a name of "…".
- */
-export function seenLine(text: string | null | undefined, max: number): string {
-	const points = [...oneLine(text ?? '')];
-	const kept = (points.length <= max ? points : points.slice(0, max - 1)).join('');
-	return visibleIn(kept) ? (points.length <= max ? kept : `${kept}…`) : '';
-}
-
-/**
  * A text's own guillemets, shown as single ones, as the listing's reply shows them: the page marks a part's quote
  * with « and », and a text that holds either mark would close the quote early or open one of its own. On every line
  * that prints a thought's, a judge's or a reviewer's words, as the listing's block has it since its own second
@@ -196,9 +185,13 @@ export function quoteShown(q: Part['statement']): QuoteShown {
  * with no name").
  */
 function decidedBy(r: Part['reviewer']): string {
-	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line: asked
-	// of what will be printed of it (seenLine, review pass 5).
-	const name = ownMarks(seenLine(r?.name, 80));
+	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line. It is
+	// asked whole, as the row holds it: the listing's rule (render.ts's nameShown, PR 3a-1's review pass 6), which the
+	// row's value follows too. This page's review pass 5 asked what is kept of the name after the cut, and the page
+	// then said nobody of a name the row calls a reviewer, one whose first characters show nothing and a later one
+	// something. It is printed by the page's own cut, as every line here is: shownLine counts its mark inside the
+	// bound, 79 characters and the mark, where the listing's line prints 80 and the mark.
+	const name = r?.name && visibleIn(r.name) ? ownMarks(shownLine(r.name, 80)) : '';
 	if (!r || (!name && !r.agentRecorded)) return 'not recorded: no actor named the decision';
 	const UNKNOWN = 'a kind this page does not know';
 	const then = wordOf(TRUST_WORDS, r.kind);

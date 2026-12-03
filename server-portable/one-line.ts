@@ -52,14 +52,17 @@ export function oneLine(text: string): string {
 }
 
 /**
- * Whether a cleaned line has a character a reader can see: one that is neither a separator nor of the control and
- * format classes (a zero-width space, a word joiner, a soft hyphen, a tag character). oneLine keeps those, so a line
- * of them alone is not empty, and it shows nothing. SMD-4446 PR 3d-1's review pass 4: a thought that opens on one
- * printed as a link of nothing on the settled parts page, and a decider's name made of them as a name of nothing,
- * there and in the listing's own line. Both read this, and so do the listing's row (part-listing.ts) and the pass
- * (db/consolidate.ts) since PR 3a-1's review pass 5, which made a file of this name for it: the two are this one.
- * oneLine drops and folds only characters this does not count, so a text shows something exactly when its cleaned
- * line does (held by a row over every code point of the Basic Multilingual Plane, test-server [38]).
+ * Whether a cleaned line has a character a reader can see: one that is no separator and none of Unicode's "other"
+ * classes, which are the controls, the format characters, the surrogates, the private-use characters and the code
+ * points not assigned (PR 3a-1's review pass 6: this named the first two, and the pattern takes all five; SMD-4809
+ * weighs both edges of it). A zero-width space, a word joiner, a soft hyphen and a tag character are format
+ * characters oneLine keeps, so a line of them alone is not empty, and it shows nothing. SMD-4446 PR 3d-1's review
+ * pass 4: a thought that opens on one printed as a link of nothing on the settled parts page, and a decider's name
+ * made of them as a name of nothing, there and in the listing's own line. Both read this, and so do the listing's
+ * row (part-listing.ts) and the pass (db/consolidate.ts) since PR 3a-1's review pass 5, which made a file of this
+ * name for it: the two are this one. oneLine drops and folds only characters this does not count, so a text shows
+ * something exactly when its cleaned line does (held by a row over every code point of the Basic Multilingual
+ * Plane, test-server [38]).
  */
 export const visibleIn = (line: string): boolean => /[^\p{C}\p{Z}]/u.test(line);
 

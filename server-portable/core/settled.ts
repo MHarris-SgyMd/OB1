@@ -90,14 +90,20 @@ const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: 
 export const SETTLED_LABEL = "settled";
 /**
  * A failed read's reason as the said-once rule keeps it: its code and the head of what was said (review pass 3: the
- * code alone, so a second cause under one SQLSTATE was never said while no read succeeded). One key for the pages'
- * read and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3, review pass
- * 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
+ * code alone, so a second cause under one SQLSTATE was never said while no read succeeded). One key for a failure the
+ * pages' read threw and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3,
+ * review pass 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
+ * A read the catalog rules out is no thrown failure: the pages' store answers a word for it, and that word is its
+ * key (`standing`, below), which the validity read, asking no catalog, never keeps. So where 162's function itself
+ * is away the pages say it under `no_function` and a validity call under what Postgres said, 42883, a line each for
+ * the one cause; a role without the table is the pages' `ungranted` alone, the validity read naming the role in its
+ * value and writing no line (review pass 6: pass 5 wrote "the same key" of every failure, and no row made a page
+ * read to hold it).
  */
 export const settledReason = (code: string, message: string): string => `${code}: ${message.slice(0, 80)}`;
 
 /**
- * The read both labels make: per thought asked for, the accepted parts standing on it, the first `per` in its text's
+ * The read both labels make: per thought asked for, the accepted parts standing on it, the first of them in its text's
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 162, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
@@ -127,12 +133,15 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
     labelReadAgain(SETTLED_LABEL);
   } catch (e) {
     // A rejection that is no object has no code and no message of its own (review pass 4: the read of `errno` threw
-    // on one that was undefined or null, inside the catch, and the label rejected where it answers null).
-    const err = (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
-    // Nor has one that cannot be made text (review pass 5: String() of an object with no prototype, or of a code
-    // whose toString is no function, threw here, inside the catch, and the label rejected where it answers null).
-    const said = (v: unknown): string => { try { return String(v); } catch { return "a value that cannot be made text"; } };
-    const code = said(err.errno ?? err.code ?? "no code"), message = said(err.message ?? e);
+    // on one that was undefined or null, inside the catch, and the label rejected where it answers null). Nor has one
+    // that cannot be made text (review pass 5: String() of an object with no prototype, or of a code whose toString
+    // is no function, threw here). Nor one whose field throws as it is read (review pass 6: the two fields were read
+    // outside the guard that makes them text, so a getter that throws, or a revoked proxy, made the label reject from
+    // inside its catch: the third of one family in three passes). Each half is read and made text inside one guard,
+    // so the family is closed by its shape.
+    const said = (read: () => unknown): string => { try { return String(read()); } catch { return "a value that cannot be made text"; } };
+    const err = () => (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
+    const code = said(() => err().errno ?? err().code ?? "no code"), message = said(() => err().message ?? e);
     // A reason is the code and the head of the message (settledReason; review pass 3: the code alone, so a second
     // cause under one SQLSTATE, another missing function or a second table refused, and every failure with no code
     // after the first, was never said while no read succeeded: the log's one line named a cause already mended).

@@ -8711,7 +8711,7 @@ console.log("\n[20cz] Migration 163: onto a populated brain at the file before i
   const envelope = async (run: (q: string) => Promise<unknown>, ids: string[] = [O, SO, BARE]) => {
     try {
       const r = ((await run(`SELECT thought_validity(ARRAY[${ids.map((i) => `'${i}'`).join(", ")}]::uuid[]) AS r`)) as { r: Envelope }[])[0].r;
-      const marks = r.thoughts.map((t) => ("settled" in t.validity ? (t.validity.settled === null ? "null" : String(t.validity.settled!.total)) : "no key")).join();
+      const marks = r.thoughts.map((t) => (!t.found ? "no thought" : "settled" in t.validity ? (t.validity.settled === null ? "null" : String(t.validity.settled!.total)) : "no key")).join();
       return `${marks} [${r.thoughts.map((t) => t.unread.join("+")).join()}] ${r.settled_unread ? `${r.settled_unread.state}: ${r.settled_unread.message}` : "no key"}`;
     } catch (e) { return `raised ${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
   };
@@ -8744,15 +8744,22 @@ console.log("\n[20cz] Migration 163: onto a populated brain at the file before i
   //   did before the mark, and then answers whole;
   // - thoughts held, which every call reads first: it waits, and then answers whole.
   // Each wait is raced, so a call that hangs fails the row and cannot hang the leg; the holder's own wait is capped.
-  const underLockOn = async (table: string, quick: string[] | null, waits: string[]) => {
+  // Review pass 6, a fourth cell: the parts' table held, and an id that is no thought. The mark's read was made for
+  // it too, so it waited that read's 200 ms and its envelope named a lock's timeout beside no thought to mark,
+  // where the stale parts' body answered at once. It is asked first and alone, so its time is its own.
+  const NO_THOUGHT = "00000000-0000-4000-8000-000000000163";
+  const underLockOn = async (table: string, quick: string[] | null, waits: string[], none: string[] | null = null) => {
     const holderPool = new SQL({ url: URL_, max: 1 });
     const held = await holderPool.reserve();
-    const first = new SQL({ url: URL_, max: 1 }), second = new SQL({ url: URL_, max: 1 });
+    const first = new SQL({ url: URL_, max: 1 }), second = new SQL({ url: URL_, max: 1 }), third = new SQL({ url: URL_, max: 1 });
     try {
-      await first`SELECT 1`; await second`SELECT 1`;
+      await first`SELECT 1`; await second`SELECT 1`; await third`SELECT 1`;
       await held`BEGIN`;
       await held`SET LOCAL lock_timeout = '15s'`;
       await held.unsafe(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      const tNone = performance.now();
+      const noneSaid = none ? await Promise.race([envelope((q) => third.unsafe(q), none), Bun.sleep(3000).then(() => "still waiting after 3 s")]) : "not asked";
+      const noneMs = Math.round(performance.now() - tNone);
       const t0 = performance.now();
       const quickCall = quick ? envelope((q) => first.unsafe(q), quick) : null, waiting = envelope((q) => second.unsafe(q), waits);
       const quickSaid = quickCall ? await Promise.race([quickCall, Bun.sleep(3000).then(() => "still waiting after 3 s")]) : "not asked";
@@ -8760,15 +8767,16 @@ console.log("\n[20cz] Migration 163: onto a populated brain at the file before i
       const whileHeld = await Promise.race([waiting, Bun.sleep(600).then(() => "waiting")]);
       await held`ROLLBACK`;
       const afterHold = await Promise.race([waiting, Bun.sleep(10_000).then(() => "still waiting 10 s after the lock went")]);
-      return { quickSaid, quickMs, whileHeld, afterHold };
-    } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); await first.close(); await second.close(); }
+      return { quickSaid, quickMs, whileHeld, afterHold, noneSaid, noneMs };
+    } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); await first.close(); await second.close(); await third.close(); }
   };
-  let onParts = { quickSaid: "the lock was not taken", quickMs: 0, whileHeld: "not asked", afterHold: "not asked" }, onThoughts = onParts;
-  try { onParts = await underLockOn("settled_parts", [BARE], [O]); onThoughts = await underLockOn("thoughts", null, [BARE]); }
+  let onParts = { quickSaid: "the lock was not taken", quickMs: 0, whileHeld: "not asked", afterHold: "not asked", noneSaid: "not asked", noneMs: 0 }, onThoughts = onParts;
+  try { onParts = await underLockOn("settled_parts", [BARE], [O], [NO_THOUGHT]); onThoughts = await underLockOn("thoughts", null, [BARE]); }
   catch (e) { onParts = { ...onParts, afterHold: `threw: ${(e as Error).message.slice(0, 100)}` }; }
   assert(onParts.quickSaid === "null [] 55P03: canceling statement due to lock timeout" && onParts.whileHeld === "waiting" && onParts.afterHold === "2 [] no key"
+         && onParts.noneSaid === "no thought [] no key"
          && onThoughts.whileHeld === "waiting" && onThoughts.afterHold === "0 [] no key" && (await envelope(own)) === readWhole,
-    `on Postgres, with ACCESS EXCLUSIVE held by another session: on the parts' table, the validity call for a thought no part names answers within the read's bound, its mark not read and the envelope saying a lock's timeout, and one for a thought with a part's lineage row waits for the lock, as before the mark, and then answers whole, its mark read; on thoughts, a call waits and then answers whole; the lock gone, the mark is read (${onParts.quickSaid}, ${onParts.quickMs} ms; ${onParts.whileHeld} then ${onParts.afterHold}; ${onThoughts.whileHeld} then ${onThoughts.afterHold})`);
+    `on Postgres, with ACCESS EXCLUSIVE held by another session: on the parts' table, the validity call for a thought no part names answers within the read's bound, its mark not read and the envelope saying a lock's timeout, one for a thought with a part's lineage row waits for the lock, as before the mark, and then answers whole, its mark read, and one for an id that is no thought answers while the lock is held with no reason in its envelope, the mark's read not made for it; on thoughts, a call waits and then answers whole; the lock gone, the mark is read (${onParts.quickSaid}, ${onParts.quickMs} ms; ${onParts.whileHeld} then ${onParts.afterHold}; ${onParts.noneSaid}, ${onParts.noneMs} ms; ${onThoughts.whileHeld} then ${onThoughts.afterHold})`);
 
   // A re-apply is a no-op: the parts and every answer as they were.
   const again = await apply163();

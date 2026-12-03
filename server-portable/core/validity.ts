@@ -28,10 +28,17 @@ export async function validity(ctx: Ctx, _principal: Principal, input: Input<"va
     // under their label, until a read of the parts succeeds (review pass 4: the brain's function swallowed the
     // failure, so a client that only asked validity left no line in any log). A mark not read for the role, or by a
     // read from before the mark, is no failure of that read and says nothing here.
+    // The reason is kept by the key a page's thrown failure is kept by (settledReason), so what one of them said of
+    // a failure Postgres raised is not said again by the other. Not so a read the catalog rules out: the pages' store
+    // asks the catalog and keeps that state under the catalog's word, and this read asks no catalog. Where 162's
+    // function itself is away the pages say `no_function` and this says Postgres's 42883, a line each (review pass
+    // 6: pass 5 wrote "the same key" of every failure).
     // A read of the parts succeeded where a found thought carries its mark, and only there is what was said
     // forgotten (review pass 5: "no cause named" was taken for "the mark was read". The causes are the found
     // thoughts', so a call that found none names none: on a brain whose every read of the parts fails, each
-    // validity call for an id that is no thought made the pages' next failure a line in the log again).
+    // validity call for an id that is no thought made the pages' next failure a line in the log again). Since review
+    // pass 6 the brain's function makes no read of the parts for a call that found no thought and names no state
+    // for one; the rule stands as it is, since such a call proves no read.
     if (a.markFailed) {
       const { state, message } = a.markFailed;
       if (labelUnreadOnce(SETTLED_LABEL, settledReason(state, message))) console.error(`validity: the partly settled mark's read failed (${state}): ${message.slice(0, 200)}; thoughts carry settled: null`);

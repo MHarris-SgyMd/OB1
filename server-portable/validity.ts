@@ -49,13 +49,18 @@ export const VALIDITY_PARTS = 3;
  */
 export const MARK_UNREAD = ["role", "no_mark", "missing", "refused", "lock"] as const;
 export type MarkUnread = (typeof MARK_UNREAD)[number];
-/** The states 163's handler answers as "not read", by the cause each is. */
-const MARK_STATE_CAUSE: Record<string, MarkUnread> = { "42883": "missing", "42501": "refused", "55P03": "lock" };
 /**
  * The causes of a read of the parts that was tried and could not be made, as a list: the reply reads a call's cause
- * from the value by it (review pass 5: render.ts typed the three again, tied to these by a comment).
+ * from the value by it (review pass 5: render.ts typed the three again, tied to these by a comment). In the order
+ * written, which is the order the reply looks for them in: a value that names several gets the first one's note.
+ * This release's core names one a call. (Review pass 6: the list was the values of MARK_STATE_CAUSE, and JavaScript
+ * gives an object's keys that are whole numbers first and by number, so `refused` (42501) stood before `missing`
+ * (42883) and a value naming both got the closed function's note.) The states' map takes its causes from this list
+ * by type, so a state whose cause is not in it does not compile; test-server [39] holds each of the three to its note.
  */
-export const MARK_READ_FAILED: readonly MarkUnread[] = [...new Set(Object.values(MARK_STATE_CAUSE))];
+export const MARK_READ_FAILED = ["missing", "refused", "lock"] as const satisfies readonly MarkUnread[];
+/** The states 163's handler answers as "not read", by the cause each is: one of the list's, by type. */
+const MARK_STATE_CAUSE: Record<string, (typeof MARK_READ_FAILED)[number]> = { "42883": "missing", "42501": "refused", "55P03": "lock" };
 
 export type ValidityState = (typeof VALIDITY_STATES)[number];
 export type ReviewState = (typeof REVIEW_STATES)[number];
@@ -203,6 +208,9 @@ export function normaliseValidity(r: unknown, what: string): ValidityAnswer {
     const failed = o.settled_unread == null ? undefined : obj(o.settled_unread);
     const state = failed?.state;
     if (o.settled_unread != null && (typeof state !== "string" || !Object.hasOwn(MARK_STATE_CAUSE, state))) throw new Error(`${what} answered a reason for an unread mark this server does not read`);
+    // The causes are the found thoughts' (`found.length &&`, below: review pass 5). Since review pass 6 this release's
+    // 163 makes no read of the parts for a call that found no thought, so it names no state beside none; the clause
+    // stays as a defence for an answer of another build, which test-server [39] still feeds it.
     const found = thoughts.filter((t): t is ValidityFound => t.found);
     const causes: MarkUnread[] = [
       ...(found.some((t) => t.unread.includes("part")) ? ["role" as const] : []),

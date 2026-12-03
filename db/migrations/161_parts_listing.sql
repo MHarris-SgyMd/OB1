@@ -52,9 +52,9 @@
 --      on texts of 1,100 and of 5,000 characters the forms are within 6% of
 --      each other. (These twelve parts and review pass 1's twelve are two
 --      fixtures: where the quotes stand in a text moves a page's time more
---      than either change did, twelve spread through such texts costing
---      2.0 to 2.6 times twelve near their start, by review pass 5's own
---      measure.)
+--      than review pass 3's change did, twelve spread through such texts
+--      costing between two and three times twelve near their start, as
+--      review passes 5 and 6 each measured it.)
 --   2. ob1_quote_place(p_text, p_quote): where p_text first says p_quote as
 --      whole words, from 1, and 0 where it does not: no letter or digit stands
 --      beside either end of it. It is the pass's rule for a quote
@@ -544,8 +544,22 @@ BEGIN
   SELECT s.id, s.status, s.holder, s.statement, s.shown_by, s.word, s.word_group, s.reason, s.judge_key,
          s.judged_at, s.reviewed_at, s.review_note,
          s.reviewed_by, s.reviewed_by_agent_id IS NOT NULL, s.reviewed_by_kind,
-         -- The kind the registry gives the deciding agent now, for a row that recorded none at the decision.
-         CASE WHEN s.reviewed_by_agent_id IS NOT NULL THEN ob1_registry_kind(s.reviewed_by_agent_id, s.reviewed_by) END,
+         -- The kind the registry gives the deciding agent now, for a row that
+         -- recorded none at the decision: by the agent's id alone. Review
+         -- pass 6: the name the row recorded was asked where the id's row
+         -- held no kind, and a name is whoever holds it now. A key that
+         -- decided unclassified and was then renamed, its old name given to a
+         -- new key classified under it, read as that key's kind, "classified
+         -- after it decided". 116 ruled the same of a priority source. What
+         -- the name alone answered is given up: a key renamed in the env and
+         -- classified under its new name before its first call (010's
+         -- label_conflict), which reads as not classified, as its own row is.
+         -- The registry is asked only for a row that names an agent: asked
+         -- for every row, a role that may not read ob1_agents is refused the
+         -- undecided parts too. test-upgrade's leg for this file holds that on
+         -- PostgreSQL 16: the first form of this change dropped the CASE, and
+         -- failed it there and nowhere else.
+         CASE WHEN s.reviewed_by_agent_id IS NOT NULL THEN ob1_registry_kind(s.reviewed_by_agent_id, NULL) END,
          o.id, o.created_at, left(o.content, 200), o.len > 200,
          s.older_fingerprint IS DISTINCT FROM o.fingerprint, o.trust, o.superseded_by,
          n.id, n.created_at, left(n.content, 200), n.len > 200,
