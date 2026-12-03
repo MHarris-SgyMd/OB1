@@ -397,8 +397,8 @@ const textIndex = (text) => {
  * a multi-line blob the caller REFUSES (SMD-2127 scope call), so the block need
  * not be blanked precisely — only detected.
  *
- * `index` is the text's `textIndex`, shared by every finding of one redaction, so the work stays linear in the number
- * of findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
+ * `index` is the text's `textIndex`, shared by every finding of one redaction, so the work stays linear in the text and
+ * its findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
  * place, the direction, whether a block line has been met, whether the hit's line is hex — decides where it ends, so
  * a growth that reaches a place another has stood at ends where that one did. Before, each finding read its whole line
  * and grew over the whole block, and each step read the text back to its start: 1,113 keys in an 80 KB block of random
@@ -448,6 +448,8 @@ function growBlock(text, at, end, index) {
     };
     const stood = [];
     for (;;) {
+      // The key is everything the steps below read. Anything else a step comes to read (a cap on the growth, the other
+      // end, the finding's reason) must join it, or a growth takes another's end and is wrong with no error.
       const key = `${up ? "u" : "d"}${hex ? 1 : 0}${full ? 1 : 0}${up ? at : end}`;
       const ends = index.growths.get(key);
       if (ends !== undefined) { if (up) at = ends; else end = ends; break; }
