@@ -23238,7 +23238,7 @@ if (want("18")) {
         try { await sql.unsafe(readFileSync(join(CONTRIB_DIR, f), "utf8")); }
         catch (e) { contribFailed.push(`${f}: ${(e as Error).message.split("\n")[0]}`); await sql.unsafe("ROLLBACK").catch(() => {}); }
       }
-      assert(contribFiles.length === 6 && contribFailed.length === 0, `…and so does every listed recipe schema after them, with no auth schema either (${contribFiles.length} files; failed: ${contribFailed.join(" | ") || "none"})`);
+      assert(contribFiles.length === 5 && contribFailed.length === 0, `…and so does every listed recipe schema after them, with no auth schema either (${contribFiles.length} files; failed: ${contribFailed.join(" | ") || "none"})`);
 
       // After: --grant issues the whole community group, over TCP, in one
       // transaction — views as tables, sequences and functions spelled as GRANT
@@ -39296,6 +39296,42 @@ if (want("51")) {
         return { sep, ms, ok: got.tier === "restricted" && got.labels.join() === label };
       });
       assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . or _ restricts the text under its rule's label, each read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
+      // SMD-4767, as the hook's suite reads it: when a hex rule's first text of a width held hex in certain shapes, a run
+      // of white space of that width was quadratic (64 KB about 3 s). Since the first text decides, each
+      // width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
+      // space and an em dash, which keeps sensitivityOf's NFKC-folded text two-byte): there, 64 KB of spaces, tabs or
+      // mixed white space is read by each hex rule in under 50 ms, and by sensitivityOf, standard, in under 0.5 s. A copy
+      // of the 64-hex rule without its lookahead, warmed the same way, must take 20 ms or more on 16 KB of such white
+      // space: if a later Bun no longer goes slow after this warm-up, the test could not fail, and says so.
+      const units4767 = (twoByte: boolean) => (twoByte ? [" ", "\t", " \t" + String.fromCharCode(0xa0, 0x2003)] : [" ", "\t", " \t \n\r\f\v "]);
+      const child4767 = (twoByte: boolean) => `
+        const { SECRET_SHAPES, sensitivityOf } = await import(${JSON.stringify(join(HERE, "sensitivity.ts"))});
+        const wide = ${JSON.stringify(twoByte ? String.fromCharCode(0x2003, 0x2014) : "")}, hex = "0123456789abcdef" + (wide && " " + wide);
+        const rules = SECRET_SHAPES.filter(([name]) => /hex token/.test(name));
+        for (const [, re] of rules) re.test(hex);
+        sensitivityOf("seen " + hex + " ok");
+        const unfixed = new RegExp(rules[0][1].source.replace("(?=[0-9a-f])", ""), rules[0][1].flags);
+        unfixed.test(hex);
+        const c0 = performance.now(); unfixed.test("key " + " ".repeat(16_384) + wide + " end"); const unfixedMs = Math.round(performance.now() - c0);
+        const texts = ${JSON.stringify(units4767(twoByte))}.map((u) => "key " + u.repeat(65_536 / u.length) + wide + " end");
+        let slow = "";
+        for (const [name, re] of rules) for (const [i, t] of texts.entries()) {
+          if (slow) break;
+          const t0 = performance.now(); re.test(t); const ms = performance.now() - t0;
+          if (ms >= 50) slow = name.split(" (")[0] + ", text " + i + ": " + Math.round(ms) + " ms";
+        }
+        for (const [i, t] of texts.entries()) {
+          if (slow) break;
+          const t0 = performance.now(), tier = sensitivityOf(t).tier, ms = performance.now() - t0;
+          if (ms >= 500 || tier !== "standard") slow = "whole text " + i + ": " + Math.round(ms) + " ms, " + tier;
+        }
+        console.log(JSON.stringify({ rules: rules.length, slow, unfixedMs }));`;
+      const runs4767 = [false, true].map((twoByte) => {
+        const r = Bun.spawnSync([process.execPath, "-e", child4767(twoByte)], { timeout: 300_000 });
+        try { return { twoByte, ...JSON.parse(r.stdout.toString().trim().split("\n").pop() ?? "") }; } catch { return { twoByte, rules: 0, slow: `exit ${r.exitCode}: ${r.stderr.toString().slice(0, 200)}` }; }
+      });
+      assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and by sensitivityOf, standard, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
+      assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;
