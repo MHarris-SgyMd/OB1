@@ -13,6 +13,8 @@ This recipe ships two workflows:
 1. **Generic pack atomizer (`atomize-packs.mjs`)** — walks local JSON "pack" files of memories from any capture source (Instagram, ChatGPT, X/Twitter, journals, etc.), detects compound memories using lightweight heuristics (sentence count, enumeration, semicolon clauses, conjunction density), and splits each compound into atomic children. Supports three LLM providers: OpenRouter (default), Anthropic API, and Claude CLI.
 2. **Gmail re-atomization + audit (`re-atomize-gmail-thought.mjs`, `audit-gmail-pipeline.mjs`, `backfill-gmail-correspondents.mjs`)** — heals an existing Gmail import where long messages were stored whole-body instead of atomized. Splits the body, inserts atoms via `upsert_thought`, redirects `replies_to` edges, re-links correspondents, and deletes the original row. Comes with an audit script that reports scale, metadata completeness, entity-graph integrity, and retrieval probes.
 
+The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs), with its Claude CLI spawn in [`claude-cli.mjs`](../_shared/claude-cli.mjs) and the From/To/Cc parsing in [`email-address.mjs`](../_shared/email-address.mjs) beside it. [`recipes/gmail-smart-pull`](../gmail-smart-pull/) uses the same three, so run both recipes from a checkout of this repository (SMD-4723, SMD-1317). The shared module's defaults are this recipe's: `openrouter`, with `claude-sonnet-4-5` (Anthropic) or `anthropic/claude-sonnet-4.5` (OpenRouter).
+
 ## Prerequisites
 
 - Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md))
@@ -276,7 +278,7 @@ The re-atomization script requires a `public.upsert_thought(p_content text, p_pa
 
 Error-path logging now redacts sensitive payloads by default:
 
-- `atomize-text.mjs` truncates raw model output in thrown errors to a length + provider string (raw text available via `ATOMIZE_DEBUG=1`).
+- `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`; a Claude CLI exit then shows up to 500 characters of stderr and 200 of stdout). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
 - `atomization-errors.json` persists only a 60-char preview + fingerprint per failure (full memory text via `ATOMIZE_DEBUG_ERRORS=1`).
 - `entity-resolver.mjs` logs email domain only by default, strips query-string filter values from PostgREST error messages (full output via `ENTITY_RESOLVER_DEBUG=1`).
 
