@@ -368,6 +368,8 @@ const WORDS: Record<ToolName, Words> = {
   // The per-holder claim cap (SMD-3606 PR 1b, migration 140).
   set_work_claim_cap: { render: (o) => say.renderSetWorkClaimCap(o), fault: writeFault("set_work_claim_cap failed: ", say.setCapHint) },
   release_holder_claims: { render: (o) => say.renderReleaseHolderClaims(o), fault: writeFault("release_holder_claims failed: ", say.releaseHolderHint) },
+  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 160).
+  end_listen_streams: { render: (o) => say.renderEndListenStreams(o), fault: writeFault("end_listen_streams failed: ", say.endListenStreamsHint) },
   // The operator's subject-key repository (SMD-3887 PR 3b-2, migrations 153 and 155).
   set_subject_repo: { render: (o) => say.renderSetSubjectRepo(o), fault: writeFault("set_subject_repo failed: ", say.setSubjectRepoHint) },
   // Priority assertions (SMD-3664).
@@ -636,7 +638,9 @@ export function createMcpApp(deps: McpDeps): Hono {
   // body is read through a stream this server can write a frame to and end (`tapped`); ending that one cancels the
   // SDK's, as a client's leaving does (a row counts the SDK's side). The digest is whoami's for the caller: past the
   // request, whose Standing has it, it is kept here alone, and it is said in no line, no span and no answer.
-  type HeldStream = { name: string; digest: string | undefined; revoke: () => void };
+  // A stream's opening is kept by the clock that tells the time of day (SMD-4493, decision 4): an order's age is
+  // counted on the database's such clock, and the pass sets the two beside each other.
+  type HeldStream = { name: string; digest: string | undefined; opened: number; end: (kind: "revoked" | "ordered") => void };
   const heldStreams = new Set<HeldStream>();
   /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason. */
   const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
@@ -653,7 +657,8 @@ export function createMcpApp(deps: McpDeps): Hono {
    * really closed, since the stop counts the streams by their places; that close then records nothing.
    * `alone` is what a stream is ended alone by (SMD-4493): its caller's digest, which with the name says whose it
    * is; its listen request's id, for the closing frame; and the controller that writes that frame and ends the
-   * stream. A stream so ended is recorded `revoked`, and what follows of its end records nothing either.
+   * stream. A stream so ended is recorded `revoked`, or `ordered` where an operator's order ended it, and what
+   * follows of its end records nothing either.
    * A stream is in `unsaid` until its end is said, and an end is said only by taking it out: one thing says each end
    * once and keeps the set to the streams still open (review pass 1: a flag said it once and a line of its own
    * took the stream out of the set, which no row held; without that line an entry kept eight objects for every
@@ -677,10 +682,11 @@ export function createMcpApp(deps: McpDeps): Hono {
     const mine: HeldStream = {
       name: agent,
       digest: alone.digest,
+      opened: Date.now(),
       // The place given back and the end said first, as the stop says its own before it closes a stream; then the
       // frame and the stream's end, which cancels the SDK's side of it: that side writes no frame of its own.
-      revoke: () => {
-        ended("revoked");
+      end: (kind) => {
+        ended(kind);
         try {
           alone.out.enqueue(closingFrame(alone.id));
           alone.out.terminate();
@@ -712,7 +718,18 @@ export function createMcpApp(deps: McpDeps): Hono {
       let ended = 0;
       for (const s of [...heldStreams]) {
         if (s.digest === undefined || !callers.some((c) => c.name === s.name && c.digest === s.digest)) continue;
-        s.revoke();
+        s.end("revoked");
+        ended++;
+      }
+      return ended;
+    };
+    listen.endOrdered = (orders) => {
+      // The stop's gate, as `end` has it.
+      if (drainEndedNow()) return 0;
+      let ended = 0;
+      for (const s of [...heldStreams]) {
+        if (!orders.some((o) => o.name === s.name && s.opened < o.before)) continue;
+        s.end("ordered");
         ended++;
       }
       return ended;

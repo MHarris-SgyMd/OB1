@@ -13,6 +13,7 @@ export const OPERATIONS = {
   decide_item_close: { method: "POST", path: "/v1/item-proposals/{id}/decision" },
   delete_thought: { method: "DELETE", path: "/v1/thoughts/{id}" },
   deliverable_history: { method: "GET", path: "/v1/deliverables/{id}" },
+  end_listen_streams: { method: "POST", path: "/v1/listen-streams/orders" },
   fetch: { method: "GET", path: "/v1/thoughts/{id}" },
   forget_thought: { method: "POST", path: "/v1/thoughts/{id}/forget" },
   health: { method: "GET", path: "/health" },

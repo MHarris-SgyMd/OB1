@@ -1041,6 +1041,76 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
   const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
   assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found at its offset (SMD-4663)`);
+  // SMD-4713: a value runs to the next space or quote, so it took in the next name when nothing stood between, and the
+  // search went on after it: the name was blanked and its value sent. The value gives its trailing
+  // name back to the next search, whether its `:` or `=` is in the value or follows a quote or spaces, or white space
+  // follows, as after a flag's or a bearer token's name.
+  const CA = "[redacted:credential assignment]";
+  const glued4713 = [
+    ["api_key = MY_SVC_9_api_key= zq8pw1234abcdefg end", `api_key = ${CA} ${CA} end`],
+    ["api_key = MY_SVC_9_api_key: 'zq8pw1234abcdefg'", `api_key = ${CA}: '${CA}'`],
+    ["api_key=0123456789abcdefx_api_key = zq8pw1234abcdefg", `api_key=${CA} = ${CA}`],
+    ["api_key=0123456789abcdefx_api_key\" = zq8pw1234abcdefg", `api_key=${CA}" = ${CA}`],
+    ["api_key=0123456789abcdef_api_key=0123456789abcdeg_api_key= zq8pw1234abcdefg", `api_key=${CA} ${CA}`],
+    ["api_key=0123456789abcdef-x-brain-key= zq8pw1234abcdefg", `api_key=${CA} ${CA}`],
+    ["api_key=0123456789abcdef_access-token = zq8pw1234abcdefg", `api_key=${CA} = ${CA}`],
+    ["api_key=0123456789abcdef_api_key=\nzq8pw1234abcdefg", `api_key=${CA}\n${CA}`],
+    ["api_key=0123456789abcdef_api_key\n= zq8pw1234abcdefg", `api_key=${CA}\n= ${CA}`],
+    ["password=s3cretpw.MY_PASSWORD= zq8pw12 end", "password=[redacted:password assignment] [redacted:password assignment] end"],
+    ["--api-key abcdef0123456789(--token zq8pw1234abcdefg12 end", "--api-key [redacted:credential flag] [redacted:credential flag] end"],
+    ["--password hunter22(--password zq8pw12 end", "--password [redacted:password flag] [redacted:password flag] end"],
+    ["Bearer abcdefghij0123456789xyz.Bearer zq8pw1234abcdefghij12 end", "Bearer [redacted:bearer token] [redacted:bearer token] end"],
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => redactSecrets(t, { softWrap }).text === want) }));
+  // A name glued after a letter or digit is still no name, as on main.
+  const notName4713 = redactSecrets("api_key=0123456789abcdefxapi_key= zq8pw1234abcdefg").text === `api_key=${CA} zq8pw1234abcdefg`;
+  assert(glued4713.every((x) => x.ok) && notName4713, `a value that takes in the next name gives it back, and the next value is blanked: with its \`:\` or \`=\` in the value, after a quote or spaces, its value or its \`=\` on the next line; three in a chain; a hyphened name; a password's name after \`.\`; a flag after \`(\`; a bearer token after \`.\`; a name glued after a letter is still none (SMD-4713) (${JSON.stringify(glued4713.filter((x) => !x.ok).map((x) => x.t))}, ${notName4713})`);
+  // A value is read at most twice: 400 KB of one value ending in a name, or of names chained in one value, and 100 KB of
+  // glued pairs, are blanked in under 0.5 s. Review pass 1: a search begun again one character past each match passed
+  // the suite, and took 5.5 s on the chain.
+  const long4713 = ["api_key=" + "a1_".repeat(136_000) + "api_key= zq8pw1234abcdefg end", "api_key=".repeat(50_000) + "zq8pw1234abcdefg end",
+    "api_key=0123456789abcdef_api_key = zq8pw1234abcdefg\n".repeat(1_950)].map((t) => {
+    const t0 = performance.now(), r = redactSecrets(t, { softWrap: true }).text, ms = Math.round(performance.now() - t0);
+    return { ms, ok: !r.includes("zq8pw") };
+  });
+  assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
+  // SMD-4767: when a hex rule's first text of a width (one-byte or two-byte) held hex in certain shapes (a run of 16
+  // hex digits, a short git sha), Bun's JIT compiled it, for that width, without its skip to the places a
+  // match can start, and at each place in a run of white space the rule's lookbehinds read back over the run: 64 KB took
+  // about 3 s, 400 KB over 90 s. Each rule now looks for a hex digit before it reads back. Since the first text decides,
+  // each width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
+  // space and an em dash): there, 64 KB of spaces, tabs or mixed white space is read by each hex rule in under 50 ms and
+  // redacted whole, unchanged, in under 0.5 s. 64 KB, not 400: on a regression each text then fails in seconds, not
+  // minutes. A copy of the 64-hex rule without its lookahead, warmed the same way, must take 20 ms or more on 16 KB of
+  // such white space: if a later Bun no longer goes slow after this warm-up, the test could not fail, and says so.
+  const units4767 = (twoByte) => (twoByte ? [" ", "\t", " \t" + String.fromCharCode(0xa0, 0x2003)] : [" ", "\t", " \t \n\r\f\v "]);
+  const child4767 = (twoByte) => `
+    const { SECRET_PATTERNS, redactSecrets } = await import(${JSON.stringify(join(HERE, "lib", "secrets.mjs"))});
+    const wide = ${JSON.stringify(twoByte ? String.fromCharCode(0x2003, 0x2014) : "")}, hex = "0123456789abcdef" + (wide && " " + wide);
+    const rules = SECRET_PATTERNS.filter(([name]) => /hex token/.test(name));
+    for (const [, re] of rules) re.test(hex);
+    redactSecrets("seen " + hex + " ok", { softWrap: true });
+    const unfixed = new RegExp(rules[0][1].source.replace("(?=[0-9a-f])", ""), rules[0][1].flags);
+    unfixed.test(hex);
+    const c0 = performance.now(); unfixed.test("key " + " ".repeat(16_384) + wide + " end"); const unfixedMs = Math.round(performance.now() - c0);
+    const texts = ${JSON.stringify(units4767(twoByte))}.map((u) => "key " + u.repeat(65_536 / u.length) + wide + " end");
+    let slow = "";
+    for (const [name, re] of rules) for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(); re.test(t); const ms = performance.now() - t0;
+      if (ms >= 50) slow = name.split(" (")[0] + ", text " + i + ": " + Math.round(ms) + " ms";
+    }
+    for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(), same = redactSecrets(t, { softWrap: true }).text === t, ms = performance.now() - t0;
+      if (ms >= 500 || !same) slow = "whole text " + i + ": " + Math.round(ms) + " ms" + (same ? "" : ", changed");
+    }
+    console.log(JSON.stringify({ rules: rules.length, slow, unfixedMs }));`;
+  const runs4767 = [false, true].map((twoByte) => {
+    const r = spawnSync(process.execPath, ["-e", child4767(twoByte)], { encoding: "utf8", timeout: 300_000 });
+    try { return { twoByte, ...JSON.parse(r.stdout.trim().split("\n").pop()) }; } catch { return { twoByte, rules: 0, slow: `exit ${r.status}: ${(r.stderr ?? "").slice(0, 200)}` }; }
+  });
+  assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and redacted whole, unchanged, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
+  assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");

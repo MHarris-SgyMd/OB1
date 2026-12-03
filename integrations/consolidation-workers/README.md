@@ -27,7 +27,7 @@ For the full tool and worker inventory, see `docs/05-tool-audit.md` in the repos
 
 - Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md))
 - **Enhanced thoughts schema** applied — install `schemas/enhanced-thoughts` for the `type`, `importance`, `sensitivity_tier`, and `source_type` columns
-- **Knowledge graph schema** applied — install `schemas/knowledge-graph` for the `consolidation_log` table
+- **Entity-extraction schema** applied — install `schemas/entity-extraction` for the `consolidation_log` table
 - At least one LLM API key: OpenRouter (recommended), OpenAI, or Anthropic
 - [Bun](https://bun.sh) installed, and a checkout of this repository (the workers run from it)
 
@@ -196,7 +196,7 @@ Solution: Candidates must have `type = 'reference'` with confidence < 0.7, or `i
 Solution: Verify your API keys are set correctly. Check the worker's stderr for the specific error. The worker tries OpenRouter first, then OpenAI, then Anthropic.
 
 **Issue: consolidation_log insert fails**
-Solution: Ensure the knowledge graph schema is applied. The `consolidation_log` table is created by `schemas/knowledge-graph`. This is a non-fatal error — the thought updates still succeed.
+Solution: Ensure the entity-extraction schema is applied. The `consolidation_log` table is created by `schemas/entity-extraction`. This is a non-fatal error — the thought updates still succeed.
 
 ## Architecture
 
@@ -214,4 +214,4 @@ consolidation-workers/
   README.md          # This file
 ```
 
-This is an optional enhancement — it is not required for a working brain. Install it after the enhanced thoughts and knowledge graph schemas if you want automated thought quality improvement.
+This is an optional enhancement — it is not required for a working brain. Install it after the enhanced-thoughts and entity-extraction schemas if you want automated thought quality improvement.

@@ -261,8 +261,8 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
  * someone else's PR from the branch): the ticket goes to a person instead of the publish being left owed.
  */
 export type GitHubClient = {
-  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. */
-  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean }>;
+  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. */
+  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already
    * exists for this head, return it as `{ ok: true, number, url }` rather than failing — a publish that fails here is
@@ -341,6 +341,8 @@ export type PublishResult = {
   acted: boolean;
   /** Where the sequence stopped: the check before publishing, the confirming renewal, the push, the draft PR, `done` once the PR is open, or (said by the live run's wiring, never by publish) `error` for a throw of its own. The caller says it in its own words; `reason` may carry other people's text (a claim label, a branch name) and goes to the run's record alone. */
   step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
+  /** True only at `step` `push`, when the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
+  unsent: boolean;
   reason: string;
 };
 
@@ -356,6 +358,7 @@ const mk = (over: Partial<PublishResult> & { reason: string; step: PublishResult
   handToPerson: false,
   closed: false,
   acted: false,
+  unsent: false,
   ...over,
 });
 
@@ -441,14 +444,14 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // a throw (a dropped connection) as well as a returned failure: either leaves the publish owed to retry (a failure
   // marked `final` goes to a person instead), the claim still held at the day lease the step-8 renewal confirmed
   // (`leaseRenewed` true) — never a thrown rejection.
-  let push: { ok: true } | { ok: false; detail: string; final?: boolean };
+  let push: Awaited<ReturnType<GitHubClient["pushBranch"]>>;
   try {
     push = await deps.github.pushBranch({ branch: input.branch, commit: input.commit });
   } catch (e) {
     return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
   }
   if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
-  if (!push.ok) return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
+  if (!push.ok) return mk({ step: "push", leaseRenewed: true, unsent: push.unsent === true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
 
   // Step 9 — open the draft PR on this repo from the pushed branch, guarded the same way. `openDraftPr` is idempotent (see its
   // type), so the owed retry re-runs the step without duplicating the PR. The title is masked of tokens (it must already

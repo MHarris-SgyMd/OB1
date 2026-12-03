@@ -29,7 +29,7 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -51,6 +51,8 @@ import type {
   SetCapResult,
   SetSubjectRepoResult,
   ReleaseHolderResult,
+  OrderListenEndResult,
+  LatestListenOrder,
   ProvenanceNode,
   QueryActionLog,
   QueryAgendaLog,
@@ -229,6 +231,23 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
+
+/** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
+export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
+
+/**
+ * Caps the transaction that reads an operator's orders (latestListenOrders): its lock wait at RESOLVE_LOCK_TIMEOUT_MS,
+ * as the registry's reads are, and each statement at LISTEN_ORDERS_READ_TIMEOUT_MS. A stricter setting of either is
+ * kept, and 0, which is no limit, is capped. Local to the transaction, so the connection goes back as it came. Apart
+ * and exported so that a suite reads the two settings it leaves, each by itself: a held table ends the read at the
+ * first, whatever the second is (review pass 2).
+ */
+export async function capListenOrdersRead(tx: (strings: TemplateStringsArray, ...values: never[]) => PromiseLike<unknown>): Promise<void> {
+  const run = tx as unknown as (strings: TemplateStringsArray, ...values: unknown[]) => PromiseLike<unknown>;
+  await run`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true),
+                   set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int THEN ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int ELSE s.st END)::text, true)
+              FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt, (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS st) s`;
+}
 
 export class SqlStore implements ThoughtStore {
   readonly kind = "sql" as const;
@@ -1408,6 +1427,14 @@ export class SqlStore implements ThoughtStore {
     return normaliseReleaseHolder(rows[0]?.r);
   }
 
+  // SMD-4493 PR 3a: 160's operator write, one statement. The name rides as given, whole; the function decides who may,
+  // holds the least time between two orders on a name, and writes the order's row.
+  async orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult> {
+    const rows = await this.sql`
+      SELECT order_listen_streams_end(${opts.name}::text, ${opts.reason}::text, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    return normaliseOrderListenEnd(rows[0]?.r);
+  }
+
   // SMD-3671 PR 2: 142's findings, one statement. The matching rows are read narrow — the id and the order's keys
   // (FindingPosition) — for `total`, `before` (those at or ahead of the cursor) and the page, one more than `limit` so
   // `next` is read rather than guessed; the wide columns (evidence and outcome jsonb) are read for the page's rows alone.
@@ -1685,6 +1712,25 @@ export class SqlStore implements ThoughtStore {
       const rows = await tx`SELECT key_hash FROM ob1_agent_keys WHERE key_hash = ANY(${this.sql.array([...keyHashes], "TEXT")}::text[]) AND revoked_at IS NOT NULL`;
       return rows.map((r: Record<string, unknown>) => String(r.key_hash));
     }) as string[];
+  }
+
+  async latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]> {
+    const distinct = [...new Set(names)];
+    if (distinct.length === 0) return [];
+    // A plain read of 160's table, by name exactly. It runs at every pass of every MCP server, in the answer that
+    // carries the revocations, so it must not hold that answer: capListenOrdersRead caps its lock wait and its
+    // statements, each ending the read with an error, which is no order. One probe of the index a name, for the
+    // name's newest order by the database's clock, ties by id: every order is kept, and a read that visited all of a
+    // name's would grow with its history (review pass 2: for 256 names of 100 orders it read 25,600 index entries on
+    // PGlite; the suite's Postgres scans the table for it). Its age is by that clock too, as its row is read, and
+    // never below nought.
+    return await this.sql.begin(async (tx) => {
+      await capListenOrdersRead(tx);
+      const rows = await tx`SELECT n.name, o.id, o.ordered_at, GREATEST(0, extract(epoch FROM clock_timestamp() - o.ordered_at))::float8 AS age_seconds
+                              FROM unnest(${this.sql.array(distinct, "TEXT")}::text[]) AS n(name)
+                             CROSS JOIN LATERAL (SELECT l.id, l.ordered_at FROM listen_stream_orders l WHERE l.name = n.name ORDER BY l.ordered_at DESC, l.id LIMIT 1) o`;
+      return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at), ageSeconds: Number(r.age_seconds) }));
+    }) as LatestListenOrder[];
   }
 
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {

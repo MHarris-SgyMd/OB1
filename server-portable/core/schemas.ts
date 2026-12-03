@@ -927,6 +927,29 @@ export const SPECS = {
       reason: z.string().min(1).max(500).refine((v) => v.trim() !== "", "may not be blank").describe("Why the claims are released; kept on each released claim as history"),
     },
   },
+  // SMD-4493 PR 3a (migration 160): an operator's order that ends one caller's listen streams. The gate past the scope
+  // is the database's, as the cap's. The name's and the reason's rules are 160's, read here as it reads them: a name
+  // of 1 to 512 characters, a reason not blank once 115's ob1_work_claim_text has cleaned it, and in neither a NUL,
+  // which Postgres's text cannot hold, nor a lone surrogate, which it would store as another character.
+  // So NO_NAME, BAD_NAME and NO_REASON are unreachable from here (review pass 1: a reason of one zero-width space, a
+  // NUL, and a name the table's index could not hold were each a fault). The name is taken as given: no trim, no fold.
+  end_listen_streams: {
+    title: "End Listen Streams",
+    description:
+      "Operator only: a key the operator classified `operator` (set_agent_kind). Order one caller's listen streams ended: the lever short of restarting the MCP server, for streams whose clients are gone (SMD-4493). No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. `name` is the caller's whole name, exactly as keyed `/health` shows it under `listen` (its `callers[].name`), not as a log line shows it, 512 characters at most; it is taken as given and not looked up, so an order for a name that holds no stream is taken and ends nothing. `reason` says why and is kept with the order. The reply says the order was made, never what it ended: the MCP server ends the streams that name opened before the order at its next pass, within about a minute, each with a closing frame, and gives their places back; an order it cannot read waits for the pass that reads it. THE COST: the caller's live streams go with the dead ones, and each live client opens its stream again; a client that reopens five times in an hour may then wait about six hours for a new list of tools (Claude Code's documentation), its calls going on meanwhile. So a second order on one name is refused for 20 minutes after the last (LISTEN_ORDER_TOO_SOON, with when the next may be made). It does nothing lasting against a caller that is still there, which may open a stream again at once: to keep a caller out, revoke its key. Any key not classified operator, or reaching the brain with no agent id, is refused.",
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+      // An order ends streams, which their clients open again; nothing stored is lost, and the order is kept as a row.
+      destructiveHint: false,
+      // A second order on the name is refused inside the least time, and one after it is another order.
+      idempotentHint: false,
+    },
+    inputSchema: {
+      name: z.string().min(1).max(512).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The caller whose listen streams to end: its whole name, exactly as keyed `/health` shows it under `listen` (`callers[].name`), 512 characters at most. Taken as given: white space and letter case count"),
+      reason: z.string().min(1).max(500).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").refine((v) => !blankWhenCleaned(v), "may not be blank").describe("Why the streams are ended; kept with the order, its white space collapsed"),
+    },
+  },
   // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for the brain's pr: and version: subject keys. The
   // gate past the scope is the database's, as the cap's; the repository's rule is 153's, so BAD_REPO is unreachable
   // from here. A remap with no repository is 155's REMAP_NEEDS_REPO, after it asks who.

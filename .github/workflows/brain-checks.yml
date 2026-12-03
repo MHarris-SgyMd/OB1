@@ -202,6 +202,13 @@ jobs:
       - name: Session capture hook
         run: bun recipes/session-capture-hook/test-session-capture.mjs
 
+      # The recipes' shared atomizer (SMD-4723, SMD-1317): gmail-smart-pull's
+      # call and the shared defaults against a stubbed fetch — the email fenced
+      # in <INPUT>, errors with no email text — and the Claude CLI spawn against
+      # a fake CLI. Bun only, no network, no database.
+      - name: The recipes' shared atomizer
+        run: bun recipes/_shared/test-atomize-text.mjs
+
       # The forwarder's self-check (SMD-2583): which lookup answers it dials —
       # an address on front alone, never its own, the gateway, a network or
       # broadcast address or a link-local one, and none when no default route
@@ -340,6 +347,14 @@ jobs:
       # left owed. No key, no network.
       - name: The agent runner's reads before a publish
         run: bun scripts/agent-runner/precheck-check.ts --self-check
+      # SMD-4087 cut 3b-3a: step 0's reconcile of the runner's open runs
+      # (reconcile.ts) — a run that died handed back (its leftover session
+      # ended, its clone deleted, its claim released), and owed releases, moves,
+      # relabels and comments retried, each Linear write guarded by the ticket as
+      # it is now — over real records and token files in a temp state directory,
+      # with a stubbed fetch, Linear client and process table. No key, no network.
+      - name: The agent runner's reconcile
+        run: bun scripts/agent-runner/reconcile-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.

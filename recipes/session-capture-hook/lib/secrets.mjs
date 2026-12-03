@@ -154,6 +154,11 @@ export const SECRET_PATTERNS = [
   // hex later on that line, a key included). The gap is whitespace on its line, never a line break (SMD-4546:
   // `\s{2}` read a blank line as the gap, and a bare key on its own line before one went out); a non-breaking or
   // other Unicode space is a gap still, as db/sensitivity.ts reads it after its fold (review pass 3).
+  // SMD-4767: the rule looks for a hex digit where it stands before it reads back. Bun's JIT skips to the next place a
+  // match can start, but not when the rule's first text of a width (one-byte or two-byte) holds hex in certain shapes
+  // (a run of 16 hex digits, a short git sha): then, in text of that width, each place in a run of white space
+  // ran the lookbehinds, each reading back over the run, and 400 KB took over 90 s. The lookahead keeps every match:
+  // each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
   // A work claim's token (migration 115, SMD-3598): `wc_` and 64 lowercase hex digits, which proves a claim to any
   // agent under the key that holds it. The 64-hex rule never sees it — its lookbehind refuses a run after `_` — and
   // the entropy rule skips hex (SMD-3615). Read on the raw text, a URL's included. An underscore beside it does not
@@ -163,7 +168,7 @@ export const SECRET_PATTERNS = [
   // hex as no token): the run of 64 or more is the token, blanked whole. A name ending in `wc` right before `_` and a
   // digest is unlikely, and a shorter run is still no token.
   ["work-claim token", /wc\\?_[0-9a-f]{64,}/i], // `wc\_` as markdown escapes it (SMD-3602)
-  ["64-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["64-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
   // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in
   // these spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6
@@ -171,10 +176,11 @@ export const SECRET_PATTERNS = [
   // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
   // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
   // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // It looks for a hex digit before it reads back, as the 64-hex rule does (SMD-4767, above).
   // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
   // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
   // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
-  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 
@@ -182,9 +188,34 @@ export const SECRET_PATTERNS = [
 const URL_BLIND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
 /** The patterns that read where a line starts, left out of a soft-wrapped view's pass (SMD-4543). */
 const LINE_BOUND = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
-/** Each pattern once more with the `g` flag, for matchAll — the table's own objects stay stateless for exec. */
-const GLOBAL = new Map();
-const globalOf = (re) => { let g = GLOBAL.get(re); if (!g) { g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`); GLOBAL.set(re, g); } return g; };
+/** What may follow a name in the rules: an assignment's `:` or `=`, after an optional quote and spaces, or a flag's or a
+ * bearer token's white space, a line break included. */
+const SEPARATOR = /["']?\s*[:=]|\s/y;
+/**
+ * A rule's every match, in order, but a value that ends in a name gives the name back to the next search (SMD-4713). A
+ * value runs to the next space or quote, so with nothing between it took in the next name, and the search went on after
+ * it: `api_key = MY_SVC_9_api_key= <it>` blanked the name and sent `<it>`, as `--api-key <v>(--token <it>` did. The name
+ * given back is the run of letters, digits, `_` and `-` at the value's end, before its final `:` or `=`, or before a
+ * quote, spaces and a `:` or `=`, or white space, after the value (`api_key=<v1>x_api_key = <v2>`). The next search
+ * starts at that run, and a name in it is found as anywhere else. The run is not read back past the value's start, and
+ * the next match's value starts after this one's end, so a value is read at most twice. Every rule's value starts after
+ * its match does, so the search always moves on; the check that it does keeps a rule added otherwise from looping.
+ */
+function* matchesOf(input, re) {
+  // A copy with the `g` flag for each scan: the table's own objects stay stateless for exec.
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (let m; (m = g.exec(input));) {
+    yield m;
+    const v = m.indices?.groups?.v;
+    if (!v) continue;
+    let name = -1;
+    if (input[v[1] - 1] === ":" || input[v[1] - 1] === "=") name = v[1] - 1;
+    else { SEPARATOR.lastIndex = v[1]; if (SEPARATOR.test(input)) name = v[1]; }
+    let start = name;
+    while (start > v[0] && /[A-Za-z0-9_-]/.test(input[start - 1])) start--;
+    if (start < name && start > m.index) g.lastIndex = start;
+  }
+}
 
 /**
  * Scan a text. Returns [] when clean, else one entry per finding: the pattern's
@@ -219,7 +250,7 @@ export function scanForSecrets(text, { every = false, skip = [], softWrap = fals
   // wants its digest at the start of a line, which a joined line no longer is.
   const named = (input, inputBlanked, view) => { for (const [name, re] of SECRET_PATTERNS) {
     if (view && LINE_BOUND.has(name)) continue;
-    for (const m of (URL_BLIND.has(name) ? inputBlanked : input).matchAll(globalOf(re))) {
+    for (const m of matchesOf(URL_BLIND.has(name) ? inputBlanked : input, re)) {
       // The span: the `v` group's indices where the rule names a value, else the match.
       let [at, end] = m.indices?.groups?.v ?? [m.index, m.index + m[0].length];
       if (m.groups?.q) {

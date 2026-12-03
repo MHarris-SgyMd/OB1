@@ -1,5 +1,10 @@
 /**
- * Shared Claude CLI spawn utilities for the atomizer recipe.
+ * claude-cli.mjs — the one Claude CLI spawn the recipes share (SMD-1317).
+ *
+ * atomize-text.mjs beside it is its caller, for recipes/atomizer and
+ * recipes/gmail-smart-pull alike. scripts/check-consistency.ts check 59 fails
+ * a second spawn of the CLI under recipes/ in the shapes a copy of this one
+ * would carry, so a fix here stays one edit.
  *
  * We run the `claude` CLI as an argv array with NO shell (SMD-1251), pipe the
  * prompt via stdin so it never touches a command line, and strip the
@@ -12,6 +17,7 @@ import { spawn } from "node:child_process";
 /**
  * Environment variable keys that must be stripped from child processes
  * to prevent Claude CLI from detecting it's inside a Claude Code session.
+ * The union of the two lists the recipes kept apart before SMD-1317.
  */
 export const STRIP_KEYS = new Set([
   "CLAUDECODE",
@@ -19,6 +25,7 @@ export const STRIP_KEYS = new Set([
   "CLAUDE_CODE_ENABLE_ASK_USER_QUESTION_TOOL",
   "CLAUDE_CODE_ENTRYPOINT",
   "CLAUDE_AGENT_SDK_VERSION",
+  "CLAUDE_CODE_SESSION_ID",
 ]);
 
 /**
@@ -33,19 +40,21 @@ export function buildCleanEnv() {
 }
 
 /**
- * Spawn Claude CLI as a child process.
- *
- * @param {string[]} args - full command args (first element is the executable)
- * @param {object} env - environment variables
- * @param {number} timeoutMs - timeout in ms (default 180s)
- * @param {string} [stdinData] - optional data to pipe to stdin
- * @returns {Promise<{stdout: string, stderr: string}>}
+ * Whether this process runs inside a Claude Code session, where a nested
+ * `claude` fails its detection and OAuth; atomize-text.mjs refuses the
+ * claude-cli provider there.
  */
+export function inClaudeCodeSession() {
+  return !!(
+    process.env.CLAUDE_CODE_SESSION_ID ||
+    process.env.CLAUDECODE ||
+    process.env.CLAUDE_CODE_ENTRYPOINT
+  );
+}
+
 /**
- * One shape for every way the spawn can fail, with the hint that fits. The
- * same table as recipes/gmail-smart-pull/scripts/lib/atomize-text.mjs (SMD-1317
- * will give it one home); `safeToLog` tells a slicing caller the message holds
- * no memory text.
+ * One shape for every way the spawn can fail, with the hint that fits.
+ * `safeToLog` tells a slicing caller the message holds no memory text.
  */
 export function describeSpawnError(err) {
   const configured = Boolean(process.env.CLAUDE_CLI_PATH);
@@ -71,17 +80,27 @@ export function describeSpawnError(err) {
   return e;
 }
 
+/**
+ * Spawn the Claude CLI — CLAUDE_CLI_PATH, or `claude` on PATH — as a child
+ * process.
+ *
+ * @param {string[]} args - the CLI's arguments, without the executable
+ * @param {object} env - environment variables
+ * @param {number} timeoutMs - timeout in ms (default 180s)
+ * @param {string} [stdinData] - optional data to pipe to stdin
+ * @returns {Promise<{stdout: string, stderr: string}>}
+ */
 export function spawnClaudeCli(args, env, timeoutMs = 180_000, stdinData = null) {
   return new Promise((resolve, reject) => {
     // No shell (SMD-1251): args is an argv array and the prompt travels on
     // stdin, so nothing here is interpreted. A shell would read metacharacters
-    // in CLAUDE_CLI_PATH. The cost: args[0] must be a bare executable path (no
-    // ~, no $VAR, no flags), and on Windows the native claude.exe — the bare
+    // in CLAUDE_CLI_PATH. The cost: it must be a bare executable path (no ~,
+    // no $VAR, no flags), and on Windows the native claude.exe — the bare
     // name is not found through an npm .cmd shim (ENOENT) and a .cmd/.bat the
     // path names is refused (EINVAL, thrown synchronously by spawn()).
     let child;
     try {
-      child = spawn(args[0], args.slice(1), {
+      child = spawn(process.env.CLAUDE_CLI_PATH || "claude", args, {
         stdio: [stdinData ? "pipe" : "ignore", "pipe", "pipe"],
         env,
       });
@@ -123,14 +142,18 @@ export function spawnClaudeCli(args, env, timeoutMs = 180_000, stdinData = null)
       if (killed) return;
       if (code !== 0) {
         // Don't leak stdout/stderr into the error message by default — the
-        // Claude CLI often echoes the input prompt, which for this recipe
-        // contains arbitrary user memory / email text. Set ATOMIZE_DEBUG=1
-        // to include the raw snippets when actively debugging.
+        // Claude CLI often echoes the input prompt, which here is arbitrary
+        // memory or email text. Set ATOMIZE_DEBUG=1 to include the raw
+        // snippets when actively debugging.
         const debug = process.env.ATOMIZE_DEBUG === "1";
         const detail = debug
           ? `\nStderr: ${stderr.substring(0, 500)}\nStdout: ${stdout.substring(0, 200)}`
           : ` (stderr ${stderr.length}B, stdout ${stdout.length}B — set ATOMIZE_DEBUG=1 to see)`;
-        reject(new Error(`Claude CLI exited with code ${code}.${detail}`));
+        const e = new Error(`Claude CLI exited with code ${code}.${detail}`);
+        // The operator asked for the snippets; a caller that slices errors to
+        // keep email text out of its log must not cut them off again.
+        e.safeToLog = debug;
+        reject(e);
       } else {
         resolve({ stdout, stderr });
       }

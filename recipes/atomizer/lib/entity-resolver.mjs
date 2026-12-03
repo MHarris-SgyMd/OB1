@@ -16,88 +16,13 @@
  */
 
 import fs from "node:fs";
+import { EMAIL_RE, normalizeEmail, parseAddress, parseRfc2822Address } from "../../_shared/email-address.mjs";
 
 // ── RFC 2822 address parsing ────────────────────────────────────────────────
 //
-// Handles the forms seen in real Gmail headers:
-//   "First Last" <user@example.com>
-//   First Last <user@example.com>
-//   user@example.com
-//   Name <one@x.com>, Other <two@x.com>              (comma list)
-//   "Last, First" <user@example.com>                 (quoted comma)
-//   undisclosed-recipients:;                          (group syntax — ignored)
-
-const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
-
-/**
- * Split a header value on commas, respecting quoted strings and <> brackets.
- */
-function splitAddressList(raw) {
-  if (!raw || typeof raw !== "string") return [];
-  const parts = [];
-  let buf = "";
-  let inQuote = false;
-  let inAngle = false;
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i];
-    if (c === '"' && raw[i - 1] !== "\\") inQuote = !inQuote;
-    else if (c === "<" && !inQuote) inAngle = true;
-    else if (c === ">" && !inQuote) inAngle = false;
-    if (c === "," && !inQuote && !inAngle) {
-      if (buf.trim()) parts.push(buf.trim());
-      buf = "";
-    } else {
-      buf += c;
-    }
-  }
-  if (buf.trim()) parts.push(buf.trim());
-  return parts;
-}
-
-/**
- * Parse a single address into {displayName, email}. Returns null if no
- * plausible email could be extracted (e.g., group syntax, garbage).
- */
-export function parseAddress(part) {
-  if (!part) return null;
-  const s = part.trim();
-  if (!s || s.endsWith(":;")) return null; // group syntax like "recipients:;"
-
-  const angleMatch = s.match(/^(.*?)<([^>]+)>\s*$/);
-  let displayName = "";
-  let email = "";
-  if (angleMatch) {
-    displayName = angleMatch[1].trim().replace(/^["']|["']$/g, "").trim();
-    email = angleMatch[2].trim();
-  } else {
-    email = s;
-  }
-
-  if (!EMAIL_RE.test(email)) return null;
-  return { displayName: displayName || "", email };
-}
-
-/**
- * Parse a full header value into an array of {displayName, email}.
- */
-export function parseRfc2822Address(raw) {
-  return splitAddressList(raw)
-    .map(parseAddress)
-    .filter(Boolean);
-}
-
-/**
- * Canonical-form email for entity lookup.
- *
- * Preserves +tag addressing (user+news@x.com stays distinct from user@x.com)
- * because we don't want to collapse intentional aliases at ingest time. A
- * future resolver pass can decide when same-local-part-different-tag should
- * merge.
- */
-export function normalizeEmail(email) {
-  if (!email || typeof email !== "string") return null;
-  return email.trim().toLowerCase();
-}
+// The parsers live in recipes/_shared/email-address.mjs, shared with
+// gmail-smart-pull (SMD-4723); re-exported here for this recipe's scripts.
+export { normalizeEmail, parseAddress, parseRfc2822Address };
 
 // ── Entity upsert ───────────────────────────────────────────────────────────
 
