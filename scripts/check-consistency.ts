@@ -8185,6 +8185,9 @@ const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
   ["server-portable/test-server.ts", 'OB1_LISTEN_HOST: "" }', "the MCP server's blank child: on every address on purpose, asked only at the second loopback address"],
   ["server-portable/test-support.ts", "Bun.serve({ port, hostname, fetch: () => new Response(null) })", "quietPort: a port is quiet only where both 127.0.0.1 and every address bind, so it binds each in turn and frees it (SMD-3296)"],
   ["db/test-connect.ts", "Bun.listen({ hostname: lan,", "the counted refusals' listener: on this machine's own non-loopback address, remote to the database rule and reachable, so a connection opened before the guard is seen"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(0, "0.0.0.0", r)', "[3]'s control: on every address on purpose, so the probe that then finds the Gmail consent callback unreachable at this machine's own non-loopback address is shown able to reach a listener there (SMD-3406)"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(squatPort, "::1"', "[3]'s squatter: another process's listener on [::1] alone, the one the Gmail consent callback must refuse to share a port with, since `localhost` may resolve there first (SMD-3406)"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(0, "::1"', "[3]'s IPv6 probe: a listener on [::1] alone, bound and closed at once, to learn whether the host has an IPv6 loopback for the callback to hold (SMD-3406)"],
   ["server-portable/test-local-provider.ts", "SLOTS_CHANNEL, (k) =>", "a Postgres LISTEN on the background slots' channel (Bun's SQL listen, SMD-3379 PR 2c-1): a subscription on a database connection, no port bound"],
 ];
 

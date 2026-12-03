@@ -59,7 +59,9 @@ GENERATED DURING SETUP
    bun pull-gmail.ts --dry-run --limit=5
    ```
 
-   This opens a browser window for OAuth consent. After authorizing, your token is cached in `token.json`.
+   This opens a browser window for OAuth consent, and prints its URL in case it doesn't. The consent callback listens at port 3847 on the loopback addresses alone (127.0.0.1, and `[::1]` where the machine has it), and only Google's redirect, carrying back the random `state` the consent URL sent, ends its wait (SMD-3406). After authorizing, your token is cached in `token.json`, readable by your user alone.
+
+The Gmail side (the token and its refresh, the consent flow, the API calls and the body cleanup) is [`recipes/_shared/gmail.mjs`](../_shared/gmail.mjs), which [`recipes/gmail-smart-pull`](../gmail-smart-pull/) uses too (SMD-4730), so run the script from a checkout of this repository. `credentials.json` may hold the client as Google Cloud Console's Desktop-app download writes it (under `installed`) or at its top level.
 
 ## Usage
 
@@ -96,7 +98,7 @@ bun pull-gmail.ts --list-labels
 
 ## How It Works
 
-1. **Fetch** emails from Gmail API by label and time window
+1. **Fetch** emails from Gmail API by label and time window, retrying a rate limit or a server error with backoff (or as long as `Retry-After` asks, up to a minute)
 2. **Extract** body (base64 decode, HTML-to-text, strip quoted replies and signatures)
 3. **Filter** out noise (no-reply senders, receipts, auto-generated, <10 words)
 4. **Deduplicate** via sync-log (tracks Gmail message IDs already imported)

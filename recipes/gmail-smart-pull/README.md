@@ -69,7 +69,7 @@ GENERATED DURING SETUP
 6. Copy the client id and client secret; you'll set them as env vars below.
 
 > [!IMPORTANT]
-> The OAuth client must be type **Desktop app**. The recipe runs a local HTTP server on `http://localhost:3847/callback` to catch the redirect; web-app clients won't work.
+> The OAuth client must be type **Desktop app**. The recipe runs a local HTTP server on `http://localhost:3847/callback` to catch the redirect; web-app clients won't work. The server listens on the loopback addresses alone: 127.0.0.1, and `[::1]` where the machine has it, since a browser may try `localhost` there first. Only Google's redirect, carrying back the random `state` the consent URL sent, ends its wait: any other request there gets a 400 (SMD-3406).
 
 ### 2. Set environment variables
 
@@ -294,7 +294,7 @@ After a successful run you should see:
 
 - **Content fingerprint dedup.** The pack's `fingerprint` field follows the convention documented in [recipes/content-fingerprint-dedup](../../recipes/content-fingerprint-dedup/). Your ingest pipeline should use this for idempotency.
 - **Optional: CRM person tiers.** If you run a `schemas/crm-person-tiers/` style schema, the contacts cache can be generated from it. This recipe does not depend on that schema being present — it's a performance enhancement, not a requirement.
-- **The shared modules.** [`recipes/_shared/`](../_shared/) holds the atomizer, the Claude CLI spawn and the address parser, so run the recipe from a checkout of this repository, as `scripts/lib/sensitivity.mjs` already requires. The spawn pipes multi-line prompts via stdin instead of the `-p` command-line flag (fixes silent truncation under a Windows shell) and runs the CLI without a shell. If you run a separate re-atomization batch job elsewhere, import the shared modules rather than copying them.
+- **The shared modules.** [`recipes/_shared/`](../_shared/) holds the atomizer, the Claude CLI spawn, the address parser and the Gmail reader ([`gmail.mjs`](../_shared/gmail.mjs): the OAuth token and consent flow, the API calls with their retry, and the body cleanup, which [`recipes/email-history-import`](../email-history-import/) uses too, SMD-4730), so run the recipe from a checkout of this repository, as `scripts/lib/sensitivity.mjs` already requires. The spawn pipes multi-line prompts via stdin instead of the `-p` command-line flag (fixes silent truncation under a Windows shell) and runs the CLI without a shell. If you run a separate re-atomization batch job elsewhere, import the shared modules rather than copying them.
 
 ## Troubleshooting
 
@@ -302,7 +302,7 @@ After a successful run you should see:
 Set `GMAIL_OAUTH_CLIENT_ID` and `GMAIL_OAUTH_CLIENT_SECRET` before running. See [Step 1](#1-create-the-gmail-oauth-client).
 
 **`Port 3847 in use`**
-Another process holds the OAuth callback port. Kill that process, or set `GMAIL_CALLBACK_PORT=3848` (remember to register the new redirect URI in Google Cloud Console if you pick a different port).
+Another process holds the OAuth callback port, at 127.0.0.1 or at `[::1]`. Kill that process, or set `GMAIL_CALLBACK_PORT=3848` (remember to register the new redirect URI in Google Cloud Console if you pick a different port).
 
 **`Token refresh failed: invalid_grant`**
 Refresh token expired or was revoked. Delete `scripts/pull-gmail/token.json` and re-run to trigger a fresh browser flow.
