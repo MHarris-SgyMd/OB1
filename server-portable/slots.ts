@@ -494,7 +494,8 @@ function relayCore(t: { send(m: object): void; reach(): Reach; grace(): boolean;
  * with no key or a bad one (relayKeyProblem) — which keeps the semaphore alone.
  */
 function relayClient(env: Record<string, string | undefined>, log: (line: string) => void, socket: boolean, times: Partial<RelayTimes> = {}): RelayClient | null {
-  // A key given as undefined leaves its constant, as a key not given does.
+  // The socket's clocks: RELAY_TIMES, but for those a test gives. A key given as undefined leaves its constant, as a
+  // key not given does.
   const given = Object.fromEntries(Object.entries(times).filter(([, v]) => v !== undefined)) as Partial<RelayTimes>;
   return ipcRelayClient(env, log) ?? (socket ? socketRelayClient(env, log, { ...RELAY_TIMES, ...given }) : null);
 }
@@ -540,7 +541,9 @@ function ipcRelayClient(env: Record<string, string | undefined>, log: (line: str
  * granted one, one on its own share — each counted again (`running`) on that socket, so the broker counts what runs (as
  * the relay's `held` does, review pass 1 of 3b-1), then all named (`named`), the listener giving back any other it kept.
  * It pings every third of RELAY_SILENCE_MS, drops a socket silent for it, and says `bye` at its close. A loss is said at
- * most once a minute; a refused socket's reason (a 401, a full listener, none listening) once each.
+ * most once a minute; a refused socket's reason (a 401, a full listener, none listening) once each. RELAY_GRACE_MS,
+ * RELAY_GRACE_RETRY_MS, RELAY_RECONNECT_MS, RELAY_DIAL_MS and RELAY_SILENCE_MS, here and below, are `times`'s: those
+ * constants unless a test asks for less (`relayTimes`, SMD-4715). The easing and RELAY_WHY_MS are the constants alone.
  */
 function socketRelayClient(env: Record<string, string | undefined>, log: (line: string) => void, times: RelayTimes): RelayClient | null {
   const key = env.OB1_SLOT_RELAY_KEY?.trim();

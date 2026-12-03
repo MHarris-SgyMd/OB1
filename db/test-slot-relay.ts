@@ -713,7 +713,8 @@ function linkTo(to: number) {
 section("[12] the api's calls through the coordinator's socket (SMD-3379 PR 3b-2)");
 ok(RELAY_URL === `ws://coordinator:8096${RELAY_PATH}`, "the api's default URL is the listener's port and path on the brain's network", RELAY_URL);
 const RKEY = "relay-key-of-this-brain-0123";
-/** An api, as far as its model calls go: the pass's child, with no relay channel, and the coordinator's socket's key and URL. */
+/** An api, as far as its model calls go: the pass's child, with no relay channel, and the coordinator's socket's key and URL;
+ *  `times`, the api socket's clocks a row asks for (TEST_RELAY_TIMES), the production ones where it gives none. */
 const startApi = (port: number, over: Record<string, string> = {}, times?: Partial<RelayTimes>) => startPass(null, { relayEnv: false, env: { OB1_SLOT_RELAY_KEY: RKEY, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${port}${RELAY_PATH}`, ...(times ? { TEST_RELAY_TIMES: JSON.stringify(times) } : {}), ...over } });
 const logsOf = (p: Pass) => p.evs.filter((e) => e.ev === "log").map((e) => e.line ?? "");
 await withBroker(registry({ slots: 1 }), async (b) => {
@@ -721,9 +722,10 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   await upOf(relay);
   const llogs: string[] = [];
   let changes = 0;
-  // The api's grace and the listener's keeping shorter (SMD-4715: 2 s and 5 s): 1.5 s and 4.5 s. The check within the
-  // grace has 1 s of slack and the keeping 3 s past the grace, as on main; a reconnect after a cut has 1.4 s within the
-  // grace, where main's had 1.9 (review passes 1 and 2: a grace of 1 s halved the first, a keeping of 3 s the second).
+  // The api's grace and the listener's keeping 1.5 s and 4.5 s here, not the production 2 s and 5 s (SMD-4715). The
+  // check within the grace keeps its 1 s of slack and the keeping still runs 3 s past the grace; a reconnect after a cut
+  // has 1.4 s within the grace, not 1.9 (SMD-4715 PR 2 review passes 1 and 2: a grace of 1 s halved the first, a keeping
+  // of 3 s the second).
   const GRACE_MS = 1500, KEEP_MS = 4500;
   let listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: (l) => llogs.push(l), onChange: () => changes++, keepMs: KEEP_MS });
   const lport = listener.port;
@@ -866,7 +868,7 @@ await withBroker(registry({ slots: 1 }), async (b) => {
 await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  ollama:\n    bases: [${BASE}]\n    slots: 1\n    reserve: 0\nbrains:\n  stable:\n    key: "${hashKey(KEYS.stable)}"\n`).registry!, async (b) => {
   // A grant the broker took back past its lease is not counted again at the api's next socket (review pass 1 of 3b-2),
   // and an api away past its grace and its doubling dials again within its bound. Its grace 1 s and its dials 100 ms
-  // doubling to 400 here (SMD-4715: 2 s, and 250 ms to 1 s).
+  // doubling to 400 here, not the production 2 s, and 250 ms to 1 s (SMD-4715).
   const times = { graceMs: 1000, reconnectMs: { first: 100, max: 400 } };
   const relay = relayTo(b, KEYS.stable);
   await upOf(relay);
@@ -879,9 +881,10 @@ await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  
   ok(await until(() => pool(b).background === 0 && relay.state().grants === 0, 4000), "taken back at the broker's lease, and by the relay", b.snapshot());
   await sleep(200);
   listener.stop({ detach: true });
-  // Away its grace (1 s) and then dials at 1.1, 1.3, 1.7 and every 0.4 s after. Uncapped, they would come at 1.7, 2.5
-  // and 4.1 s: back at 2.8 s, 0.3 s past the one and 1.3 s before the next, past the bound below, where a capped one is
-  // 0.4 s off at most (SMD-4715 PR 2 review pass 1: back at 3 s, the uncapped dial came 1.1 s after, 0.2 s past it).
+  // Away its grace (1 s, its dials 100 ms apart) and then dials at about 1.1, 1.3, 1.7 and every 0.4 s after, the first
+  // past the grace up to 100 ms early. Uncapped, they would come at about 1.6–1.7, 2.4–2.5 and 4.0–4.1 s: back at 2.8 s,
+  // 0.3–0.4 s past the one and 1.2–1.3 s before the next, past the bound below, where a capped one is 0.4 s off at most
+  // (SMD-4715 PR 2 review pass 1: back at 3 s, the uncapped dial came 1.1 s after, 0.2 s past it).
   await sleep(2800);
   listener = serveRelay(relay, { key: RKEY, port, hostname: "127.0.0.1", log: () => {} });
   const back = performance.now();
@@ -1097,7 +1100,7 @@ await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  
 });
 {
   // A coordinator that takes the connection and never opens the socket: dropped at the dial's bound and dialled again
-  // (review pass 3 of 3b-2). The bound 1 s here (SMD-4715: 3 s).
+  // (review pass 3 of 3b-2). The bound 1 s here, not the production 3 s (SMD-4715).
   const sink = Bun.listen({ port: 0, hostname: "127.0.0.1", socket: { data() {} } });
   const api = await startApi(sink.port, {}, { dialMs: 1000 });
   ok(await until(() => logsOf(api).some((l) => /did not open the socket within 1 s/.test(l)), 3000), "a dial not open within its bound is dropped, said", logsOf(api));
@@ -1107,7 +1110,8 @@ await withBroker(parseRegistry(`broker:\n  warm_s: 0\n  lease_s: 1\nservers:\n  
 await withBroker(registry({ slots: 1 }), async (b) => {
   // At the api's start, and within a grace after a loss (review pass 3 of 3b-2): a call made before the socket opens waits
   // for it, and a coordinator back late in the grace is found by the grace's quick dials, its parked asks not on the own
-  // share. The grace 1.5 s and its dials 50 ms apart here, back 200 ms before its end as before (SMD-4715: 2 s, 100 ms).
+  // share. The grace 1.5 s and its dials 50 ms apart here, not the production 2 s and 100 ms (SMD-4715); back 200 ms
+  // before its end, as at those.
   const relay = relayTo(b, KEYS.stable);
   await upOf(relay);
   const listener = serveRelay(relay, { key: RKEY, port: 0, hostname: "127.0.0.1", log: () => {} });
@@ -1175,7 +1179,7 @@ await withBroker(registry({ slots: 1 }), async (b) => {
   ok(await until(() => pool(bk).background === 1), "its call counted", bk.snapshot());
   // Then nothing from it, while the broker restarts every second: each new socket's hello says `back` to every port, and
   // Bun's own idle clock, reset by each, would never drop it. Until it is dropped, 7.5 s at most; its bound 2 s here
-  // (SMD-4715: restarts every 1.5 s for 7.5 s, a bound of 4 s).
+  // (before SMD-4715: restarts every 1.5 s for a full 7.5 s, a bound of 4 s).
   const t0 = performance.now();
   let dropped = 0;
   while (!dropped && performance.now() - t0 < 7500) {
@@ -1183,7 +1187,7 @@ await withBroker(registry({ slots: 1 }), async (b) => {
     await bk.stop();
     bk = startBroker(registry({ slots: 2 }), { port: bport, log: () => {} });
     await upOf(relay);
-    if (!dropped && listener.sockets() === 0) dropped = performance.now() - t0;
+    if (listener.sockets() === 0) dropped = performance.now() - t0;
   }
   ok(dropped > 0 && dropped < 5000, "the silent socket dropped near its 2 s bound, the relay's frames to it notwithstanding", Math.round(dropped));
   ok(await until(() => (pool(bk).background ?? 0) === 0 && relay.state().own === 0, 3000), "and its call given back past the keeping", { pool: pool(bk), relay: relay.state() });
@@ -1282,7 +1286,7 @@ await withBroker(registry({ slots: 2 }), async (b) => {
 {
   // A coordinator that takes the socket and then says nothing: the api drops it, and dials again.
   // Beside it, an api idle on a real listener as long and more: its pings answered, never dropped. Both apis' silence
-  // bound is SILENT_MS here, the half-open listener's idle bound as long (SMD-4715: 10 s each).
+  // bound is SILENT_MS here, the half-open listener's idle bound as long, not the production 10 s each (SMD-4715).
   const SILENT_MS = 3000;
   const fake = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no", { status: 400 })), websocket: { message() {}, sendPings: false } });
   const relayless = startRelay({ url: "ws://127.0.0.1:1/v1/slots", key: KEYS.stable, log: () => {}, graceMs: 0 });
@@ -1298,7 +1302,7 @@ await withBroker(registry({ slots: 2 }), async (b) => {
   // Started at once, so the idle one's ping clock runs beside the silent one's, whatever a start under load takes.
   const [api, idle] = await Promise.all([startApi(fake.port as number, {}, { silenceMs: SILENT_MS }), startApi(listener.port, {}, { silenceMs: SILENT_MS })]);
   ok(await until(() => [api, idle].every((p) => logsOf(p).some((l) => /asks the host's slot broker through the coordinator/.test(l))), 3000), "the api's socket opens", logsOf(api));
-  ok(await until(() => logsOf(api).some((l) => /lost \(silent for 3 s\)/.test(l)), SILENT_MS + 4000), "a socket silent its bound is dropped, said", logsOf(api));
+  ok(await until(() => logsOf(api).some((l) => l.includes(`lost (silent for ${SILENT_MS / 1000} s)`)), SILENT_MS + 4000), "a socket silent its bound is dropped, said", logsOf(api));
   // A tick past the silent one's drop (the api's pings are a third of the bound apart): an idle socket unanswered would
   // be dropped by now.
   await sleep(SILENT_MS / 3 + 500);
