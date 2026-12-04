@@ -3128,9 +3128,11 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       // and the signal it hands back ends at once.
       const realTimeout = AbortSignal.timeout;
       const asked: number[] = [];
-      AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, 1); };
       let byDefault: Awaited<ReturnType<typeof probeProvider>> = null;
-      try { byDefault = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` }); } finally { AbortSignal.timeout = realTimeout; }
+      try {
+        AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, 1); };
+        byDefault = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
+      } finally { AbortSignal.timeout = realTimeout; }
       assert(asked.length === 1 && asked[0] === 2500 && byDefault?.reason === "provider_timeout" && byDefault.detail === "no HTTP answer in 2.5 s",
         `given no bound, a probe asks for production's 2.5 s and says so (${JSON.stringify(asked)}, ${JSON.stringify(byDefault)})`);
     } finally { hung.stop(true); }
@@ -3325,12 +3327,14 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const answersModels = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { modelsHits++; return Response.json({ object: "list", data: [] }); } });
     let calls = 0;
     let failing = true;
+    // The GETs seen as each call is made: the nth call comes after the nth GET (review pass 2).
+    const getsAtCall: number[] = [];
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const loop = startProviderReprobe(h, {
       endpoint: () => ({ base: `http://127.0.0.1:${answersModels.port}/v1` }) as never,
       intervalS: 1,
       intervalMs: INTERVAL_MS,
-      call: async () => { calls++; if (failing) throw new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"); return [0.1]; },
+      call: async () => { calls++; getsAtCall.push(modelsHits); if (failing) throw new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"); return [0.1]; },
     });
     try {
       await until(() => h.state().status === "answering", 1500);
@@ -3340,9 +3344,11 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       // Two calls, waited for; no more than the intervals since allow (main: 2–3 in 2.3 s).
       await until(() => calls >= 2, 20 * INTERVAL_MS);
       // A next round's GET may have landed before its call: one GET over the calls is that round's.
+      // Each round's call follows its own GET: a round that skipped its call would leave the next call two GETs on.
       const spent = calls, gets = modelsHits - seenModels, limit = allowed(since);
+      const rounds = getsAtCall.slice(0, spent).map((m) => m - seenModels);
       const st = h.state();
-      assert(st.status === "unreachable" && st.clears === "call" && spent >= 2 && spent <= limit && (gets === spent || gets === spent + 1), `a call's timeout stands while the call-shaped probe fails, one an interval, each after a GET /models that answered (${JSON.stringify(st)}; ${spent} call(s), at most ${limit}, ${gets} GET)`);
+      assert(st.status === "unreachable" && st.clears === "call" && spent >= 2 && spent <= limit && (gets === spent || gets === spent + 1) && rounds.every((g, i) => g === i + 1), `a call's timeout stands while the call-shaped probe fails, one an interval, each after a GET /models that answered (${JSON.stringify(st)}; ${spent} call(s), at most ${limit}, ${gets} GET, the calls after GETs ${JSON.stringify(rounds)})`);
       failing = false;
       assert(await until(() => h.state().status === "answering", 1500), "…and the provider back, the next call-shaped probe ends it");
       const after = calls;
@@ -3443,8 +3449,13 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     await until(() => opened - before === 1, 1500);
     loop3.stop();
     await sleep(5 * INTERVAL_MS);
+    // Both silent probes ended at their own bounds, 1.5 s and 0.5 s, not at
+    // production's 2.5 s (review pass 2): by now about 2 s after the first
+    // began, allowed 1 s more, while one left at 2.5 s ends near 3.3 s.
+    const closed = await until(() => open === 0, 4 * INTERVAL_MS), stillOpen = open;
     hung.stop(true);
     assert(h3.state().status === "unknown" && opened - before === 1, `stop() with a probe in flight: its outcome not written, no probe after (${JSON.stringify(h3.state())}, ${opened - before} opened)`);
+    assert(closed, `each silent probe ended at the bound the loop was given (${stillOpen} still open)`);
   }
 
   // Production's own clocks, no test setting (SMD-4715 review pass 1: every
@@ -3457,12 +3468,15 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const realTimeout = AbortSignal.timeout;
     const asked: number[] = [];
-    AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms); };
+    // Watched inside the try, so a throw restores it (review pass 2). It
+    // counts every caller: nothing else in the suite asks for one meanwhile.
     const since = performance.now();
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
+    let loop: { stop: () => void } | undefined;
     try {
+      AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms); };
+      loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
       await until(() => openAt.length >= 2, 4000);
-    } finally { loop.stop(); closer.stop(true); AbortSignal.timeout = realTimeout; }
+    } finally { loop?.stop(); closer.stop(true); AbortSignal.timeout = realTimeout; }
     const first = openAt[0] - since, gap = openAt[1] - openAt[0];
     assert(openAt.length >= 2 && first < 500 && gap >= 990 && gap <= 1800 && asked.length >= 2 && asked.every((ms) => ms === 2500),
       `production's pace: a probe at start, the next a second on, each bounded at 2.5 s (the first at ${Math.round(first)} ms, the next ${Math.round(gap)} ms after; bounds ${JSON.stringify(asked)})`);
