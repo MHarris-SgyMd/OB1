@@ -11,9 +11,9 @@
  *              spend. That fetch, under the lock, is its one write there: it makes no bare repository and sweeps none, and
  *              stops when one is missing or a sweep is due (--execute and `setup.ts checkout` make and sweep it).
  *   --execute  the real run. Step 0 first (cut 3b-3d): under the lock, once the brain answers as stable's, the runner's
- *              own open runs reconciled (reconcile.ts), and a ticket one of them is of left alone. Then `liveRun` claims on
- *              stable over REST, moves the ticket to In Progress, runs the worker and review sessions on the pinned Claude
- *              Code, gates the result, releases the claim and hands the ticket back.
+ *              own open runs reconciled (reconcile.ts), and a ticket an earlier run still holds after it refused. Then
+ *              `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and review sessions
+ *              on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
  *              It spends (about $13) and writes to stable and Linear. It pushes nothing and opens no PR without --publish.
  *   --publish  with --execute (cut 3b-2b-2): a run that passes the gate is published (live.ts, publish.ts): the reads
  *              before a publish, the confirming renewal, the push of the gated commit as the GitHub App and its draft
@@ -205,7 +205,7 @@ const HOLDING_STEPS = new Set(["release", "move", "label", "publish"]);
  * null: a claim token file that can't be read (whose claim it keeps can't be told), or the claims directory itself; a
  * claim token on `id`; a record of `id` still keeping its claim's token file, or still owing a release, a move, a relabel
  * or a publish; or an earlier run of `id` step 0 reported published, publishing or released, left that tick. What is
- * left (any other run of `id` step 0 reported) is the ticket's own read again, in main.
+ * left (any other unfinished run of `id` step 0 reported) is the ticket's own read again, in main.
  */
 export function heldAfterStepZero(state: string, runnerDir: string, id: string, zero: ReconcileResult): string | null {
   const dir = claimsDir(runnerDir);
@@ -236,15 +236,15 @@ export function liveDepsFor(d: Omit<LiveDeps, "stepZero">): LiveDeps {
 }
 
 /**
- * The run records step 0 would reconcile, for --plan (cut 3b-3d): each open one (not finished, or still holding its
- * claim's token) by its run, its ticket and its kind (reconcile.ts `classify`). Read-only: each record is read and its
- * token's path looked at, and nothing is written.
+ * The run records and claim tokens step 0 would reconcile, for --plan (cut 3b-3d): what can't be read first (a record,
+ * by reconcile's own test of its shape, or a claim token file), then each open record (not finished, or still holding
+ * its claim's token) by its run, its ticket and its kind (reconcile.ts `classify`), then each claim token no record
+ * names. Read-only: the records and token files are read, each record's token path looked at, and nothing written.
  */
 export function openRunLines(state: string, runnerDir: string): string[] {
   const listed = listRuns(state);
-  const tokens = listTokens(claimsDir(runnerDir));
-  // What can't be read first: a record (by reconcile's own test of its shape) or a token file. Step 0 releases no claim
-  // token no record names while one can't be read, nor while there is no runs directory (review passes 1, 2).
+  const dir = claimsDir(runnerDir);
+  const tokens = listTokens(dir);
   const open: string[] = [...listed.unreadable.map((u) => `${shownText(u, 120)} (can't be read)`), ...tokens.unreadable.map((u) => `${shownText(u, 120)} (a claim token that can't be read: --execute refuses every run while it is there)`)];
   const named = new Set<string>();
   for (const run of listed.runs) {
@@ -252,13 +252,16 @@ export function openRunLines(state: string, runnerDir: string): string[] {
       const r = readRecord(runDir(state, run));
       if (!Array.isArray(r.owed) || !Array.isArray(r.sessions) || typeof r.ticket !== "string" || !(STEPS as readonly string[]).includes(r.step)) throw new Error("not a record the runner writes");
       if (r.claimId !== null) named.add(r.claimId);
-      const kind = classify(r, r.claimId === null ? "none" : tokenState(claimsDir(runnerDir), r.claimId));
+      const kept = r.claimId === null ? "none" : tokenState(dir, r.claimId);
+      const kind = classify(r, kept);
       if (kind !== "finished") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, ${kind})`);
-      else if (r.claimId !== null && tokenState(claimsDir(runnerDir), r.claimId) !== "none") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, finished, its leftover claim token for step 0 to delete)`);
+      else if (kept !== "none") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, finished, its leftover claim token for step 0 to delete)`);
     } catch {
       open.unshift(`${shownText(run, 60)} (its record can't be read)`);
     }
   }
+  // Step 0 releases no claim token no record names while a record can't be read, nor while there is no runs directory
+  // (review passes 1 to 3).
   const held = !listed.exists || listed.unreadable.length > 0 || open.some((l) => l.endsWith("(its record can't be read)"));
   for (const t of tokens.tokens.filter((t) => !named.has(t.id))) {
     open.push(`a claim token no record names (${shownText(String(t.ticket), 20)}, claim ${shownText(t.id, 40)}${held ? `; held: step 0 releases none while ${listed.exists ? "a record can't be read" : "there is no runs directory"}` : ""})`);
@@ -849,8 +852,10 @@ export type Io = {
  * The executor from its arguments to an exit code. The checks are dry-run.ts's (Bun's start, the risky environment, the
  * runner's private directory, the config and the keys), then the ticket is taken and the bare repo provisioned. --plan
  * prints and stops; --execute (its pinned Claude Code's flags checked before any request) runs step 0 under the lock
- * once the brain answers as stable's (exit 1 when it doesn't), refuses a ticket an earlier run still holds after it,
- * checks the probe stamp, assembles the real deps, and runs liveRun. With --publish, the App
+ * once the brain answers as stable's (exit 1 when it doesn't), refuses a ticket an earlier run still holds after it
+ * (`heldAfterStepZero`) or that, read again once step 0 reported an earlier run of it, is closed, no longer
+ * agent-ready, for a person, or assigned or delegated (exit 1 when it can't be read), checks the probe stamp, assembles
+ * the real deps, and runs liveRun. With --publish, the App
  * (`publishSetup`) is checked with the config, and before the claim the run's branch is looked for on GitHub and the
  * team's Linear git automation read: the run's branch already there or a branch in its way, a rule that moves a ticket
  * off In Progress when its PR opens, or one it can't read, refuses --execute, every reason at once, and is a NO line in
@@ -1006,7 +1011,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     let claudePath: string;
     try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
 
-    // The hook's secret scanner, which the publish's body and step 0's retry of an owed publish both read.
+    // The hook's secret scanner, which the gate and the PR body read. Built before step 0, since the publish's wiring
+    // step 0 is handed for an owed publish's retry carries it.
     // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
     const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
     const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
@@ -1028,14 +1034,10 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     const zeroLines = reconcileLines(zero);
     // Shown printable: a run's directory, a record's ticket and Linear's state names reach these lines (review pass 1).
     io.out(mask(zeroLines.length ? zeroLines.map((l) => `step 0: ${shownText(l, 2000)}`).join("\n") : "step 0: no open run records"));
-    // This run goes on only if nothing of an earlier run holds its ticket after step 0 (review passes 1 to 3):
-    //   - a claim token the runner still keeps on it, or one whose file can't be read (whose claim it is can't be told);
-    //   - a record of it still keeping its claim's token file, readable or not, or still owing a release, a move, a
-    //     relabel or a publish: a hand-back's write that didn't land would otherwise move this run's ticket next tick;
-    //   - an earlier run of it step 0 just reported published, publishing, or released by someone else: left this tick;
-    //   - any other run of it step 0 reported: its board read is from before step 0, so it is read again, and must still
-    //     be open, labelled agent-ready, not for a person, and assigned and delegated to no one.
-    // An owed comment or branch deletion alone holds nothing, once a person has put the ticket back.
+    // This run goes on only if nothing of an earlier run holds its ticket after step 0 (`heldAfterStepZero`, review
+    // passes 1 to 4), and, when step 0 reported any other unfinished run of it, if the ticket, read again (its board
+    // read is from before step 0), is still open, labelled agent-ready, not for a person, and assigned and delegated to
+    // no one. An owed comment or branch deletion alone holds nothing, once a person has put the ticket back.
     const id = built.ticket.identifier;
     const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero);
     if (heldBy) return refuse(heldBy);

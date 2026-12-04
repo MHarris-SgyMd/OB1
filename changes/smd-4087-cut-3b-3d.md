@@ -29,7 +29,7 @@ Cut 3b-3d of SMD-4087. Cuts 3b-3a to 3b-3c built step 0's reconcile (dead runs a
     - the publish's own wiring, for an owed publish's retry.
   - Without `--publish`, a run that published, or stopped during its publish, is held, its claim renewed and nothing written to its ticket (`reconcile.ts`: it was left unrenewed, and a published run's owed Linear steps were retried with its PR unread).
 - **The live run is told step 0 runs** (`LiveDeps.stepZero`). A publish a retry may mend is left owed, its claim held, rather than handed back.
-- **The hook's secret scanner and the publish's wiring** are built before step 0, which reads them, not after the stamp.
+- **The hook's secret scanner and the publish's wiring** are built before step 0, which is handed them, not after the stamp.
 - **`--plan` lists the open run records** step 0 would reconcile, each by run, ticket and kind, what can't be read first, and the claim tokens no record names, read and not written (`openRunLines`).
 
 **Why.** Cuts 3b-3a to 3b-3c are offline until something calls the reconcile: a dead run's claim, an owed release, a published run's PR and an owed publish wait for a person. The design puts step 0 before every run, under the lock (docs, "Changed by the reviews, 2026-11-06", item 13), so a tick can't hand back a run that is still live, and the runner settles its own earlier runs before it claims new work.
@@ -65,6 +65,8 @@ Cut 3b-3d of SMD-4087. Cuts 3b-3a to 3b-3c built step 0's reconcile (dead runs a
 | 4 | Pass 3's hold on a ticket step 0 just settled as published or publishing had no case that failed without it, nor the delegate check | cold read | the rules held by the runner (`heldAfterStepZero`) tested alone |
 | 4 | A token copied under another file name was counted as a claim no delete removes, and a claims directory that can't be read held nothing; the holding steps were a denylist (`capture` would hold for good) | run-it lane, cold read | said unreadable (`claims.ts` `listTokens`); an allowlist of four |
 | 4 | The refusals named no claims directory and called a token gone with no end someone else's; `--plan` didn't say a bad token file refuses every run, nor list a finished record's leftover token | run-it lane, cold read | named; reworded; listed |
+
+**Tidied while the files were open.** Two tidy readers' 71 items and two of mine: docblocks and comments brought to the rule as it stands (a stale copy of it in `main` merged into `heldAfterStepZero`'s doc), test titles and comments brought to their cases, a two-line drive helper for the step 0 cases, locals named for what they hold; one always-true clause made to check its case. No behaviour changed (all 57 mutants give the same verdicts after).
 
 **Not taken.**
 - A ticket `--execute` refuses on its own checks before the lock (not on the board, not labelled, a brief that doesn't read, a publish's reads before the claim) skips step 0 that tick. The schedule's tick (cut 3c) takes the lock, checks the brain and reconciles before its gates and its selection.

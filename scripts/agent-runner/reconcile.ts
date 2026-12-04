@@ -421,7 +421,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       return p;
     }
   };
-  const claudes = (Array.isArray(d.claude) ? d.claude : [d.claude]).flatMap((c) => [c, real(c)]);
+  const claudes = [d.claude].flat().flatMap((c) => [c, real(c)]);
   const stray = await endStrays(d.processes, [runs, real(runs)], claudes);
   const ended = stray.problem ? [`the process table couldn't be read (${stray.problem}): no dead run is handed back this tick`] : [...stray.ended, ...stray.refused.map((t) => `${t} refused every signal`)];
   // A dead run's clone is deleted and its claim released only once its leftovers are known to be ended.
@@ -1119,7 +1119,7 @@ async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brai
     return;
   }
   // A published run's PR is open, so its lease is a week, as the published-run read raises it (cut 3b-3d review pass
-  // 2): a token left at a day would lapse over a weekend of ticks that don't read GitHub.
+  // 2): a token left at a day would lapse over a weekend with no tick (the schedule runs on weekdays).
   if (r.pr !== null && stored.lease_seconds < LEASE_WEEK) {
     try {
       writeToken(claimsDir(d.runnerDir), { ...stored, lease_seconds: LEASE_WEEK });

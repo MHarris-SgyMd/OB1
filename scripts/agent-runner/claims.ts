@@ -377,7 +377,11 @@ export function readToken(dir: string, id: string): StoredToken {
   return { id: parsed.id, token: parsed.token, ticket: parsed.ticket, piece: str(parsed.piece), lease_seconds: parsed.lease_seconds };
 }
 
-/** Every stored token, read on resume to renew or release each (docs step 0). An unreadable or malformed file is skipped, its name returned. */
+/**
+ * Every stored token, read on resume to renew or release each (docs step 0). An unreadable or malformed file is skipped,
+ * its name returned, and so is a copy whose name isn't its claim's id; a directory that can't be read is said as one
+ * entry (SMD-4087 cut 3b-3d review pass 4).
+ */
 export function listTokens(dir: string): { tokens: StoredToken[]; unreadable: string[] } {
   const tokens: StoredToken[] = [];
   const unreadable: string[] = [];
