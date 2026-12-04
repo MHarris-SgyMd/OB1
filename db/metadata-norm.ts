@@ -8,22 +8,26 @@
  *
  * One run:
  *   1. Reads its candidates, the newest first: thoughts whose `metadata.confidence` is a number below 0.7 (a JSON
- *      number, or a string that is one), that no pass wrote (`metadata.generated_by` unset) and this script has not
- *      reviewed (`metadata.consolidation_reviewed` unset). The core's extractor writes no `confidence`, so these are
- *      imported rows. A row tiered restricted (`metadata.sensitivity_tier`, or the column where present) is not read.
- *   2. Judges each: held back when the brain's sensitivity patterns rate its whole text restricted; refused when the
- *      egress gate refuses what the prompt carries of it (its first 4,000 characters) or its whole text. Those are
- *      left as they are, and more candidates are read, so they never fill the batch.
- *   3. Asks the brain's chat model (`--model`, else OB1_METADATA_MODEL) for each, through the core's providerCall, which
- *      gates the call again: its type (the core's five), its topics, a confidence and a reason. The text goes in an
- *      envelope the model is told to treat as data. At most `--max-calls` calls a run (100; 0 for no cap).
- *   4. Applies an answer of confidence above 0.8 that changes something material — another type, or topics where the
- *      row had none — through update_thought, guarded by the row's stamp: `metadata.type` (the core's canonicalType of
- *      the answer: an alias resolved, a word outside the five kept as `type_raw` with the type `observation`), the
- *      topics merged, and `consolidation_reviewed`, `consolidation_model`, `consolidation_reason` and
- *      `consolidation_confidence`. An answer that changes nothing material marks the row reviewed alone; one of lower
- *      confidence leaves it untouched, for a later run. Then, on a brain that has `schemas/entity-extraction`'s
- *      `consolidation_log`, a row there too.
+ *      number, or a string that is one, spaces aside), that no pass wrote (`metadata.generated_by` unset), this script
+ *      has not reviewed (`metadata.consolidation_reviewed` unset), and the extractor never tagged (no tags row in
+ *      `derivations`: a captured row's type and topics are db/retag.ts's to mend). A row tiered restricted
+ *      (`metadata.sensitivity_tier`, or the column where present) is not read.
+ *   2. Judges each on what its prompt carries (its type, its topics and its first 4,000 characters) and its whole
+ *      text: held back when the brain's sensitivity patterns rate it restricted, and marked so a run reads past it;
+ *      refused when the egress gate refuses it. Both are read past, up to 500 candidates, so they never fill the batch.
+ *   3. At each row's turn, reads it again and judges it again — a row restricted, edited or deleted since the batch was
+ *      read is not sent as it was — then asks the brain's chat model (`--model`, else OB1_METADATA_MODEL) through the
+ *      core's providerCall, which gates the call once more: its type (the core's five), its topics, a confidence and a
+ *      reason, the row in an envelope the model is told to treat as data. At most `--max-calls` rows asked a run
+ *      (100; 0 for no cap). A call that fails after its retries stops the run: the rest wait for the next.
+ *   4. Writes through update_thought, guarded by the row's stamp. An answer of confidence above 0.8 that changes
+ *      something material — another type, or topics where the row had none — writes `metadata.type` (the core's
+ *      canonicalType of the answer: an alias resolved, a word outside the five kept as `type_raw` with the type
+ *      `observation`; else the row's own word outside the five as `type_raw`, or none), the topics merged (at most 12),
+ *      and `consolidation_reviewed`, `consolidation_model`, `consolidation_reason` and `consolidation_confidence`. Any
+ *      other answer marks the row reviewed: `true` alone when nothing material changes, `"unsure"` with the confidence
+ *      and reason for one of 0.8 or less, `"unread"` for one that is no JSON object — so no row is asked again and
+ *      again. Then, on a brain that has `schemas/entity-extraction`'s `consolidation_log`, a row there for a change.
  *
  * `--dry-run` reads, judges and asks the model; nothing is written.
  *
@@ -37,6 +41,7 @@ import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.t
 import { workerIdentity, egressDescription, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
 import { providerCall, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { mayLeaveBox, type EgressSubject } from "../server-portable/egress.ts";
+import { reasoningOn } from "../server-portable/entities.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { type Actor } from "../server-portable/store.ts";
 import { SqlStore } from "../server-portable/store-sql.ts";
@@ -45,10 +50,12 @@ import { canonicalType, THOUGHT_TYPES } from "../server-portable/thoughts.ts";
 /** The tiers held back: restricted alone, as the recipe held back (the maintainer's call, 2026-12-03). */
 export const HELD_TIERS: readonly string[] = ["restricted"];
 /**
- * The batch's default and ceiling, the calls' default cap, the characters of a row the prompt carries, the confidence
- * a candidate is below and an answer must be above, and the candidates read at most to fill a batch.
+ * The batch's default and ceiling, the rows asked a run by default, the characters of a row the prompt carries, the
+ * confidence a candidate is below and an answer must be above, the candidates read at most to fill a batch, the topics a
+ * row keeps (the recipe's cap), and the answer's token budget (none when the reasoning knob is on: it would cap the
+ * thinking and the answer together, review pass 1).
  */
-export const LIMITS = { batch: 20, batchMax: 100, maxCalls: 100, perRow: 4_000, weakBelow: 0.7, applyAbove: 0.8, readMax: 500 } as const;
+export const LIMITS = { batch: 20, batchMax: 100, maxCalls: 100, perRow: 4_000, weakBelow: 0.7, applyAbove: 0.8, readMax: 500, topics: 12, answerTokens: 512 } as const;
 /** The door this script writes through (thought_audit.origin), and the recipe's consolidation_log operation. */
 export const VIA = "db/metadata-norm.ts";
 export const OPERATION = "metadata_quality";
@@ -71,6 +78,7 @@ export const SYSTEM_PROMPT = [
 /** The envelope's closing tag in the text softened (a zero-width space before the slash), so the text cannot close it. */
 export const escapeEnveloped = (raw: string) => raw.replace(/<\s*\/\s*thought_content\s*>/gi, "<\u200B/thought_content>");
 
+/** The user prompt: the row's type and topics, then its text, enveloped. What the gate and the patterns judge whole. */
 export function buildUserPrompt(content: string, type: string, topics: readonly string[]): string {
   return [
     "Current metadata for the thought below:",
@@ -85,45 +93,58 @@ export function buildUserPrompt(content: string, type: string, topics: readonly 
   ].join("\n");
 }
 
-/** A list of strings, trimmed, blanks dropped, once each in order. */
-export function stringList(v: unknown): string[] {
+/** NUL dropped, which jsonb refuses (review pass 1: one in an answer threw the run mid-batch). */
+const noNul = (s: string) => s.replace(/\u0000/g, "");
+
+/** A list of strings, NUL dropped, trimmed, blanks dropped, once each in order, at most `max`. */
+export function stringList(v: unknown, max: number = LIMITS.topics): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
   for (const x of v) {
     if (typeof x !== "string") continue;
-    const t = x.trim();
+    const t = noNul(x).trim();
     if (t && !out.includes(t)) out.push(t);
+    if (out.length >= max) break;
   }
   return out;
 }
 
 export type Answer = { type: string; typeRaw: string | null; topics: string[]; confidence: number; reason: string };
 
+/** The JSON object an answer holds: the whole text, a fenced block, or the first `{` to the last `}` around prose. */
+function jsonObjectOf(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  const fenced = /```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/.exec(trimmed);
+  const open = trimmed.indexOf("{"), close = trimmed.lastIndexOf("}");
+  for (const candidate of [trimmed, fenced?.[1], open >= 0 && close > open ? trimmed.slice(open, close + 1) : undefined]) {
+    if (candidate === undefined) continue;
+    try {
+      const parsed: unknown = JSON.parse(candidate.trim());
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch { /* the next reading */ }
+  }
+  return null;
+}
+
 /**
- * The model's answer read: JSON (a code fence stripped), its type through the core's canonicalType — an alias
- * resolved; a word outside the five kept as `typeRaw`, the type `observation`; none at all, `observation` — its
- * topics as a list of strings, its confidence clamped to 0..1 (0.5 when absent). Null when it is not a JSON object.
+ * The model's answer read: a JSON object (fenced, or in prose: review pass 1), its type through the core's
+ * canonicalType — an alias resolved; a word outside the five kept as `typeRaw`, the type `observation`; none at all,
+ * `observation` — its topics as a list of strings, its confidence a number or a numeric string clamped to 0..1 (0.5 when
+ * neither), NUL dropped throughout. Null when it holds no JSON object.
  */
 export function readAnswer(text: string): Answer | null {
-  const trimmed = text.trim();
-  const fenced = /^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/.exec(trimmed);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fenced ? fenced[1].trim() : trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const p = parsed as Record<string, unknown>;
-  const word = typeof p.type === "string" ? p.type.trim() : "";
+  const p = jsonObjectOf(text);
+  if (!p) return null;
+  const word = typeof p.type === "string" ? noNul(p.type).trim() : "";
   const named = canonicalType(word);
-  const conf = typeof p.confidence === "number" && Number.isFinite(p.confidence) ? Math.min(1, Math.max(0, p.confidence)) : 0.5;
+  const rawConf = typeof p.confidence === "number" ? p.confidence : typeof p.confidence === "string" && /^ *[0-9]*[.]?[0-9]+ *$/.test(p.confidence) ? Number(p.confidence) : NaN;
+  const conf = Number.isFinite(rawConf) ? Math.min(1, Math.max(0, rawConf)) : 0.5;
   return {
     type: named ? named.type : "observation",
     typeRaw: named ? (named.aliased ? word : null) : word || null,
     topics: stringList(p.topics),
     confidence: conf,
-    reason: typeof p.reason === "string" ? p.reason : "",
+    reason: typeof p.reason === "string" ? noNul(p.reason) : "",
   };
 }
 
@@ -136,35 +157,61 @@ export const currentType = (metadata: Record<string, unknown>): string => {
 /** Material, as the recipe's rule less importance (gone, SMD-3661): another type, or topics where the row had none. */
 export const isMaterial = (oldType: string, oldTopics: readonly string[], a: Answer) => a.type !== oldType || (oldTopics.length === 0 && a.topics.length > 0);
 
+/**
+ * The type_raw a material answer writes: the answer's own word when it has one; else the row's word outside the five
+ * (an import's `lesson`, say), so it is kept; else null, which clears a type_raw left from an older type (review pass 1:
+ * a `musing` kept beside a `task`).
+ */
+export const typeRawFor = (metadata: Record<string, unknown>, a: Answer): string | null => {
+  if (a.typeRaw) return a.typeRaw;
+  const own = typeof metadata.type === "string" ? metadata.type.trim() : "";
+  return own && !canonicalType(own) ? own : null;
+};
+
 export type Candidate = { id: string; content: string; metadata: Record<string, unknown>; bytes: number; stamp: string };
 
-/**
- * A page of candidates, the newest first: confidence a number below 0.7, no pass's row, unreviewed, not tiered
- * restricted. `after` pages past a (created_at, id) already read.
- */
+/** A numeric confidence below the bar: a JSON number, or a string that is one with ASCII spaces around it (review pass 1: a regex class wider than btrim and numeric's input failed the whole read on one row). */
+const CONFIDENCE_SQL = `CASE WHEN jsonb_typeof(metadata->'confidence') = 'number' THEN (metadata->>'confidence')::numeric
+                             WHEN jsonb_typeof(metadata->'confidence') = 'string' AND metadata->>'confidence' ~ '^ *[0-9]*[.]?[0-9]+ *$'
+                             THEN btrim(metadata->>'confidence', ' ')::numeric END`;
+/** What a candidate is, over a thought `t`; $1 the held tiers. */
+const candidateSql = (hasColumn: boolean) => `jsonb_typeof(metadata) = 'object'
+        AND metadata->>'generated_by' IS NULL AND metadata->>'consolidation_reviewed' IS NULL
+        AND (${CONFIDENCE_SQL}) < ${LIMITS.weakBelow}${tierExcluded(hasColumn, "$1")}
+        AND NOT EXISTS (SELECT 1 FROM derivations d WHERE d.artifact_kind = 'metadata' AND d.artifact_id = thoughts.id AND d.produced_by = 'metadata')`;
+const COLUMNS = `thoughts.id::text AS id, left(content, ${LIMITS.perRow}) AS content, metadata, octet_length(content) AS bytes,
+            COALESCE(updated_at, created_at)::text AS stamp, created_at::text AS at`;
+
+/** A page of candidates, the newest first; `after` pages past a (created_at, id) already read. */
 export async function readCandidates(sql: SQL, hasColumn: boolean, size: number, after: { at: string | null; id: string } | null): Promise<(Candidate & { at: string | null })[]> {
-  const num = "^[[:space:]]*[0-9]*[.]?[0-9]+[[:space:]]*$";
-  const confidence = `CASE WHEN jsonb_typeof(metadata->'confidence') = 'number' THEN (metadata->>'confidence')::numeric
-                           WHEN jsonb_typeof(metadata->'confidence') = 'string' AND metadata->>'confidence' ~ '${num}' THEN btrim(metadata->>'confidence')::numeric END`;
   // Past the last row read, in the order's own key: a NULL created_at sorts last, so it follows every dated row.
   const page = after
-    ? ` AND (CASE WHEN $3::timestamptz IS NULL THEN created_at IS NULL AND id < $4::uuid
-                 ELSE created_at < $3::timestamptz OR (created_at = $3::timestamptz AND id < $4::uuid) OR created_at IS NULL END)`
+    ? ` AND (CASE WHEN $3::timestamptz IS NULL THEN created_at IS NULL AND thoughts.id < $4::uuid
+                 ELSE created_at < $3::timestamptz OR (created_at = $3::timestamptz AND thoughts.id < $4::uuid) OR created_at IS NULL END)`
     : "";
-  const rows = (await sql.unsafe(
-    `SELECT id::text AS id, left(content, ${LIMITS.perRow}) AS content, metadata, octet_length(content) AS bytes,
-            COALESCE(updated_at, created_at)::text AS stamp, created_at::text AS at
-       FROM thoughts
-      WHERE jsonb_typeof(metadata) = 'object'
-        AND metadata->>'generated_by' IS NULL AND metadata->>'consolidation_reviewed' IS NULL
-        AND (${confidence}) < ${LIMITS.weakBelow}${tierExcluded(hasColumn, "$1")}${page}
-      ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $2`,
+  return (await sql.unsafe(
+    `SELECT ${COLUMNS} FROM thoughts WHERE ${candidateSql(hasColumn)}${page}
+      ORDER BY created_at DESC NULLS LAST, thoughts.id DESC LIMIT $2`,
     after ? [sql.array([...HELD_TIERS], "TEXT"), size, after.at, after.id] : [sql.array([...HELD_TIERS], "TEXT"), size],
   )) as (Candidate & { at: string | null })[];
-  return rows;
 }
 
-/** The gate's subject for a row: its own metadata, the worker key, the text. */
+/** One row read again, as a candidate still, or null when it is none now (restricted, reviewed, tagged or deleted since). */
+async function readAgain(sql: SQL, hasColumn: boolean, id: string): Promise<Candidate | null> {
+  const [row] = (await sql.unsafe(`SELECT ${COLUMNS} FROM thoughts WHERE thoughts.id = $2::uuid AND ${candidateSql(hasColumn)}`,
+    [sql.array([...HELD_TIERS], "TEXT"), id])) as Candidate[];
+  return row ?? null;
+}
+
+/** The rows whose confidence is there but no number — a word, as the ChatGPT import writes it: no candidates, said. */
+async function wordedConfidences(sql: SQL): Promise<number> {
+  const [{ n }] = (await sql.unsafe(
+    `SELECT count(*)::int AS n FROM thoughts WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'confidence'
+        AND metadata->>'consolidation_reviewed' IS NULL AND (${CONFIDENCE_SQL}) IS NULL`)) as { n: number }[];
+  return n;
+}
+
+/** The gate's subject for a row: its own metadata, the worker key, the text the prompt sends. */
 export const rowSubject = (content: string, metadata: Record<string, unknown>, actor: string | undefined): EgressSubject => ({
   kind: "retag",
   ...(actor ? { actor } : {}),
@@ -172,9 +219,31 @@ export const rowSubject = (content: string, metadata: Record<string, unknown>, a
   content,
 });
 
-/** Retry a provider hop while its failure is transient (429/5xx/connection), as weekly-digest does. */
-async function withProviderRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+/** The prompt a row's call sends: its type, its topics and its text. */
+const promptOf = (r: Candidate) => buildUserPrompt(r.content, currentType(r.metadata) || "(none)", stringList(r.metadata.topics));
+
+type Verdict = "send" | "held" | "refused";
+
+/**
+ * Each row's verdict, on its prompt — what the call sends: its type, topics and text, so a secret or a marker in its
+ * metadata is the row's (review pass 1) — and its whole text: held when the patterns rate them restricted, refused when
+ * the gate refuses either (a writer's marker anywhere in a thought is the thought's).
+ */
+async function judge(sql: SQL, rows: readonly Candidate[], leaves: (s: EgressSubject) => boolean, actor: string | undefined): Promise<Map<string, Verdict>> {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const refusedWhole = new Set<string>();
+  const held = await heldByPatterns(sql, rows.map((r) => ({ id: r.id, sent: promptOf(r), bytes: r.bytes })), HELD_TIERS, (rid, text) => {
+    const r = byId.get(rid);
+    if (r && !leaves(rowSubject(`${text}\n${promptOf(r)}`, r.metadata, actor))) refusedWhole.add(rid);
+  });
+  return new Map(rows.map((r) => [r.id,
+    held.has(r.id) ? "held" : refusedWhole.has(r.id) || !leaves(rowSubject(promptOf(r), r.metadata, actor)) ? "refused" : "send"]));
+}
+
+/** Retry a provider hop while its failure is transient (429/5xx/connection), as weekly-digest does; `tries` counts each. */
+async function withProviderRetry<T>(label: string, tries: { n: number }, fn: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
+    tries.n++;
     try {
       return await fn();
     } catch (e) {
@@ -191,10 +260,22 @@ async function withProviderRetry<T>(label: string, fn: () => Promise<T>): Promis
 
 type ChatCompletion = { choices?: { message?: { content?: string } }[] };
 
-async function classify(cfg: EmbedConfig, model: string, user: string, subject: EgressSubject, id: string): Promise<string> {
-  const body = { model, max_tokens: 512, temperature: 0.1, ...cfg.metadataReasoning, messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: user }] };
-  const d = await withProviderRetry(`thought ${id}`, () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, [subject]));
+async function classify(cfg: EmbedConfig, model: string, user: string, subject: EgressSubject, id: string, tries: { n: number }): Promise<string> {
+  const budget = reasoningOn(cfg) ? {} : { max_tokens: LIMITS.answerTokens };
+  const body = { model, ...budget, temperature: 0.1, ...cfg.metadataReasoning, messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: user }] };
+  const d = await withProviderRetry(`thought ${id}`, tries, () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, [subject]));
   return d.choices?.[0]?.message?.content ?? "";
+}
+
+/**
+ * What to say when the egress policy refuses every candidate: under deny, the term that lets the rows out (the worker
+ * key's own name) and, only for an endpoint on this box, its local knob; under allow, that the deny terms are working as
+ * set (review pass 1: the advice to declare the endpoint local bypassed the operator's own deny markers).
+ */
+function refusalAdvice(cfg: EmbedConfig, keyName: string | undefined): string {
+  if (cfg.egress.mode !== "deny") return "the egress policy's deny terms (OB1_EGRESS_DENY) keep every candidate on the box, as they are set to: nothing was sent.";
+  const knob = cfg.chat.declaredBy ?? "OB1_LLM_LOCAL";
+  return `the egress policy (deny) lets no candidate out: nothing was sent. Allow ${keyName ? `actor:${keyName}` : "actor:<the worker key's name> (set OB1_WORKER_KEY)"} in OB1_EGRESS_ALLOW, or, only if the chat endpoint runs on this box, declare it local (${knob}=1).`;
 }
 
 export type RunArgs = { limit: number; maxCalls: number; model: string | undefined; dryRun: boolean };
@@ -222,107 +303,138 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     console.error(`  ${(e as Error).message.split("\n")[0]}`);
     return 2;
   }
+  const worded = await wordedConfidences(sql);
+  if (worded > 0) console.log(`  ${worded} row(s) carry a confidence that is no number (a word, as the ChatGPT import writes it): no candidates`);
 
   // The batch: candidates read a page at a time, each judged, until the batch is full, the candidates end, or
   // LIMITS.readMax are read — so rows held back or refused never fill it.
   const leaves = (s: EgressSubject) => mayLeaveBox(s, cfg.chat, cfg.egress).allowed;
   const batch: Candidate[] = [];
-  let read = 0, held = 0, refused = 0;
+  const heldRows: Candidate[] = [];
+  let read = 0, refused = 0;
+  let ended = false;
   let after: { at: string | null; id: string } | null = null;
   while (batch.length < args.limit && read < LIMITS.readMax) {
     const page = await readCandidates(sql, hasColumn, Math.min(LIMITS.readMax - read, Math.max(args.limit * 2, 20)), after);
-    if (page.length === 0) break;
+    if (page.length === 0) {
+      ended = true;
+      break;
+    }
     read += page.length;
     const last = page[page.length - 1];
     after = { at: last.at, id: last.id };
-    const byId = new Map(page.map((r) => [r.id, r]));
-    const refusedWhole = new Set<string>();
-    const patterned = await heldByPatterns(sql, page.map((r) => ({ id: r.id, sent: r.content, bytes: r.bytes })), HELD_TIERS, (rid, text) => {
-      const r = byId.get(rid);
-      if (r && !leaves(rowSubject(`${text}\n${r.content}`, r.metadata, keyName))) refusedWhole.add(rid);
-    });
+    const verdicts = await judge(sql, page, leaves, keyName);
     for (const r of page) {
-      if (patterned.has(r.id)) held++;
-      else if (refusedWhole.has(r.id) || !leaves(rowSubject(r.content, r.metadata, keyName))) refused++;
+      const v = verdicts.get(r.id);
+      if (v === "held") heldRows.push(r);
+      else if (v === "refused") refused++;
       else if (batch.length < args.limit) batch.push(r);
     }
   }
-  console.log(`  candidates: ${read} read, ${batch.length} to classify${held ? `, ${held} held back (the sensitivity patterns rate them restricted)` : ""}${refused ? `, ${refused} the egress policy keeps on the box` : ""}`);
-  if (batch.length === 0) {
-    if (refused > 0) {
-      console.error("  the egress policy refuses every candidate: nothing was sent. Declare the chat endpoint local (OB1_LLM_LOCAL=1), or set OB1_WORKER_KEY and allow actor:<its name> in OB1_EGRESS_ALLOW.");
-      return 1;
-    }
-    console.log("  nothing to classify");
-    return 0;
+  console.log(`  candidates: ${read} read, ${batch.length} to classify${heldRows.length ? `, ${heldRows.length} held back (the sensitivity patterns rate them restricted)` : ""}${refused ? `, ${refused} the egress policy keeps on the box` : ""}`);
+  if (!ended && batch.length < args.limit && read >= LIMITS.readMax) {
+    console.error(`  the read stopped at ${LIMITS.readMax} candidates: older candidates were not read this run`);
   }
 
   const store = args.dryRun ? null : new SqlStore(url, { max: 1 });
   const [{ has: hasLog }] = (await sql`SELECT to_regclass('public.consolidation_log') IS NOT NULL AS has`) as { has: boolean }[];
-  let calls = 0, changed = 0, reviewed = 0, skipped = 0, errors = 0, stale = 0;
-  let capped = false;
+  let asked = 0, changed = 0, reviewed = 0, unsure = 0, marked = 0, errors = 0, stale = 0, gone = 0, refusedLate = 0, heldLate = 0;
+  const tries = { n: 0 };
+  let capped = false, stopped = false;
+  /** A patch through update_thought, with the row's stamp: "ok", or what stopped it (said). */
+  const write = async (r: Candidate, patch: Record<string, unknown>): Promise<"ok" | "skip"> => {
+    if (!store) return "ok";
+    try {
+      const w = await store.updateThought({ id: r.id, metadataPatch: patch, ifUnchangedSince: r.stamp, actor });
+      if (w.ok) return "ok";
+      if (w.error === "STALE_READ") {
+        stale++;
+        console.error(`  ${r.id}: changed since it was read (an edit, or another run): not written`);
+      } else if (w.error === "NOT_FOUND") {
+        gone++;
+        console.error(`  ${r.id}: deleted since it was read: not written`);
+      } else {
+        errors++;
+        console.error(`  ${r.id}: update_thought refused (${w.error})`);
+      }
+    } catch (e) {
+      errors++;
+      console.error(`  ${r.id}: the write failed: ${(e as Error).message.split("\n")[0]}`);
+    }
+    return "skip";
+  };
   try {
-    for (const r of batch) {
-      if (args.maxCalls > 0 && calls >= args.maxCalls) {
+    // Rows the patterns hold back are marked, so the next run reads past them (review pass 1: 500 of them starved every
+    // older candidate); clear the key to have one judged again.
+    for (const r of heldRows) if ((await write(r, { consolidation_reviewed: "held" })) === "ok") marked++;
+    for (const queued of batch) {
+      if (args.maxCalls > 0 && asked >= args.maxCalls) {
         capped = true;
         break;
       }
+      // Read and judged again at its turn: the batch was judged as it was read, maybe minutes ago (review pass 1).
+      const r = await readAgain(sql, hasColumn, queued.id);
+      if (!r) {
+        gone++;
+        console.log(`  ${queued.id}: no longer a candidate (restricted, reviewed, tagged or deleted since it was read): not sent`);
+        continue;
+      }
+      const verdict = (await judge(sql, [r], leaves, keyName)).get(r.id);
+      if (verdict === "held") {
+        heldLate++;
+        if ((await write(r, { consolidation_reviewed: "held" })) === "ok") marked++;
+        continue;
+      }
+      if (verdict === "refused") {
+        refusedLate++;
+        continue;
+      }
       const oldType = currentType(r.metadata);
       const oldTopics = stringList(r.metadata.topics);
-      calls++;
+      asked++;
       let answer: Answer | null;
       try {
-        answer = readAnswer(await classify(cfg, model, buildUserPrompt(r.content, oldType || "(none)", oldTopics), rowSubject(r.content, r.metadata, keyName), r.id));
+        answer = readAnswer(await classify(cfg, model, promptOf(r), rowSubject(promptOf(r), r.metadata, keyName), r.id, tries));
       } catch (e) {
+        if ((e as { kind?: string }).kind === "egress") {
+          refusedLate++;
+          continue;
+        }
+        // A call that failed after its retries, or one no retry mends (a 4xx): the next would too (review pass 1).
         errors++;
-        console.error(`  ${r.id}: the model failed: ${(e as Error).message.split("\n")[0]}`);
-        continue;
+        stopped = true;
+        console.error(`  ${r.id}: the model failed: ${(e as Error).message.split("\n")[0]}; the run stops, the rest left for the next`);
+        break;
       }
       if (!answer) {
         errors++;
-        console.error(`  ${r.id}: the model's answer is no JSON object`);
+        console.error(`  ${r.id}: the model's answer is no JSON object: marked unread, not asked again`);
+        await write(r, { consolidation_reviewed: "unread", consolidation_model: model });
         continue;
       }
       if (answer.confidence <= LIMITS.applyAbove) {
-        skipped++;
-        console.log(`  ${r.id}: left as it is (the answer's confidence ${answer.confidence} is not above ${LIMITS.applyAbove})`);
+        console.log(`  ${r.id}: left as it is, marked unsure (the answer's confidence ${answer.confidence} is not above ${LIMITS.applyAbove})`);
+        if ((await write(r, { consolidation_reviewed: "unsure", consolidation_model: model, consolidation_confidence: answer.confidence, consolidation_reason: answer.reason })) === "ok") unsure++;
         continue;
       }
       const material = isMaterial(oldType, oldTopics, answer);
       const topics = stringList([...oldTopics, ...answer.topics]);
+      const typeRaw = typeRawFor(r.metadata, answer);
       const patch: Record<string, unknown> = material
-        ? {
-            type: answer.type, ...(answer.typeRaw ? { type_raw: answer.typeRaw } : {}), topics,
-            consolidation_reviewed: true, consolidation_model: model, consolidation_reason: answer.reason, consolidation_confidence: answer.confidence,
-          }
+        ? { type: answer.type, type_raw: typeRaw, topics, consolidation_reviewed: true, consolidation_model: model, consolidation_reason: answer.reason, consolidation_confidence: answer.confidence }
         : { consolidation_reviewed: true };
       console.log(material
-        ? `  ${r.id}: ${oldType || "(no type)"} → ${answer.type}${answer.typeRaw ? ` (${answer.typeRaw})` : ""}; topics ${JSON.stringify(oldTopics)} → ${JSON.stringify(topics)} (confidence ${answer.confidence}: ${answer.reason})`
+        ? `  ${r.id}: ${oldType || "(no type)"} → ${answer.type}${typeRaw ? ` (${typeRaw})` : ""}; topics ${JSON.stringify(oldTopics)} → ${JSON.stringify(topics)} (confidence ${answer.confidence}: ${answer.reason})`
         : `  ${r.id}: nothing material to change; marked reviewed`);
-      if (!store) {
-        if (material) changed++;
-        else reviewed++;
-        continue;
-      }
-      const w = await store.updateThought({ id: r.id, metadataPatch: patch, ifUnchangedSince: r.stamp, actor });
-      if (!w.ok) {
-        if (w.error === "STALE_READ") {
-          stale++;
-          console.error(`  ${r.id}: changed since it was read: left for the next run (${w.error})`);
-        } else {
-          errors++;
-          console.error(`  ${r.id}: update_thought refused (${w.error})`);
-        }
-        continue;
-      }
+      if ((await write(r, patch)) !== "ok") continue;
       if (!material) {
         reviewed++;
         continue;
       }
       changed++;
-      if (hasLog) {
+      if (hasLog && store) {
         try {
-          const details = { old_type: oldType, new_type: answer.type, type_raw: answer.typeRaw, old_topics: oldTopics, new_topics: topics, confidence: answer.confidence, reason: answer.reason, model, via: VIA };
+          const details = { old_type: oldType, new_type: answer.type, type_raw: typeRaw, old_topics: oldTopics, new_topics: topics, confidence: answer.confidence, reason: answer.reason, model, via: VIA };
           await sql`INSERT INTO public.consolidation_log (operation, survivor_id, details) VALUES (${OPERATION}, ${r.id}::uuid, ${details}::jsonb)`;
         } catch (e) {
           // Non-fatal, as the recipe's was: the change stands.
@@ -333,7 +445,16 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   } finally {
     await store?.close();
   }
-  console.log(`  ${args.dryRun ? "would change" : "changed"} ${changed}, ${args.dryRun ? "would mark" : "marked"} ${reviewed} reviewed, left ${skipped}${stale ? `, ${stale} changed meanwhile` : ""}, ${errors} error(s); ${calls} model call(s)${capped ? ` (the cap of ${args.maxCalls} reached)` : ""}${args.dryRun ? "; --dry-run: nothing written" : ""}`);
+  const would = (s: string, dry: string) => (args.dryRun ? dry : s);
+  console.log(`  ${would("changed", "would change")} ${changed}, ${would("marked", "would mark")} ${reviewed} reviewed and ${unsure} unsure` +
+    `${marked ? `, ${would("marked", "would mark")} ${marked} held` : ""}${heldLate || refusedLate ? `, ${heldLate + refusedLate} held or refused at their turn` : ""}` +
+    `${stale ? `, ${stale} changed meanwhile` : ""}${gone ? `, ${gone} gone meanwhile` : ""}, ${errors} error(s); ${asked} row(s) asked in ${tries.n} model call(s)` +
+    `${capped ? ` (the cap of ${args.maxCalls} rows reached)` : ""}${stopped ? " (stopped at a failed call)" : ""}${args.dryRun ? "; --dry-run: nothing written" : ""}`);
+  if (batch.length === 0 && refused > 0) {
+    console.error(`  ${refusalAdvice(cfg, keyName)}`);
+    return 1;
+  }
+  if (batch.length === 0 && heldRows.length === 0) console.log("  nothing to classify");
   return errors > 0 ? 1 : 0;
 }
 
@@ -341,7 +462,7 @@ if (import.meta.main) {
   const cli = commandLine(
     "metadata-norm.ts",
     { url: "one", limit: "one", "max-calls": "one", model: "one", "dry-run": "none" },
-    { hints: { url: "<postgres://…>", limit: `<1–${LIMITS.batchMax}, default ${LIMITS.batch}>`, "max-calls": `<model calls a run, default ${LIMITS.maxCalls}; 0 for no cap>`, model: "<id — else OB1_METADATA_MODEL>" } },
+    { hints: { url: "<postgres://…>", limit: `<1–${LIMITS.batchMax}, default ${LIMITS.batch}>`, "max-calls": `<rows asked a run, default ${LIMITS.maxCalls}; 0 for no cap>`, model: "<id — else OB1_METADATA_MODEL>" } },
   );
   const int = (flag: "limit" | "max-calls", fallback: number, lo: number, hi: number): number => {
     const raw = cli.value(flag);
