@@ -74,7 +74,10 @@ const whole = (p: PartOn, superseded: Record<string, string>): SettledShown => {
 type Shape<P> = (p: PartOn, superseded: Record<string, string>) => P;
 /**
  * How a label reads: how many parts of a thought, with the other thought's words or without, and the shape that
- * carries them or cannot. One value, so a count, a flag and a shape of another reading do not compile together.
+ * carries them or cannot. One value, so in the two readings this file makes (WHOLE and MARKED, each typed by its
+ * part) a count, a flag and a shape of another reading do not compile together. The type alone does not close it: an
+ * argument wider than a part, `Reading<unknown>`, takes a page's count and flag with fetch's shape, and nothing here
+ * names one (review pass 7: this said "do not compile together" of every reading).
  * Review pass 2 tied the flag to the shape, where they were two positional arguments. Review pass 3 ties the count,
  * which still was one, and the part's type follows from the reading, where an assertion stood in for it. Review
  * pass 4: the count was `number` in both arms, so fetch's twenty compiled as a page's; each arm names its own.

@@ -45,9 +45,11 @@ export const BOARD_LIMIT = 100;
 /**
  * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,600 characters for that
  * answer's shape at the default 8 hits, 17,300 with claims and every hit's topics; every list capped by count and every
- * item by length, so a reply is bounded — the largest shape tested, 20 hits and every list full of items at their
- * longest, comes to about 55,700 (SMD-4446 PR 3c-2's review pass 3: these were the figures from before each hit's
- * value carried its settled parts' two keys). Every cap here is applied in
+ * item by length, so a reply is bounded — 20 hits and every list full of items at their longest come to about
+ * 55,700, and the largest shape tested, that one with three long settled parts on every hit, to about 63,900
+ * (HIT_STATEMENT, below, has both measures; review pass 7: this named the first as the largest tested). SMD-4446 PR
+ * 3c-2's review pass 3 measured the figures without parts again: they were from before each hit's lean value
+ * carried its count of settled parts, twelve characters a hit (`,"settled":0`). Every cap here is applied in
  * the core, so REST and MCP still give one record. What is left out is counted in the `trimmed` gap, and so is a
  * text or a title cut short; a metadata item or a settled statement cut short ends in an ellipsis and is counted
  * nowhere (SMD-4446 PR 3c-2's review pass 2: this said each cut is counted). A hit's `moved`, `demoted` and
@@ -67,9 +69,10 @@ export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3, settled: 1 } 
  * text's line. One part a hit now, the rest counted in `settledMore` and in the `trimmed` gap's labels, its
  * statement to this many characters. Measured on the shapes test-server holds, each part with every mark a part
  * prints (review pass 2: the first figures were of parts that print none): three long parts on each of the default
- * 8 hits add about 3,400 characters to the reply (18,980 against 15,630), and on each of 20, in the largest shape
- * tested, about 8,100 (63,840 against 55,720). (Review pass 3: measured again with the statement cut as its line
- * reads it, which keeps this many characters before the ellipsis where it kept one fewer.)
+ * 8 hits add about 3,400 characters to the reply (18,990 against 15,630), and on each of 20, in the largest shape
+ * tested, about 8,100 (63,860 against 55,720). (Review pass 3: measured again with the statement cut as its line
+ * reads it, which keeps this many characters before the ellipsis where it kept one fewer. Review pass 7: and with
+ * each mark beside its own thought, one character a line more.)
  */
 export const HIT_STATEMENT = 80;
 /**

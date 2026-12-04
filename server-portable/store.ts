@@ -1093,7 +1093,8 @@ const labelsUnread = new Map<string, Set<string>>();
  * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
  * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
  * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
- * another way). What a reason is, is the label's: a code, or a code and the head of a message. A label holds at most
+ * another way). What a reason is, is the label's: a code; or a code and the head of a message, and for a read the
+ * catalog rules out the catalog's word, `no_function` or `ungranted` (the settled label's). A label holds at most
  * LABEL_REASONS of them.
  */
 export function labelUnreadOnce(label: string, reason: string): boolean {

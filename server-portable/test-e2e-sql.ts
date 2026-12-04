@@ -1519,7 +1519,8 @@ try {
   // Review pass 1: the line itself says the thought has moved, and the reply keys the mark once (the value alone said it).
   assert(lineOf(edited.text).length === 1 && !lineOf(edited.text)[0].includes("we bill monthly") && ![editedSearch, editedList].some((r) => lineOf(r.text).some((l) => l.includes("we bill monthly")))
       && [editedSearch, editedList].every((r) => lineOf(r.text).some((l) => l.includes("«the cap is 40 seats» is done or settled")))
-      && lineOf(edited.text)[0].includes(`«the cap is 40 seats» is done or settled, shown by Result ${place(rowsOf(edited), newer)} (edited since judged) ${TAIL}`)
+      // (Review pass 7: with its statement, before the thought that shows the part: the mark is of this result's text.)
+      && lineOf(edited.text)[0].includes(`«the cap is 40 seats» is done or settled (edited since judged), shown by Result ${place(rowsOf(edited), newer)} ${TAIL}`)
       && edited.text.split(EDITED_KEY).length === 2 && !kw.text.includes(EDITED_KEY)
       && rowsOf(edited).find((h) => h.id === older)?.settled?.length === 1 && rowsOf(edited).find((h) => h.id === older)?.settled?.[0]?.editedSince === true,
     "a statement edited out of its thought is on no page's line; the part still said stays, and its line says its thought was edited since it was judged, the reply keying that mark once");

@@ -322,6 +322,8 @@ const isSettledMark = (p: unknown): p is SettledMark => {
  * was printed as it came, and one that was no number threw or joined itself to the line as text).
  */
 const settledMoreRead = (more: unknown): number | null => (more === undefined ? 0 : typeof more === "number" && Number.isSafeInteger(more) && more >= 0 ? more : null);
+/** What settledRead gives where a result's parts are read: the parts, and the count of the rest. */
+type SettledReading = { parts: readonly SettledMark[]; more: number };
 /**
  * A result's `settled` as the reply reads it, for its line, its notes and its value alike: the parts, where every one
  * is a part (isSettledMark) and the count of the rest is a count; undefined where the core sent no field, an older
@@ -338,9 +340,11 @@ const settledMoreRead = (more: unknown): number | null => (more === undefined ? 
  *
  * Review pass 6: a count beside no part is not read. `settled: []` with `settledMore: 2` was read as no part and two
  * more: the line printed nothing and no note was said, while the value and plan_context's count said two. A core of
- * this build sends a count of the rest only beside the parts it shows.
+ * this build sends a count of the rest only beside the parts it shows. The rule binds plan_context's budget too,
+ * which keeps one part a hit (core/plan.ts's HIT_LABELS.settled, which test-server [37] pins). A budget that kept
+ * none would send `settled: []` beside the count of what it left out, from a core of this very build, and this rule
+ * would answer it with the note for a core of another build: a change of that budget changes this rule with it.
  */
-type SettledReading = { parts: readonly SettledMark[]; more: number };
 const settledRead = (h: { settled?: unknown; settledMore?: unknown }): SettledReading | null | undefined => {
   if (h.settled === undefined) return undefined;
   const more = settledMoreRead(h.settledMore);
@@ -1413,24 +1417,30 @@ const settledNotes = (data: readonly { settled?: unknown; settledMore?: unknown 
 };
 /**
  * A part's marks on a page's line, as a relation's are said (review pass 1: the line said neither of the first two,
- * which the core reads): the result's text edited since the part was judged; the thought that shows it superseded,
- * by this result or by another named by its place on the page, else its id; and that thought's text no longer
- * holding the words that showed it.
+ * which the core reads), each beside the thought it is of. Review pass 7: the three stood in one bracket after the
+ * thought that shows the part, where the first, which is of the result's own text, read as that thought's edit: in
+ * the listing's blocks the same words mark the thought just named.
+ *
+ * The result's own mark, which stands with its statement: its text edited since the part was judged.
  */
-const settledMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, string>) =>
-  [p.editedSince ? "edited since judged" : "",
-    p.by.supersededBy == null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
+const settledOwnMark = (p: { editedSince: boolean }): string => (p.editedSince ? "edited since judged" : "");
+/**
+ * The marks of the thought that shows a part, which stand after that thought: it is superseded, by this result or by
+ * another named by its place on the page, else its id; and its text no longer holds the words that showed the part.
+ */
+const settledByMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, string>): string =>
+  [p.by.supersededBy == null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
     p.shownByInText ? "" : "its text no longer holds the words that showed it"].filter(Boolean).join("; ");
 /**
  * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
  * between « and » on the line (snipText reads it as one line and cuts it, and the text's own guillemets are shown as
  * single ones, as the listing shows them: review pass 1, a statement's own mark closed the quote and forged a second
- * part); what settled it by its group; the thought that shows it, named by its place on the page, else `ID` and its
- * id, as the relations line names one; and the part's marks. Never that thought's words or title: a label must not
- * carry outside text into a read filtered to keep it out (SMD-2726, review pass 1). A slot a part, not a statement:
- * a statement several thoughts each show settled is quoted once for each (SMD-4619). Then how many more stand, and
- * where the words that show each are read: a fetch of this thought, to fetch's first PARTS_ON_FETCH. Empty with
- * none, or when they were not read (the page's note says that).
+ * part); what settled it by its group, with the result's own mark; the thought that shows it, named by its place on
+ * the page, else `ID` and its id, as the relations line names one, with that thought's marks. Never that thought's
+ * words or title: a label must not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1).
+ * A slot a part, not a statement: a statement several thoughts each show settled is quoted once for each (SMD-4619).
+ * Then how many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
+ * PARTS_ON_FETCH. Empty with none, or when they were not read (the page's note says that).
  */
 function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown }, onPage: ReadonlyMap<string, string>): string {
   // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
@@ -1440,8 +1450,8 @@ function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown 
   const read = settledRead(h);
   if (!read?.parts.length) return "";
   const said = read.parts.map((p) => {
-    const group = partGroupOf(p.group), marks = settledMarks(p, h.id, onPage);
-    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${group ? SETTLED_SAID[group] : "is settled"}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${marks ? ` (${marks})` : ""}`;
+    const group = partGroupOf(p.group), own = settledOwnMark(p), by = settledByMarks(p, h.id, onPage);
+    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${group ? SETTLED_SAID[group] : "is settled"}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
   });
   return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
 }
