@@ -57,7 +57,8 @@ async function connect(b: Broker, key: string): Promise<Client> {
       return find(op, id)!;
     },
     seen: (op, id) => !!find(op, id),
-    close: () => new Promise<void>((r) => { ws.onclose = () => r(); ws.close(); }),
+    // Resolved at once on a socket the broker ended: its close() would wait forever for the close event it has had.
+    close: () => ws.readyState === WebSocket.CLOSED ? Promise.resolve() : new Promise<void>((r) => { ws.onclose = () => r(); ws.close(); }),
   };
 }
 
@@ -71,10 +72,14 @@ async function until(cond: () => boolean, ms = 2000): Promise<boolean> {
   return true;
 }
 
-async function withBroker(reg: Registry, fn: (b: Broker, lines: string[]) => Promise<void>, keepMs = 0, twinLapseMs?: number): Promise<void> {
+/** The broker's liveness clock in the rows that wait on it, not the registry's 8 s at least: a silent socket is passed
+ *  over at half of IDLE_MS and ended at it, and a probed one ended at PROBE (SMD-4715). */
+const IDLE_MS = 4000, PROBE = 500;
+
+async function withBroker(reg: Registry, fn: (b: Broker, lines: string[]) => Promise<void>, keepMs = 0, twinLapseMs?: number, clocks: { idleMs?: number; probeMs?: number } = {}): Promise<void> {
   const lines: string[] = [];
   // A closed socket's grants given back at once unless a row asks otherwise: [13] reads the keeping itself.
-  const b = startBroker(reg, { port: 0, log: (l) => lines.push(l), keepMs, twinLapseMs });
+  const b = startBroker(reg, { port: 0, log: (l) => lines.push(l), keepMs, twinLapseMs, ...clocks });
   try { await fn(b, lines); } finally { await b.stop(); }
 }
 
@@ -736,20 +741,23 @@ await withBroker(registry({ slots: 2, reserve: 0 }), async (b) => {
 
 await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   // A grant kept at one close, taken back, and kept again at a later close is the later close's: the first close's
-  // timer leaves it.
+  // timer leaves it. The keeping is 1 s here, the second close begun half of it after the first's (before SMD-4715,
+  // 2 s, and 1 s after the second socket's go). Each time is taken before its close begins: the broker's timer starts
+  // after it, and a timer never fires early.
   const s1 = await connect(b, KEYS.stable), c = await connect(b, KEYS.canary);
   ask(s1, "n1:g", "background"); await s1.next("go", "n1:g");
   ask(c, "c1", "background"); await c.next("queued", "c1");
+  const closing1 = performance.now();
   await s1.close();
   const s2 = await connect(b, KEYS.stable);
   s2.send({ op: "held", id: "n1:g", base: BASE, model: "qwen3:8b", cls: "background" }); await s2.next("go", "n1:g");
-  await sleep(1000);
+  await sleep(closing1 + 500 - performance.now());
+  const closing2 = performance.now();
   await s2.close();
-  const closed = performance.now();
-  ok(!(await c.next("go", "c1", 1500)), "the first close's timer, firing first, leaves the grant the second close kept");
-  ok(!!(await c.next("go", "c1", 2000)) && performance.now() - closed >= 1800, "the second close's own keeping gives it back", Math.round(performance.now() - closed));
+  ok(!(await c.next("go", "c1", closing2 + 800 - performance.now())), "the first close's timer, firing first, leaves the grant the second close kept");
+  ok(!!(await c.next("go", "c1", 2000)) && performance.now() - closing2 >= 1000, "the second close's own keeping gives it back", Math.round(performance.now() - closing2));
   await c.close();
-}, 2000);
+}, 1000);
 
 await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   // A brain's grant on one socket, its ask again on another of its sockets still open (a half-open old one): moved, go.
@@ -770,22 +778,30 @@ await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   await s2.close(); await c.close();
 }, 5000);
 
-await withBroker(registry({ slots: 1, reserve: 0, idle: 8 }), async (b) => {
+await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   // A socket that stops answering (a raw client, no pongs) with an ask queued: no grant goes into it once it has been
-  // silent half its idle_s, and it is ended at idle_s, whatever the broker sends it.
+  // silent half its idle_s, and it is ended at idle_s, whatever the broker sends it. Its idle_s is IDLE_MS here.
   const c = await connect(b, KEYS.canary);
   ask(c, "c0", "background"); await c.next("go", "c0");
   const raw = await rawBrain(b, KEYS.third);
+  // Its last frame sent: the broker hears it after this, so its end comes no sooner than idle_s from here.
+  const sent = performance.now();
   raw.send({ op: "ask", id: "q", base: BASE, model: "qwen3:8b", cls: "background" });
   await until(() => pool(b).waiting.third === 1, 2000);
+  // Its last frame heard by now: silent past half its idle_s at the sleep's end.
+  const heard = performance.now();
   ask(c, "c1", "background"); await c.next("queued", "c1");
-  await sleep(4500);
+  await sleep(heard + IDLE_MS / 2 + 50 - performance.now());
   done(c, "c0");
-  ok(!!(await c.next("go", "c1", 1500)), "the slot freed goes past the silent socket's older ask to the brain that answers");
-  ok(await until(() => raw.closed(), 6000) && !pool(b).waiting.third, "and the silent socket is ended at idle_s, its ask withdrawn", pool(b));
+  ok(!!(await c.next("go", "c1", 1000)) && !raw.closed(), "the slot freed goes past the silent socket's older ask to the brain that answers, the silent one still open", raw.closed());
+  // Not before idle_s: 0.8 of it after the frame was sent, the socket is still open. A timer never fires early, so this
+  // holds whatever the load.
+  await sleep(sent + IDLE_MS * 0.8 - performance.now());
+  ok(!raw.closed(), "a silent socket is not ended before its idle_s", Math.round(performance.now() - sent));
+  ok(await until(() => raw.closed(), 2 * IDLE_MS) && !pool(b).waiting.third, "and is ended at idle_s, its ask withdrawn", pool(b));
   raw.destroy();
   await c.close();
-});
+}, 0, undefined, { idleMs: IDLE_MS });
 
 /** A brain's socket that stops answering when told: a raw client that never answers pings, its frames sent by hand. */
 async function rawBrain(b: Broker, key: string) {
@@ -801,7 +817,7 @@ async function rawBrain(b: Broker, key: string) {
   return { send: (m: object) => sock.write(frame(JSON.stringify(m))), saw: (s: string) => got.includes(s), closed: () => closed, destroy: () => sock.destroy() };
 }
 
-await withBroker(registry({ slots: 2, reserve: 1, idle: 8 }), async (b) => {
+await withBroker(registry({ slots: 2, reserve: 1 }), async (b) => {
   // A brain's ask moved off its silent old socket (a raw one, skipped once silent) onto a new socket while the pool held
   // nothing else: the pool is kept, the new ask granted there, and the next waits within background's room of one.
   const old = await rawBrain(b, KEYS.third);
@@ -809,35 +825,39 @@ await withBroker(registry({ slots: 2, reserve: 1, idle: 8 }), async (b) => {
   ask(s, "g", "background"); await s.next("go", "g");
   old.send({ op: "ask", id: "x", base: BASE, model: "qwen3:8b", cls: "background" });
   await until(() => pool(b).waiting.third === 1, 2000);
-  await sleep(4500);
+  // Its last frame heard by now: silent past half its idle_s at the sleep's end.
+  await sleep(IDLE_MS / 2 + 50);
   done(s, "g");
   await sleep(200);
   ask(s, "x", "background");
-  ok(!!(await s.next("go", "x")), "the moved ask is granted on the new socket");
+  ok(!!(await s.next("go", "x")) && !old.closed(), "the moved ask is granted on the new socket, the silent one still open", old.closed());
   ask(s, "y", "background");
   ok(!!(await s.next("queued", "y", 1000)) && !s.seen("go", "y") && Object.keys(b.snapshot()).length === 1 && pool(b).background === 1, "one pool for the key, background within its room of one: the next waits", b.snapshot());
   old.destroy(); await s.close();
-});
+}, 0, undefined, { idleMs: IDLE_MS });
 
 await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
-  // The dead side of a link a brain replaces: pinged as its new socket opens, ended within PROBE_MS, not at idle_s.
+  // The dead side of a link a brain replaces: pinged as its new socket opens, ended once PROBE_MS (PROBE here) passes
+  // unanswered, not at idle_s (30 s).
   const old = await rawBrain(b, KEYS.third);
   old.send({ op: "ask", id: "g", base: BASE, model: "qwen3:8b", cls: "background" });
   await until(() => old.saw("go"), 2000);
   const t0 = performance.now();
   const s = await connect(b, KEYS.third);
-  ok(await until(() => old.closed(), 5000) && performance.now() - t0 < 4000, `the brain's older socket, unanswering, is ended at its new one's open (${Math.round(performance.now() - t0)} ms)`, performance.now() - t0);
+  // Ended once PROBE has passed since the open, not sooner (the ping is sent at the open, after t0), and well before
+  // idle_s: under 4 s.
+  ok(await until(() => old.closed(), 5000) && performance.now() - t0 >= PROBE && performance.now() - t0 < 4000, `the brain's older socket, unanswering, is ended at its new one's open, once the probe's time is out (${Math.round(performance.now() - t0)} ms)`, performance.now() - t0);
   const c = await connect(b, KEYS.canary);
   ask(c, "c1", "background");
   ok(!!(await c.next("go", "c1", 3000)), "its grant given back for another brain");
   await s.close(); await c.close();
-});
+}, 0, undefined, { probeMs: PROBE });
 
 {
   // Slot time charged only to a socket's last sign of life: a grant into a socket that then went dead, the test's clock
   // moved 100 s on before it ends, charges its brain nothing past its last frame.
   let t = 1_000_000;
-  const b = startBroker(registry({ slots: 2, reserve: 0, idle: 30 }), { port: 0, log: () => {}, now: () => t, keepMs: 0 });
+  const b = startBroker(registry({ slots: 2, reserve: 0, idle: 30 }), { port: 0, log: () => {}, now: () => t, keepMs: 0, probeMs: PROBE });
   try {
     const old = await rawBrain(b, KEYS.third);
     old.send({ op: "ask", id: "g", base: BASE, model: "qwen3:8b", cls: "background" });
@@ -899,17 +919,18 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b) => {
   const t0 = performance.now();
   const s = await connect(b, KEYS.third);
   ok(!!(await c.next("go", "c1", 4500)) && performance.now() - t0 < 4500, `a probe-ended socket's grant is given back at its end, not kept 5 s (${Math.round(performance.now() - t0)} ms)`, performance.now() - t0);
-  // Opens coming fast do not keep a dead socket alive: a second dead socket, new sockets opened every 1.5 s.
+  // Opens coming fast do not keep a dead socket alive: a second dead socket, new sockets opened faster than the probe
+  // ends one (every 300 ms against PROBE), each of which would start it again.
   const dead = await rawBrain(b, KEYS.third);
   dead.send({ op: "ask", id: "h", base: BASE, model: "qwen3:8b", cls: "background" });
   await sleep(100);
   const t1 = performance.now();
   const opened: Client[] = [];
-  while (!dead.closed() && performance.now() - t1 < 8000) { opened.push(await connect(b, KEYS.third)); await sleep(1500); }
-  ok(dead.closed() && performance.now() - t1 < 5000, `a pending probe is not reset by later opens: the dead socket ended within ~2 s of the first (${Math.round(performance.now() - t1)} ms)`, performance.now() - t1);
+  while (!dead.closed() && performance.now() - t1 < 3000) { opened.push(await connect(b, KEYS.third)); await sleep(300); }
+  ok(dead.closed() && performance.now() - t1 < 2000, `a pending probe is not reset by later opens: the dead socket ended within 2 s of the first, its probe ${PROBE} ms (${Math.round(performance.now() - t1)} ms)`, performance.now() - t1);
   for (const o of opened) await o.close();
   old.destroy(); dead.destroy(); await s.close(); await c.close();
-}, 5000);
+}, 5000, undefined, { probeMs: PROBE });
 
 await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b, lines) => {
   // A coordinator swapped behind a half-open socket is no second coordinator: the old socket, not answering its new
@@ -925,7 +946,7 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 30 }), async (b, lines) 
   ok(!!(await c.next("go", "c1", 4500)), "the old socket probed out, its grant goes on");
   ok(!lines.some((l) => /two relays speak/.test(l)), "and the swap is not taken for two coordinators", lines);
   old.destroy(); await s.close(); await c.close();
-}, 5000);
+}, 5000, undefined, { probeMs: PROBE });
 
 section("[14] the base is the brain's, read the same way");
 for (const base of ["http://Host.Containers.Internal:11434/v1/", "https://openrouter.ai/api/v1", "http://u:p@h:1/v1//", "not a url/", "http://[::1]:11434/v1"]) {
@@ -953,13 +974,13 @@ const askM = (c: Client, id: string, model: string, cls: "live" | "background", 
 const BIG = "qwen3.8:27b", SMALL = "qwen2.5:7b";
 type Res = ReturnType<Broker["residency"]>["ollama"];
 /** A broker whose `ollama` names the list, on a clock the row moves (`move` turns it too); the list read once before the row begins. */
-async function withResidency(models: string[], fn: (x: { b: Broker; ps: ReturnType<typeof fakeList>; lines: string[]; move(ms: number): void; res(): Res }) => Promise<void>, over: { slots?: number; reserve?: number; staleMs?: number; offSayMs?: number; psMs?: number; status?: number; stay?: number; lease?: number; idle?: number; keepMs?: number } = {}): Promise<void> {
+async function withResidency(models: string[], fn: (x: { b: Broker; ps: ReturnType<typeof fakeList>; lines: string[]; move(ms: number): void; res(): Res }) => Promise<void>, over: { slots?: number; reserve?: number; staleMs?: number; offSayMs?: number; psMs?: number; status?: number; stay?: number; lease?: number; keepMs?: number; idleMs?: number; psTimeoutMs?: number } = {}): Promise<void> {
   const ps = fakeList(models);
   if (over.status) ps.status = over.status;
   const lines: string[] = [];
   let t = 1_000_000;
-  const reg = registry({ slots: over.slots ?? 3, reserve: over.reserve ?? 1, lease: over.lease, idle: over.idle, extra: `    ps: ${ps.url}\n${over.stay === undefined ? "" : `    stay_s: ${over.stay}\n`}` });
-  const b = startBroker(reg, { port: 0, log: (l) => lines.push(l), now: () => t, keepMs: over.keepMs ?? 0, psMs: over.psMs ?? 3_600_000, psStaleMs: over.staleMs ?? 10_000, ...(over.offSayMs === undefined ? {} : { psOffSayMs: over.offSayMs }) });
+  const reg = registry({ slots: over.slots ?? 3, reserve: over.reserve ?? 1, lease: over.lease, extra: `    ps: ${ps.url}\n${over.stay === undefined ? "" : `    stay_s: ${over.stay}\n`}` });
+  const b = startBroker(reg, { port: 0, log: (l) => lines.push(l), now: () => t, keepMs: over.keepMs ?? 0, psMs: over.psMs ?? 3_600_000, psStaleMs: over.staleMs ?? 10_000, ...(over.offSayMs === undefined ? {} : { psOffSayMs: over.offSayMs }), idleMs: over.idleMs, psTimeoutMs: over.psTimeoutMs });
   try { await b.refresh(); await fn({ b, ps, lines, move: (ms) => { t += ms; b.turn(); }, res: () => b.residency().ollama }); } finally { await b.stop(); ps.stop(); }
 }
 const quiet = () => sleep(40);
@@ -1241,12 +1262,14 @@ await withResidency([], async ({ b, ps, lines, res }) => {
   ok(lines.filter((l) => /could not be read/.test(l)).length === 2, "but said again while it lasts, each OFF_SAY_S (300 ms here): a line said once a week ago is no word on today", lines);
   askM(c, "a", SMALL, "background"); askM(c, "k", BIG, "background");
   ok(!!(await c.next("go", "a")) && !!(await c.next("go", "k")), "and every model's asks go by the room alone, as before 3c-1");
+  // Given up at psTimeoutMs (300 ms here), and said: the read's 300 ms puts it at least offSayMs past the last line, so a
+  // shorter timeout would have its line throttled.
   ps.status = 200; ps.delay = 3000;
   const t0 = performance.now();
   await b.refresh();
-  ok(res().loaded === null && performance.now() - t0 < 2700, "a list that does not answer in 2 s is given up at 2 s", Math.round(performance.now() - t0));
+  ok(res().loaded === null && performance.now() - t0 < 1000 && lines.some((l) => /could not be read \(no answer in 0\.3 s\)/.test(l)), "a list that does not answer in PS_TIMEOUT_MS (300 ms here) is given up then, and says so", { took: Math.round(performance.now() - t0), lines });
   await c.close();
-}, { status: 302, offSayMs: 300 });
+}, { status: 302, offSayMs: 300, psTimeoutMs: 300 });
 
 await withResidency([SMALL, "odd-real:1"], async ({ b, ps, lines, move, res }) => {
   // A model the list never names — a name the server lists another way — is a misconfiguration (decided 2026-11-19):
@@ -1370,11 +1393,12 @@ await withResidency([SMALL], async ({ b, res }) => {
   askM(s, "e1", SMALL, "background"); await s.next("go", "e1");
   raw.send({ op: "ask", id: "k", base: BASE, model: BIG, cls: "background", max_wait_s: 0 });
   ok(await until(() => res().want === `ollama/${BIG}`), "a socket just heard from: its ask is drained for", res());
-  await sleep(4200); b.turn();
+  // Its ask heard by now: silent past half its idle_s (IDLE_MS here) at the sleep's end, and not yet ended.
+  await sleep(IDLE_MS / 2 + 50); b.turn();
   askM(s, "e2", SMALL, "background");
-  ok(res().want === null && !!(await s.next("go", "e2", SOON)), "silent 4 s of its 8 s: nothing is wanted, and the loaded model's background goes on", res());
+  ok(res().want === null && !!(await s.next("go", "e2", SOON)) && !raw.closed(), "silent half its idle_s, still open: nothing is wanted, and the loaded model's background goes on", res());
   raw.destroy(); await s.close();
-}, { idle: 8 });
+}, { idleMs: IDLE_MS });
 
 await withResidency([SMALL], async ({ b, ps, move, res }) => {
   // Review pass 2's cases. A live call that loads its model and ends before the list names it is live use of a loaded

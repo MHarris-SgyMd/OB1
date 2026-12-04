@@ -363,6 +363,26 @@ const capitalisedWord = (run) => /^[A-Z][a-z]+$/.test(run);
 /** Whether the next run on, beyond a capitalised word in the direction of growth, is key-shaped — a capitalised word too: then the growth before SMD-4588 went on past the word, and the word is taken (SMD-4588 review pass 3). */
 const keyAfter = (n) => !!n && contiguousKey(n.run);
 /**
+ * What one redaction knows of its text, read once (SMD-4781): where the line breaks are, a line's reading as a block
+ * line, and where each growth from a given place ends (`growBlock`). `lineBreakAtOrBefore(i)` is the last `\n` at or
+ * before `i`, or -1; `lineBreakAtOrAfter(i)` is the first at or after `i`, or the text's length. It holds its `text`,
+ * which `growBlock` reads from it, so an index is never read against another text (the soft-wrapped view has the same
+ * offsets and other line breaks).
+ */
+const textIndex = (text) => {
+  const breaks = [];
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) breaks.push(i);
+  // The first break at or after `i`, as an index into `breaks`.
+  const firstFrom = (i) => { let lo = 0, hi = breaks.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] < i) lo = mid + 1; else hi = mid; } return lo; };
+  return {
+    text,
+    lineBreakAtOrBefore: (i) => { const k = firstFrom(i + 1) - 1; return k < 0 ? -1 : breaks[k]; },
+    lineBreakAtOrAfter: (i) => { const k = firstFrom(i); return k < breaks.length ? breaks[k] : text.length; },
+    lines: new Map(),
+    growths: new Map(),
+  };
+};
+/**
  * A key-material span grown over the block it sits in. The hit's own
  * whitespace-run is re-taken when it reads as a block line — the `/tail`
  * `tokenSpan` left out of a bare token to spare a path — then the runs on
@@ -379,8 +399,15 @@ const keyAfter = (n) => !!n && contiguousKey(n.run);
  * material the growth cannot reach; a span that ends up crossing a newline is
  * a multi-line blob the caller REFUSES (SMD-2127 scope call), so the block need
  * not be blanked precisely — only detected.
+ *
+ * `index` is the text's `textIndex`, the text read from it, shared by every finding of one redaction, so the work stays
+ * linear in the text and its findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
+ * place, the direction, whether a block line has been met, whether the hit's line is hex — decides where it ends, so
+ * a growth that reaches a place another has stood at ends where that one did. Before, each finding read its whole line
+ * and grew over the whole block, and each step read the text back to its start.
  */
-function growBlock(text, at, end) {
+function growBlock(index, at, end) {
+  const { text } = index;
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
   const runEnd = (i) => { let j = i; while (j < text.length && !/\s/.test(text[j])) j++; return j; };
   let anchored = false, hex = false;
@@ -389,10 +416,18 @@ function growBlock(text, at, end) {
     // — a wrapped blob's line, its `/tail` included — never a path or a
     // sentence, which carry spaces or short word segments (fourth review pass:
     // a run-boundary snap swallowed `/Users/.../` and a trailing `/HEAD`).
-    const ls = text.lastIndexOf("\n", at - 1) + 1;
-    let le = text.indexOf("\n", end); if (le === -1) le = text.length;
-    const line = text.slice(ls, le), trimmed = line.trim();
-    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexLine(trimmed); }
+    const ls = index.lineBreakAtOrBefore(Math.max(at - 1, 0)) + 1;
+    const le = index.lineBreakAtOrAfter(end);
+    // The key is everything the reading below reads: the line alone. A reading that came to depend on the finding (its
+    // reason, its span) would have to join the key, or each later finding on the line takes the first one's reading.
+    const key = `${ls},${le}`;
+    let snap = index.lines.get(key);
+    if (snap === undefined) {
+      const line = text.slice(ls, le), trimmed = line.trim(), from = ls + (line.length - line.trimStart().length);
+      snap = trimmed && !/\s/.test(trimmed) && blockLine(trimmed) ? { at: from, end: from + trimmed.length, hex: hexLine(trimmed) } : null;
+      index.lines.set(key, snap);
+    }
+    if (snap) { ({ at, end } = snap); anchored = true; hex = snap.hex; }
   }
   const grow = (up) => {
     // A line of hex alone never grows over a capitalised word with no key-shaped run beyond it: a hex key wrapped over lines
@@ -404,19 +439,33 @@ function growBlock(text, at, end) {
     // label sent the value the span had blanked). So the span is the one before SMD-4588 less at most that one word at
     // each end: every run that growth took is key-shaped, so it took such a word and stopped there.
     let full = anchored;
+    // The next run on, past the white space at `from` (up) or `to` (down); null when no white space is there. The white
+    // space is read from the place outward, never the text from its start (SMD-4781).
     const next = (from, to) => {
-      const ws = up ? /\s+$/.exec(text.slice(0, from)) : /^\s+/.exec(text.slice(to));
-      if (!ws) return null;
-      const s = up ? runStart(from - ws[0].length) : to + ws[0].length;
-      const e = up ? from - ws[0].length : runEnd(to + ws[0].length);
+      let j = up ? from : to;
+      if (up) while (j > 0 && /\s/.test(text[j - 1])) j--;
+      else while (j < text.length && /\s/.test(text[j])) j++;
+      if (j === (up ? from : to)) return null;
+      const s = up ? runStart(j) : j;
+      const e = up ? j : runEnd(j);
       return { s, e, run: text.slice(s, e) };
     };
-    for (let n = next(at, end); n; n = next(at, end)) {
+    const stood = [];
+    for (;;) {
+      // The key is everything the steps below read. Anything else a step comes to read (a cap on the growth, the other
+      // end, the finding's reason) must join it, or a growth takes another's end and is wrong with no error.
+      const key = `${up ? "u" : "d"}${hex ? 1 : 0}${full ? 1 : 0}${up ? at : end}`;
+      const ends = index.growths.get(key);
+      if (ends !== undefined) { if (up) at = ends; else end = ends; break; }
+      stood.push(key);
+      const n = next(at, end);
+      if (!n) break;
       const { s, e, run } = n;
       if (blockLine(run)) { if (up) at = s; else end = e; full = true; continue; }
       if (full && contiguousKey(run) && !(hex && capitalisedWord(run) && !keyAfter(next(s, e)))) { if (up) at = s; else end = e; continue; }
       break;
     }
+    for (const key of stood) index.growths.set(key, up ? at : end);
   };
   grow(true); grow(false);
   return [at, end];
@@ -428,8 +477,9 @@ export const redactionMarker = (reasons) => `[redacted:${reasons.join(", ")}]`;
 /**
  * Every span the scan finds, blanked in place. Overlapping and adjacent spans
  * are ONE — the live case was a credential assignment, a linear key and a
- * high-entropy token at one site — sorted by start and replaced RIGHT TO LEFT,
- * so an earlier offset stays true after a later span has changed the length.
+ * high-entropy token at one site — sorted by start, and the text is built once,
+ * left to right, each span read at the input's own offsets (SMD-4781; it was
+ * replaced right to left in copies of the whole text).
  * Returns { text, spans, blocks }: `spans` are the single-line redactions taken,
  * each its reasons and its offset in the text returned (where its marker sits);
  * `blocks` are the spans that cross a newline — a multi-line key blob the caller
@@ -447,11 +497,14 @@ export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   // can break it, since past a block line a span grows left over key-shaped
   // runs, a `name=value` run of base64 characters among them, and a merged span
   // then keeps the earlier finding's start (SMD-4590).
-  const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(text, f.at, f.end); return { ...f, at, end }; });
+  const index = textIndex(text);
+  const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(index, f.at, f.end); return { ...f, at, end }; });
   for (const f of found) {
     const last = spans[spans.length - 1];
-    // Whether this finding is key material grown over lines, judged on its own span (SMD-4543 review pass 1).
-    const kmLines = KEY_MATERIAL.has(f.reason) && text.slice(f.at, f.end).includes("\n");
+    // Whether this finding is key material grown over lines, judged on its own span (SMD-4543 review pass 1): whether
+    // the first line break at or after its start comes before its end. Looked up, not read from the span, since every
+    // finding grown over one block spans the whole block (SMD-4781).
+    const kmLines = KEY_MATERIAL.has(f.reason) && index.lineBreakAtOrAfter(f.at) < f.end;
     if (last && f.at <= last.end) { last.end = Math.max(last.end, f.end); if (!last.reasons.includes(f.reason)) last.reasons.push(f.reason); last.kmLines ||= kmLines; continue; }
     spans.push({ reasons: [f.reason], at: f.at, end: f.end, kmLines });
   }
@@ -468,8 +521,18 @@ export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   const view = softWrap ? softWrapped(text) : text;
   for (const span of spans) span.multiline = text.slice(span.at, span.end).includes("\n") && (view.slice(span.at, span.end).includes("\n") || span.kmLines);
   for (const span of spans) delete span.kmLines;
-  let out = text;
-  for (let i = spans.length - 1; i >= 0; i--) out = out.slice(0, spans[i].at) + redactionMarker(spans[i].reasons) + out.slice(spans[i].end);
+  // The spans are in order and apart (each starts past the last one's end, or the two were merged), so the text is
+  // built once, left to right: replacing each span in a copy of the whole text was quadratic in their number (SMD-4781).
+  const parts = [];
+  let from = 0;
+  for (const span of spans) {
+    // A merge that let a span start inside the last one would leave text out and move every later offset, with no error.
+    if (span.at < from) throw new Error("redactSecrets: a span starts inside the one before it");
+    parts.push(text.slice(from, span.at), redactionMarker(span.reasons));
+    from = span.end;
+  }
+  parts.push(text.slice(from));
+  const out = parts.join("");
   // The spans as they sit in the text RETURNED — each marker's place, where a
   // reader of the blanked text looks — an earlier marker having moved every
   // later one (second review pass: the offsets were the input's).
