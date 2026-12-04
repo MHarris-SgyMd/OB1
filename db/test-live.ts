@@ -40005,7 +40005,7 @@ if (want("52")) {
       const stranded = await bio(local, "--name", QUINN);
       assert(stranded.code === 1 && chatReqs === 0 && /no source is left to rewrite the profile .* still carries what it was written from/.test(stranded.stderr) &&
              !/rewritten from the sources alone/.test(stranded.stderr) && (await quinnRows())[0]?.content === answer,
-        `a profile whose only source is restricted since is not said to be rewritten: the run fails and says it still carries it (review pass 2; exit ${stranded.code}: ${stranded.stderr.trim().slice(-200)})`);
+        `a profile whose sources are all restricted, deleted or forgotten since is not said to be rewritten: the run fails and says it still carries it (review pass 2; exit ${stranded.code}: ${stranded.stderr.trim().slice(-200)})`);
 
       // ── A model text another thought already holds: no capture merges into that row (review pass 3) ──
       answer = String(textOf.get(ids.otherPerson));
