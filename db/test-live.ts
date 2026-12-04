@@ -39375,13 +39375,15 @@ if (want("51")) {
         ["REDIS_URL=redis://:Kp7mWq2z9@cache:6379", "restricted"], ["ab_postgres://admin:zq8pw1234@db/app", "restricted"],
         // Review pass 1: no user and a scheme after `_`, and a password with a `:` in it.
         ["x_redis://:zq8pw1234@h", "restricted"], ["redis://:ab:cd1234@h", "restricted"],
+        // Review pass 2: a scheme in capitals, and a path's `name:digits@` after a host, which is no password.
+        ["REDIS://:zq8pw1234@CACHE:6379", "restricted"], ["see https://host/path/a.ts:1234@v2 ok", "standard"],
         ["1https://user:zqpw1234@h", "standard"], ["://:zqpw1234@h", "standard"], ["redis://:abc@h", "standard"], ["redis://:[YOUR_PASSWORD]@h", "standard"],
       ];
       const misread4718 = urls4718.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       // …and the copied rule takes a password with a `:` in it whole: a user that may hold a `:` takes `cd1234` alone.
       const colon4718 = new RegExp(SECRET_SHAPES.find(([name]) => name === "url with a password")![1].source, "di").exec("redis://:ab:cd1234@h")?.indices?.groups?.v;
       const own4718 = urls4718.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password") && colon4718?.join() === "9,18";
-      assert(misread4718.length === 0 && own4718, `a URL's password with no user before it, or with a scheme after \`_\`, restricts its text by the copied URL rule, one with a \`:\` in it read whole; \`1https://\`, a bare \`://\`, a password of three characters and a placeholder name none (SMD-4718) (${JSON.stringify(misread4718)})`);
+      assert(misread4718.length === 0 && own4718, `a URL's password with no user before it, or with a scheme after \`_\`, restricts its text by the copied URL rule, one with a \`:\` in it read whole and one with a scheme in capitals; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder and a path's \`name:digits@\` name none (SMD-4718) (${JSON.stringify(misread4718)})`);
       // 400 KB of `x_y://:p`, of `redis://:`, or of schemes glued after a digit, then a URL's password with no user: the
       // copied rule reads it in under 50 ms and finds the password at its offset, and sensitivityOf restricts it in under
       // 0.5 s. Read as before, each shape is timed and the first slow one ends the test.

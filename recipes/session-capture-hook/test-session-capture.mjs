@@ -1213,11 +1213,14 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     // Review pass 1: a password with a `:` in it is blanked whole. A user that may hold a `:` reads `:ab` as the user
     // and sends `ab:`.
     ["redis://:ab:cd1234@h", `redis://:${UP4718}@h`],
+    // Review pass 2: a scheme in capitals is a scheme, and a path's `name:digits@` after a host is no password. A rule
+    // without `i` sends the first; a user that may hold `/` blanks the second's `1234`.
+    ["REDIS://:zq8pw1234@CACHE:6379", `REDIS://:${UP4718}@CACHE:6379`], ["see https://host/path/a.ts:1234@v2 ok", null],
     ["1https://user:zqpw1234@h", null], ["://:zqpw1234@h", null], ["redis://:abc@h", null], ["redis://:[YOUR_PASSWORD]@h", null],
     ["http://[::1]:8080/x", null], ["redis://cache:6379", null], ["redis://user@h", null],
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text).length === 0; }) }));
-  assert(urls4718.every((x) => x.ok), `a URL's password with no user before it is blanked, one with a \`:\` in it whole, and one with a scheme after \`_\`, each text then clean; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder, an IPv6 host and URLs with no password are unchanged (SMD-4718) (${JSON.stringify(urls4718.filter((x) => !x.ok).map((x) => x.t))})`);
-  // The scheme is still read back from the `://`, and the user, now perhaps empty, still stops at a `/`: 400 KB of
+  assert(urls4718.every((x) => x.ok), `a URL's password with no user before it is blanked, one with a \`:\` in it whole, one with a scheme in capitals, and one with a scheme after \`_\`, each text then clean; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder, an IPv6 host, a path's \`name:digits@\` and URLs with no password are unchanged (SMD-4718) (${JSON.stringify(urls4718.filter((x) => !x.ok).map((x) => x.t))})`);
+  // The scheme is still read back from the `://`, and the user, now perhaps empty, still holds no `:`: 400 KB of
   // `x_y://:p`, of `redis://:`, or of schemes glued after a digit is read by the rule in under 50 ms, and the password
   // after it found at its offset. A reading over its limit is taken once more and the faster kept, and the first slow
   // shape ends the test.
