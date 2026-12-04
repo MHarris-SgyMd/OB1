@@ -104,9 +104,10 @@ export const partsFailure = (e: unknown): string => {
  * has_table_privilege). Neither raises for a thing that is not there, and each finds its object as the statement
  * itself does. The privilege asked is the table's own SELECT, which the grant groups give. A role granted the
  * read's columns alone, by hand, is answered "ungranted" though the statement would read (review pass 6, run on
- * PostgreSQL 16 by the review: the question is stricter than the statement there, and the reason says so). Neither waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at
- * once). A table gone from under the function, which is made by hand and which preflight fails, is not told apart
- * here: the statement is sent and fails, as any other fault.
+ * PostgreSQL 16 by the review: the question is stricter than the statement there, and the reason says so). Neither
+ * waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at once). A table gone
+ * from under the function, which is made by hand and which preflight fails, is not told apart here: the statement
+ * is sent and fails, as any other fault.
  *
  * Review pass 5: the function is asked for by its name. It was asked for by its exact signature (to_regprocedure),
  * while the statement below is written to outlive a later file that widens it: two arguments given, columns by

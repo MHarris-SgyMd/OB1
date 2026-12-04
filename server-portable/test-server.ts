@@ -11516,7 +11516,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const { settledOf, settledResult } = await import("./core/settled.ts");
   const { renderFetch } = await import("./render.ts");
   // Review pass 3: a label that throws, a reply that does not parse and a row that reads past what a value holds
-  // are each that row's failure, and not the suite's end with no tally (the third code review made settledOf drop a
+  // are each that row's failure, and not the suite's end with no tally (the third code review made the label drop a
   // part of unknown trust, and this suite stopped at a TypeError 1,852 rows in). The label is awaited through
   // `label`, the reply parsed inside `reply`, and a row that reads into a value goes through `reads` (PR 3a-2's).
   const label = async (...a: Parameters<typeof settledOf>) => { try { return await settledOf(...a); } catch { return null; } };
