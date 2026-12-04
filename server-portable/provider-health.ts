@@ -206,8 +206,10 @@ export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
 
 /**
  * A test-only clock (SMD-4715), when given, is a whole number of
- * milliseconds a timer can hold, 1 to 2^31 - 1: Bun runs a 0 or anything
- * past that after 1 ms. Anything else throws.
+ * milliseconds from 1 to 2^31 - 1, anything else throws: Bun runs a
+ * setTimeout of 0, or past 2^31 - 1, after about 1 ms, so the interval's
+ * limits are the loop's; the probe's bounds keep the same limits for one
+ * rule, a bound past them having no use in a test.
  */
 function testClock(name: string, ms: number | undefined): void {
   if (ms !== undefined && !(Number.isInteger(ms) && ms >= 1 && ms <= 2_147_483_647)) throw new RangeError(`${name} must be a whole number of milliseconds from 1 to 2147483647, not ${ms}`);

@@ -3131,7 +3131,8 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       const asked: number[] = [];
       let byDefault: Awaited<ReturnType<typeof probeProvider>> = null;
       try {
-        AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, 1); };
+        // Only the bound asked for is cut short: any other caller keeps its own (review pass 5).
+        AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms === 2500 ? 1 : ms); };
         byDefault = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
       } finally { AbortSignal.timeout = realTimeout; }
       assert(asked.length === 1 && asked[0] === 2500 && byDefault?.reason === "provider_timeout" && byDefault.detail === "no HTTP answer in 2.5 s",
@@ -3434,36 +3435,40 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     assert(paced >= 2 && paced <= limit && gap <= 3 * INTERVAL_MS && h.state().status === "unreachable", `an outage every probe: one probe an interval (${paced} probe(s), at most ${limit}; the first two ${Math.round(gap)} ms apart)`);
 
     // The silent provider's probe is bounded at 6 intervals (`probeTimeoutMs`),
-    // well past the window of 3 (main: a 2.5 s bound, a 2.2 s window).
+    // well past the window of 3 from its socket's open, waited for first
+    // (review pass 5; main: a 2.5 s bound, a 2.2 s window).
     // Each socket's life is kept, by the order it opened (review pass 3).
     let open = 0, most = 0, opened = 0;
     const openedAt = new Map<object, number>(), lives: { at: number; ms: number }[] = [];
     const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { open++; opened++; most = Math.max(most, open); openedAt.set(sk, performance.now()); }, close(sk) { open--; const at = openedAt.get(sk) ?? 0; lives.push({ at, ms: performance.now() - at }); }, data() {} } });
     const h2 = createProviderHealth({ base: () => "x", log: () => {} });
     const loop2 = startProviderReprobe(h2, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 6 * INTERVAL_MS });
+    await until(() => opened === 1, 1500);
     await sleep(3 * INTERVAL_MS);
     assert(most === 1 && opened === 1, `a silent provider: one probe open at a time, none started beside it (${most} at most, ${opened} opened in three intervals)`);
     loop2.stop();
 
-    // The probe in flight bounded at 2 intervals: stopped once its socket is
-    // open, then waited past its bound and 3 intervals more (main: 3 s past 0.3 s, at a 2.5 s bound).
+    // The probe in flight bounded at 4 intervals: stopped once its socket is
+    // open, then waited past its bound and 3 intervals more (main: 3 s past
+    // 0.3 s, at a 2.5 s bound). The stop must land before the bound: 4
+    // intervals leave a stalled connect about 0.9 s (review pass 5; 2 left 0.4).
     const h3 = createProviderHealth({ base: () => "x", log: () => {} });
     const before = opened;
-    const loop3 = startProviderReprobe(h3, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 2 * INTERVAL_MS });
+    const loop3 = startProviderReprobe(h3, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 4 * INTERVAL_MS });
     await until(() => opened - before === 1, 1500);
     loop3.stop();
-    await sleep(5 * INTERVAL_MS);
-    // Both silent probes ended at their own bounds, 1.5 s and 0.5 s, not at
+    await sleep(7 * INTERVAL_MS);
+    // Both silent probes ended at their own bounds, 1.5 s and 1 s, not at
     // production's 2.5 s (review passes 2 and 3): each socket's life against
-    // its own, 0.7 s and 1.5 s late allowed. A life runs from the listener's
+    // its own, 0.7 s and 1 s late allowed. A life runs from the listener's
     // open, after the probe's clock started, so it reads short by the connect
-    // (up to 73 ms seen); one left at 2.5 s fails unless its connect takes
+    // (up to 103 ms seen); one left at 2.5 s fails unless its connect takes
     // 0.3 s or 0.5 s. Waited for once both have closed (review pass 4).
     await until(() => open === 0, 12 * INTERVAL_MS);
     const [life2, life3] = [...lives].sort((a, b) => a.at - b.at).map((l) => Math.round(l.ms));
     hung.stop(true);
     assert(h3.state().status === "unknown" && opened - before === 1, `stop() with a probe in flight: its outcome not written, no probe after (${JSON.stringify(h3.state())}, ${opened - before} opened)`);
-    assert(lives.length === 2 && life2 < 2200 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 0.5 s)`);
+    assert(lives.length === 2 && life2 < 2200 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 1 s)`);
   }
 
   // Production's own clocks, no test setting (SMD-4715 review pass 1: every
