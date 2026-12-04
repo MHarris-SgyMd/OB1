@@ -480,6 +480,7 @@ export async function selfCheck(): Promise<number> {
       const t = deps(w);
       const res = await reconcile(t.d);
       ok(readRecord(w.dir).outcome === null && hasToken(claimsDir(w.runnerDir), "claim-1") && t.seq.join() === "brain,renew" && res.reports[0].kind === "publishing", "without GitHub: nothing released, moved or said, its branch or PR may be on GitHub; its claim renewed meanwhile (cut 3b-3d review pass 1)");
+      ok(readToken(claimsDir(w.runnerDir), "claim-1").lease_seconds === 86400, "a run with no PR keeps its day's lease: only an open PR's is raised to a week (cut 3b-3d review pass 3)");
       const pw = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "move", why: "x", at: "t", to: "In Progress" }, { kind: "comment", why: "x", at: "t", about: "pr-link" }]; });
       const pt = deps(pw, {}, { state: { name: "Backlog", type: "backlog" }, labels: [READY] });
       const pres = await reconcile(pt.d);
