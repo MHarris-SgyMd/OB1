@@ -117,7 +117,7 @@ db/*.ts
 # The authorization server's proof of concept (evals/auth/Dockerfile, SMD-2285)
 # builds from this root too, so its image holds the deploy's modules beside its
 # own (deploy/ is in the context already): the five its containers run, and
-# not the ones evals/eval-auth.ts imports on the host (SMD-4628).
+# not the four that run only on the host, from evals/eval-auth.ts (SMD-4628).
 !evals/auth/better-auth.ts
 !evals/auth/cimd.ts
 !evals/auth/policy.ts

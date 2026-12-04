@@ -16,17 +16,22 @@ ENV NODE_ENV=production
 COPY --from=deps /app/evals/auth/node_modules ./node_modules
 # Each module by its name, not evals/auth/*.ts: a COPY of a wildcard takes what
 # the context holds, and one of a name fails for a file the root .dockerignore
-# keeps out, where each has its `!` line (SMD-2435 PR 3c-3). The four a
-# container is started on (better-auth.ts, cimd.ts, proxy.ts, resources.ts) and
-# policy.ts, which each of them imports; the POC's other modules run on the
-# host, from evals/eval-auth.ts, and are not here (SMD-4628).
+# keeps out, where each has its `!` line (SMD-2435 PR 3c-3). These are the
+# four this image's containers are started on (better-auth.ts, cimd.ts,
+# proxy.ts, resources.ts) and policy.ts, which each of them imports. The
+# POC's other modules run only on the host, from evals/eval-auth.ts, and are
+# not here (SMD-4628).
 COPY evals/auth/better-auth.ts evals/auth/cimd.ts evals/auth/policy.ts evals/auth/proxy.ts evals/auth/resources.ts \
      evals/auth/package.json ./
 COPY deploy/auth/layout.ts deploy/auth/pages.ts deploy/auth/fetch-guard.ts /app/deploy/auth/
-# A module one of the four imports and this file does not copy, or a package
-# the lockfile does not install, fails the build here and is named, where it
-# was a container that died at its start and an eval that timed out: every
-# import resolved, as the import runner's Dockerfile does (SMD-4628).
+# The four's imports are resolved here (SMD-4628), as the import runner's
+# Dockerfile resolves its own. A module one of them imports and this file does
+# not copy, or a package the lockfile does not install, fails the build and is
+# named. Without this step such an image builds, and its container dies at
+# its start. A new entry point is named in the COPY and in this step. Only
+# an import written as one is resolved, and only in the files the bundler
+# reads. A package that a dependency imports lazily, outside a try, and that
+# the lockfile leaves out fails here though it would run: name it --external.
 RUN bun build better-auth.ts cimd.ts proxy.ts resources.ts --target=bun --outdir=/tmp/resolve \
  && rm -rf /tmp/resolve
 USER bun
