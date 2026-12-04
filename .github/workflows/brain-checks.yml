@@ -4875,8 +4875,11 @@ jobs:
       # tokens, and only its own. A real sign-in and consent (restart-check.ts
       # --tokens) gives an /mcp token, exchanged as the MCP service for a REST
       # core one, as the MCP server does at the hop. Each sign-in registers a
-      # client of its own, a connector. The REST core, recreated to read the
-      # configured .env and asked on its own port inside its container (it is
+      # client of its own, a connector. --tokens hands its two tokens over
+      # only once the /mcp one names its grant by a digest (ob1_grant) and
+      # the exchanged one names none (SMD-4493). The REST core, recreated to
+      # read the configured .env and asked on its own port inside its
+      # container (it is
       # published only by an overlay), names the caller by the operator and
       # its connector, oauth:operator+<client> (SMD-3064: the exchange nests
       # the connector in act), with the MCP service as act, refuses the /mcp
@@ -4975,7 +4978,10 @@ jobs:
       # without the GUI's credentials, the forwarder, off the mesh, reaches
       # nothing, and the proxy routes nothing to it. A third-party client is
       # signed in with a refresh token, refreshed once so it is one the server
-      # took (--hold-grant); the smoke revokes its grant on the page, and its
+      # took (--hold-grant, which also holds its first and its refreshed
+      # access token to naming the grant by the digest of the id the admin
+      # listener lists, SMD-4493, as --gui-refresh holds the GUI's own tokens
+      # to naming none); the smoke revokes its grant on the page, and its
       # refresh token is refused at once (--refused; its access token lapses
       # within 600 s, the maintainer's choice). Last, the listener's failure
       # limit: 20 wrong secrets from the container's own address (one no

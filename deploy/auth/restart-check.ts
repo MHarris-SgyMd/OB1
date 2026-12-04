@@ -31,7 +31,8 @@
  * environment) for a REST-core token, as the MCP server does at the hop. It
  * prints them as JSON `{ mcp, api, client }`, `client` the id it registered,
  * for CI to present to the REST core, which names the caller by that client
- * (SMD-3064).
+ * (SMD-3064). Before it prints, the `/mcp` token must name its grant by a
+ * digest (`ob1_grant`) and the exchanged one name none (SMD-4493).
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --gui-refresh
  *
@@ -45,7 +46,8 @@
  * is asked the password all the same, and is on a grant of its own, which the
  * first one's revocation — sent while its consent page is up — leaves; and
  * with the AS's session live, prompt=none is answered login_required (review
- * passes 4 and 5). It prints one line saying so, or why not, and no token.
+ * passes 4 and 5). Its access tokens, which are for the REST core, name no
+ * grant (SMD-4493). It prints one line saying so, or why not, and no token.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > held.json
  *   compose exec -T auth bun restart-check.ts --admin
@@ -56,7 +58,11 @@
  * client that may refresh, signs the operator in for it with
  * `offline_access`, refreshes once (so the token it holds is one the server
  * took: `--refused` has its control), and prints its id and refresh token as
- * JSON, for CI to revoke its grant on the GUI's page. `--admin` holds the
+ * JSON, for CI to revoke its grant on the GUI's page. Before it prints, it
+ * reads the grant's id from the admin listener (the GUI's secret from the
+ * container's environment) and holds both access tokens to it: each names
+ * the grant by the SHA-256 of that id, as base64url, and neither carries the
+ * id (SMD-4493); it says so on stderr. `--admin` holds the
  * admin listener (admin.ts, on 3001) to its rules: no credential, another
  * client's own and a wrong secret are 401, the GUI's lists the grants, and the
  * routes refuse other methods and shapes. `--refused` refreshes with the held
@@ -72,6 +78,22 @@
 import { createHash, randomBytes } from "node:crypto";
 
 const BASE = "http://127.0.0.1:3000/auth";
+
+/**
+ * A JWT's payload, unverified, or null when it will not read as one. The
+ * modes below read `ob1_grant` from it, the claim by which a token for an MCP
+ * server names its grant (layout.ts GRANT_CLAIM, SMD-4493). Its name and its
+ * value's making are written out in this file, not imported: they are what
+ * the MCP server is to read, and a change to either fails here.
+ */
+function claimsOf(jwt: unknown): Record<string, unknown> | null {
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(String(jwt).split(".")[1] ?? "", "base64url").toString());
+    return payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
 
 if (process.argv.includes("--register")) {
   const r = await fetch(`${BASE}/reg`, {
@@ -223,6 +245,11 @@ if (process.argv.includes("--register")) {
     `mcp:${mcpSecret}`,
   );
   if (api.status !== 200 || !api.body.access_token) fail(`the exchange answered ${api.status} ${api.body.error ?? ""}`);
+  // The /mcp token names its grant, and the token exchanged from it, which is for the REST core, names none (SMD-4493).
+  const [mcpSays, apiSays] = [claimsOf(mcp.body.access_token), claimsOf(api.body.access_token)];
+  if (!mcpSays || !apiSays) fail("a token issued would not read as a JWT");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(String(mcpSays!.ob1_grant))) fail(`the /mcp token does not name its grant by a digest: ob1_grant is ${JSON.stringify(mcpSays!.ob1_grant)}`);
+  if ("ob1_grant" in apiSays!) fail("the exchanged token, which is for the REST core, names a grant");
   console.log(JSON.stringify({ mcp: mcp.body.access_token, api: api.body.access_token, client: client_id }));
 } else if (process.argv.includes("--gui-refresh")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
@@ -300,6 +327,11 @@ if (process.argv.includes("--register")) {
   const second = await asGui("/token", { grant_type: "refresh_token", refresh_token: first.refresh_token, resource });
   if (second.status !== 200 || !second.body.access_token || !second.body.refresh_token) fail(`the refresh answered ${second.status} ${second.body.error ?? ""}`);
   if (second.body.refresh_token === first.refresh_token || second.body.access_token === first.access_token) fail("the refresh handed back the same tokens: it did not rotate");
+  // The GUI's tokens are for the REST core, and name no grant: the claim is an MCP server's token's alone (SMD-4493).
+  for (const [which, jwt] of [["first", first.access_token], ["refreshed", second.body.access_token]]) {
+    const says = claimsOf(jwt);
+    if (!says || "ob1_grant" in says) fail(`the GUI's ${which} access token ${says ? "names a grant, where one for the REST core names none" : "would not read as a JWT"}`);
+  }
   // The same browser again, prompt=login dropped from the request and a day's max_age asked: the AS asks gui the password all the same (review pass 4).
   // The first sign-in is revoked while this one's consent page is up, as the GUI's revoker may after an outage: this one is made all the same (review pass 5).
   const again = await signIn({ prompt: "consent", max_age: "86400" }, () => revoke(second.body.refresh_token));
@@ -318,12 +350,13 @@ if (process.argv.includes("--register")) {
   const nextRefreshed = await asGui("/token", { grant_type: "refresh_token", refresh_token: next.refresh_token, resource });
   if (nextRefreshed.status !== 200 || !nextRefreshed.body.refresh_token) fail(`revoking one sign-in's refresh token ended the next one's too (${nextRefreshed.status} ${nextRefreshed.body.error ?? ""}): they shared a grant`);
   await revoke(nextRefreshed.body.refresh_token);
-  console.log("gui: the code gave a refresh token, the refresh rotated it, once revoked it is refused; a sign-in without prompt=login was asked the password, on a grant of its own");
+  console.log("gui: the code gave a refresh token, the refresh rotated it, once revoked it is refused; a sign-in without prompt=login was asked the password, on a grant of its own; its tokens, for the REST core, name no grant");
 } else if (process.argv.includes("--hold-grant")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
   const origin = process.env.OB1_PUBLIC_ORIGIN ?? "";
-  if (!password || !origin) {
-    console.error("--hold-grant needs OB1_AUTH_OPERATOR_PASSWORD (exec -e) and OB1_PUBLIC_ORIGIN in its environment");
+  const guiSecret = process.env.OB1_AUTH_SECRET_GUI ?? "";
+  if (!password || !origin || !guiSecret) {
+    console.error("--hold-grant needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_GUI in its environment");
     process.exit(2);
   }
   const fail = (why: string): never => {
@@ -382,12 +415,26 @@ if (process.argv.includes("--register")) {
   }
   if (!code) fail("the sign-in and consent gave no code in 16 steps");
   const t = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, client_id: client_id!, resource: `${origin}/mcp` }) });
-  const tokens = (await t.json()) as { refresh_token?: string; error?: string };
+  const tokens = (await t.json()) as { access_token?: string; refresh_token?: string; error?: string };
   if (t.status !== 200 || !tokens.refresh_token) fail(`the code answered ${t.status} ${tokens.error ?? ""}, ${tokens.refresh_token ? "with" : "without"} a refresh token`);
   // Refreshed once before it is held: the token printed is one the server has just taken, so its refusal after the revoke is the revoke's.
   const r = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token!, client_id: client_id!, resource: `${origin}/mcp` }) });
-  const rotated = (await r.json()) as { refresh_token?: string; error?: string };
+  const rotated = (await r.json()) as { access_token?: string; refresh_token?: string; error?: string };
   if (r.status !== 200 || !rotated.refresh_token) fail(`the held grant's first refresh answered ${r.status} ${rotated.error ?? ""}: it was never a working grant`);
+  // What each of its access tokens says of the grant (SMD-4493): the SHA-256 of the id the page of grants revokes it
+  // by, as base64url, the same in the first token and the refreshed one, and the id itself in neither.
+  const page = await fetch("http://127.0.0.1:3001/grants", { headers: { authorization: `Basic ${btoa(`gui:${encodeURIComponent(guiSecret)}`)}` } });
+  const mine = ((await page.json().catch(() => null)) as { grants?: { id?: string; clientId?: string }[] } | null)?.grants?.filter((g) => g.clientId === client_id) ?? [];
+  if (page.status !== 200 || mine.length !== 1 || !mine[0].id) fail(`the page of grants answered ${page.status} with ${mine.length} grant(s) of the client just signed in, not its one`);
+  const id = mine[0].id!;
+  const want = createHash("sha256").update(id).digest("base64url");
+  for (const [which, jwt] of [["first", tokens.access_token], ["refreshed", rotated.access_token]] as const) {
+    const says = claimsOf(jwt);
+    if (!says) fail(`the ${which} access token would not read as a JWT`);
+    if (says!.ob1_grant !== want) fail(`the ${which} access token's ob1_grant is ${typeof says!.ob1_grant === "string" ? "another value" : JSON.stringify(says!.ob1_grant)}, not the digest of its grant's id`);
+    if (JSON.stringify(says).includes(id)) fail(`the ${which} access token carries its grant's id itself`);
+  }
+  console.error("the held grant's first and refreshed access tokens name it by the digest of its id, and neither carries the id");
   console.log(JSON.stringify({ client_id, refresh_token: rotated.refresh_token, resource: `${origin}/mcp` }));
 } else if (process.argv.includes("--refused")) {
   const { client_id, refresh_token, resource } = JSON.parse(await Bun.stdin.text()) as { client_id: string; refresh_token: string; resource: string };

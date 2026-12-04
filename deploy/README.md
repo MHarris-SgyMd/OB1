@@ -5392,7 +5392,13 @@ the confidential `gui` client, code and PKCE with a refresh token, with
 `OB1_AUTH_SECRET_GUI` (SMD-3307, `dashboard/README.md`), and lists and
 revokes grants on its page of grants through the server's admin listener:
 port 3001 on the mesh, which no proxy rule routes to, taking the `gui`
-client's credentials alone (`auth/admin.ts`). The
+client's credentials alone (`auth/admin.ts`). Each access token it issues
+for `/mcp` under a grant names that grant in a claim, `ob1_grant`: a digest
+of the grant's id, the same in a first token and in each refreshed one, and
+in no token for the REST core (SMD-4493, `auth/layout.ts`). Nothing reads
+the claim yet. It is for the MCP server to end the listen streams of a
+grant that has ended, which is not built (`../docs/mcp-listen-streams.md`,
+decision 5). The
 MCP server sends clients to it (SMD-2382): at the public origin, while
 this server answers its probe on the mesh, it serves the protected-resource
 document and answers a keyless `/mcp` with the 401 challenge naming it.

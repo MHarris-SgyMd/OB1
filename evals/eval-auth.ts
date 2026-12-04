@@ -89,7 +89,7 @@ import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
 import { existsSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { discoverAuthorizationServerMetadata, discoverOAuthProtectedResourceMetadata } from "@modelcontextprotocol/client";
-import { chainRotates, GRANT_TTL_S, keyScopeOf, layoutFromEnv, noKeysScope, REFRESH_IDLE_S, refreshTtl } from "../deploy/auth/layout.ts";
+import { chainRotates, GRANT_CLAIM, GRANT_TTL_S, grantDigest, keyScopeOf, layoutFromEnv, noKeysScope, REFRESH_IDLE_S, refreshTtl } from "../deploy/auth/layout.ts";
 import { answerProbes, guardProbes } from "./auth/fetch-guard-probes.ts";
 import { Browser, claimsOf, pkce, tampered, tokenRequest, type Claims, type TokenReply } from "./auth/flows.ts";
 import { ACCESS_TOKEN_TYPE, INTERNAL, layout, NATIVE_REDIRECT, TIERS, TOKEN_EXCHANGE, type Layout } from "./auth/policy.ts";
@@ -868,11 +868,17 @@ async function audiences(c: Ctx, mcpToken: string | undefined, guiToken: string 
  * comparison: refresh rotation is the server's setting, not the library's
  * default (a confidential client, which the library would leave unrotated,
  * rotates); scopes no access key holds together are refused at the
- * authorization request, before any page, and at the exchange.
+ * authorization request, before any page, and at the exchange; and an /mcp
+ * token names its grant by a digest (SMD-4493), of which this holds the
+ * shape and that a refresh keeps it. That the value is the digest of the
+ * grant's id is held where the id can be read: deploy/auth/restart-check.ts
+ * --hold-grant, on the deploy's own stack.
  */
 async function policy(c: Ctx, cimd: SdkRun | undefined) {
   const { L, meta, env } = c;
   const P1 = "P1 rotation is the deploy's: a confidential client's refresh token rotates too (the library's default would keep it)";
+  // P1's two access tokens, a first one and a refreshed one of the same grant, for P4.
+  let pair: [unknown, unknown] | undefined;
   try {
     const reg = await registerRaw(meta, { client_name: "POC confidential client", redirect_uris: [NATIVE_REDIRECT], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "client_secret_basic", application_type: "native" });
     if (reg.status !== 201 || !reg.body.client_id || !reg.body.client_secret) throw new Error(`registration failed: HTTP ${reg.status} ${errOf(reg)}`);
@@ -882,6 +888,7 @@ async function policy(c: Ctx, cimd: SdkRun | undefined) {
     const first = await tokenRequest(meta.token_endpoint, { grant_type: "authorization_code", code: back.get("code") ?? "", redirect_uri: NATIVE_REDIRECT, code_verifier: pk.verifier, resource: L.mcp("") }, client);
     const again = await tokenRequest(meta.token_endpoint, { grant_type: "refresh_token", refresh_token: String(first.body.refresh_token ?? "") }, client);
     const ok = first.status === 200 && Boolean(first.body.refresh_token) && again.status === 200 && Boolean(again.body.refresh_token) && again.body.refresh_token !== first.body.refresh_token;
+    if (ok) pair = [first.body.access_token, again.body.access_token];
     row(P1, ok, `code ${errOf(first)} refresh_token ${first.body.refresh_token ? "issued" : "none"}; refreshed ${errOf(again)} ${again.body.refresh_token ? (again.body.refresh_token !== first.body.refresh_token ? "to a new refresh token" : "to the same refresh token") : "with none"}`);
   } catch (e) {
     row(P1, false, (e as Error).message);
@@ -898,15 +905,32 @@ async function policy(c: Ctx, cimd: SdkRun | undefined) {
     row(P2, false, (e as Error).message);
   }
   const P3 = "P3 the exchange refuses a narrowing to brain:read with brain:capture";
+  const P4 = "P4 an /mcp token names its grant by a digest (SMD-4493): a first token and a refreshed one alike, another client's sign-in another grant, an exchanged token none";
   const subject = cimd?.accessToken;
   if (!subject) {
     row(P3, false, "no /mcp token: R1 failed");
+    row(P4, false, "no /mcp token: R1 failed");
     return;
   }
   const held = String(claimsOf(subject).scope ?? "");
   const x = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api(""), scope: "brain:read brain:capture" }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
   const ok = held.includes("brain:read") && held.includes("brain:capture") && x.status === 400 && x.body.error === "invalid_scope" && /names no access key's scope/.test(String(x.body.error_description ?? ""));
   row(P3, ok, `the subject token holds "${held}"; narrowed to brain:read brain:capture: ${errOf(x)} ${String(x.body.error_description ?? "")}`);
+  // The claim's name and its value's shape are written out here, not read
+  // from the layout: they are what the MCP server is to read, and a change
+  // to either fails this row.
+  if (!pair) {
+    row(P4, false, "no first and refreshed token: P1 failed");
+    return;
+  }
+  const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
+  const [g1, g2] = pair.map(grantOf);
+  const other = grantOf(subject);
+  const traded = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api("") }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
+  const digest = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+  const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : JSON.stringify(v));
+  const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
+  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other === g1 ? "the same as theirs" : said(other)}; exchanged (${errOf(traded)}) ${said(grantOf(traded.body.access_token))}`);
 }
 
 async function exchange(c: Ctx, cimd: SdkRun | undefined, guiToken: string | undefined) {
@@ -1073,6 +1097,12 @@ async function selfCheck(): Promise<number> {
   expect("the grant lives 30 days and a refresh token 14 idle", GRANT_TTL_S === 30 * DAY && REFRESH_IDLE_S === 14 * DAY);
   expect("a chain rotates until 30 days old and no further (so the 1 s floor never stretches it)", chainRotates(undefined, T) && chainRotates(T - 30 * DAY + 1, T) && !chainRotates(T - 30 * DAY, T) && !chainRotates(T - 31 * DAY, T));
   expect("the GUI stays the GUI beside services", W?.clients.gui?.kind === "gui");
+  // What an access token says of its grant (SMD-4493): one for an MCP server names it by a digest, and no other token does.
+  const ABC = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0";
+  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (the vector for abc), under the claim ob1_grant", grantDigest("abc") === ABC && GRANT_CLAIM === "ob1_grant");
+  expect("a token for an MCP server, issued under a grant, names it by that digest, on each tier", [`${O}/mcp`, `${O}/working/mcp`].every((aud) => JSON.stringify(W?.grantClaim(aud, "abc")) === JSON.stringify({ ob1_grant: ABC })));
+  expect("a token for a REST core names no grant, nor one for a tier the layout lacks, nor one whose audience is not one string", [`${O}/api`, `${O}/working/api`, `${O}/canary/mcp`, `${O}/mcp/`, [`${O}/mcp`], undefined].every((aud) => !!W && W.grantClaim(aud, "abc") === undefined));
+  expect("a token with no grant names none", [undefined, "", null, 7].every((id) => !!W && W.grantClaim(`${O}/mcp`, id) === undefined));
   const id64 = `r${"0-9".repeat(20)}abz`;
   const E = accepted("the id rule's edges", { OB1_AUTH_SERVICES: `${id64}=brain:read@stable a1=brain:read@stable q=brain:read@stable` });
   expect("a 64-character id, an id ending in a digit and a one-letter id are accepted", id64.length === 64 && !!E && Object.hasOwn(E.clients, id64) && Object.hasOwn(E.clients, "a1") && Object.hasOwn(E.clients, "q"));
