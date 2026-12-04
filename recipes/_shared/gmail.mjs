@@ -480,6 +480,38 @@ export function htmlToText(html) {
     .trim();
 }
 
+/**
+ * Whether lines[i] starts an "On … wrote:" attribution that a mail client
+ * wrapped onto at most three more lines, trimmed and joined. Until SMD-4838 all
+ * four were joined and had to end "wrote:", so the quote that follows an
+ * attribution hid it. Two tests keep prose whole:
+ * - the joined lines end with an address in angle brackets and "wrote:", as
+ *   Gmail, Apple Mail, Yahoo and Outlook write them ("Robert Example
+ *   <bob@example.org> wrote:", the wrap sometimes falling after the "<"), where
+ *   prose mentions "@bob" or "ops@acme.example" bare, or an address mid-sentence;
+ * - the "On" line doesn't end a sentence, as "On 3 June we ship." does above
+ *   "<bob@example.org> wrote:": in "!", "?", or "." after a word of three
+ *   letters or more. A client's wrap can fall after "a.m." or "Jr.", but not
+ *   after a word that closes a sentence.
+ */
+function wrappedAttribution(lines, i) {
+  let look = lines[i].trim();
+  if (/(?:\p{L}{3,}\.|[!?])$/u.test(look)) return false;
+  for (let j = i + 1; j < i + 4 && j < lines.length; j++) {
+    const next = lines[j].trim();
+    // A blank line, another "On …" line or a quote is no part of a wrap: the
+    // line above it is the email's, such as "On 3 June we ship" over the
+    // attribution itself.
+    if (next === "" || /^(On\s|>)/i.test(next)) return false;
+    look += next;
+    // "@" stays out of the address's first part, which would otherwise
+    // backtrack through every "@" of a long run: quadratic in its length.
+    // Outlook's "<bob@example.org<mailto:bob@example.org>>" ends in two ">".
+    if (/<[^<>\s@]+@[^<>\s]+>+\s*wrote:$/i.test(look)) return true;
+  }
+  return false;
+}
+
 /** Cut the text at the first sign of a quoted reply or a forward. */
 export function stripQuotedReplies(text) {
   const lines = text.split("\n");
@@ -487,10 +519,7 @@ export function stripQuotedReplies(text) {
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
     if (/^On .+ wrote:$/i.test(t)) break;
-    if (/^On .+/i.test(t) && !t.endsWith("wrote:")) {
-      const look = lines.slice(i, i + 4).join(" ");
-      if (/^On .+ wrote:$/im.test(look)) break;
-    }
+    if (/^On .+/i.test(t) && !t.endsWith("wrote:") && wrappedAttribution(lines, i)) break;
     if (/^-{3,}\s*Original Message\s*-{3,}$/i.test(t)) break;
     if (/^_{3,}$/.test(t)) break;
     if (/^From:.*@/.test(t) && cleaned.length > 0) break;
@@ -502,10 +531,34 @@ export function stripQuotedReplies(text) {
 }
 
 /**
+ * A closing phrase that makes a line a sign-off when it stands alone, in any
+ * case: Regards; Best, Best regards, Best wishes; Thanks, and Thanks again,
+ * all, everyone, team, guys, folks, much, so much, very much, a lot, in advance,
+ * and regards, & regards, and best regards; Cheers; Sincerely, Sincerely yours.
+ * Each starts with a word of the rule before SMD-4838, which took any line
+ * starting with one ("Thanks to Bob we shipped…", "Cheerson is the vendor") and
+ * dropped the lines after it. Without the `u` flag its case folds ASCII alone:
+ * with it, "ſincerely" and a Kelvin-sign "thanKs" would match too.
+ */
+const SIGN_OFF_PHRASE =
+  /^(?:regards|best(?:\s+(?:regards|wishes))?|thanks(?:\s+(?:again|all|everyone|team|guys|folks|much|so\s+much|very\s+much|a\s+lot|in\s+advance|(?:and|&)\s+(?:best\s+)?regards))?|cheers|sincerely(?:\s+yours)?)/i;
+
+/**
+ * Whether a trimmed line is a sign-off: SIGN_OFF_PHRASE, then punctuation,
+ * symbols, emoji and their marks, or format characters at most ("Thanks!!",
+ * "Thanks :)", "Thanks ❤️", "Thanks!" and a zero-width space).
+ */
+function isSignOff(line) {
+  const phrase = SIGN_OFF_PHRASE.exec(line);
+  return phrase !== null && /^[\p{P}\p{S}\p{M}\p{Cf}\s]*$/u.test(line.slice(phrase.index + phrase[0].length));
+}
+
+/**
  * Cut a `--` signature, and in the last seven lines a phone's footer or what
  * follows a sign-off. A line starting "Sent from my iPhone" or "Sent from my
  * iPad", in any case, ends the text and goes, the lines above it kept; a
- * sign-off line (Regards, Thanks, another "Sent from …") is kept and ends it.
+ * sign-off line is kept and ends it. A sign-off is a line starting "Sent from"
+ * (Outlook's "Sent from Outlook for iOS"), or one isSignOff takes.
  */
 export function stripSignature(text) {
   const lines = text.split("\n");
@@ -517,7 +570,7 @@ export function stripSignature(text) {
       // line. Until SMD-4812 this cut at the first of the last seven lines with
       // the footer anywhere below it, dropping up to six lines of the email.
       if (/^sent from my (iphone|ipad)/i.test(lines[i].trim())) break;
-      if (/^(regards|best|thanks|cheers|sincerely|sent from)/i.test(lines[i].trim())) {
+      if (isSignOff(lines[i].trim()) || /^sent from/i.test(lines[i].trim())) {
         cleaned.push(lines[i]);
         break;
       }
