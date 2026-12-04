@@ -11782,7 +11782,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // failed row and not the suite's end with no tally (PR 3c-1's pass did the same for its own). The body is the
   // block it was.
   try {
-  // The pages (PR 3c-2): the label without a word of the other thought; the line each of the three pages prints; the
+  // The pages (PR 3c-2): the label without a word of the other thought; the line each of the four pages prints; the
   // note where the parts were not read; and a value that carries no statement.
   const { PARTS_ON_PAGE } = await import("./parts-on.ts");
   const { settledLabel } = await import("./core/settled.ts");
@@ -12039,8 +12039,8 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && leanOf(planUnread).settled === null && planUnread.content[0].text.split(NOTE).length === 2 && !planUnread.content[0].text.includes(UNFIT)
       && leanOf(planOlder).settled === null && !planOlder.content[0].text.includes(NOTE) && !planOlder.content[0].text.includes(UNFIT) && !planOlder.content[0].text.includes("⚠ Settled in part:"),
     `plan_context's value counts a hit's parts by the reading its text makes: the ones shown and the rest where they are read, null with the core's note where the core did not read them, and null with no note from a core that sends no such field (${leanOf(planRead).settled}, ${String(leanOf(planUnread).settled)}, ${String(leanOf(planOlder).settled)})`);
-  // …and what a part may lack and still be one: a superseder that is not given reads as none (the row above), and a
-  // count that is not given as none more.
+  // …and what a part may lack and still be one: a superseder that is not given reads as none (the row that reads
+  // `noKeyLine`, above), and a count that is not given as none more.
   const { settledMore: _countless, ...noCount } = { ...hitO, settled: [part0] };
   const countless = linesOf(searched([noCount])).find((l) => l.includes("Settled in part")) ?? "";
   assert(offSaid.length === 0 && offShapes.length === 34 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),

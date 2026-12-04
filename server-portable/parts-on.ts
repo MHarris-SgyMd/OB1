@@ -22,12 +22,13 @@ export type PartOther = { id: string; created_at: string | null; trust: string |
 /**
  * One accepted part standing on a thought: a statement of the thought that the other thought of a pair shows no
  * longer holds, or is done, as a reviewer accepted it. `statement` is the thought's own words, and `shownBy` the
- * other thought's, each as the part's row keeps them; `shownBy` is null where the read was asked for no words. `group` is what anything that acts on a part reads (151's
- * word_group), `word` the writer's label, kept as data. `otherIs`: which of the pair the other thought is, by capture
- * order. `holderEdited`: the thought's text has moved since the part was judged, the statement still in it.
- * `shownByInText`: the other thought's text says the words that show it, as written or as the fold reads them. When
- * a part stands, and how a text is asked for a quote, is the function's rule: 162's header, item 2, and its COMMENT
- * (PR 3c-1's review pass 4: the rule was written out here as well, one of a dozen copies to keep alike).
+ * other thought's, each as the part's row keeps them; `shownBy` is null where the read was asked for no words.
+ * `group` is what anything that acts on a part reads (151's word_group), `word` the writer's label, kept as data.
+ * `otherIs`: which of the pair the other thought is, by capture order. `holderEdited`: the thought's text has moved
+ * since the part was judged, the statement still in it. `shownByInText`: the other thought's text says the words
+ * that show it, as written or as the fold reads them. When a part stands, and how a text is asked for a quote, is
+ * the function's rule: 162's header, item 2, and its COMMENT (PR 3c-1's review pass 4: the rule was written out
+ * here as well, one of a dozen copies to keep alike).
  */
 export type PartOn = {
   id: string;
