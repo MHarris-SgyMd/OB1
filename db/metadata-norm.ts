@@ -20,21 +20,24 @@
  *      providerCallPrepared, which reads the row and judges it again inside the model's slot on every attempt — one
  *      restricted, edited, tagged or deleted since the batch was read is not sent as it was — and gates the call once
  *      more: its type (the core's five), its topics, a confidence and a reason, the row in an envelope the model is told
- *      to treat as data. At most `--max-calls` rows asked a run (100; 0 for no cap). A failure that is the row's own (a
- *      timeout, a prompt no context holds) marks it failed and the run goes on; one every row would meet stops the run.
+ *      to treat as data. At most `--max-calls` rows asked a run (100; 0 for no cap). A refusal of the row's own (its
+ *      length, a content filter) marks it failed and the run goes on; any other fault — a timeout, a body that is no
+ *      JSON, a 4xx, an empty answer, one the token budget cut off — every row would meet, and stops the run, marking
+ *      nothing.
  *   4. Writes through update_thought, guarded by the row's stamp; a refusal other than a stale stamp or a deleted row
  *      stops the run. An answer of confidence above 0.8 that changes something material — another type, or topics where
  *      the row had none — writes `metadata.type` (the core's canonicalType of the answer: an alias resolved, a word
  *      outside the five kept as `type_raw` with the type `observation`; else the row's own word outside the five as
- *      `type_raw`, or none), the topics merged (at most 12), and `consolidation_reviewed`, `consolidation_model`,
+ *      `type_raw`, or none), the topics merged (the row's own kept whole), and `consolidation_reviewed`, `consolidation_model`,
  *      `consolidation_reason` and `consolidation_confidence`. Any other answer marks the row: `true` alone when nothing
  *      material changes, `"unsure"` with the confidence and reason for one of 0.8 or less, `"unread"` for one that is no
- *      JSON object — so no row is asked again and again; an empty answer, the provider's, leaves it. Then, on a brain
- *      that has `schemas/entity-extraction`'s `consolidation_log`, a row there for a change.
+ *      JSON object or gives no confidence — so no row is asked again and again; `--retry` clears the marks named first.
+ *      Then, on a brain that has `schemas/entity-extraction`'s `consolidation_log`, a row there for a change: its shape,
+ *      none of the row's words.
  *
  * `--dry-run` reads, judges and asks the model; nothing is written.
  *
- *   bun metadata-norm.ts --url postgres://… [--limit 20] [--max-calls 100] [--model <id>] [--dry-run]
+ *   bun metadata-norm.ts --url postgres://… [--limit 20] [--max-calls 100] [--model <id>] [--retry failed,unread,unsure,held] [--dry-run]
  */
 
 import type { SQL } from "bun";
@@ -42,7 +45,7 @@ import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
 import { workerIdentity, egressDescription, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
-import { providerCallPrepared, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
+import { providerCallPrepared, refusesLength, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { mayLeaveBox, type EgressSubject } from "../server-portable/egress.ts";
 import { reasoningOn } from "../server-portable/entities.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -116,13 +119,17 @@ export function stringList(v: unknown, max: number = LIMITS.topics): string[] {
 
 export type Answer = { type: string; typeRaw: string | null; topics: string[]; confidence: number; reason: string };
 
+/** Whether an answer opens a reasoning block it never closes: a budget spent thinking, no answer in it. */
+export const unclosedThink = (text: string) => /<think>/i.test(text) && !/<\/think>/i.test(text);
+
 /**
- * The JSON object an answer holds: the whole text, or what follows a reasoning block's `</think>` (each, the first
- * first, as lint-sweep reads it: review pass 2, a model that leaves its reasoning in the answer), each read whole, then
- * as a fenced block, then from its first `{` to its last `}` around prose.
+ * The JSON object an answer holds. With no reasoning block: the whole text, then a fenced block, then its first `{` to
+ * its last `}` around prose. With one, only what follows a `</think>` (each, the first first) is read so, never the
+ * reasoning, whose drafts are no answer (review pass 3: a fenced draft inside the block won over the answer after it).
  */
 function jsonObjectOf(text: string): Record<string, unknown> | null {
-  const parts = [text];
+  const parts: string[] = [];
+  if (!/<\/?think>/i.test(text)) parts.push(text);
   for (let at = text.indexOf("</think>"); at >= 0; at = text.indexOf("</think>", at + 1)) parts.push(text.slice(at + "</think>".length));
   for (const part of parts) {
     const trimmed = part.trim();
@@ -142,8 +149,9 @@ function jsonObjectOf(text: string): Record<string, unknown> | null {
 /**
  * The model's answer read: a JSON object (fenced, or in prose: review pass 1), its type through the core's
  * canonicalType — an alias resolved; a word outside the five kept as `typeRaw`, the type `observation`; none at all,
- * `observation` — its topics as a list of strings, its confidence a number or a numeric string clamped to 0..1 (0.5 when
- * neither), NUL dropped throughout. Null when it holds no JSON object.
+ * `observation` — its topics as a list of strings, its confidence a number or a numeric string clamped to 0..1, NUL
+ * dropped throughout. Null when it holds no JSON object, or one with no confidence: a confidence the model never gave is
+ * no answer to apply or to call unsure (review pass 3: one was recorded as 0.5).
  */
 export function readAnswer(text: string): Answer | null {
   const p = jsonObjectOf(text);
@@ -151,7 +159,8 @@ export function readAnswer(text: string): Answer | null {
   const word = typeof p.type === "string" ? noNul(p.type).trim() : "";
   const named = canonicalType(word);
   const rawConf = typeof p.confidence === "number" ? p.confidence : typeof p.confidence === "string" && /^ *[0-9]*[.]?[0-9]+ *$/.test(p.confidence) ? Number(p.confidence) : NaN;
-  const conf = Number.isFinite(rawConf) ? Math.min(1, Math.max(0, rawConf)) : 0.5;
+  if (!Number.isFinite(rawConf)) return null;
+  const conf = Math.min(1, Math.max(0, rawConf));
   return {
     type: named ? named.type : "observation",
     typeRaw: named ? (named.aliased ? word : null) : word || null,
@@ -165,6 +174,24 @@ export function readAnswer(text: string): Answer | null {
 export const currentType = (metadata: Record<string, unknown>): string => {
   const named = canonicalType(metadata.type);
   return named ? named.type : typeof metadata.type === "string" ? metadata.type : "";
+};
+
+/**
+ * The topics a material answer writes: the row's own, every one kept (review pass 3: a row's 20 were cut to 12), and the
+ * answer's new ones after them, up to the recipe's 12 or the row's own count; undefined when the row holds topics that
+ * are no list (a string, say), which the write then leaves as they are.
+ */
+export const mergedTopics = (metadata: Record<string, unknown>, a: Answer): string[] | undefined => {
+  const own = metadata.topics;
+  if (own !== undefined && own !== null && !Array.isArray(own)) return undefined;
+  const kept = stringList(own, Number.POSITIVE_INFINITY);
+  return stringList([...kept, ...a.topics], Math.max(LIMITS.topics, kept.length));
+};
+
+/** Whether the row holds topics: a list with one, or a value that is no list (left as it is). */
+export const holdsTopics = (metadata: Record<string, unknown>) => {
+  const own = metadata.topics;
+  return Array.isArray(own) ? stringList(own).length > 0 : own !== undefined && own !== null && own !== "";
 };
 
 /** Material, as the recipe's rule less importance (gone, SMD-3661): another type, or topics where the row had none. */
@@ -254,10 +281,23 @@ async function judge(sql: SQL, rows: readonly Candidate[], leaves: (s: EgressSub
     held.has(r.id) ? "held" : refusedWhole.has(r.id) || !leaves(rowSubject(promptOf(r), r.metadata, actor)) ? "refused" : "send"]));
 }
 
-/** Retry a provider hop while its failure is transient (429/5xx/connection), as weekly-digest does; `tries` counts each. */
-async function withProviderRetry<T>(label: string, tries: { n: number }, fn: () => Promise<T>): Promise<T> {
+/**
+ * Whether a model call's failure is this row's own, which no other row would meet: a refusal of its input's length (a
+ * 413, or a 400 whose words say so — not one about the `max_tokens` parameter, which every call sends) or a content
+ * filter's. Anything else — a timeout, a body that is no JSON, a 4xx, a fault still there after its retries — every row
+ * would meet, and stops the run, marking nothing (review pass 3: a hung provider marked every row failed for good).
+ */
+export function rowsOwnFailure(e: unknown): boolean {
+  const pe = e as { kind?: string; status?: number; body?: string };
+  if (pe.kind !== "http" || typeof pe.status !== "number") return false;
+  const words = pe.body ?? "";
+  if (/max_tokens|max_completion_tokens|unsupported parameter/i.test(words)) return false;
+  return refusesLength(pe.status, words) || (pe.status === 400 && /content[ _-]?filter|content management|content_policy|responsible ?ai|flagged/i.test(words));
+}
+
+/** Retry a provider hop while its failure is transient (429/5xx/connection), as weekly-digest does. */
+async function withProviderRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
-    tries.n++;
     try {
       return await fn();
     } catch (e) {
@@ -272,7 +312,13 @@ async function withProviderRetry<T>(label: string, tries: { n: number }, fn: () 
   }
 }
 
-type ChatCompletion = { choices?: { message?: { content?: string } }[] };
+type ChatCompletion = { choices?: { message?: { content?: unknown }; finish_reason?: string }[] };
+
+/** An answer's text: a string, or the text of each part when a provider gives a list (review pass 3: a list threw). */
+const answerText = (content: unknown): string =>
+  typeof content === "string" ? content
+    : Array.isArray(content) ? content.map((part) => (typeof part === "string" ? part : typeof (part as { text?: unknown })?.text === "string" ? (part as { text: string }).text : "")).join("")
+    : "";
 
 /** The chat body for a prompt: no token budget with the reasoning knob on. */
 const bodyFor = (cfg: EmbedConfig, model: string, user: string) => ({
@@ -287,11 +333,15 @@ const bodyFor = (cfg: EmbedConfig, model: string, user: string) => ({
  */
 function refusalAdvice(cfg: EmbedConfig, keyName: string | undefined): string {
   if (cfg.egress.mode !== "deny") return "the egress policy's deny terms (OB1_EGRESS_DENY) keep every candidate on the box, as they are set to: nothing was sent.";
+  // Terms set: the operator chose them; widening past them is not this run's to suggest (review pass 3).
+  if (cfg.egress.allow.length > 0) return "the egress policy (deny) lets none of these candidates out by the OB1_EGRESS_ALLOW terms set, as they are set to: nothing was sent.";
   const knob = cfg.chat.declaredBy ?? "OB1_LLM_LOCAL";
   return `the egress policy (deny) lets no candidate out: nothing was sent. Allow ${keyName ? `actor:${keyName}` : "actor:<the worker key's name> (set OB1_WORKER_KEY)"} in OB1_EGRESS_ALLOW, or, only if the chat endpoint runs on this box, declare it local (${knob}=1).`;
 }
 
-export type RunArgs = { limit: number; maxCalls: number; model: string | undefined; dryRun: boolean };
+/** The marks --retry may clear, so a run asks those rows again. */
+export const RETRIABLE = ["failed", "unread", "unsure", "held"] as const;
+export type RunArgs = { limit: number; maxCalls: number; model: string | undefined; dryRun: boolean; retry?: readonly string[] };
 
 export async function run(sql: SQL, url: string, args: RunArgs): Promise<number> {
   const cfg = resolveEmbedConfig(process.env as unknown as EmbedEnv);
@@ -304,6 +354,11 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     return 2;
   }
   const keyName = id.identity.keyName;
+  // An actor: term with no worker key to match it lets nothing out, silently, run after run (review pass 3).
+  if (cfg.egress.mode === "deny" && !keyName && !cfg.chat.local && cfg.egress.allow.length > 0 && cfg.egress.allow.every((term) => term.unit === "actor")) {
+    console.error("  OB1_EGRESS_ALLOW names only actor: terms, and OB1_WORKER_KEY is not set: no row could match them. Set the worker key, or allow the rows another way.");
+    return 2;
+  }
   const actor: Actor = { name: keyName ?? "metadata-norm", via: VIA, ...(id.identity.agentId ? { agentId: id.identity.agentId } : {}) };
   console.log(`metadata-norm: limit=${args.limit} max-calls=${args.maxCalls || "none"} model=${model}${args.dryRun ? " (dry run)" : ""}`);
   console.log(`  classifier egress: ${egressDescription(cfg.chat, cfg.egress, cfg.chat.declaredBy ?? "OB1_LLM_LOCAL")}`);
@@ -315,6 +370,26 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   } catch (e) {
     console.error(`  ${(e as Error).message.split("\n")[0]}`);
     return 2;
+  }
+  // --retry: the marks named cleared first, through update_thought, so their rows are candidates again (review pass 3:
+  // a row marked failed, unread, unsure or held had no way back but hand-written SQL).
+  if (args.retry && args.retry.length > 0) {
+    const marks = (await sql.unsafe(
+      `SELECT id::text AS id, COALESCE(updated_at, created_at)::text AS stamp, metadata->>'consolidation_reviewed' AS mark
+         FROM thoughts WHERE metadata->>'consolidation_reviewed' = ANY($1::text[])`, [sql.array([...args.retry], "TEXT")])) as { id: string; stamp: string; mark: string }[];
+    let cleared = 0;
+    if (!args.dryRun && marks.length > 0) {
+      const clearing = new SqlStore(url, { max: 1 });
+      try {
+        for (const m of marks) {
+          const w = await clearing.updateThought({ id: m.id, metadataPatch: { consolidation_reviewed: null }, ifUnchangedSince: m.stamp, actor });
+          if (w.ok) cleared++;
+        }
+      } finally {
+        await clearing.close();
+      }
+    }
+    console.log(`  --retry ${args.retry.join(",")}: ${args.dryRun ? `would clear ${marks.length}` : `cleared ${cleared} of ${marks.length}`} mark(s)`);
   }
   const worded = await wordedConfidences(sql);
   if (worded > 0) console.log(`  ${worded} row(s) carry a confidence that is no number (a word, as the ChatGPT import writes it): no candidates`);
@@ -352,8 +427,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   const store = args.dryRun ? null : new SqlStore(url, { max: 1 });
   const [{ has: hasLog }] = (await sql`SELECT to_regclass('public.consolidation_log') IS NOT NULL AS has`) as { has: boolean }[];
   let asked = 0, changed = 0, reviewed = 0, unsure = 0, marked = 0, errors = 0, stale = 0, gone = 0, refusedLate = 0, heldLate = 0;
-  const tries = { n: 0 };
-  let capped = false, stopped = false;
+  let calls = 0;
+  let capped = false, stopped = false, stopReason = "";
   /**
    * A patch through update_thought, with the row's stamp: "ok"; "skip" for a row changed or deleted meanwhile; "stop"
    * for a refusal or a throw, which every write would meet (a privilege, the function's signature): the run stops
@@ -373,12 +448,14 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       } else {
         errors++;
         stopped = true;
+        stopReason = "a refused write";
         console.error(`  ${r.id}: update_thought refused (${w.error}): the run stops`);
         return "stop";
       }
     } catch (e) {
       errors++;
       stopped = true;
+      stopReason = "a failed write";
       console.error(`  ${r.id}: the write failed: ${(e as Error).message.split("\n")[0]}: the run stops`);
       return "stop";
     }
@@ -410,31 +487,38 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
         }
         const verdict = (await judge(sql, [r], leaves, keyName)).get(r.id);
         late = verdict === "send" ? null : (verdict ?? "refused");
-        return late ? null : { body: bodyFor(cfg, model, promptOf(r)), subjects: [rowSubject(promptOf(r), r.metadata, keyName)] };
+        if (late) return null;
+        calls++;
+        return { body: bodyFor(cfg, model, promptOf(r)), subjects: [rowSubject(promptOf(r), r.metadata, keyName)] };
       };
       asked++;
       let content: string;
+      let finish: string | undefined;
       try {
-        const d = await withProviderRetry(`thought ${queued.id}`, tries, () => providerCallPrepared<ChatCompletion>(cfg, "/chat/completions", model, "retag", prepare));
-        content = d === null ? "" : (d.choices?.[0]?.message?.content ?? "");
+        const d = await withProviderRetry(`thought ${queued.id}`, () => providerCallPrepared<ChatCompletion>(cfg, "/chat/completions", model, "retag", prepare));
+        content = d === null ? "" : answerText(d.choices?.[0]?.message?.content);
+        finish = d?.choices?.[0]?.finish_reason;
       } catch (e) {
         if ((e as { kind?: string }).kind === "egress") {
+          asked--;
           refusedLate++;
           continue;
         }
         const failed = r as Candidate | null;
-        if (classifyError(e) === "thought" && failed) {
-          // This row's own (a timeout, a prompt no context holds, a content filter): marked, and the run goes on, rather
-          // than stop every run at this row (review pass 2).
+        if (rowsOwnFailure(e) && failed) {
+          // This row's own (its length, a content filter): marked, and the run goes on, rather than stop every run at
+          // this row (review pass 2).
           errors++;
-          console.error(`  ${queued.id}: the model failed on this row: ${(e as Error).message.split("\n")[0]}: marked failed, not asked again`);
+          console.error(`  ${queued.id}: the model refused this row: ${(e as Error).message.split("\n")[0]}: marked failed, not asked again`);
           if ((await write(failed, { consolidation_reviewed: "failed", consolidation_model: model, consolidation_reason: (e as Error).message.split("\n")[0].slice(0, 200) })) === "stop") break;
           continue;
         }
-        // A call that failed after its retries, or one no retry mends (a 4xx): the next would too (review pass 1).
+        // Anything every row would meet — a timeout, a body that is no JSON, a 4xx, a fault after its retries — stops the
+        // run and marks nothing (review passes 1, 3).
         errors++;
         stopped = true;
-        console.error(`  ${queued.id}: the model failed: ${(e as Error).message.split("\n")[0]}; the run stops, the rest left for the next`);
+        stopReason = "a failed call";
+        console.error(`  ${queued.id}: the model failed: ${(e as Error).message.split("\n")[0]}; the run stops, nothing marked, the rest left for the next`);
         break;
       }
       const lateWhy = late as "gone" | "held" | "refused" | null;
@@ -459,11 +543,16 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       }
       const row = r as Candidate | null;
       if (!row) continue;
-      if (content.trim() === "") {
-        // No answer at all is the provider's, not the row's: said, not marked (review pass 2).
+      // No answer, or one the budget cut off, is the provider's or the configuration's, not the row's: the run stops and
+      // marks nothing (review passes 2, 3: an empty answer alerted every run; a budget spent thinking marked rows unread).
+      if (content.trim() === "" || finish === "length" || unclosedThink(content)) {
         errors++;
-        console.error(`  ${row.id}: the model's answer is empty: not marked, asked again next run`);
-        continue;
+        stopped = true;
+        stopReason = content.trim() === "" ? "an empty answer" : "an answer cut off";
+        console.error(content.trim() === ""
+          ? `  ${row.id}: the model's answer is empty: the run stops, nothing marked, the rest left for the next`
+          : `  ${row.id}: the model's answer was cut off by the token budget (${LIMITS.answerTokens})${reasoningOn(cfg) ? "" : ": a model that reasons wants OB1_METADATA_REASONING=on, which sends no budget"}; the run stops, nothing marked`);
+        break;
       }
       const oldType = currentType(row.metadata);
       const oldTopics = stringList(row.metadata.topics);
@@ -479,14 +568,14 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
         if ((await write(row, { consolidation_reviewed: "unsure", consolidation_model: model, consolidation_confidence: answer.confidence, consolidation_reason: answer.reason })) === "ok") unsure++;
         continue;
       }
-      const material = isMaterial(oldType, oldTopics, answer);
-      const topics = stringList([...oldTopics, ...answer.topics]);
+      const material = answer.type !== oldType || (!holdsTopics(row.metadata) && answer.topics.length > 0);
+      const topics = mergedTopics(row.metadata, answer);
       const typeRaw = typeRawFor(row.metadata, answer);
       const patch: Record<string, unknown> = material
-        ? { type: answer.type, type_raw: typeRaw, topics, consolidation_reviewed: true, consolidation_model: model, consolidation_reason: answer.reason, consolidation_confidence: answer.confidence }
+        ? { type: answer.type, type_raw: typeRaw, ...(topics ? { topics } : {}), consolidation_reviewed: true, consolidation_model: model, consolidation_reason: answer.reason, consolidation_confidence: answer.confidence }
         : { consolidation_reviewed: true };
       console.log(material
-        ? `  ${row.id}: ${oldType || "(no type)"} → ${answer.type}${typeRaw ? ` (${typeRaw})` : ""}; topics ${JSON.stringify(oldTopics)} → ${JSON.stringify(topics)} (confidence ${answer.confidence}: ${answer.reason})`
+        ? `  ${row.id}: ${oldType || "(no type)"} → ${answer.type}${typeRaw ? ` (${typeRaw})` : ""}; topics ${JSON.stringify(oldTopics)} → ${topics ? JSON.stringify(topics) : "left as they are"} (confidence ${answer.confidence}: ${answer.reason})`
         : `  ${row.id}: nothing material to change; marked reviewed`);
       if ((await write(row, patch)) !== "ok") continue;
       if (!material) {
@@ -496,7 +585,9 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       changed++;
       if (hasLog && store) {
         try {
-          const details = { old_type: oldType, new_type: answer.type, type_raw: typeRaw, old_topics: oldTopics, new_topics: topics, confidence: answer.confidence, reason: answer.reason, model, via: VIA };
+          // The change's shape, not the row's words: forget_thought does not reach this table, so no topic or reason,
+          // which say what the text said, is copied here (review pass 3).
+          const details = { old_type: oldType, new_type: answer.type, type_raw: typeRaw, topics_added: topics ? topics.length - oldTopics.length : 0, confidence: answer.confidence, model, via: VIA };
           await sql`INSERT INTO public.consolidation_log (operation, survivor_id, details) VALUES (${OPERATION}, ${row.id}::uuid, ${details}::jsonb)`;
         } catch (e) {
           // Non-fatal, as the recipe's was: the change stands.
@@ -510,23 +601,25 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   const would = (s: string, dry: string) => (args.dryRun ? dry : s);
   console.log(`  ${would("changed", "would change")} ${changed}, ${would("marked", "would mark")} ${reviewed} reviewed and ${unsure} unsure` +
     `${marked ? `, ${would("marked", "would mark")} ${marked} held` : ""}${heldLate || refusedLate ? `, ${heldLate + refusedLate} held or refused at their turn` : ""}` +
-    `${stale ? `, ${stale} changed meanwhile` : ""}${gone ? `, ${gone} gone meanwhile` : ""}, ${errors} error(s); ${asked} row(s) asked in ${tries.n} model call(s)` +
-    `${capped ? ` (the cap of ${args.maxCalls} rows reached)` : ""}${stopped ? " (stopped at a failed call)" : ""}${args.dryRun ? "; --dry-run: nothing written" : ""}`);
+    `${stale ? `, ${stale} changed meanwhile` : ""}${gone ? `, ${gone} gone meanwhile` : ""}, ${errors} error(s); ${asked} row(s) asked in ${calls} model call(s)` +
+    `${capped ? ` (the cap of ${args.maxCalls} rows reached)` : ""}${stopped ? ` (stopped at ${stopReason})` : ""}${args.dryRun ? "; --dry-run: nothing written" : ""}`);
   if (batch.length === 0 && refused > 0) {
     console.error(`  ${refusalAdvice(cfg, keyName)}`);
     // A failure only where nothing can leave until someone sets a term: deny with no allow term at all. A policy that
     // refuses the remaining rows, as it is set to, is no failure every run (review pass 2).
     if (cfg.egress.mode === "deny" && cfg.egress.allow.length === 0) return 1;
+    // Unless the refused rows stop the read short of older candidates, run after run (review pass 3).
+    if (!ended) return 1;
   }
-  if (batch.length === 0 && heldRows.length === 0) console.log("  nothing to classify");
+  if (read === 0) console.log("  nothing to classify");
   return errors > 0 ? 1 : 0;
 }
 
 if (import.meta.main) {
   const cli = commandLine(
     "metadata-norm.ts",
-    { url: "one", limit: "one", "max-calls": "one", model: "one", "dry-run": "none" },
-    { hints: { url: "<postgres://…>", limit: `<1–${LIMITS.batchMax}, default ${LIMITS.batch}>`, "max-calls": `<rows asked a run, default ${LIMITS.maxCalls}; 0 for no cap>`, model: "<id — else OB1_METADATA_MODEL>" } },
+    { url: "one", limit: "one", "max-calls": "one", model: "one", "dry-run": "none", retry: "one" },
+    { hints: { url: "<postgres://…>", limit: `<1–${LIMITS.batchMax}, default ${LIMITS.batch}>`, "max-calls": `<rows asked a run, default ${LIMITS.maxCalls}; 0 for no cap>`, model: "<id — else OB1_METADATA_MODEL>", retry: `<marks to clear first, comma-separated: ${RETRIABLE.join(", ")}>` } },
   );
   const int = (flag: "limit" | "max-calls", fallback: number, lo: number, hi: number): number => {
     const raw = cli.value(flag);
@@ -540,11 +633,17 @@ if (import.meta.main) {
   };
   const limit = int("limit", LIMITS.batch, 1, LIMITS.batchMax);
   const maxCalls = int("max-calls", LIMITS.maxCalls, 0, 100_000);
+  const retry = (cli.value("retry") ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+  const unknownMark = retry.find((m) => !(RETRIABLE as readonly string[]).includes(m));
+  if (unknownMark !== undefined) {
+    console.error(`metadata-norm.ts: --retry takes marks from ${RETRIABLE.join(", ")} (got ${JSON.stringify(unknownMark)})`);
+    process.exit(2);
+  }
   const url = databaseUrl(cli.value("url"));
   // Background calls held to their share, as every model-calling pass is (SMD-3379 PR 2b-1).
   installBackgroundSlots({ url, raw: process.env.OB1_BACKGROUND_SLOTS, modelSlots: process.env.OB1_MODEL_SLOTS });
   const sql = openSql(url, { max: 1 });
   await closeThenExit(sql, async () => {
-    return run(sql, url, { limit, maxCalls, model: cli.value("model"), dryRun: cli.has("dry-run") });
+    return run(sql, url, { limit, maxCalls, model: cli.value("model"), dryRun: cli.has("dry-run"), retry });
   });
 }

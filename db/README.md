@@ -7438,8 +7438,9 @@ test-live [52] drives it against a stub chat and embedding endpoint.
 bun metadata-norm.ts --url postgres://… --dry-run          # what a run would change, nothing written
 bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-typed
 bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on rows asked
-#   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row's model call or answer failed (the row marked, or for an empty answer left), a call every row would fail (the run stops there), update_thought refused a write for a reason other than a stale stamp or a deleted row (the run stops there), or, under deny with no allow term at all, the gate refused every candidate · 2 usage, the URL, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list, or a sensitivity_tier column the role may not read
+bun metadata-norm.ts --url … --retry failed,unread       # ask again the rows those marks set aside
+#   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --retry MARKS (failed, unread, unsure, held: those marks cleared first, so their rows are asked again)   --dry-run
+#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer that is no JSON (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list, an allow list of actor: terms alone with no worker key, or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
@@ -7472,11 +7473,13 @@ plan. One run re-types a batch:
   change. Held and refused rows are read past — up to 500 candidates judged
   held or sendable, and up to 5,000 read with the refused — so they never fill
   the batch; a run that stops reading there says so. With every candidate
-  refused, nothing is sent and the run says so: under deny it names
-  `actor:<the worker key's name>` for `OB1_EGRESS_ALLOW` and offers the
-  endpoint's local knob, to be used only if the endpoint runs on this box;
-  under allow, it says the deny terms are working as set. It fails only under
-  deny with no allow term set at all.
+  refused, nothing is sent and the run says so: under deny with no allow term,
+  it names `actor:<the worker key's name>` for `OB1_EGRESS_ALLOW` and offers the
+  endpoint's local knob, to be used only if the endpoint runs on this box, and
+  fails; under deny with terms, or under allow, it says the policy is working
+  as set, and fails only when the refused rows stop the read short of older
+  candidates. An allow list of `actor:` terms alone, with no worker key, could
+  let no row out: the run says so and exits 2.
 - **The model**, asked once a row through the core's `providerCallPrepared`
   (kind `retag`, the row's own metadata, the worker key as `actor`), at most
   `--max-calls` rows a run: the row's type, its topics, a confidence and a
@@ -7489,34 +7492,46 @@ plan. One run re-types a batch:
   `</think>`, or in prose; its confidence a number or a numeric string — goes
   through the core's `canonicalType`, so an alias resolves (`todo` is `task`)
   and a word outside the five is recorded as `observation`, the word kept as
-  `type_raw`. Importance is no longer asked. A failure that is the row's own (a
-  timeout, a prompt the model's context cannot hold) marks it
-  `consolidation_reviewed: "failed"` and the run goes on; one every row would
-  meet (a fault still there after its retries, 5, 15 and 45 s, or one no retry
-  mends, such as a 401) stops the run, the rest waiting for the next.
+  `type_raw`; a draft inside the reasoning block is never the answer, and one
+  with no confidence is no answer. Importance is no longer asked. A refusal of
+  the row's own — its length (a 413, or a 400 that says so, not one about the
+  `max_tokens` parameter) or a content filter — marks it
+  `consolidation_reviewed: "failed"` and the run goes on. Every other fault
+  every row would meet — a timeout, a body that is no JSON, a 4xx, a fault still
+  there after its retries (5, 15 and 45 s), an empty answer, one the token
+  budget cut off (a model that reasons wants `OB1_METADATA_REASONING=on`) —
+  stops the run and marks nothing, the rest waiting for the next.
 - **The write**, through `update_thought` with the row's stamp, so a row changed
   while the model ran (an edit, or another run) is not written; a refusal for
   any other reason stops the run, since every write would meet it. An answer of
   confidence above 0.8 that changes something material (another type, or topics
   where the row had none) writes `metadata.type`, `type_raw` (the answer's word,
   else the row's own word outside the five, else none, clearing an older one),
-  the topics merged (at most 12, the recipe's cap), and `consolidation_reviewed`,
+  the topics merged (the row's own kept whole, the answer's new ones added up to
+  the recipe's 12 or the row's own count; topics that are no list are left as
+  they are), and `consolidation_reviewed`,
   `consolidation_model`, `consolidation_reason` and `consolidation_confidence`.
   Every other answer marks the row, so none is asked again and again:
   `consolidation_reviewed: true` alone when nothing material changes;
   `"unsure"`, with the confidence and reason, for one of 0.8 or less (the recipe
   left it to be asked again, and a schedule asked the same rows every run);
-  `"unread"` for an answer that is no JSON object. An empty answer is the
-  provider's: said, and the row left for the next run. The worker key (or
+  `"unread"` for an answer that is no JSON object, or one with no confidence.
+  `--retry failed,unread,unsure,held` clears the marks named, through
+  `update_thought`, before the run reads, so their rows are asked again. The
+  worker key (or
   `metadata-norm`) is the actor and this script the door; as for every `db/`
   script, the database URL is the authority, and a read-scoped worker key writes
   too, where the vendored worker took only a dry run from it. On a brain that
   has `schemas/entity-extraction`'s `consolidation_log`, each change also writes
-  a row there, as the recipe's did.
+  a row there, as the recipe's did: the change's shape (the types, the topics'
+  count, the confidence), none of the row's words, since `forget_thought` does
+  not reach that table.
 
-A brain that runs `db/retag.ts` re-tags the rows this script wrote: they have no
-tags lineage, so they stay in its backlog, and its extractor's answer replaces
-their type and topics, the `consolidation_*` keys staying beside it.
+On a brain that runs `db/retag.ts`, run one or the other: retag's backlog holds
+every imported row with a type or topics and no tags lineage. A row it reaches
+first is no candidate here; one this script wrote it re-tags, its extractor's
+answer replacing the type and topics, the `consolidation_*` keys staying beside
+it and describing a type the row no longer holds.
 
 test-live [53] drives it against a stub chat endpoint.
 
