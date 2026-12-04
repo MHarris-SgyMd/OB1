@@ -69,12 +69,12 @@ PR 4a of SMD-4493, the first of three for its decision 5. SMD-4493's record has 
 | 5 | "learn nothing of sign-outs" could be built two ways under a tag that allows no choice, and nothing said how a sign-out is told from the library's other ends. Both are said | cold read | 90020533 |
 | 5 | tags were wrong or unscoped: the thief's 11 minutes are the maintainer's, by the option of the second review; the four ways are theirs one by one and the author's as a whole; a call refused "while the sign-in is open" was measured of a stopped session; and Verify's rows stood as proposals | run-it | 90020533 |
 | 5 | the store was said empty in three scenes, and read in two; and two of the sixteen marks had no account of what they leave | run-it | 90020533 |
-| 6 | the record said nothing refuses a good token's listen yet, and so left this decision's own case to the next pull requests. A caller's bound refuses one today, in the same shape. Run: the eighth scene | cold read | pass 6's commit |
-| 6 | the digest and the fifth review's layer gave the MCP server's side two runs with the real client and three | run-it | pass 6's commit |
-| 6 | the digest's key to its own tags counted two bullets that send a departure back to the maintainer, of three | run-it | pass 6's commit |
-| 6 | one bullet sent back to the maintainer a listing shorter than 30 days and left to the next pull request from when they run | cold read | pass 6's commit |
-| 6 | "listed late, and never not at all" puts on the option the maintainer picked a cost they were shown on the other, and the reading of "learn nothing of sign-outs" set the reach of their word. Each is said, and told to them | run-it | pass 6's commit |
-| 6 | three requests before a sign-in again were given to `claude mcp login`. They are the script's `claude mcp get`, the login alone sending none | run-it | pass 6's commit |
+| 6 | the record said nothing refuses a good token's listen yet, and so left this decision's own case to the next pull requests. A caller's bound refuses one today, in the same shape. Run: the eighth scene | cold read | b97082f9 |
+| 6 | the digest and the fifth review's layer gave the MCP server's side two runs with the real client and three | run-it | b97082f9 |
+| 6 | the digest's key to its own tags counted two bullets that send a departure back to the maintainer, of three | run-it | b97082f9 |
+| 6 | one bullet sent back to the maintainer a listing shorter than 30 days and left to the next pull request from when they run | cold read | b97082f9 |
+| 6 | "listed late, and never not at all" puts on the option the maintainer picked a cost they were shown on the other, and the reading of "learn nothing of sign-outs" set the reach of their word. Each is said, and told to them | run-it | b97082f9 |
+| 6 | three requests before a sign-in again were given to `claude mcp login`. They are the script's `claude mcp get`, the login alone sending none | run-it | b97082f9 |
 
 **Not taken.**
 
