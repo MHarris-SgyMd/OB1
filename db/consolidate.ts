@@ -1341,7 +1341,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       }
     }
     if (PARTS !== undefined) {
-      // A brain short of 161 under this tree has no listing: the one error --parts meets there, named with its file.
+      // A brain short of 161 under this tree has no listing, and neither has one that records 161 whose listing was
+      // dropped since: the one error --parts meets on either, named with its file and the run that mends each.
       try { await printParts(PARTS); } catch (e) {
         if (!PARTS_LISTING_MISSING.test((e as Error).message)) throw e;
         err(`  --parts: ${PARTS_LISTING_HINT}`);
