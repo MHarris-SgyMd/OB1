@@ -39999,7 +39999,8 @@ if (want("52")) {
       assert(afterCap.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${answer}`),
         `…so the next run sends it, rather than throw the clean profile away for a forget it already left (review pass 6; exit ${afterCap.code}: ${afterCap.stderr.trim().slice(-160)})`);
 
-      // Its one source left restricted since: nothing left to rewrite it from, so the run says it still carries it and fails.
+      // Its sources (lone, longQuinn) left restricted since: nothing left to rewrite it from, so the run says it still
+      // carries them and fails.
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ANY(${sql.array([lone, longQuinn], "TEXT")}::uuid[])`;
       chatReqs = 0;
       const stranded = await bio(local, "--name", QUINN);

@@ -13,26 +13,28 @@
  *        - decisions: the extractor's `type_raw = 'decision'`, or an import's `type = 'decision'` (every one: the
  *          recipe's importance gate went with importance, SMD-3661);
  *        - journals of the last 90 days, by `type_raw` or `type`.
- *      A type is matched in any case, leading and trailing spaces trimmed. Newest first, once each, at most 50. A row tiered restricted is left
- *      out, by `metadata.sensitivity_tier`, the column where present, and the brain's own sensitivity patterns over its
- *      whole text (db/sensitivity.ts): restricted alone, as the recipe did (the maintainer's call, 2026-12-03); a
- *      personal note reaches the model. A row the egress gate refuses, on what the prompt carries of it or on its whole
- *      text, is left out too, and the rest go; with every source refused, nothing is sent and the run fails.
+ *      A type is matched in any case, leading and trailing spaces trimmed. Newest first, once each, at most 50. A row
+ *      tiered restricted is left out, by `metadata.sensitivity_tier`, the column where present, and the brain's own
+ *      sensitivity patterns over its whole text (db/sensitivity.ts): restricted alone, as the recipe did (the
+ *      maintainer's call, 2026-12-03); a personal note reaches the model. A row the egress gate refuses, on what the
+ *      prompt carries of it or on its whole text, is left out too, and the rest go; with every source refused, nothing
+ *      is sent and the run fails.
  *   2. Asks the brain's chat model (`--model`, else OB1_BIO_MODEL, else OB1_METADATA_MODEL) once, through the core's
  *      providerCall: the egress gate judges each source row and the previous profile, as the worker key, before
- *      anything is sent. The previous profile goes only when the patterns and the gate allow it and none of the
- *      sources it was written from (`derived_from`, kept across refinements, and the forget ledger) is now restricted,
- *      deleted or forgotten, or refused by the gate. Tiered restricted itself, it is left as it is (exit 0). Held back as
+ *      anything is sent. The previous profile goes only when the patterns and the gate allow it and none of the sources
+ *      it was written from (`derived_from`, kept across refinements, and the forget ledger) is now restricted, deleted
+ *      or forgotten, or refused by the gate. Tiered restricted itself, it is left as it is (exit 0). Held back as
  *      restricted otherwise, it is rewritten from the sources alone (with none left, the run fails, saying it still
- *      carries them); held back by the gate alone, it is kept and the run fails. The text goes in two envelopes the model is told to treat as data.
- *   3. Writes the profile, under a transaction lock on the subject (one written, changed or deleted while the model
- *      ran fails the run, unjudged; so does a text another thought holds): the subject's existing one, looked up again under
- *      the lock (`metadata.generated_by = 'consolidation-bio'`, `artifact_type = 'biographical_profile'`, `subject` in
- *      any case), rewritten through update_thought, else a new thought through upsert_thought,
- *      each with its vector (the core's embedder, gated; refused, the row is written without one and the run says so),
+ *      carries them); held back by the gate alone, it is kept and the run fails. The text goes in two envelopes the
+ *      model is told to treat as data.
+ *   3. Writes the profile, under a transaction lock on the subject (one written, changed or deleted while the model ran
+ *      fails the run, unjudged; so does a text another thought holds): the subject's existing one, looked up again
+ *      under the lock (`metadata.generated_by = 'consolidation-bio'`, `artifact_type = 'biographical_profile'`,
+ *      `subject` in any case), rewritten through update_thought, else a new thought through upsert_thought, each with
+ *      its vector (the core's embedder, gated; refused, the row is written without one and the run says so),
  *      `derived_from` its sources, trust agent (declared; capped at the key's kind, so null with no key or one never
- *      classified), the worker key as its actor. Then, on a brain that has
- *      `schemas/entity-extraction`'s `consolidation_log` (the maintainer's call, 2026-12-03), a row there too.
+ *      classified), the worker key as its actor. Then, on a brain that has `schemas/entity-extraction`'s
+ *      `consolidation_log` (the maintainer's call, 2026-12-03), a row there too.
  *
  * `--dry-run` reads, asks the model, and prints the profile; nothing is written.
  *
@@ -65,9 +67,8 @@ export const ARTIFACT_TYPE = "biographical_profile";
 export const VIA = "db/bio-profile.ts";
 export const SOURCE = "bio-profile";
 /**
- * What lets the rows out, said where a run is refused (review pass 2: the advice steered to source and type terms, which
- * read each row's own metadata.source and metadata.type — and the extractor's decisions and journals are typed
- * `observation`, so `type:decision` does not reach them, and a profile the vendored worker wrote has neither).
+ * What lets the rows out, said where a run is refused (review pass 2: the advice steered to source: and type: terms,
+ * which miss the extractor's decisions and journals and a profile the vendored worker wrote, as the advice now says).
  */
 export const ALLOW_ADVICE = "set OB1_WORKER_KEY and allow actor:<its name> in OB1_EGRESS_ALLOW, which lets every source and the profile out, or declare the chat endpoint local (OB1_LLM_LOCAL=1). A source: or type: term reads each row's own metadata.source and metadata.type: the extractor's decisions and journals are typed observation, and a profile the vendored worker wrote has neither.";
 
@@ -94,7 +95,10 @@ export const SYSTEM_PROMPT = [
   'Start the output with "Canonical Profile:".',
 ].join("\n");
 
-/** An envelope's closing tag in the text softened (a zero-width space before the slash), so the text cannot close its envelope. */
+/**
+ * An envelope's closing tag in the text softened (a zero-width space before the slash), so the text cannot close its
+ * envelope.
+ */
 export const escapeEnveloped = (raw: string) =>
   raw.replace(/<\s*\/\s*thought_content\s*>/gi, "<\u200B/thought_content>").replace(/<\s*\/\s*previous_profile\s*>/gi, "<\u200B/previous_profile>");
 
@@ -192,10 +196,11 @@ export const uuidsOf = (v: unknown): string[] =>
 
 /**
  * The thoughts forgotten from under a profile that it has not been rewritten without: forget_thought strips a forgotten
- * id from derived_from and lists the profile as irreproducible in its ledger (139), so the id is read there (review pass
- * 3), less those the profile's `metadata.forgotten_cleared` names — a rewrite from the sources alone records the ones it
- * left behind, so the order is the database's, not a clock's (review pass 4: a script clock ahead of the database's hid a
- * forget). On a brain before 139 there is no ledger; one this role may not read holds the profile back (`unreadable`).
+ * id from derived_from and lists the profile as irreproducible in its ledger (139), so the id is read there (review
+ * pass 3), less the ledger rows the profile's `metadata.forgotten_cleared` names — a rewrite from the sources alone
+ * records the rows it left behind, so the order is the database's, not a clock's (review pass 4: a script clock ahead
+ * of the database's hid a forget). On a brain before 139 there is no ledger; one this role may not read holds the
+ * profile back (`unreadable`).
  */
 export async function forgottenUnder(sql: SQL, profile: Pick<Profile, "id" | "metadata">): Promise<{ ids: string[]; rows: string[]; unreadable?: string }> {
   const [{ has }] = (await sql`SELECT to_regclass('public.thought_forgotten') IS NOT NULL AS has`) as { has: boolean }[];
@@ -238,9 +243,9 @@ export async function taintedSources(
   const meta = new Map(standing.map((r) => [r.id, r.metadata]));
   const refused = new Set<string>();
   const patterned = await heldByPatterns(sql, standing.map((r) => ({ id: r.id, sent: "", bytes: r.bytes })), HELD_TIERS, (id, text) => {
-    // As a source this run is judged: what a prompt carries of it and its whole text, so an allow term the whole text
-    // meets past the first 2,000 characters lets it out no more as a source of the profile than as a source (review
-    // pass 6).
+    // Judged as this run judges a source, on what a prompt carries of it and on its whole text, so an allow term the
+    // whole text meets past the first 2,000 characters lets it out no more as a source of the profile than as a source
+    // (review pass 6).
     const sent = text.slice(0, LIMITS.perSource);
     if (!leaves(rowSubject(`${text}\n${sent}`, meta.get(id) ?? null, actor)) || !leaves(rowSubject(sent, meta.get(id) ?? null, actor))) refused.add(id);
   });
@@ -248,7 +253,10 @@ export async function taintedSources(
   return { held: ids.filter((i) => !fine.has(i)), refused: ids.filter((i) => fine.has(i) && refused.has(i)) };
 }
 
-/** The gate's subject for a row the prompt sends: the row's own metadata (its source, type and topics), the worker key, the text. */
+/**
+ * The gate's subject for a row the prompt sends: the row's own metadata (its source, type and topics), the worker key,
+ * the text.
+ */
 export const rowSubject = (content: string, metadata: Record<string, unknown> | null, actor: string | undefined): EgressSubject => ({
   kind: "profile",
   ...(actor ? { actor } : {}),
@@ -462,7 +470,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   }
   // Its sources: this run's, and, when the previous profile was sent, the ones it was written from, since its text
   // carries them still (review pass 4: a source that left the window was dropped, and a later restriction or forget of
-  // it went unseen). A rewrite from the sources alone records the forgotten ones it left behind.
+  // it went unseen). A rewrite from the sources alone records the forget ledger's rows it left behind.
   const derivedFrom = [...new Set([...(previousText !== null && previous ? uuidsOf(previous.derived_from) : []), ...sent.map((s) => s.id.toLowerCase())])];
   if (previous && previousText === null) {
     metadata.forgotten_cleared = [...new Set([...uuidsOf(previous.metadata?.forgotten_cleared), ...clearedRows])];
@@ -473,9 +481,9 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   let refusal: string | null = null;
   let stored = false;
   try {
-    // The write under a transaction lock on the subject, the profile looked up again inside it: two runs at once write
-    // one profile, the second refused, since the profile it finds was written or changed after it read it (review passes
-    // 2, 3). The store writes on its own connection, and commits before this lock is let go.
+    // The write under a transaction lock on the subject, the profile looked up again inside it, so two runs at once
+    // write one profile (review pass 2).
+    // The store writes on its own connection, and commits before this lock is let go.
     await sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${subjectLock(subjectName)}, 0))`;
       const target = await existingProfile(tx as unknown as SQL, subjectName, hasColumn);
@@ -494,8 +502,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       if (target) {
         const r = await store.updateThought({
           // Trust declared in the patch, as the capture declares it in its event: an edit sends no event, and a new
-          // text with no declaration is stamped the key's own kind (review pass 1: an operator key's rewrite read operator).
-          // The subject as stored, so a run naming it in another case does not rename it.
+          // text with no declaration is stamped the key's own kind (review pass 1: an operator key's rewrite read
+          // operator). The subject as stored, so a run naming it in another case does not rename it.
           id: target.id, content: profile, metadataPatch: { ...metadata, subject: target.metadata?.subject ?? subjectName, trust: "agent" }, actor,
           ...(embedded ? { embedding: embedded.embedding, chunks: embedded.chunks, embeddingModel: embedded.model } : {}),
           provenance: { derivedFrom },
@@ -514,9 +522,9 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       }
     });
   } catch (e) {
-    // A write that throws (a source deleted while the model ran fails derived_from's check, say): rolled back, said
-    // in a line (review pass 3).
-    // The store commits on its own connection: a failure after it (the lock's commit) is no "nothing written" (review pass 4).
+    // A write that throws (a source deleted while the model ran fails derived_from's check, say): rolled back, said in
+    // a line (review pass 3). The store commits on its own connection: a failure after it (the lock's commit) is no
+    // "nothing written" (review pass 4).
     refusal = stored
       ? `  the profile ${thoughtId} was written, but the run failed after it: ${(e as Error).message.split("\n")[0]}`
       : `  nothing was written: ${(e as Error).message.split("\n")[0]}`;
@@ -529,7 +537,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   }
   console.log(`  ${action} the profile ${thoughtId}${embedded ? "" : ` WITHOUT a vector (${unembedded}; the vector mender fills it in once the provider answers and the gate allows it)`}`);
 
-  // The recipe's audit row, on a brain that has schemas/entity-extraction's table; the thought's own audit row is the core's.
+  // The recipe's audit row, on a brain that has schemas/entity-extraction's table; the thought's own audit row is the
+  // core's.
   const [{ has }] = (await sql`SELECT to_regclass('public.consolidation_log') IS NOT NULL AS has`) as { has: boolean }[];
   if (has) {
     try {
