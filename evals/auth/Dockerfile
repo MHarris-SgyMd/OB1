@@ -24,15 +24,17 @@ COPY --from=deps /app/evals/auth/node_modules ./node_modules
 COPY evals/auth/better-auth.ts evals/auth/cimd.ts evals/auth/policy.ts evals/auth/proxy.ts evals/auth/resources.ts \
      evals/auth/package.json ./
 COPY deploy/auth/layout.ts deploy/auth/pages.ts deploy/auth/fetch-guard.ts /app/deploy/auth/
-# The imports of every module the COPY above brought are resolved here
-# (SMD-4628), as the import runner's Dockerfile resolves its own: a module one
-# of them imports and this file does not copy, or a package the lockfile does
-# not install, fails the build and is named, not a container that dies at its
-# start. The `*.ts` is of the image's own folder, which holds what that COPY
-# named. Not resolved: a computed import, a file opened by its path, and a
-# package's files the bundler skips as unused. A package that a dependency
-# imports lazily, outside a try, and that the lockfile leaves out fails here
-# though the container would run: name that package with --external.
+# The imports of each .ts module that the COPY of evals/auth's five brought
+# are resolved here (SMD-4628), as the import runner's Dockerfile resolves its
+# own: a module one of them imports and this file does not copy, or a package
+# the lockfile does not install, fails the build and is named, not a container
+# that dies at its start. The `*.ts` is the shell's, of the image's own folder
+# and not of the context. A module of another extension, or in a subfolder,
+# is resolved only where one of these imports it. Not resolved: a computed
+# import, a file opened by its path, and a package's files the bundler skips
+# as unused. A package that a dependency imports lazily, outside a try, and
+# that the lockfile leaves out fails here though the container would run:
+# name that package with --external.
 RUN bun build *.ts --target=bun --outdir=/tmp/resolve \
  && rm -rf /tmp/resolve
 USER bun
