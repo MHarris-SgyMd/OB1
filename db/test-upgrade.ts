@@ -824,11 +824,13 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   // review list over the claims that wait on the maintainer, refusing by
   // name without 115, 122, 128, 156 or 158 ([20cv]); 160 adds
   // listen_stream_orders and order_listen_streams_end, refusing by name
-  // without 010, 046 or 115 ([20cw] takes 115's ob1_work_claim_actor away) —
+  // without 010, 046 or 115 ([20cw] takes 115's ob1_work_claim_actor away); 161
+  // carries 158's set_work_claim_waiting with the case fold and NOT_OPERATOR's
+  // kind, refusing by name without 046, 115 or 158 ([20cx]) —
   // all recorded by the planted ledger with their prerequisites present, so
   // none becomes the plain-run failure point above).
   const last = MIGRATIONS.find((f) => f.startsWith("030_"))!;
-  assert(last !== undefined && MIGRATIONS.indexOf(last) >= MIGRATIONS.length - 131, `030 is among the last one hundred and thirty-one migrations (${last}) — a migration landed past the window: extend the enumeration above and move this guard`);
+  assert(last !== undefined && MIGRATIONS.indexOf(last) >= MIGRATIONS.length - 132, `030 is among the last one hundred and thirty-two migrations (${last}) — a migration landed past the window: extend the enumeration above and move this guard`);
   await sql`DELETE FROM schema_migrations WHERE name = ${last}`;
   const plainRun = await migrate();
   const plainOk = plainRun.code === 1 && /030_label_from_claims_excludes_accepted\.sql\s+FAILED: migration 030 needs 015 \(thought_work_claims\) and 021 \(thoughts\.embedding_model\); this schema lacks thoughts\.embedding_model/.test(plainRun.out) &&
@@ -8301,6 +8303,76 @@ console.log("\n[20cw] Migration 160: onto a populated brain at the file before i
   await sql.unsafe(`DROP ROLE ob1_upgrade_server160`);
   await sql.unsafe(`DROP ROLE ob1_upgrade_reader160`);
   await sql.close();
+}
+
+console.log("\n[20cx] Migration 161: onto a populated brain at the file before it — there the same stamp with its piece in another case is written again, and a park by an agent key answers NOT_OPERATOR with no kind; refused by name without 158's ob1_work_claim_lease_waits or its work_claim_waits, the writer left as it was; then applied: the stamps standing kept as they are, the two that differ in case included; the same stamp in another case unchanged; a park by an agent key by its id answers kind agent, by an operator's name alone kind NULL, and an operator parks; a re-apply a no-op (SMD-4716)");
+{
+  const the161 = MIGRATIONS.find((f) => /^\d{3}_claim_waiting_kind\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the161.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the161 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  try {
+    await sql`SELECT set_agent_kind('up-kind-op', 'operator')`;
+    await sql`SELECT set_agent_kind('up-kind-h', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    const H = JSON.stringify({ name: "up-kind-h", agent_id: await idOf("up-kind-h") });
+    const OP = JSON.stringify({ name: "up-kind-op", agent_id: await idOf("up-kind-op") }), OP_BY_NAME = JSON.stringify({ name: "up-kind-op" });
+    type Answer = { outcome: string; code: string | null; message: string | null; claim: { id: string } | null; token: string | null; kind?: string | null };
+    const claim = async (issue: string, piece: string) => (await sql`SELECT claim_work(${issue}, ${piece}, NULL, 604800, NULL, (${H}::text)::jsonb) AS r`)[0].r as Answer;
+    const stamp = async (id: string, state: string, actor: string, token: string | null, piece: string | null = null) =>
+      (await sql`SELECT set_work_claim_waiting(${id}::uuid, ${state}, ${token}, NULL, ${piece}, NULL, (${actor}::text)::jsonb) AS r`)[0].r as Answer;
+    const stamps = async () => JSON.stringify(await sql`SELECT id, claim_id, state, behind_issue, behind_piece, note, stamped_at, stamped_by FROM work_claim_waits ORDER BY id`);
+    const piecesOf = async (id: string) => ((await sql`SELECT behind_piece AS p FROM work_claim_waits WHERE claim_id = ${id}::uuid AND state = 'maintainer' ORDER BY id`) as unknown as { p: string | null }[]).map((r) => r.p).join("|");
+    const body = async () => String((await sql`SELECT md5(prosrc) AS m FROM pg_proc WHERE proname = 'set_work_claim_waiting'`)[0].m);
+    const apply161 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the161 }).then(() => "applied", (e: Error) => e.message);
+
+    // At the file before: the same stamp in another case is a second row, and NOT_OPERATOR carries no kind.
+    const c = await claim("SMD-7601", "PR 2");
+    const b1 = await stamp(c.claim!.id, "maintainer", H, c.token, "pr 1"), b2 = await stamp(c.claim!.id, "maintainer", H, c.token, "PR 1");
+    const bPark = await stamp(c.claim!.id, "parked", H, null);
+    const before = await stamps(), body158 = await body();
+    assert(b1.outcome === "stamped" && b2.outcome === "stamped" && (await piecesOf(c.claim!.id)) === "pr 1|PR 1" && bPark.code === "NOT_OPERATOR" && !("kind" in bPark),
+      `at the file before, the same stamp with its piece as "pr 1" and then "PR 1" is written twice, and a park by an agent key answers NOT_OPERATOR with no kind field (${b1.outcome}, ${b2.outcome}; ${Object.keys(bPark).sort().join()})`);
+
+    // Without 158's lease helper (the carried body calls it), and without its table: refused by name, the writer as it was.
+    await sql`ALTER FUNCTION ob1_work_claim_lease_waits(work_claims, timestamptz, timestamptz) RENAME TO ob1_work_claim_lease_waits_away`;
+    const noHelper = await apply161();
+    await sql`ALTER FUNCTION ob1_work_claim_lease_waits_away(work_claims, timestamptz, timestamptz) RENAME TO ob1_work_claim_lease_waits`;
+    await sql`ALTER TABLE work_claim_waits RENAME TO work_claim_waits_away`;
+    const noTable = await apply161();
+    await sql`ALTER TABLE work_claim_waits_away RENAME TO work_claim_waits`;
+    assert(new RegExp(`^migration ${NUM} needs 158 \\(ob1_work_claim_lease_waits\\); this schema lacks it`).test(noHelper) && new RegExp(`^migration ${NUM} needs 158 \\(work_claim_waits\\); this schema lacks it`).test(noTable)
+        && (await body()) === body158 && (await stamps()) === before,
+      `without 158's ob1_work_claim_lease_waits, or its work_claim_waits, the file is refused by name, and the writer and the stamps are as they were (${noHelper.slice(0, 70)} | ${noTable.slice(0, 70)})`);
+
+    const applied = await apply161();
+    const body161 = await body();
+    assert(applied === "applied" && body161 !== body158 && (await stamps()) === before,
+      `applied: the writer is replaced and every stamp standing is kept as it is, the two that differ only in case included (${applied.slice(0, 80)}; ${(await piecesOf(c.claim!.id))})`);
+
+    // The two behaviours.
+    const a1 = await stamp(c.claim!.id, "maintainer", H, c.token, "pr 1"), a2 = await stamp(c.claim!.id, "maintainer", H, c.token, "Pr 1");
+    const byAgent = await stamp(c.claim!.id, "parked", H, null), byName = await stamp(c.claim!.id, "parked", OP_BY_NAME, null);
+    const midway = await stamps();
+    const park = await stamp(c.claim!.id, "parked", OP, null), lift = await stamp(c.claim!.id, "lifted", OP, null);
+    assert(a1.outcome === "unchanged" && a2.outcome === "unchanged" && midway === before,
+      `after it the same stamp in another case is unchanged, whichever case, and nothing is written (${a1.outcome}, ${a2.outcome})`);
+    assert(byAgent.code === "NOT_OPERATOR" && byAgent.kind === "agent" && byAgent.message === bPark.message && byName.code === "NOT_OPERATOR" && "kind" in byName && byName.kind === null
+        && park.outcome === "stamped" && lift.outcome === "stamped" && !("kind" in park),
+      `a park by an agent key by its agent id answers NOT_OPERATOR with kind agent, its message as before the file; by an operator's name alone, kind NULL; the operator's key by its id parks and lifts (${byAgent.kind}, ${JSON.stringify(byName.kind)}; ${park.outcome}, ${lift.outcome})`);
+
+    // A re-apply is a no-op.
+    const kept = await stamps();
+    const again = await apply161();
+    const r1 = await stamp(c.claim!.id, "maintainer", H, c.token, "PR 1"), r2 = await stamp(c.claim!.id, "parked", H, null);
+    assert(again === "applied" && (await body()) === body161 && (await stamps()) === kept && r1.outcome === "unchanged" && r2.kind === "agent",
+      `a re-apply is a no-op: the same body, every stamp kept, and the writer answers as before (${again.slice(0, 60)}; ${r1.outcome}; ${r2.kind})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    await sql.close();
+  }
 }
 
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");

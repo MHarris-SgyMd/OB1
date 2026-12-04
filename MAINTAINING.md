@@ -382,6 +382,41 @@ is not `ok`, a `reads.sh` warning among that run's annotations names the job
 by the same id and says why. Main's next green run writes new lists. A watch
 lost run after run is a fault to mend, and nothing counts the runs for you.
 
+**A watching job's list that holds every folder (SMD-4627).** Three jobs watch
+what their containers open, the ones `changes.sh`'s `WATCHED` names:
+deploy-stack-auth, deploy-stack-observability and auth-poc. A folder in a
+job's list runs the job on a pull request that is judged by the lists and
+adds a path to that folder, deletes one from it or changes one's mode there.
+When the list of one of the three holds every tracked folder, `reads.sh` warns
+among the run's annotations, `<job>'s list holds every tracked folder (N)`:
+such a path anywhere then runs the job. That costs time and risks nothing, and
+nothing else says it: the job passes, and its list is used as before. (Beside
+a warning that the watch was lost or never began, it says only what the list
+holds: no pull request is judged by that list.) A job makes its list whenever
+it runs, so the warning shows first on the run of the pull request that caused
+it, where the cause is in its diff; once that merges, each run of the job says
+it again. With no such change, look at the runner image and its buildx. What
+has listed every folder, or could:
+
+- a pattern character in an exception of the root `.dockerignore`, which
+  check 57 refuses, or an ignore file named for a Dockerfile
+  (`<Dockerfile>.dockerignore`), which BuildKit reads in place of the root's
+  and no check reads: a build that copies by wildcard then enters every
+  folder of its context. Auth-poc's build names each file it copies, and
+  neither reaches its list while it does;
+- `BUILDX_GIT_CHECK_DIRTY` set true for a build: buildx then runs
+  `git status` over the checkout;
+- a step of the job that walks the tree: a `find`, a recursive `grep` or a
+  `git status` each lists every folder;
+- a runner image whose buildx walks a context by another rule.
+
+It is mended when the job's next run gives no warning, and its list step's
+log line says `listed D of N tracked folders` with D short of N. No warning
+is not no growth: a list a few folders short of all draws none, nor does one
+of a job that does not watch, nor one with every file and few folders.
+Compare that line, and `opened F of N tracked files` in it, with an earlier
+run's.
+
 ---
 
 ## Review passes: what caught a finding is written at the catch
