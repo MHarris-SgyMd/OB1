@@ -488,11 +488,11 @@ export function htmlToText(html) {
  * - the joined lines end with an address in angle brackets and "wrote:", as
  *   Gmail, Apple Mail, Yahoo and Outlook write them ("Robert Example
  *   <bob@example.org> wrote:", the wrap sometimes falling after the "<"), where
- *   prose mentions "@bob" or "ops@acme.example" bare, or an address mid-sentence;
+ *   prose mentions "@bob" or "ops@acme.example" bare, or an address
+ *   mid-sentence;
  * - the "On" line doesn't end a sentence, as "On 3 June we ship." does above
  *   "<bob@example.org> wrote:": in "!", "?", or "." after a word of three
- *   letters or more. A client's wrap can fall after "a.m." or "Jr.", but not
- *   after a word that closes a sentence.
+ *   letters or more, so a wrap after "a.m." or "Jr." still starts one.
  */
 function wrappedAttribution(lines, i) {
   let look = lines[i].trim();
@@ -500,7 +500,7 @@ function wrappedAttribution(lines, i) {
   for (let j = i + 1; j < i + 4 && j < lines.length; j++) {
     const next = lines[j].trim();
     // A blank line, another "On …" line or a quote is no part of a wrap: the
-    // line above it is the email's, such as "On 3 June we ship" over the
+    // "On" line is the email's, such as "On 3 June we ship" over the
     // attribution itself.
     if (next === "" || /^(On\s|>)/i.test(next)) return false;
     look += next;
@@ -533,8 +533,9 @@ export function stripQuotedReplies(text) {
 /**
  * A closing phrase that makes a line a sign-off when it stands alone, in any
  * case: Regards; Best, Best regards, Best wishes; Thanks, and Thanks again,
- * all, everyone, team, guys, folks, much, so much, very much, a lot, in advance,
- * and regards, & regards, and best regards; Cheers; Sincerely, Sincerely yours.
+ * all, everyone, team, guys, folks, much, so much, very much, a lot,
+ * in advance, and regards, & regards, and best regards; Cheers; Sincerely,
+ * Sincerely yours.
  * Each starts with a word of the rule before SMD-4838, which took any line
  * starting with one ("Thanks to Bob we shipped…", "Cheerson is the vendor") and
  * dropped the lines after it. Without the `u` flag its case folds ASCII alone:

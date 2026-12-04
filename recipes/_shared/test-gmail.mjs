@@ -498,7 +498,7 @@ console.log("\n[10] a sign-off is a whole line, and a wrapped attribution is cut
   const body = "We agreed to move the review to Thursday.";
   const wrapped = (eol) => [body, "", "On Tue, Jan 6, 2026 at 11:15 AM Robert Example", "<bob@example.org> wrote:", "> quoted"].join(eol);
   assert(stripQuotedReplies(wrapped("\n")) === body && stripQuotedReplies(wrapped("\r\n")) === body, "an attribution wrapped onto two lines goes with the quote below it, with LF or CRLF line ends");
-  assert(stripQuotedReplies([body, "ON TUE, JAN 6, 2026 AT 11:15 AM ROBERT", "EXAMPLE", "<BOB@EXAMPLE.ORG>", "WROTE:", "> quoted"].join("\n")) === body, "one wrapped onto four lines, in any case, goes too");
+  assert(stripQuotedReplies([body, "ON TUE, JAN 6, 2026 AT 11:15 AM ROBERT", "EXAMPLE", "<BOB@EXAMPLE.ORG>", "WROTE:", "> quoted"].join("\n")) === body, "one wrapped onto four lines, in capitals, goes too");
   const forms = [
     ["On Tuesday, Robert Example", "<bob@x.org> wrote:"],
     ["On Tue, Jan 6, 2026 at 11:15 AM Robert Example", "<bob@example.org<mailto:bob@example.org>> wrote:"],
@@ -528,24 +528,24 @@ console.log("\n[10] a sign-off is a whole line, and a wrapped attribution is cut
     ["On 6 Jan, see the thread where", "bob@example.org> wrote:"],
   ].map((p) => [body, ...p].join("\n"));
   const proseCut = proses.filter((p) => stripQuotedReplies(`${p}\n> We need it by noon.`) !== p);
-  assert(proseCut.length === 0, `a line starting "On" stays unless the lines below it end with an address in angle brackets and "wrote:": an @handle, a bare address, a "<" and ">" around words, an address mid-sentence, "wrote:" mid-line, "<@bob>", "<bob@>" or an address with no "<" cut nothing (cut ${proseCut.length} of ${proses.length})`);
-  const sentences2 = ["On 3 June we ship.", "On 3 June we met Bob.", "On Thursday then!", "On Friday?"];
-  const sentenceCut = sentences2.flatMap((x) => [[x, "\n"], [x, "\r\n"], [`${x} `, "\n"]]).filter(([x, eol]) => {
+  assert(proseCut.length === 0, `a line starting "On" stays unless it and the lines below it, joined, end with an address in angle brackets and "wrote:": no address, an @handle, a bare address, a "<" and ">" around words, an address mid-sentence, "wrote:" mid-line, "<@bob>", "<bob@>" or an address with no "<" cut nothing (cut ${proseCut.length} of ${proses.length})`);
+  const onSentences = ["On 3 June we ship.", "On 3 June we met Bob.", "On Thursday then!", "On Friday?"];
+  const sentenceCut = onSentences.flatMap((x) => [[x, "\n"], [x, "\r\n"], [`${x} `, "\n"]]).filter(([x, eol]) => {
     const text = [body, x, "Robert Example <bob@example.org> wrote:"].join(eol);
     return stripQuotedReplies(`${text}${eol}> quoted`) !== text;
   });
-  assert(sentenceCut.length === 0, `an "On" line that ends a sentence starts no attribution: "On 3 June we ship." over "Robert Example <bob@example.org> wrote:" stays, with LF, CRLF or a trailing space (cut ${sentenceCut.length} of ${sentences2.length * 3})`);
+  assert(sentenceCut.length === 0, `an "On" line that ends a sentence starts no attribution: "On 3 June we ship." over "Robert Example <bob@example.org> wrote:" stays, with LF, CRLF or a trailing space (cut ${sentenceCut.length} of ${onSentences.length * 3})`);
   const above = (on) => ["On 3 June we ship", `${on} Tue, Jan 6, 2026 at 11:15 AM Robert Example <bob@example.org> wrote:`, "> quoted"];
   const aboveQuote = (indent) => ["On 3 June we ship", `${indent}> Robert Example <bob@example.org> wrote:`];
   const aboveKept = [above("On"), above("on"), aboveQuote(""), aboveQuote("  ")].filter((x) => stripQuotedReplies([body, ...x].join("\n")) === `${body}\nOn 3 June we ship`);
-  assert(aboveKept.length === 4, `a line starting "On" just above an attribution, in any case, or a quote, indented or not, stays: the span ends at an "On" or ">" line (kept ${aboveKept.length} of 4)`);
+  assert(aboveKept.length === 4, `a line starting "On" just above an attribution, in either case, or a quote, indented or not, stays: the span ends at an "On" or ">" line (kept ${aboveKept.length} of 4)`);
   const last = [body, "On 6 Jan, Bob <bob@x.org>"].join("\n");
   assert(stripQuotedReplies(last) === last, "an \"On\" line at the end of the text starts no attribution");
   const run = `On 6 Jan <${"@".repeat(200000)}\nwrote:`;
   const t0 = performance.now();
   stripQuotedReplies(run);
   const ms = performance.now() - t0;
-  assert(ms < 1000, `a 200,000-character run of "@" after a "<" is read in linear time (${ms.toFixed(1)} ms; quadratic took seconds)`);
+  assert(ms < 1000, `a 200,000-character run of "@" after a "<" is read in under a second (${ms.toFixed(1)} ms; quadratic took seconds)`);
 }
 
 rmSync(scratch, { recursive: true, force: true });
