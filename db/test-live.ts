@@ -39333,30 +39333,37 @@ if (want("51")) {
       assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and by sensitivityOf, standard, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
       assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
       // SMD-4768, as the hook's suite reads it: a password's name with a digit in it, or a number after it, is a name.
-      // The brain's own password pattern read the first five already; `REDIS_PASSWORD_2` and `PASSWORD2` were standard.
-      // A word after `password` names something else, as on main.
+      // The brain's own password pattern read the first four already; `REDIS_PASSWORD_2`, `PASSWORD2` and `PASSWORD_12`
+      // were standard. A word after `password`, and a word of digits and `password` (a product's name), name none.
+      // Review pass 1: read with digits, the value's guard took `Spring2024password:` for a name, and the brain, whose own
+      // pattern reads no name glued to letters, read the text standard.
       const names4768: [string, string][] = [
         ["OB1_DB_PASSWORD=hunter22", "restricted"], ["PG2_PASSWORD=hunter22", "restricted"], ["S3_SECRET_PASSWORD: hunter22", "restricted"],
         ["MYSQL8_ROOT_PASSWORD=hunter22", "restricted"], ["REDIS_PASSWORD_2=hunter22", "restricted"], ["PASSWORD2=hunter22", "restricted"],
+        ["PASSWORD_12=hunter22", "restricted"], ["PGPASSWORD=Spring2024password: ok", "restricted"],
         ["POSTGRES_PASSWORD_FILE=/run/secrets/db", "standard"], ["PASSWORD_2_PROD=hunter22", "standard"], ["passwordless=hunter22x", "standard"],
+        ["Unlock 1Password: biometrics enabled", "standard"],
       ];
       const misread4768 = names4768.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
-      const own4768 = ["REDIS_PASSWORD_2=hunter22", "PASSWORD2=hunter22"].every((t) => sensitivityOf(t).labels.join() === "password assignment");
-      assert(misread4768.length === 0 && own4768, `a password's name with digits in it or a number after it restricts its text, \`REDIS_PASSWORD_2\` and \`PASSWORD2\` by the copied password rule; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\` and \`passwordless\` name none (SMD-4768) (${JSON.stringify(misread4768)})`);
-      // 400 KB of words with digits joined by `_`, of `_1`, or of `PASSWORD_1_`, then a password: the copied rule reads
-      // it in under 50 ms and finds the password at its offset, and sensitivityOf restricts it in under 0.5 s. A reading
-      // over its limit is taken once more and the faster kept.
+      const own4768 = ["REDIS_PASSWORD_2=hunter22", "PASSWORD2=hunter22", "PASSWORD_12=hunter22"].every((t) => sensitivityOf(t).labels.join() === "password assignment");
+      assert(misread4768.length === 0 && own4768, `a password's name with digits in it or a number after it restricts its text, \`REDIS_PASSWORD_2\`, \`PASSWORD2\` and \`PASSWORD_12\` by the copied password rule, as does a weak password ending in \`password\` before \`:\`; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\`, \`passwordless\` and \`1Password\` name none (SMD-4768) (${JSON.stringify(misread4768)})`);
+      // 400 KB of words with digits joined by `_`, of `_1`, or of `PASSWORD_1_`, then a password under a name main read
+      // standard: the copied rule reads it in under 50 ms and finds the password at its offset, and sensitivityOf
+      // restricts it in under 0.5 s. A reading over its limit is taken once more and the faster kept, and the first slow
+      // shape ends the test.
       const rule4768 = new RegExp(SECRET_SHAPES.find(([name]) => name === "password assignment")![1].source, "dig");
       const fill4768 = (unit: (i: number) => string) => { let t = ""; for (let i = 0; t.length < 409_600; i++) t += unit(i); return t; };
-      const long4768 = ([["words with digits", (i: number) => ["ob1", "db", "x9", "PASSWORD", "2", "s3"][i % 6] + "_"], ["_1", () => "_1"], ["PASSWORD_1_", () => "PASSWORD_1_"]] as const).map(([shape, unit]) => {
-        const text = fill4768(unit) + " PG2_PASSWORD=zq8pw12 end";
+      const long4768: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
+      for (const [shape, unit] of [["words with digits", (i: number) => ["ob1", "db", "x9", "PASSWORD", "2", "s3"][i % 6] + "_"], ["_1", () => "_1"], ["PASSWORD_1_", () => "PASSWORD_1_"]] as const) {
+        const text = fill4768(unit) + " REDIS_PASSWORD_2=zq8pw12 end";
         const read = () => { rule4768.lastIndex = 0; const t0 = performance.now(), all: [number, number][] = []; for (let m; (m = rule4768.exec(text));) all.push(m.indices!.groups!.v); return { all, ms: Math.round(performance.now() - t0) }; };
         let { all, ms } = read();
         if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
         const t0 = performance.now(), tier = sensitivityOf(text).tier, wholeMs = Math.round(performance.now() - t0);
-        return { shape, ms, wholeMs, ok: all.length === 1 && all[0][0] === text.length - 11 && all[0][1] === text.length - 4 && tier === "restricted" };
-      });
-      assert(long4768.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the copied password rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4768) (${JSON.stringify(long4768)})`);
+        long4768.push({ shape, ms, wholeMs, ok: all.length === 1 && all[0][0] === text.length - 11 && all[0][1] === text.length - 4 && tier === "restricted" });
+        if (ms >= 50 || wholeMs >= 500) break;
+      }
+      assert(long4768.length === 3 && long4768.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the copied password rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4768) (${JSON.stringify(long4768)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;
