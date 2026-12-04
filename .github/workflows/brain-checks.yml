@@ -4876,8 +4876,9 @@ jobs:
       # --tokens) gives an /mcp token, exchanged as the MCP service for a REST
       # core one, as the MCP server does at the hop. Each sign-in registers a
       # client of its own, a connector. --tokens hands its two tokens over
-      # only once the /mcp one names its grant by a digest (ob1_grant) and
-      # the exchanged one names none (SMD-4493). The REST core, recreated to
+      # only once the /mcp one carries ob1_grant, 43 characters of base64url
+      # (the digest's shape: --hold-grant, below, holds the value), and the
+      # exchanged one carries none (SMD-4493). The REST core, recreated to
       # read the configured .env and asked on its own port inside its
       # container (it is
       # published only by an overlay), names the caller by the operator and

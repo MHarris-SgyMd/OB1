@@ -31,8 +31,10 @@
  * environment) for a REST-core token, as the MCP server does at the hop. It
  * prints them as JSON `{ mcp, api, client }`, `client` the id it registered,
  * for CI to present to the REST core, which names the caller by that client
- * (SMD-3064). Before it prints, the `/mcp` token must name its grant by a
- * digest (`ob1_grant`) and the exchanged one name none (SMD-4493).
+ * (SMD-3064). Before it prints, the `/mcp` token must carry `ob1_grant`, 43
+ * characters of base64url, and the exchanged one none (SMD-4493). That is
+ * the digest's shape and no more: a grant's id has it too, and `--hold-grant`
+ * holds the value.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --gui-refresh
  *
@@ -62,7 +64,10 @@
  * reads the grant's id from the admin listener (the GUI's secret from the
  * container's environment) and holds both access tokens to it: each names
  * the grant by the SHA-256 of that id, as base64url, and neither carries the
- * id (SMD-4493); it says so on stderr. `--admin` holds the
+ * id (SMD-4493); it says so on stderr. That read is from 127.0.0.1, the
+ * address `--admin` dials: each `--admin` run counts five failures toward
+ * that address's 20 in 15 minutes, so a fourth run on a server not
+ * restarted since has `--hold-grant` turned away (429) with it. `--admin` holds the
  * admin listener (admin.ts, on 3001) to its rules: no credential, another
  * client's own and a wrong secret are 401, the GUI's lists the grants, and the
  * routes refuse other methods and shapes. `--refused` refreshes with the held
@@ -245,10 +250,12 @@ if (process.argv.includes("--register")) {
     `mcp:${mcpSecret}`,
   );
   if (api.status !== 200 || !api.body.access_token) fail(`the exchange answered ${api.status} ${api.body.error ?? ""}`);
-  // The /mcp token names its grant, and the token exchanged from it, which is for the REST core, names none (SMD-4493).
+  // The /mcp token carries the claim, in a digest's shape, and the token exchanged from it, which is for the REST core, carries none (SMD-4493).
   const [mcpSays, apiSays] = [claimsOf(mcp.body.access_token), claimsOf(api.body.access_token)];
   if (!mcpSays || !apiSays) fail("a token issued would not read as a JWT");
-  if (!/^[A-Za-z0-9_-]{43}$/.test(String(mcpSays!.ob1_grant))) fail(`the /mcp token does not name its grant by a digest: ob1_grant is ${JSON.stringify(mcpSays!.ob1_grant)}`);
+  // Said by its kind and never its value: a wrong build's claim could hold the grant's id (review pass 1).
+  const named = mcpSays!.ob1_grant;
+  if (typeof named !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(named)) fail(`the /mcp token's ob1_grant has not a digest's shape: it is ${named === undefined ? "absent" : typeof named === "string" ? `a string of ${named.length} characters, not 43 of base64url` : `a ${typeof named}`}`);
   if ("ob1_grant" in apiSays!) fail("the exchanged token, which is for the REST core, names a grant");
   console.log(JSON.stringify({ mcp: mcp.body.access_token, api: api.body.access_token, client: client_id }));
 } else if (process.argv.includes("--gui-refresh")) {
@@ -424,14 +431,16 @@ if (process.argv.includes("--register")) {
   // What each of its access tokens says of the grant (SMD-4493): the SHA-256 of the id the page of grants revokes it
   // by, as base64url, the same in the first token and the refreshed one, and the id itself in neither.
   const page = await fetch("http://127.0.0.1:3001/grants", { headers: { authorization: `Basic ${btoa(`gui:${encodeURIComponent(guiSecret)}`)}` } });
-  const mine = ((await page.json().catch(() => null)) as { grants?: { id?: string; clientId?: string }[] } | null)?.grants?.filter((g) => g.clientId === client_id) ?? [];
-  if (page.status !== 200 || mine.length !== 1 || !mine[0].id) fail(`the page of grants answered ${page.status} with ${mine.length} grant(s) of the client just signed in, not its one`);
+  const listing = (await page.json().catch(() => null)) as { grants?: { id?: string; clientId?: string }[]; more?: boolean } | null;
+  const mine = listing?.grants?.filter((g) => g.clientId === client_id) ?? [];
+  // A 429 is the listener's failure limit for this address, which --admin's refused probes count toward; `more` is a listing cut at its bound.
+  if (page.status !== 200 || mine.length !== 1 || !mine[0].id) fail(`the page of grants answered ${page.status} with ${mine.length} grant(s) of the client just signed in, not its one${page.status === 429 ? " (the admin listener has turned this address away: too many failed authentications in its window, --admin's refused probes among them)" : listing?.more ? " (the listing was cut at its bound: the store holds more grants than one listing gives)" : ""}`);
   const id = mine[0].id!;
   const want = createHash("sha256").update(id).digest("base64url");
   for (const [which, jwt] of [["first", tokens.access_token], ["refreshed", rotated.access_token]] as const) {
     const says = claimsOf(jwt);
     if (!says) fail(`the ${which} access token would not read as a JWT`);
-    if (says!.ob1_grant !== want) fail(`the ${which} access token's ob1_grant is ${typeof says!.ob1_grant === "string" ? "another value" : JSON.stringify(says!.ob1_grant)}, not the digest of its grant's id`);
+    if (says!.ob1_grant !== want) fail(`the ${which} access token's ob1_grant is ${says!.ob1_grant === undefined ? "absent" : typeof says!.ob1_grant === "string" ? "another value" : `a ${typeof says!.ob1_grant}`}, not the digest of its grant's id`);
     if (JSON.stringify(says).includes(id)) fail(`the ${which} access token carries its grant's id itself`);
   }
   console.error("the held grant's first and refreshed access tokens name it by the digest of its id, and neither carries the id");

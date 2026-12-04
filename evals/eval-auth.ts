@@ -461,9 +461,9 @@ async function discovery(L: Layout, env: Record<string, string>, candidate: Cand
   return meta;
 }
 
-async function registration(c: Ctx): Promise<{ cimd?: SdkRun }> {
+async function registration(c: Ctx): Promise<{ cimd?: SdkRun; canary?: SdkRun }> {
   const { L, meta, env, candidate } = c;
-  const out: { cimd?: SdkRun } = {};
+  const out: { cimd?: SdkRun; canary?: SdkRun } = {};
   const registeredIn = (run: SdkRun) => run.requests.some((r) => r === `POST ${meta.registration_endpoint}`);
   const documentPath = `/client/${c.run}.json`;
   const documentUrl = `https://cimd.test${documentPath}`;
@@ -491,6 +491,7 @@ async function registration(c: Ctx): Promise<{ cimd?: SdkRun }> {
     const tc = claimsOf(run.accessToken);
     const ok = registered && !String(q.get("client_id")).startsWith("https://") && signedIn(browser) && q.get("resource") === L.mcp("/canary") && oneAud(tc, L.mcp("/canary")) && !run.tool.isError && seen.subject === "oauth:operator" && seen.actor === "mcp-canary";
     row("R2 SDK v2 client by DCR → canary /mcp → whoami", ok, `registered ${registered} as ${q.get("client_id")}, pages ${browser.prompts.join("→")}, resource ${q.get("resource")}, aud ${audOf(tc)}; tool ${run.tool.text}`);
+    out.canary = run;
   } catch (e) {
     row("R2 SDK v2 client by DCR → canary /mcp → whoami", false, (e as Error).message);
   }
@@ -870,11 +871,12 @@ async function audiences(c: Ctx, mcpToken: string | undefined, guiToken: string 
  * rotates); scopes no access key holds together are refused at the
  * authorization request, before any page, and at the exchange; and an /mcp
  * token names its grant by a digest (SMD-4493), of which this holds the
- * shape and that a refresh keeps it. That the value is the digest of the
- * grant's id is held where the id can be read: deploy/auth/restart-check.ts
- * --hold-grant, on the deploy's own stack.
+ * shape, that a refresh keeps it, and that the canary tier's token has one
+ * too. That the value is the digest of the grant's id is held where the id
+ * can be read: deploy/auth/restart-check.ts --hold-grant, on the deploy's
+ * own stack.
  */
-async function policy(c: Ctx, cimd: SdkRun | undefined) {
+async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefined) {
   const { L, meta, env } = c;
   const P1 = "P1 rotation is the deploy's: a confidential client's refresh token rotates too (the library's default would keep it)";
   // P1's two access tokens, a first one and a refreshed one of the same grant, for P4.
@@ -905,7 +907,7 @@ async function policy(c: Ctx, cimd: SdkRun | undefined) {
     row(P2, false, (e as Error).message);
   }
   const P3 = "P3 the exchange refuses a narrowing to brain:read with brain:capture";
-  const P4 = "P4 an /mcp token names its grant by a digest (SMD-4493): a first token and a refreshed one alike, another client's sign-in another grant, an exchanged token none";
+  const P4 = "P4 an /mcp token names its grant by a digest (SMD-4493): a first token and a refreshed one alike, another client's sign-in another grant, the canary tier's token its own, an exchanged token none";
   const subject = cimd?.accessToken;
   if (!subject) {
     row(P3, false, "no /mcp token: R1 failed");
@@ -926,11 +928,14 @@ async function policy(c: Ctx, cimd: SdkRun | undefined) {
   const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
   const [g1, g2] = pair.map(grantOf);
   const other = grantOf(subject);
+  // R2's token, for the canary tier's MCP server: the hook is held on a tier other than stable.
+  const tier = grantOf(canary?.accessToken);
   const traded = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api("") }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
   const digest = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
-  const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : JSON.stringify(v));
-  const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
-  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other === g1 ? "the same as theirs" : said(other)}; exchanged (${errOf(traded)}) ${said(grantOf(traded.body.access_token))}`);
+  // Never the value: a wrong build's claim could hold the grant's id.
+  const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `a ${typeof v}`);
+  const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && digest(tier) && tier !== g1 && tier !== other && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
+  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other === g1 ? "the same as theirs" : said(other)}; the canary tier's ${tier !== undefined && (tier === g1 || tier === other) ? "the same as another grant's" : said(tier)}; exchanged (${errOf(traded)}) ${said(grantOf(traded.body.access_token))}`);
 }
 
 async function exchange(c: Ctx, cimd: SdkRun | undefined, guiToken: string | undefined) {
@@ -1002,11 +1007,11 @@ async function verify(candidate: Candidate, json: boolean): Promise<number> {
   const run = `run-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const meta = await discovery(L, env, candidate);
   const c: Ctx = { L, meta, env, candidate, runLog, run };
-  const { cimd } = await registration(c);
+  const { cimd, canary } = await registration(c);
   const { gui } = await grants(c);
   await audiences(c, cimd?.accessToken, gui);
   await exchange(c, cimd, gui);
-  if (candidate === "oidc-provider") await policy(c, cimd);
+  if (candidate === "oidc-provider") await policy(c, cimd, canary);
   row("M1 claude.ai connector", "manual", `needs a public origin (claude.ai refuses private and CGNAT hosts): add ${L.mcp("")} as a custom connector and sign in`);
   row("M2 Claude Code 2.1.275 on the bare metadata path", "manual", `claude mcp add --transport http poc ${L.mcp("")}, then /mcp: it reads ${L.discovery[3]}, whose issuer is ${L.issuer}`);
 
@@ -1098,10 +1103,13 @@ async function selfCheck(): Promise<number> {
   expect("a chain rotates until 30 days old and no further (so the 1 s floor never stretches it)", chainRotates(undefined, T) && chainRotates(T - 30 * DAY + 1, T) && !chainRotates(T - 30 * DAY, T) && !chainRotates(T - 31 * DAY, T));
   expect("the GUI stays the GUI beside services", W?.clients.gui?.kind === "gui");
   // What an access token says of its grant (SMD-4493): one for an MCP server names it by a digest, and no other token does.
-  const ABC = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0";
-  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (the vector for abc), under the claim ob1_grant", grantDigest("abc") === ABC && GRANT_CLAIM === "ob1_grant");
-  expect("a token for an MCP server, issued under a grant, names it by that digest, on each tier", [`${O}/mcp`, `${O}/working/mcp`].every((aud) => JSON.stringify(W?.grantClaim(aud, "abc")) === JSON.stringify({ ob1_grant: ABC })));
-  expect("a token for a REST core names no grant, nor one for a tier the layout lacks, nor one whose audience is not one string", [`${O}/api`, `${O}/working/api`, `${O}/canary/mcp`, `${O}/mcp/`, [`${O}/mcp`], undefined].every((aud) => !!W && W.grantClaim(aud, "abc") === undefined));
+  // An id as the library makes one, 43 characters of base64url's alphabet in both cases, and its digest by openssl:
+  // a digest of the id lower-cased or cut short is another value (review pass 1's mutants passed the vector `abc`).
+  const ID = "Ab-_0123456789abcdefghijklmnopqrstuvwxyzABC";
+  const DIGEST = "2-KXFD3sUBInsds18WoZZKt7vBxtNM7g87HWkuuPZ2Y";
+  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (a vector of an id's shape), under the claim ob1_grant", ID.length === 43 && grantDigest(ID) === DIGEST && GRANT_CLAIM === "ob1_grant");
+  expect("a token for an MCP server, issued under a grant, names it by that digest, on each tier", [`${O}/mcp`, `${O}/working/mcp`].every((aud) => JSON.stringify(W?.grantClaim(aud, ID)) === JSON.stringify({ ob1_grant: DIGEST })));
+  expect("a token for a REST core names no grant, nor one for a tier the layout lacks, nor one whose audience is not one string", [`${O}/api`, `${O}/working/api`, `${O}/canary/mcp`, `${O}/mcp/`, [`${O}/mcp`], undefined].every((aud) => !!W && W.grantClaim(aud, ID) === undefined));
   expect("a token with no grant names none", [undefined, "", null, 7].every((id) => !!W && W.grantClaim(`${O}/mcp`, id) === undefined));
   const id64 = `r${"0-9".repeat(20)}abz`;
   const E = accepted("the id rule's edges", { OB1_AUTH_SERVICES: `${id64}=brain:read@stable a1=brain:read@stable q=brain:read@stable` });

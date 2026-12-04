@@ -18,10 +18,10 @@
  *   { sub: <the subject token's client> } }` (RFC 8693 §4.1): the MCP service
  *   that carried it, and the connector that signed in, which the REST core
  *   makes a principal of its own (SMD-3064);
- * - a claim in every access token for an MCP server that has a grant, naming
- *   the grant by a digest of its id (layout.ts GRANT_CLAIM, SMD-4493): the
- *   same in a first token and in each refreshed one, and in no token for a
- *   REST core;
+ * - a claim in every access token for an MCP server issued under a grant,
+ *   naming the grant by a digest of its id (layout.ts GRANT_CLAIM, SMD-4493):
+ *   the same in a first token and in each refreshed one. A token for a REST
+ *   core carries none;
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
