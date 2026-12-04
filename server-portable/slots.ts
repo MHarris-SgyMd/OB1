@@ -377,6 +377,11 @@ export const RELAY_DIAL_MS = 3000;
 export const RELAY_WHY_MS = 30_000;
 /** A socket to the coordinator silent this long is dropped: the api pings every third of it, the listener answers. */
 export const RELAY_SILENCE_MS = 10_000;
+/** The api socket's clocks, each the constant above unless a test asks for less (`installBackgroundSlots`'s
+ *  `relayTimes`, SMD-4715): a row proves a grace, a dial's bound or a silence without waiting out the production one.
+ *  Each is a positive number of milliseconds, and `reconnectMs` is given whole, both its numbers. */
+export type RelayTimes = { reconnectMs: { first: number; max: number }; graceMs: number; graceRetryMs: number; dialMs: number; silenceMs: number };
+const RELAY_TIMES: RelayTimes = { reconnectMs: RELAY_RECONNECT_MS, graceMs: RELAY_GRACE_MS, graceRetryMs: RELAY_GRACE_RETRY_MS, dialMs: RELAY_DIAL_MS, silenceMs: RELAY_SILENCE_MS };
 
 /** A transport's state: `up`, asks sent; `away`, none to send on for now (a socket dialled again), so an ask waits for the next within the grace, else takes its own share and asks again at the next `back`; `gone` for good (a channel closed). */
 type Reach = "up" | "away" | "gone";
@@ -488,8 +493,11 @@ function relayCore(t: { send(m: object): void; reach(): Reach; grace(): boolean;
  * whose socket would hold it open (review pass 1 of 3b-2); null elsewhere — a pass run by hand from a checkout, an api
  * with no key or a bad one (relayKeyProblem) — which keeps the semaphore alone.
  */
-function relayClient(env: Record<string, string | undefined>, log: (line: string) => void, socket: boolean): RelayClient | null {
-  return ipcRelayClient(env, log) ?? (socket ? socketRelayClient(env, log) : null);
+function relayClient(env: Record<string, string | undefined>, log: (line: string) => void, socket: boolean, times: Partial<RelayTimes> = {}): RelayClient | null {
+  // The socket's clocks: RELAY_TIMES, but for those a test gives. A key given as undefined leaves its constant, as a
+  // key not given does.
+  const given = Object.fromEntries(Object.entries(times).filter(([, v]) => v !== undefined)) as Partial<RelayTimes>;
+  return ipcRelayClient(env, log) ?? (socket ? socketRelayClient(env, log, { ...RELAY_TIMES, ...given }) : null);
 }
 
 /**
@@ -533,9 +541,11 @@ function ipcRelayClient(env: Record<string, string | undefined>, log: (line: str
  * granted one, one on its own share — each counted again (`running`) on that socket, so the broker counts what runs (as
  * the relay's `held` does, review pass 1 of 3b-1), then all named (`named`), the listener giving back any other it kept.
  * It pings every third of RELAY_SILENCE_MS, drops a socket silent for it, and says `bye` at its close. A loss is said at
- * most once a minute; a refused socket's reason (a 401, a full listener, none listening) once each.
+ * most once a minute; a refused socket's reason (a 401, a full listener, none listening) once each. RELAY_GRACE_MS,
+ * RELAY_GRACE_RETRY_MS, RELAY_RECONNECT_MS, RELAY_DIAL_MS and RELAY_SILENCE_MS, here and below, are `times`'s: those
+ * constants unless a test asks for less (`relayTimes`, SMD-4715). The easing and RELAY_WHY_MS are the constants alone.
  */
-function socketRelayClient(env: Record<string, string | undefined>, log: (line: string) => void): RelayClient | null {
+function socketRelayClient(env: Record<string, string | undefined>, log: (line: string) => void, times: RelayTimes): RelayClient | null {
   const key = env.OB1_SLOT_RELAY_KEY?.trim();
   if (!key) return null;
   const problem = relayKeyProblem(key);
@@ -547,7 +557,7 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
   let ws: WebSocket | null = null;
   let up = false;
   let closed = false;
-  let wait: number = RELAY_RECONNECT_MS.first;
+  let wait: number = times.reconnectMs.first;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let ping: ReturnType<typeof setInterval> | null = null;
   let lostSaidAt = -Infinity;
@@ -604,10 +614,10 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
     // Within the grace, every RELAY_GRACE_RETRY_MS: a coordinator back in it is found before the parked asks take
     // their own share (review pass 3 of 3b-2: dials at 1.75 and 2.75 s missed one back at 1.8 s), as the relay's
     // GRACE_RETRY_MS for its broker.
-    if (performance.now() < graceUntil) { retry = setTimeout(() => { retry = null; connect(); }, RELAY_GRACE_RETRY_MS); return; }
+    if (performance.now() < graceUntil) { retry = setTimeout(() => { retry = null; connect(); }, times.graceRetryMs); return; }
     retry = setTimeout(() => { retry = null; connect(); }, wait);
     // Quick through a recreate; past RELAY_EASE_MS of failing (no coordinator listening), every RELAY_EASED_MS.
-    wait = performance.now() - failingSince < RELAY_EASE_MS ? Math.min(wait * 2, RELAY_RECONNECT_MS.max) : RELAY_EASED_MS;
+    wait = performance.now() - failingSince < RELAY_EASE_MS ? Math.min(wait * 2, times.reconnectMs.max) : RELAY_EASED_MS;
   };
   const connect = () => {
     if (closed) return;
@@ -631,9 +641,9 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
       try { (sock as unknown as { terminate?: () => void }).terminate?.() ?? sock.close(); } catch { /* gone */ }
       ws = null;
       if (!graceTimer) core.answerAll(true);
-      once("dial", `background slots: the coordinator at ${url} took the connection but did not open the socket within ${RELAY_DIAL_MS / 1000} s — dialled again; said once`);
+      once("dial", `background slots: the coordinator at ${url} took the connection but did not open the socket within ${times.dialMs / 1000} s — dialled again; said once`);
       again();
-    }, RELAY_DIAL_MS);
+    }, times.dialMs);
     dialing = bound;
     sock.onopen = () => {
       clearTimeout(bound);
@@ -641,7 +651,7 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
       if (ws !== sock) { try { sock.close(); } catch { /* gone */ } return; }
       opened = true;
       up = true;
-      wait = RELAY_RECONNECT_MS.first;
+      wait = times.reconnectMs.first;
       failingSince = null;
       graceUntil = 0;
       if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
@@ -659,13 +669,13 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
         lostSaid = false;
       }
       ping = setInterval(() => {
-        if (performance.now() - heard > RELAY_SILENCE_MS) {
+        if (performance.now() - heard > times.silenceMs) {
           try { sock.close(4000, "silent"); } catch { /* gone */ }
-          lost(sock, `silent for ${RELAY_SILENCE_MS / 1000} s`);
+          lost(sock, `silent for ${times.silenceMs / 1000} s`);
           return;
         }
         try { sock.send(JSON.stringify({ slot: "ping", id: "" })); } catch { /* close follows */ }
-      }, RELAY_SILENCE_MS / 3);
+      }, times.silenceMs / 3);
     };
     sock.onmessage = (ev) => {
       heard = performance.now();
@@ -691,10 +701,10 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
   };
   /** Asks wait RELAY_GRACE_MS for the next socket, parked; past it, their own share. */
   const beginGrace = () => {
-    graceUntil = performance.now() + RELAY_GRACE_MS;
+    graceUntil = performance.now() + times.graceMs;
     core.park();
     if (graceTimer) clearTimeout(graceTimer);
-    graceTimer = setTimeout(() => { graceTimer = null; if (!up) core.answerAll(true); }, RELAY_GRACE_MS);
+    graceTimer = setTimeout(() => { graceTimer = null; if (!up) core.answerAll(true); }, times.graceMs);
   };
   /** An open socket gone (closed, or dropped here): its asks parked for the next socket, RELAY_GRACE_MS at most, then answered `own`. */
   const lost = (sock: WebSocket, why: string) => {
@@ -733,9 +743,10 @@ function socketRelayClient(env: Record<string, string | undefined>, log: (line: 
  * `maxWaitS` is --max-wait's, DEFAULT_MAX_WAIT_S unless given, or not a
  * finite number.
  * `connectS` bounds a connection's opening and each statement, CONNECT_S
- * unless a test asks for less.
+ * unless a test asks for less; `relayTimes` the api socket's clocks, the
+ * RELAY_* constants unless a test asks for less (SMD-4715).
  */
-export function installBackgroundSlots(opts: { url: string; raw: string | undefined; modelSlots?: string | undefined; log?: (line: string) => void; stop?: AbortSignal; connectS?: number; maxWaitS?: number; env?: Record<string, string | undefined>; relaySocket?: boolean }): { installed: boolean; problem?: string; uninstall: () => Promise<void> } {
+export function installBackgroundSlots(opts: { url: string; raw: string | undefined; modelSlots?: string | undefined; log?: (line: string) => void; stop?: AbortSignal; connectS?: number; maxWaitS?: number; env?: Record<string, string | undefined>; relaySocket?: boolean; relayTimes?: Partial<RelayTimes> }): { installed: boolean; problem?: string; uninstall: () => Promise<void> } {
   const log = opts.log ?? ((line: string) => console.error(line));
   const setting = slotsSettingFrom(opts.raw, opts.modelSlots);
   for (const p of setting.problems) log(p);
@@ -743,7 +754,7 @@ export function installBackgroundSlots(opts: { url: string; raw: string | undefi
   // The coordinator's relay, where it started this process with one (SMD-3379 PR 3b-1) or the key to its socket is
   // here (the api, PR 3b-2): read before `off`, which holds nothing to this process's own shares but leaves the host's
   // broker in (review pass 1: `off` dropped it unsaid).
-  const relay = relayClient(opts.env ?? process.env, log, opts.relaySocket === true);
+  const relay = relayClient(opts.env ?? process.env, log, opts.relaySocket === true, opts.relayTimes);
   if (!setting.set && !setting.defaults && !relay) return { installed: false, ...(problem ? { problem } : {}), uninstall: async () => {} };
   const ended = new AbortController();
   const stop = opts.stop ? AbortSignal.any([opts.stop, ended.signal]) : ended.signal;
