@@ -343,7 +343,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and sixty (160) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and sixty-one (161) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -384,7 +384,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2796,6 +2796,21 @@ alone, so a restatement of the one a racing delete left open is `unchanged`. Nee
 115, 116, 117, 122 and 133, refusing
 by name without any function the writers call; a re-apply is a no-op. test-schema
 [125], test-upgrade [20cc].
+
+Migration 161 tightens two points in 158's `set_work_claim_waiting` (SMD-4716).
+The writer skips a stamp that says what the last one said, but it compared the
+piece a claim waits behind exactly, so the same `maintainer` stamp sent with the
+piece as `pr 1` and then `PR 1` wrote a second row. The two are now compared
+case-folded, as a claim's own piece is everywhere; the row keeps the spelling of
+the stamp that was written. And its `NOT_OPERATOR` answer carries `kind`, as
+140's and 145's do: what the registry classifies the key by its agent id, NULL
+where the call names no agent id or the key is unclassified. The server reads
+that field. It reads the end of the message only from a brain whose writer is
+still 158's, which answers no field. One function redefined on 158's body, its
+signature unchanged; no row is written, and the stamps standing are kept. Its
+header also corrects 158's: the session hook (1.13.0 on) stamps `work` at each
+prompt, not at each turn. Needs 046, 115 and 158; a re-apply is a no-op.
+test-schema [146], test-upgrade [20cx].
 
 Migration 159 adds the review list (SMD-4596's third PR): of the work already
 claimed, what the maintainer should review or merge next. The agenda orders what
@@ -7227,7 +7242,7 @@ bun backfill-metadata.ts --pass type --apply  # one pass
 `backfill-sensitivity.mjs` (SMD-2139), one script (SMD-3318). Both passes write
 the metadata key through `update_thought`, and `schemas/enhanced-thoughts`'
 column too where a brain has it, for that schema's readers (its search and
-stats functions, the bio worker, ops views). A row's writes are one
+stats functions, ops views). A row's writes are one
 transaction: its keys in one `update_thought` call (one audit event,
 `actor_name` `backfill-metadata`; the row's own actor stamp kept), then its
 columns (a column's write alone records no audit event, as the old scripts' did
@@ -7333,6 +7348,102 @@ database outage waited out, an outage mid-pass waited out on its heartbeat
 read), and the backlog pooled again at every pass — no capture trigger feeds
 the pool. The sleep scheduler runs it as a pass beside consolidation since
 PR 4b-3 (db/sleep.ts). test-live [29] drives it against a stub chat endpoint.
+
+## The bio profile (SMD-3319)
+
+### `bio-profile.ts`
+
+```bash
+bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the profile printed, nothing written
+bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
+bun bio-profile.ts --url postgres://…                                 # subject "self": every person's notes are sources
+#   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
+#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
+```
+
+`integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
+2026-12-03): the recipe's kinds of source, prompt and profile, on the brain's
+own parts. Moving it to a plugin task once the coordinator has them (SMD-3215
+step 4) is still the plan. One run writes one subject's profile:
+
+- **Sources**, each the newest 20 of its kind that no pass wrote
+  (`metadata.generated_by` unset), naming the subject when `--name` is given:
+  person notes (`metadata.type = 'person_note'`), decisions (the extractor's
+  `type_raw = 'decision'`, or an import's `type = 'decision'`; every one, the
+  recipe's importance gate gone with importance, SMD-3661), and the last 90
+  days' journals (`type_raw` or `type`). A type is matched in any case, leading
+  and trailing spaces trimmed. Newest first, once each, at most 50.
+- **Held back:** a row tiered restricted, by `metadata.sensitivity_tier`, the
+  `schemas/enhanced-thoughts` column where present, and the brain's own
+  sensitivity patterns over its whole text (`db/sensitivity.ts`). Restricted
+  alone, as the recipe held back (the maintainer's call, 2026-12-03): a personal
+  note reaches the model, where `weekly-digest.ts` holds it back.
+- **Left out by the gate:** a row the egress gate refuses, on what the prompt
+  carries of it or on its whole text (a writer's marker anywhere in a thought is
+  the thought's), as lint-sweep's Tier 3 judges its rows. The rest go; with
+  every source refused nothing is sent and the run exits 1. `actor:<the worker
+  key's name>` in `OB1_EGRESS_ALLOW` lets every source and the profile out. A
+  `source:` or `type:` term reads each row's own `metadata.source` and
+  `metadata.type`: the extractor's decisions and journals are typed
+  `observation`, so `type:decision` reaches an import's decisions alone, and a
+  profile the vendored worker wrote has neither.
+- **The previous profile** goes only when the patterns and the gate allow it,
+  and none of the sources it was written from is now restricted, deleted,
+  forgotten or refused by the gate (on its whole text and what a prompt carries
+  of it, as a source is judged): it summarizes them. Its `derived_from` names
+  every source its text carries (a refinement keeps the previous profile's
+  sources beside its own, up to 1,000; past that, the profile is rewritten from
+  the run's sources alone), and a forgotten one is read from
+  `thought_forgotten`'s ledger, since `forget_thought` takes its id out of
+  `derived_from`. Tiered restricted itself (a person's mark, or
+  `backfill-metadata.ts`'s, which rates its own text), it is left as it is:
+  nothing sent or written, exit 0; delete it for a run to write it afresh. Held
+  back as restricted otherwise, the profile is rewritten from the sources alone,
+  which takes the restricted text out of it, and records the forget ledger's
+  rows it left behind (`metadata.forgotten_cleared`, as a rewrite past the cap
+  does too), so they hold it no longer. With no source left to rewrite it from,
+  nothing is written and the run exits 1, saying it still carries what it was
+  written from (delete it, or mark it restricted to keep it). Held back by the
+  egress gate alone, on its own text or a source's, it is kept: nothing is sent
+  and the run exits 1, since a rewrite without it would drop what it holds. A
+  profile the vendored worker wrote names no sources, and is judged on its own
+  tier and text. A ledger this role may not read holds the profile back.
+- **The model**, asked once through `providerCall`: the egress gate judges each
+  source row and the previous profile (kind `profile`, their own metadata, the
+  worker key as `actor`). Under the default deny a row goes only when a term
+  allows it, or the chat endpoint is declared local. The text goes in two
+  envelopes the model is told to treat as data, a closing tag inside them
+  softened. A source's day is the store's date helper's: `undated` for none, a
+  sentinel (`infinity`) whole (SMD-2379).
+- **The profile** is the thought the recipe's discriminator names
+  (`metadata.generated_by = 'consolidation-bio'`, `artifact_type =
+  'biographical_profile'`, `subject` in any case), so a profile the vendored
+  worker wrote is the one rewritten. The write looks the profile up again under
+  a transaction lock on the subject: one written, changed or deleted while the
+  model ran was never judged by this run, so nothing is written and the run
+  exits 1 (run it again), and two runs at once write one profile. A text another
+  thought already holds is refused, rather than captured into that thought. The
+  profile is rewritten through `update_thought`, or captured through
+  `upsert_thought` when there is none. Its fields: `type: person_note`,
+  `source: bio-profile`, `source_type: system_profile`, `derived_from` its
+  sources, trust `agent` (declared on a rewrite too; capped at the worker key's
+  kind, so null with no key or one never classified:
+  `SELECT set_agent_kind('<key name>', 'agent')`), the worker key (or
+  `bio-profile`) as its actor and this script as the door. It carries a vector
+  from the brain's embedder, gated as any capture's; if the gate refuses it, or
+  the embedder fails, the profile is written without one, and the vector mender
+  fills it in once the provider answers and the gate allows it. On a brain with
+  `schemas/enhanced-thoughts`, its `type` column is left to
+  `backfill_thought_types()` and its `source_type` column unset, as every core
+  write leaves them; the vendored worker set them, and `importance`, by a raw
+  write. The database URL is the authority, as for every `db/` script: the
+  worker key names the writer, and a read-scoped one writes too, where the
+  vendored worker took only a dry run from it.
+- **Its record:** the thought's own audit row, a summary on stdout, and, on a
+  brain that has `schemas/entity-extraction`'s `consolidation_log` (the
+  maintainer's call, 2026-12-03), a row there.
+
+test-live [52] drives it against a stub chat and embedding endpoint.
 
 ## Extensions
 

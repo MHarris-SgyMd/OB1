@@ -20,7 +20,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssert } from "../../db/test-support.ts";
 import {
-  authorize, cleanMessageBody, gmailFetch, listenForAuthCode, listMessages, loadToken, refreshAccessToken, saveToken, stripSignature,
+  authorize, cleanMessageBody, gmailFetch, listenForAuthCode, listMessages, loadToken, refreshAccessToken, saveToken, stripQuotedReplies, stripSignature,
 } from "./gmail.mjs";
 import { processEmail as smartPullProcess } from "../gmail-smart-pull/scripts/pull-gmail.mjs";
 import { processEmail as historyProcess } from "../email-history-import/pull-gmail.ts";
@@ -480,6 +480,72 @@ console.log("\n[9] a phone's footer ends the email at its own line, and the line
   assert(stripSignature(midLine) === midLine, "a line that mentions the phone but doesn't start with the footer cuts nothing");
   assert(stripSignature(`${twelve}\n\nThanks,\nAlice`) === `${twelve}\n\nThanks,` && stripSignature(`${twelve}\nSent from Outlook for iOS\nmore`) === `${twelve}\nSent from Outlook for iOS`, "sign-off lines, another \"Sent from\" among them, are still kept and end the email");
   assert(stripSignature(`${twelve}\n-- \nAlice`) === twelve, "and a -- signature is still cut");
+}
+
+console.log("\n[10] a sign-off is a whole line, and a wrapped attribution is cut with its quote (SMD-4838)");
+{
+  const fiveLines = (x) => ["Hi team,", "Quick update on the launch.", x, "The rollback plan is in the doc.", "Next review is Friday."].join("\n");
+  const sentences = ["Thanks to Bob we shipped the release on time.", "Best of all, the rollback plan works.", "Cheerson is the vendor we picked.", "Regardless of the delay, the demo is Friday.", "Thanks, Alice", "The rollback plan works, thanks!",
+    `${String.fromCharCode(0x17f)}incerely,`, `than${String.fromCharCode(0x212a)}s,`, "Thank you,", "Kind regards,"];
+  const cut = sentences.filter((x) => stripSignature(fiveLines(x)) !== fiveLines(x));
+  assert(cut.length === 0, `a sentence that starts or ends with a closing word, one spelled with a look-alike letter, or a closing the old rule never took, cuts nothing (cut: ${cut.map((x) => JSON.stringify(x)).join(", ") || "none"})`);
+  const signOffs = ["Thanks,", "Thanks!", "Best regards,", "Cheers", "Sincerely,", "Sent from Outlook for iOS", "THANKS AGAIN!", "  best wishes  ", "Thanks so much.", "Regards", "Best",
+    "Thanks in advance,", "Thanks and regards,", "Thanks & Regards,", "Sincerely yours,", "Thanks :)", "Thanks!!", "Best  regards", "Thanks\tall,", `Thanks!${String.fromCharCode(0x200b)}`, "Thanks…", "Regards ,", `Thanks ${String.fromCodePoint(0x1f64f)}`,
+    "Thanks everyone,", "Thanks very much,", "Thanks a lot!", "Thanks and best regards,", "Thanks so  much", "Thanks team,", "Thanks guys!", "Thanks folks", "Thanks much,", `Thanks ${String.fromCodePoint(0x2764, 0xfe0f)}`, `Thanks ${String.fromCodePoint(0x1f44d, 0x1f3fd)}`, "sent from Outlook for iOS"];
+  const ended = signOffs.filter((x) => stripSignature(`Hi team,\nThe demo is Friday.\n${x}\nAlice\nAcme Corp`) === `Hi team,\nThe demo is Friday.\n${x}`.trimEnd());
+  assert(ended.length === signOffs.length, `a sign-off line is kept and ends the email, for ${signOffs.map((x) => JSON.stringify(x)).join(", ")} (ended ${ended.length})`);
+
+  const body = "We agreed to move the review to Thursday.";
+  const wrapped = (eol) => [body, "", "On Tue, Jan 6, 2026 at 11:15 AM Robert Example", "<bob@example.org> wrote:", "> quoted"].join(eol);
+  assert(stripQuotedReplies(wrapped("\n")) === body && stripQuotedReplies(wrapped("\r\n")) === body, "an attribution wrapped onto two lines goes with the quote below it, with LF or CRLF line ends");
+  assert(stripQuotedReplies([body, "ON TUE, JAN 6, 2026 AT 11:15 AM ROBERT", "EXAMPLE", "<BOB@EXAMPLE.ORG>", "WROTE:", "> quoted"].join("\n")) === body, "one wrapped onto four lines, in capitals, goes too");
+  const forms = [
+    ["On Tuesday, Robert Example", "<bob@x.org> wrote:"],
+    ["On Tue, Jan 6, 2026 at 11:15 AM Robert Example", "<bob@example.org<mailto:bob@example.org>> wrote:"],
+    ["On Tue, Jan 6, 2026 at 11:15 AM", "Onboarding Team <onboarding@example.org> wrote:"],
+    ["On Tue, Jan 6, 2026 at 11:15 a.m.", "Robert Example <bob@example.org> wrote:"],
+    ["On Tue, Jan 6, 2026 at 11:15 AM Robert Example Jr.", "<bob@example.org> wrote:"],
+    ["On Tue, Jan 6, 2026 at 11:15 AM Robert Example", `<bob@example.org>${String.fromCharCode(0xa0)}wrote:`],
+  ];
+  const formsCut = forms.filter((f) => stripQuotedReplies([body, ...f, "> quoted"].join("\n")) === body);
+  assert(formsCut.length === forms.length, `so do one with no date digit, Outlook's "<…<mailto:…>>", one whose second line starts "Onboarding", ones wrapped after "a.m." or "Jr.", and one with a no-break space before "wrote:" (cut ${formsCut.length} of ${forms.length})`);
+  const split = (eol) => [body, "On Tue, Jan 6, 2026 at 11:15 AM Robert Example <", "bob@example.org> wrote:", "> quoted"].join(eol);
+  assert(stripQuotedReplies(split("\n")) === body && stripQuotedReplies(split("\r\n")) === body, "so does one wrapped just after the \"<\" of its address, with LF or CRLF");
+  const five = [body, "On Tue, Jan 6, 2026", "at 11:15 AM", "Robert", "Example", "<bob@example.org> wrote:"].join("\n");
+  assert(stripQuotedReplies(five) === five, "five lines are not taken for one attribution");
+  const gap = [body, "On Tue, Jan 6, 2026 at 11:15 AM Robert Example", "", "<bob@example.org> wrote:"].join("\n");
+  assert(stripQuotedReplies(gap) === gap, "nor is a blank line part of an attribution");
+  const proses = [
+    ["On 6 Jan I'll send the deck, as", "Bob wrote:"],
+    ["On 6 Jan @bob flagged the timeout bug, and", "here is what he wrote:"],
+    ["On 6 Jan I emailed ops@acme.example about the outage", "They replied with the root cause, and", "Dave wrote:"],
+    ["On 6 Jan we found x < y for ops@acme.example > 2 times, and", "Bob wrote:"],
+    ["On 6 Jan we found x < y for ops@acme.example >", "wrote:"],
+    ["On 12/6, Bob <bob@x.org> forwarded the thread and", "here is what he wrote:"],
+    ["On 6 Jan, Bob <bob@x.org> said he", "wrote: the plan, and we ship Monday."],
+    ["On 6 Jan, see the thread where", "<@bob> wrote:"],
+    ["On 6 Jan, see the thread where", "<bob@> wrote:"],
+    ["On 6 Jan, see the thread where", "bob@example.org> wrote:"],
+  ].map((p) => [body, ...p].join("\n"));
+  const proseCut = proses.filter((p) => stripQuotedReplies(`${p}\n> We need it by noon.`) !== p);
+  assert(proseCut.length === 0, `a line starting "On" stays unless it and the lines below it, joined, end with an address in angle brackets and "wrote:": no address, an @handle, a bare address, a "<" and ">" around words, an address mid-sentence, "wrote:" mid-line, "<@bob>", "<bob@>" or an address with no "<" cut nothing (cut ${proseCut.length} of ${proses.length})`);
+  const onSentences = ["On 3 June we ship.", "On 3 June we met Bob.", "On Thursday then!", "On Friday?"];
+  const sentenceCut = onSentences.flatMap((x) => [[x, "\n"], [x, "\r\n"], [`${x} `, "\n"]]).filter(([x, eol]) => {
+    const text = [body, x, "Robert Example <bob@example.org> wrote:"].join(eol);
+    return stripQuotedReplies(`${text}${eol}> quoted`) !== text;
+  });
+  assert(sentenceCut.length === 0, `an "On" line that ends a sentence starts no attribution: "On 3 June we ship." over "Robert Example <bob@example.org> wrote:" stays, with LF, CRLF or a trailing space (cut ${sentenceCut.length} of ${onSentences.length * 3})`);
+  const above = (on) => ["On 3 June we ship", `${on} Tue, Jan 6, 2026 at 11:15 AM Robert Example <bob@example.org> wrote:`, "> quoted"];
+  const aboveQuote = (indent) => ["On 3 June we ship", `${indent}> Robert Example <bob@example.org> wrote:`];
+  const aboveKept = [above("On"), above("on"), aboveQuote(""), aboveQuote("  ")].filter((x) => stripQuotedReplies([body, ...x].join("\n")) === `${body}\nOn 3 June we ship`);
+  assert(aboveKept.length === 4, `a line starting "On" just above an attribution, in either case, or a quote, indented or not, stays: the span ends at an "On" or ">" line (kept ${aboveKept.length} of 4)`);
+  const last = [body, "On 6 Jan, Bob <bob@x.org>"].join("\n");
+  assert(stripQuotedReplies(last) === last, "an \"On\" line at the end of the text starts no attribution");
+  const run = `On 6 Jan <${"@".repeat(200000)}\nwrote:`;
+  const t0 = performance.now();
+  stripQuotedReplies(run);
+  const ms = performance.now() - t0;
+  assert(ms < 1000, `a 200,000-character run of "@" after a "<" is read in under a second (${ms.toFixed(1)} ms; quadratic took seconds)`);
 }
 
 rmSync(scratch, { recursive: true, force: true });
