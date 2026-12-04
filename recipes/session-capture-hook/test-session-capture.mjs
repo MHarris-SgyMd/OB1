@@ -1033,7 +1033,7 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`, `token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
   };
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
-    `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\`, one after \`.\` and (SMD-4718) one after \`_\` are schemes, a bare \`://\` and \`1https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
+    `a scheme and a name start where they did, but that a scheme may follow \`_\` (SMD-4718): \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\`, one after \`.\` and one after \`_\` are schemes, a bare \`://\` and \`1https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
   // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more words before its
   // `_TOKEN` (`SVC_A_B_C_TOKEN`) passed JSC's backtracking limit at about 155,000 such lines, and a key after them was
   // missed.
@@ -1210,10 +1210,13 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["redis://:zq8pw1234@cache:6379/0", `redis://:${UP4718}@cache:6379/0`], ["rediss://:zq8pw1234@host:6380/0", `rediss://:${UP4718}@host:6380/0`],
     ["postgres://:zq8pw1234@db/x", `postgres://:${UP4718}@db/x`], ["REDIS_URL=redis://:Kp7mWq2z9@cache:6379", `REDIS_URL=redis://:${UP4718}@cache:6379`],
     ["ab_postgres://admin:zq8pw1234@db/app", `ab_postgres://admin:${UP4718}@db/app`], ["x_redis://:zq8pw1234@h", `x_redis://:${UP4718}@h`],
+    // Review pass 1: a password with a `:` in it is blanked whole. A user that may hold a `:` reads `:ab` as the user
+    // and sends `ab:`.
+    ["redis://:ab:cd1234@h", `redis://:${UP4718}@h`],
     ["1https://user:zqpw1234@h", null], ["://:zqpw1234@h", null], ["redis://:abc@h", null], ["redis://:[YOUR_PASSWORD]@h", null],
     ["http://[::1]:8080/x", null], ["redis://cache:6379", null], ["redis://user@h", null],
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text).length === 0; }) }));
-  assert(urls4718.every((x) => x.ok), `a URL's password with no user before it is blanked, and one with a scheme after \`_\`, each text then clean; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder, an IPv6 host and URLs with no password are unchanged (SMD-4718) (${JSON.stringify(urls4718.filter((x) => !x.ok).map((x) => x.t))})`);
+  assert(urls4718.every((x) => x.ok), `a URL's password with no user before it is blanked, one with a \`:\` in it whole, and one with a scheme after \`_\`, each text then clean; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder, an IPv6 host and URLs with no password are unchanged (SMD-4718) (${JSON.stringify(urls4718.filter((x) => !x.ok).map((x) => x.t))})`);
   // The scheme is still read back from the `://`, and the user, now perhaps empty, still stops at a `/`: 400 KB of
   // `x_y://:p`, of `redis://:`, or of schemes glued after a digit is read by the rule in under 50 ms, and the password
   // after it found at its offset. A reading over its limit is taken once more and the faster kept, and the first slow
