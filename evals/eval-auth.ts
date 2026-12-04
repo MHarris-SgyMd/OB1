@@ -939,7 +939,56 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
   // Never the value: a wrong build's claim could hold the grant's id.
   const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `no string (${typeof v})`);
   const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && digest(tier) && tier !== g1 && tier !== other && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
-  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other !== undefined && other === g1 ? "the same as theirs" : said(other)}; the canary tier's ${tier !== undefined && (tier === g1 || tier === other) ? "the same as another grant's" : said(tier)}; exchanged (${errOf(traded)}) ${said(grantOf(traded.body.access_token))}`);
+  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other !== undefined && other === g1 ? "the same as theirs" : said(other)}; the canary tier's ${tier !== undefined && (tier === g1 || tier === other) ? "the same as another grant's" : said(tier)}; exchanged (${errOf(traded).trim()}) ${said(grantOf(traded.body.access_token))}`);
+}
+
+/**
+ * Which sign-ins share a grant, and so its claim (SMD-4493), the winner's
+ * alone. Decision 5 of docs/mcp-listen-streams.md ends listen streams by the
+ * grant, a row on the operator's page of grants, so what a row gathers is
+ * part of what the claim means. A third-party client's later sign-in through
+ * a browser whose session at the authorization server is live joins the
+ * grant that session names for it, and a sign-in through another browser
+ * makes a grant of its own. Two clients, since the library treats them
+ * apart: a native one is asked its consent at every sign-in, and joins by
+ * the consent's third-party branch in server.ts; a web one that asks
+ * nothing new is answered from the grant it has, by the library's
+ * loadExistingGrant. The row holds the values and says the pages it saw.
+ */
+async function sharing(c: Ctx) {
+  const { L, meta, env } = c;
+  const P5 = "P5 sign-ins that share a grant share its claim (SMD-4493): a later one through the same browser names the first's grant, for a native client and a web one, and one through another browser another";
+  const WEB_REDIRECT = "https://client.example/callback";
+  try {
+    const native = await register(meta);
+    const reg = await registerRaw(meta, { client_name: "POC web client", redirect_uris: [WEB_REDIRECT], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" });
+    if (reg.status !== 201 || !reg.body.client_id) throw new Error(`a web client's registration failed: HTTP ${reg.status} ${errOf(reg)}`);
+    const web = String(reg.body.client_id);
+    const signIn = async (browser: Browser, id: string, redirect: string): Promise<unknown> => {
+      const pk = pkce();
+      const back = await browser.authorize(authorizeUrl(meta, { client_id: id, response_type: "code", redirect_uri: redirect, scope: "brain:read", resource: L.mcp(""), code_challenge: pk.challenge, code_challenge_method: "S256", state: "p5" }), redirect);
+      if (!back.get("code")) throw new Error(`a sign-in came back with no code: ${back.get("error")} ${back.get("error_description")}`);
+      const t = await tokenRequest(meta.token_endpoint, { grant_type: "authorization_code", code: back.get("code")!, redirect_uri: redirect, code_verifier: pk.verifier, resource: L.mcp("") }, { id });
+      if (t.status !== 200) throw new Error(`a code answered ${errOf(t)}`);
+      return (claimsOf(t.body.access_token) as Record<string, unknown>).ob1_grant;
+    };
+    const digest = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+    /** One client through one browser twice, then through another: whether the values are as they should be, and the pages of the second sign-in. */
+    const three = async (id: string, redirect: string) => {
+      const one = new Browser(env.OB1_AUTH_OPERATOR_PASSWORD);
+      const first = await signIn(one, id, redirect);
+      const shown = one.prompts.length;
+      const second = await signIn(one, id, redirect);
+      const pages = one.prompts.slice(shown).join("→") || "no page";
+      const other = await signIn(new Browser(env.OB1_AUTH_OPERATOR_PASSWORD), id, redirect);
+      return { ok: digest(first) && second === first && digest(other) && other !== first, said: `${digest(first) ? "a digest" : "no digest"}, then ${second === first ? "the same" : "another"} after ${pages}, and through another browser ${digest(other) ? (other === first ? "the same" : "another") : "no digest"}` };
+    };
+    const n = await three(native, NATIVE_REDIRECT);
+    const w = await three(web, WEB_REDIRECT);
+    row(P5, n.ok && w.ok, `a native client: ${n.said}; a web client: ${w.said}`);
+  } catch (e) {
+    row(P5, false, (e as Error).message);
+  }
 }
 
 async function exchange(c: Ctx, cimd: SdkRun | undefined, guiToken: string | undefined) {
@@ -1015,7 +1064,10 @@ async function verify(candidate: Candidate, json: boolean): Promise<number> {
   const { gui } = await grants(c);
   await audiences(c, cimd?.accessToken, gui);
   await exchange(c, cimd, gui);
-  if (candidate === "oidc-provider") await policy(c, cimd, canary);
+  if (candidate === "oidc-provider") {
+    await policy(c, cimd, canary);
+    await sharing(c);
+  }
   row("M1 claude.ai connector", "manual", `needs a public origin (claude.ai refuses private and CGNAT hosts): add ${L.mcp("")} as a custom connector and sign in`);
   row("M2 Claude Code 2.1.275 on the bare metadata path", "manual", `claude mcp add --transport http poc ${L.mcp("")}, then /mcp: it reads ${L.discovery[3]}, whose issuer is ${L.issuer}`);
 
