@@ -79,7 +79,7 @@ Then, from a checkout:
 
 SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
 MCP_ACCESS_KEYS='laptop:write:<sha256-of-your-key>' \
-PORT=8787 bun --no-install integrations/consolidation-workers/bio/index.ts   # a recipe or integration
+PORT=8787 bun --no-install integrations/consolidation-workers/metadata-norm/index.ts   # a recipe or integration
 ```
 
 The install lives in `integrations/node_modules` (in `extensions/` until

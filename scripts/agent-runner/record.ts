@@ -97,9 +97,10 @@ export type RunRecord = {
    * Where a publish that didn't open its PR stopped (cut 3b-2b, publish.ts `PublishResult`): its step, whether no retry
    * mends it (`final`), whether someone acted (`acted`), whether its push landed, and whether it stopped before the push
    * ran (`unsent`, so nothing reached GitHub; absent in a record from before it was kept). An owed comment is rebuilt
-   * from it in the runner's own words (live.ts `stopWords`). A record without the field never stopped a publish.
+   * from it in the runner's own words (live.ts `stopWords`); `lost` when the runner's token for its claim was gone, so
+   * it couldn't renew or release it (cut 3b-3c review pass 2). A record without the field never stopped a publish.
    */
-  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean };
+  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean; lost?: true };
   /** The worker session's process group, for the signal handling and reconcile (step 0). Nothing writes it yet: step 0's reconcile finds a dead run's processes by its run directory instead (reconcile.ts `strayProcesses`). */
   pgid: number | null;
   /**
@@ -138,9 +139,42 @@ export type RunRecord = {
   /**
    * A renewal of a run that stopped during its publish said its claim is no longer the runner's (taken over, revived
    * with another claim made meanwhile, its ticket closed), in the runner's words (cut 3b-3b review pass 3): said once,
-   * so kept here; the claim is renewed no more. A record without the field never had one say so.
+   * so kept here; the claim is renewed no more. `closed` when it was lost to the ticket's closing, so an owed publish's
+   * retry leaves the ticket as the person left it (cut 3b-3c review pass 1). A record without the field never had one
+   * say so.
    */
-  claimLost?: { at: string; why: string };
+  claimLost?: { at: string; why: string; closed?: true };
+  /**
+   * What a publish needs that the run had only in memory (cut 3b-3c), written with its step `publish`, before the first
+   * try: the brief's title and description (the ticket's own text, which the check before a publish holds the ticket to),
+   * where the move to In Progress left the ticket, the claim's piece and its day's lease. The PR body, built from the
+   * worker's report, the review's findings, the resume and the diff's stat, is kept beside the record whole
+   * (`prBodyFile`): it fences model text, which the record never holds. Step 0 retries an owed publish from these. A
+   * record without the field never began a publish, or began one before this cut.
+   */
+  publishInput?: { title: string; description: string; leftIn: "In Progress" | "unknown"; piece: string | null; leaseSeconds: number };
+  /**
+   * How many of the publish's tries reached their push, the live run's own first (cut 3b-3c): step 0 counts each retry
+   * before it is made, uncounts one that stopped before its push (0 when the live run's own did), and stops at its cap
+   * (reconcile.ts PUBLISH_TRIES). A record without the field tried once, if at all.
+   */
+  publishTries?: number;
+  /**
+   * The move to In Progress a published run needs, when the move at the claim may not have landed
+   * (`publishInput.leftIn`), was made or owed (cut 3b-3c review pass 3): once, so a move that lands isn't owed again.
+   */
+  publishMoved?: true;
+  /**
+   * The start of the publish's stall: its tries stopping before their push (the check before publishing, or its
+   * renewal, unreadable), uncounted (cut 3b-3c review pass 4). Set at the first such stop, moved on by the part of each
+   * gap between stops past PUBLISH_STALL_GAP_HOURS, and started again after a counted try the runner stopped during
+   * (review pass 6). `publishStalledLast` is the latest such stop (review pass 5). Both are cleared by a try that
+   * reaches its push and by a PR found or recorded. A stop that brings the span to PUBLISH_STALL_HOURS hands the run
+   * back in its own tick (reconcile.ts), so a lasting fault doesn't hold the ticket for good, while time with no tick
+   * (a weekend, the Mac asleep) counts no more than PUBLISH_STALL_GAP_HOURS a gap.
+   */
+  publishStalledSince?: string;
+  publishStalledLast?: string;
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */
@@ -180,6 +214,8 @@ export const clonePath = (dir: string): string => join(dir, "clone");
 export const reviewCheckout = (dir: string): string => join(dir, "review");
 export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
+/** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */
+export const prBodyFile = (dir: string): string => join(dir, "pr-body.md");
 
 /** A run id from a time: the ISO string with ':' and '.' made '-', so it is a safe, sortable directory name. */
 export const runId = (at: Date = new Date()): string => at.toISOString().replace(/[:.]/g, "-");
