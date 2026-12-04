@@ -522,6 +522,19 @@ jobs:
         working-directory: dashboard
         run: bun test-oauth.ts
 
+      # SMD-4446 PR 3d-1, review pass 2: the settled parts page's markup,
+      # rendered on the server for each state a part can be in, offline:
+      # src/routes/parts/+page.svelte compiled by the GUI's own Svelte, with
+      # the page's data as its library makes it from the listing's row.
+      # test-server [40] holds that library by value, and the full-stack
+      # job's smoke drives the page for two planted parts, one pending and
+      # one stale. This holds what the markup prints: each side under its
+      # own label with its own quote and link, a decided part, a quote that
+      # is not in place, and the page around the list.
+      - name: The operator GUI's settled parts page, rendered offline
+        working-directory: dashboard
+        run: bun test-parts-page.ts
+
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
       # drive an MCP server run each through it, with the REST core behind it
@@ -2886,17 +2899,23 @@ jobs:
       # browse walks three pages (the third's Previous and First page, a
       # spent cut trail on the last), search pages past its first, and the
       # trust filter leaves the untrusted captures out (PR 2a), and --require-rows
-      # unless the proposals and workers pages render rows, which the step
-      # plants through the brain's own producers (PR 2b), and --notes off
+      # unless the proposals, settled parts and workers pages render rows, which
+      # the step plants through the brain's own producers (PR 2b; the parts,
+      # one of them then set stale, and a second proposal on their pair,
+      # SMD-4446 PR 3d-1, removed again once the smoke has run: of the settled
+      # parts the smoke then holds exactly these two), and --notes off
       # unless no nav names the example plugin's Notes page and its route is a
       # 404, the plugin off (PR 3). The smoke holds the
       # sign-in wall; a wrong and a capture-only key, a cookie the server never
       # issued and a cross-site or Origin-null sign-in refused; the cookie's
       # and the pages' headers; the overview, the status, browse, search, the
-      # change feed (walked a change at a time), the proposals, the workers, the
+      # change feed (walked a change at a time), the proposals, the settled
+      # parts (each quote in its thought's text, a page of one walked by Next),
+      # the workers, the
       # query log (the smoke's own search in it) and a thought rendered from the
-      # REST core under the write key, all but the thought and a 404 under the
-      # read key; each list's data holding the fields it shows alone; the key
+      # REST core under the write key; under the read key all but the status
+      # and the thought, and a 404 for a thought the brain does not hold; each
+      # list's data holding the fields it shows alone; the key
       # in no page, header, script or cookie; and sign-out, a
       # second sign-in and the per-key cap each ending a session on the
       # server. With --writes (SMD-3322), a thought of the smoke's own,
@@ -2913,9 +2932,13 @@ jobs:
       # written and cleared under that key. The smoke reads its
       # keys from this job's environment, off its command line. Here, not after the
       # next step: that one configures the authorization server, and the GUI
-      # then offers no key sign-in (review pass 1). The smoke imports only
-      # dashboard/src/lib/browse.ts and format.ts, which import nothing, so
-      # nothing is installed.
+      # then offers no key sign-in (review pass 1). Nothing is installed for
+      # it: the smoke imports three modules of the GUI's library (browse.ts,
+      # format.ts, parts.ts) and through them reaches one more of the
+      # library's and three of the server's, and none of the seven names a
+      # package or an alias. test-server [36h] walks from the smoke and
+      # holds that (SMD-4446 PR 3d-1, review pass 5: this said two modules,
+      # and nothing held it).
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |
@@ -2940,7 +2963,36 @@ jobs:
           # is refused as edited and taken through the page's "Accept anyway" (SMD-3322 PR 4). No thought is touched.
           (cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "UPDATE supersession_proposals SET older_fingerprint = 'ci-gui-smoke: no text has this fingerprint' WHERE judge_key = 'ci-gui-smoke'")
+          # Two settled parts on the second untrusted capture and the ingested one, through the brain's own producer,
+          # record_settled_part, which writes each part's lineage row: one statement in each thought, each quote a run of
+          # its own thought's text and of no other's, so the settled parts page renders rows with every quote found in
+          # place and pages past its first at a page of one (SMD-4446 PR 3d-1). Each write must answer `recorded`. Then
+          # the states the page says more of (review pass 1: one state of it was ever rendered): the newer thought of
+          # the pair is the ingested capture, so each row carries the outside-text notice on that side; the second part
+          # is set stale, as a rebuild sets one, so its row says why it waits; and a whole-thought proposal on the same
+          # pair, which the proposal above is not on, so each row names it and the smoke follows its link. No thought
+          # is touched.
+          # Review pass 3. The two parts are one statement's, so they share a judged_at and list in the order of their
+          # ids, which changes with the run: what the page says wherever a waiting part stands is held offline
+          # (dashboard/test-parts-page.ts). The proposal on their pair is recorded at a confidence of 0.5, under the
+          # 0.9 of the one above: the proposals page lists by confidence, and the smoke's write arm decides the first
+          # proposal it is offered, which must stay the one above. And what an earlier run of this step left on a kept
+          # stack, a rehearsal whose smoke failed, is removed first, by the keys the step removes it by below, so both
+          # writes answer `recorded` again.
+          (cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "DELETE FROM settled_parts WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6'; DELETE FROM supersession_proposals WHERE judge_key = 'ci-gui-smoke-parts'") > /dev/null
+          planted=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "WITH t AS (SELECT (SELECT id FROM thoughts WHERE content LIKE 'Thought 2 with no trust for the operator GUI smoke%' ORDER BY created_at LIMIT 1) AS o, (SELECT id FROM thoughts WHERE content LIKE 'The operator GUI smoke reads this thought on its own page%' ORDER BY created_at LIMIT 1) AS n), f AS (SELECT t.o, t.n, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.o)) AS ofp, content_fingerprint_of((SELECT content FROM thoughts WHERE id = t.n)) AS nfp FROM t) SELECT (record_settled_part(f.o, f.n, 'older', 'Thought 2 with no trust', 'its ingested notice before it', 'updates', 'The operator GUI smoke''s first part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') || ' ' || (record_settled_part(f.o, f.n, 'newer', 'The operator GUI smoke reads this thought on its own page', 'Thought 2 with no trust for the operator', 'resolves', 'The operator GUI smoke''s second part (SMD-4446).', 'consolidate:ci-gui-smoke@p4d6', f.ofp, f.nfp, '{\"deterministic\": false, \"key\": \"ci-gui-smoke\"}'::jsonb)->>'action') FROM f")
+          [ "$planted" = "recorded recorded" ] || { echo "the GUI smoke's two settled parts were not recorded: \"$planted\" (empty where a write answered a refusal, which carries no action)"; exit 1; }
+          varied=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "WITH stale AS (UPDATE settled_parts SET status = 'stale' WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' AND holder = 'newer' RETURNING older_id, newer_id) SELECT (SELECT count(*) FROM stale) || ' ' || (record_supersession_proposal((SELECT older_id FROM stale), (SELECT newer_id FROM stale), 'newer_supersedes_older', 0.5, 'The operator GUI smoke''s whole-thought proposal on its parts'' pair (SMD-4446).', 0.5, 'ci-gui-smoke-parts', p_recipe => '{\"deterministic\": false, \"key\": \"ci-gui-smoke-parts\"}'::jsonb) IS NOT NULL)::text")
+          [ "$varied" = "1 true" ] || { echo "the GUI smoke's stale part and its pair's whole-thought proposal were not made: \"$varied\""; exit 1; }
           bun smoke.ts --url http://127.0.0.1:8010/dashboard --require-thought --require-ingested --require-pages --require-rows --notes off --writes | tee /tmp/gui-smoke.out
+          # The parts and their pair's proposal are the smoke's alone: removed, each by its own key, so the steps after
+          # this one read the brain as they did before the page had rows to show (SMD-4446 PR 3d-1, review pass 1).
+          gone=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
+            "WITH p AS (DELETE FROM settled_parts WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' RETURNING 1), w AS (DELETE FROM supersession_proposals WHERE judge_key = 'ci-gui-smoke-parts' RETURNING 1) SELECT (SELECT count(*) FROM p) || ' ' || (SELECT count(*) FROM w)")
+          [ "$gone" = "2 1" ] || { echo "the GUI smoke's planted parts and proposal were not removed: \"$gone\""; exit 1; }
           written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
           [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }
           rows=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -qAtc \

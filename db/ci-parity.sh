@@ -423,6 +423,7 @@ free_rows() {
   typecheck deploy/auth
   typecheck compat/supabase-sql
   nodb dashboard          test-oauth.ts
+  nodb dashboard          test-parts-page.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
