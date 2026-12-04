@@ -953,21 +953,23 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
  * apart: a native one is asked its consent at every sign-in, and joins by
  * the consent's third-party branch in server.ts; a web one that asks
  * nothing new is answered from the grant it has, by the library's
- * loadExistingGrant. The row holds the values and says the pages it saw.
+ * loadExistingGrant. And the claim is of the grant, not of the browser's
+ * session: two clients through one browser are two grants, with two
+ * values. The row holds the values and says the pages it saw.
  */
 async function sharing(c: Ctx) {
   const { L, meta, env } = c;
-  const P5 = "P5 sign-ins that share a grant share its claim (SMD-4493): a later one through the same browser names the first's grant, for a native client and a web one, and one through another browser another";
+  const P5 = "P5 sign-ins that share a grant share its claim (SMD-4493): a later one through the same browser names the first's grant, for a native client and a web one; another browser, or another client through the same browser, names another";
   const WEB_REDIRECT = "https://client.example/callback";
   try {
     const native = await register(meta);
     const reg = await registerRaw(meta, { client_name: "POC web client", redirect_uris: [WEB_REDIRECT], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" });
-    if (reg.status !== 201 || !reg.body.client_id) throw new Error(`a web client's registration failed: HTTP ${reg.status} ${errOf(reg)}`);
+    if (reg.status !== 201 || !reg.body.client_id) throw new Error(`a web client's registration failed: ${errOf(reg)}`);
     const web = String(reg.body.client_id);
     const signIn = async (browser: Browser, id: string, redirect: string): Promise<unknown> => {
       const pk = pkce();
       const back = await browser.authorize(authorizeUrl(meta, { client_id: id, response_type: "code", redirect_uri: redirect, scope: "brain:read", resource: L.mcp(""), code_challenge: pk.challenge, code_challenge_method: "S256", state: "p5" }), redirect);
-      if (!back.get("code")) throw new Error(`a sign-in came back with no code: ${back.get("error")} ${back.get("error_description")}`);
+      if (!back.get("code")) throw new Error(`a sign-in came back with no code: ${back.get("error") ?? "no error named"} ${back.get("error_description") ?? ""}`);
       const t = await tokenRequest(meta.token_endpoint, { grant_type: "authorization_code", code: back.get("code")!, redirect_uri: redirect, code_verifier: pk.verifier, resource: L.mcp("") }, { id });
       if (t.status !== 200) throw new Error(`a code answered ${errOf(t)}`);
       return (claimsOf(t.body.access_token) as Record<string, unknown>).ob1_grant;
@@ -981,11 +983,15 @@ async function sharing(c: Ctx) {
       const second = await signIn(one, id, redirect);
       const pages = one.prompts.slice(shown).join("→") || "no page";
       const other = await signIn(new Browser(env.OB1_AUTH_OPERATOR_PASSWORD), id, redirect);
-      return { ok: digest(first) && second === first && digest(other) && other !== first, said: `${digest(first) ? "a digest" : "no digest"}, then ${second === first ? "the same" : "another"} after ${pages}, and through another browser ${digest(other) ? (other === first ? "the same" : "another") : "no digest"}` };
+      return { one, first, ok: digest(first) && second === first && digest(other) && other !== first, said: `${digest(first) ? "a digest" : "no digest"}, then ${!digest(second) ? "no digest" : second === first ? "the same" : "another"} after ${pages}, and through another browser ${digest(other) ? (other === first ? "the same" : "another") : "no digest"}` };
     };
     const n = await three(native, NATIVE_REDIRECT);
     const w = await three(web, WEB_REDIRECT);
-    row(P5, n.ok && w.ok, `a native client: ${n.said}; a web client: ${w.said}`);
+    // The web client through the native client's browser: one session, two clients, so two grants. A claim made of
+    // the session, and not of the grant, would name them alike (review pass 4).
+    const cross = await signIn(n.one, web, WEB_REDIRECT);
+    const apart = digest(cross) && cross !== n.first && cross !== w.first;
+    row(P5, n.ok && w.ok && apart, `a native client: ${n.said}; a web client: ${w.said}; the web client through the native client's browser: ${!digest(cross) ? "no digest" : apart ? "another than either" : "the same as one of them"}`);
   } catch (e) {
     row(P5, false, (e as Error).message);
   }
