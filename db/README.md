@@ -7343,7 +7343,7 @@ bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the pr
 bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
 bun bio-profile.ts --url postgres://…                                  # subject "self": every person's notes are sources
 #   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 written, or nothing to write from · 1 nothing written: the egress gate refused every source or the previous profile, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused · 2 usage, the URL, the worker key, or a sensitivity_tier column the role may not read
+#   exits 0 written, or nothing to write from · 1 nothing written: the egress gate refused every source or the previous profile, the profile is tiered restricted, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused · 2 usage, the URL, the worker key, or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
@@ -7372,18 +7372,22 @@ still the plan. One run writes one subject's profile:
   `metadata.type`: the extractor's decisions and journals are typed
   `observation`, so `type:decision` reaches an import's decisions alone, and a
   profile the vendored worker wrote has neither.
-- **The previous profile** goes only when its own tier, the patterns and the gate
-  allow it, and none of the sources it was written from is now restricted,
-  deleted or forgotten (its `derived_from`, and `thought_forgotten`'s ledger,
-  since `forget_thought` takes a forgotten id out of `derived_from`): it
-  summarizes them. Held back as restricted, the profile
-  is rewritten from the sources alone, which takes the restricted text out of it;
+- **The previous profile** goes only when the patterns and the gate allow it,
+  and none of the sources it was written from is now restricted, deleted or
+  forgotten: it summarizes them. Its `derived_from` names every source its text
+  carries (a refinement keeps the previous profile's sources beside its own),
+  and a forgotten one is read from `thought_forgotten`'s ledger, since
+  `forget_thought` takes its id out of `derived_from`. Tiered restricted itself
+  (a person's mark), it is neither sent nor rewritten, and the run exits 1. Held
+  back as restricted otherwise, the profile is rewritten from the sources alone,
+  which takes the restricted text out of it, and records the forgotten sources
+  it left behind (`metadata.forgotten_cleared`), so they hold it no longer;
   with no source left to rewrite it from, nothing is written and the run exits 1,
   saying it still carries what it was written from (mark it restricted, or
   delete it). Held back by the egress gate alone, it is kept: nothing is sent and
   the run exits 1, since a rewrite without it would drop what it holds. A profile
   the vendored worker wrote names no sources, and is judged on its own tier and
-  text.
+  text. A ledger this role may not read holds the profile back.
 - **The model**, asked once through `providerCall`: the egress gate judges each
   source row and the previous profile (kind `profile`, their own metadata, the
   worker key as `actor`). Under the default deny a row goes only when a term

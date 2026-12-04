@@ -39859,7 +39859,10 @@ if (want("52")) {
           `${label}: the previous profile is not sent, and the run says why (exit ${r.code}: ${r.stderr.trim().slice(-200)})`);
       };
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${p1.id}::uuid`;
-      await withheld(/is not sent \(its own tier is restricted\)/, "a profile tiered restricted");
+      chatReqs = 0;
+      const tiered = await bio(local, "--name", NAME);
+      assert(tiered.code === 1 && chatReqs === 0 && /is tiered restricted\. Lift its tier/.test(tiered.stderr) && (await profileRows())[0]?.content === PROFILE_2,
+        `a profile tiered restricted is neither sent nor rewritten, so no run rebuilds it from its sources alone, again and again (review pass 4; exit ${tiered.code}: ${tiered.stderr.trim().slice(-160)})`);
       await sql`UPDATE thoughts SET metadata = metadata - 'sensitivity_tier' WHERE id = ${p1.id}::uuid`;
       await sql`UPDATE thoughts SET content = content || ' She said my password is hunter2hunter2.' WHERE id = ${p1.id}::uuid`;
       await withheld(/is not sent \(the sensitivity patterns rate it restricted\)/, "a profile the patterns rate restricted");
@@ -39894,6 +39897,23 @@ if (want("52")) {
       const [p4] = await profileRows();
       assert(failedEmbed.code === 0 && /WITHOUT a vector \(the embedding failed/.test(failedEmbed.stdout) && p4?.content === PROFILE_4 && p4.embedded === false,
         `an embedding that fails leaves the profile written without a vector, rather than the synthesis lost to a stack trace (review pass 3; exit ${failedEmbed.code}: ${(failedEmbed.stdout + failedEmbed.stderr).trim().slice(-200)})`);
+
+      // A refinement keeps the sources the previous profile was written from, though one has left the window since: a
+      // later restriction of it then holds the profile back (review pass 4).
+      await sql`UPDATE thoughts SET created_at = now() - make_interval(days => 120) WHERE id = ${ids.journal}::uuid`;
+      const PROFILE_5 = "Canonical Profile: Zora Quell leads the zq orchard, keeps the north hives and walks the rows.";
+      answer = PROFILE_5;
+      chatPrompts = [];
+      const refined = await bio(local, "--name", NAME);
+      const [p5] = await profileRows();
+      assert(refined.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${PROFILE_4}`) && !(chatPrompts[0] ?? "").includes(String(textOf.get(ids.journal))) &&
+             p5?.content === PROFILE_5 && (p5.derived_from ?? []).includes(ids.journal),
+        `a refinement's derived_from keeps a source the previous profile carries that this run no longer reads (review pass 4; exit ${refined.code}, ${p5?.derived_from?.length} derived)`);
+      await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${ids.journal}::uuid`;
+      chatReqs = 0; chatPrompts = [];
+      const aged = await bio(local, "--name", NAME, "--dry-run");
+      assert(aged.code === 0 && chatReqs === 1 && !(chatPrompts[0] ?? "").includes(PROFILE_5) && new RegExp(`now restricted, deleted or forgotten: ${ids.journal}`).test(aged.stderr),
+        `…so restricting it later holds the profile back (review pass 4; exit ${aged.code}: ${aged.stderr.trim().slice(-160)})`);
 
       // ── Two runs at once, a source forgotten, and a profile left with no source (review passes 2, 3) ──
       // A profile written while a run waits on its model: never judged by this run, so nothing is written, and the
@@ -39930,6 +39950,14 @@ if (want("52")) {
       const forgot = await bio(local, "--name", QUINN, "--dry-run");
       assert(forgot.code === 0 && chatReqs === 1 && !(chatPrompts[0] ?? "").includes(answer) && new RegExp(`is now restricted, deleted or forgotten: ${passing}`).test(forgot.stderr),
         `a source forgotten since holds the previous profile back, though forget took it out of derived_from (review pass 3; exit ${forgot.code}: ${forgot.stderr.trim().slice(-200)})`);
+      // Rewritten from the sources alone, the profile records the forget it left behind, and is sent again after.
+      answer = "Canonical Profile: Quinn Ashe sells honey at the Saturday market.";
+      const cleared = await bio(local, "--name", QUINN);
+      const [qc] = (await sql`SELECT metadata->'forgotten_cleared' AS cleared FROM thoughts WHERE id = ${rival}::uuid`) as { cleared: string[] | null }[];
+      chatPrompts = [];
+      const afterClear = await bio(local, "--name", QUINN, "--dry-run");
+      assert(cleared.code === 0 && (qc?.cleared ?? []).includes(passing) && afterClear.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${answer}`),
+        `a profile rewritten from the sources alone after a forget records it, and the next run sends it again (review pass 4; exit ${cleared.code}/${afterClear.code}, cleared ${JSON.stringify(qc?.cleared)})`);
       // Its one source left restricted since: nothing left to rewrite it from, so the run says it still carries it and fails.
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${lone}::uuid`;
       chatReqs = 0;
