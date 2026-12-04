@@ -26020,8 +26020,14 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     } catch { /* the row fails */ } finally {
       await db.exec(`DROP FUNCTION ob1_quote_place(text, text); ALTER FUNCTION ob1_quote_place_shipped(text, text) RENAME TO ob1_quote_place; DROP SEQUENCE calls_146`);
     }
-    assert(counted === 20 && calls === 4 * counted && (await functionsNamed("ob1_quote_place")) === 1,
-      `a page asks where each quote stands once a row: ${calls} calls of the helper for ${counted} rows whose two quotes their texts do not hold, two for the places and two for the fold's arm, and the shipped helper is back`);
+    // Review pass 7. "The shipped helper is back" asked only that one function has the name, which the counting copy
+    // has too: with the restore taken out of the finally the row passed, the copy under the name, the shipped body
+    // beside it under another and the sequence standing. The row asks what it says: the name holds the shipped body,
+    // by its sentinel, and neither leaving stands.
+    const back = await one<{ shipped: boolean | null; copy: boolean; seq: boolean }>(`SELECT (SELECT bool_and(p.prosrc LIKE '%ob1:a-quote-stands-as-whole-words%') FROM pg_proc p WHERE p.proname = 'ob1_quote_place') AS shipped,
+        to_regprocedure('ob1_quote_place_shipped(text, text)') IS NOT NULL AS copy, to_regclass('calls_146') IS NOT NULL AS seq`);
+    assert(counted === 20 && calls === 4 * counted && (await functionsNamed("ob1_quote_place")) === 1 && back.shipped === true && back.copy === false && back.seq === false,
+      `a page asks where each quote stands once a row: ${calls} calls of the helper for ${counted} rows whose two quotes their texts do not hold, two for the places and two for the fold's arm, and the shipped helper is back under its name, by its sentinel, with neither the counting copy nor its sequence left (${back.shipped}/${back.copy}/${back.seq})`);
     const [top] = await list("pending", 1, PAGED), dflt = await list("pending", null, PAGED), least = await list("pending", 0, PAGED);
     const key0 = JSON.parse(top.page_key) as string[];
     assert(top.id === order[0] && key0.length === 2 && /^2026-10-01 00:00:0[0-2]\.123456\+00$/.test(key0[0]) && key0[1] === top.id && dflt.length === 20 && least.length === 1,
@@ -26059,6 +26065,12 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
       // The later place is the first that stands as whole words, not the last (review pass 3: a greedy lead before the quote passed every case here).
       ["xab ab ab", "ab", 5],
       ["end of text", "text", 8], ["Start here", "Start", 1],
+      // Review pass 7, four terms no case held. A digit before a quote's place, the first and a later one: every case
+      // with something before a quote put a letter there, and "letters alone" for either class passed. And a later
+      // place beside an end the pass took in: that end is not asked there either. The cases above with such an end
+      // are found at their first place, or hold nothing beside that end at the later one, so a later place asked
+      // beside both ends whatever the quote's ends are passed too.
+      ["10 of them and 0 of them", "0 of them", 16], ["a[b]c and x[b]", "[b]", 12], ["x(b) and (b)c", "(b)", 10],
       // Letters and digits beyond ASCII, as this database's locale classes them (the file's header says which).
       ["déjà vu", "jà", 0], ["il a déjà vu", "déjà", 6], ["число 5 и число 52", "число 5", 1], ["число 52 и число 5", "число 5", 12],
     ];
@@ -26068,7 +26080,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
       if (at !== want) placed.push(`${JSON.stringify(quote)} in ${JSON.stringify(t)}: ${at}, wanted ${want}`);
     }
     assert(placed.length === 0,
-      `ob1_quote_place gives where a text first says a quote as whole words: ${PLACES.length} cases, among them a quote inside a longer word or number, a later place past one inside a word, marks a pattern would read as its own, an end that is a mark the pass takes in beside a letter, a line break, NULL and empty arguments, and letters beyond ASCII (${placed.length ? placed.join("; ") : "all as wanted"})`);
+      `ob1_quote_place gives where a text first says a quote as whole words: ${PLACES.length} cases, among them a quote inside a longer word or number, a digit before its place, a later place past one inside a word, marks a pattern would read as its own, an end that is a mark the pass takes in beside a letter, at a first place and at a later one, a line break, NULL and empty arguments, and letters beyond ASCII (${placed.length ? placed.join("; ") : "all as wanted"})`);
 
     // Review pass 2. The helper is held to the pass's own code. For a text and a quote as a model types it, the run
     // the pass records (evidenceIn, then ownWords) is found by the helper in the text it was taken from, at the run's
@@ -26374,6 +26386,23 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     assert(shownPlain.shown_by_in_text && shownPlain.shown_by_before === " the beacon\t" && !shownFold.newer_edited && shownFold.shown_by === "went  out" && shownFold.shown_by_in_text && shownFold.shown_by_before === null
         && shownFold.statement_in_text && shownFold.statement_before === "[146] ",
       `showing words recorded with a run of two spaces are still in their text once it is wrapped again, read through the fold of both (${shownFold.newer_edited}, ${shownFold.shown_by_in_text}, ${shownFold.shown_by_before})`);
+    // Review pass 7. White space at a quote's own ends, which 151's CHECK admits and a raw caller's row can carry.
+    // The listing's catalog comment says a quote is read with "white space at either end folded", and no row held
+    // it: with the trim taken out of either arm every row passed. What the listing does with such a quote, as it
+    // stands. In a text that has not moved it is shown where its characters stand, its own spaces among them. Once
+    // the text has moved it is asked for whole words as recorded, which a letter beside its space fails; then it is
+    // read through the fold, its ends trimmed, and is still in its text, with no context, though the text holds its
+    // characters as they were. Whether a row may carry such a quote, and how one is read, is SMD-4529's.
+    const ENDS_O = await cap("[146] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[146] ends: status the count is 52 by June", 137);
+    const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[146] reason ends");
+    const endsUnmoved = await quotesOf(pEnds);
+    await edit(ENDS_O, "[146] ends: plan the count stands at 40 now, and the rest (checked)");
+    await edit(ENDS_N, "[146] ends: status the count is 52 by June (checked)");
+    const endsRow = byId(await list("pending", 100, JUDGE)).get(pEnds), endsMoved = await quotesOf(pEnds);
+    assert(endsRow?.statement === " the count stands at 40 " && endsRow.shown_by === " the count is 52 "
+        && endsUnmoved === JSON.stringify([true, "] ends: plan", "now, and the", true, "ends: status", "by June"])
+        && endsRow.older_edited && endsRow.newer_edited && endsMoved === JSON.stringify([true, null, null, true, null, null]),
+      `a statement and showing words recorded with white space at both ends are shown in their unmoved texts where their characters stand, and once each text has moved are read through the fold with the white space at either end folded: still in their texts, with no context (${endsUnmoved} → ${endsMoved})`);
     // Review pass 4. Whether a thought's text goes on beyond its head, at the edge: a text of 200 characters does
     // not, and one of 201 does, by the text's own length (the longer one holds a run of two spaces, so its fold
     // is 200 long: the fold's length said nothing followed).
