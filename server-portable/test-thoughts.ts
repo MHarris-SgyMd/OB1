@@ -3131,7 +3131,7 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       const asked: number[] = [];
       let byDefault: Awaited<ReturnType<typeof probeProvider>> = null;
       try {
-        // Only the bound asked for is cut short: any other caller keeps its own (review pass 5).
+        // Only production's 2.5 s is cut short: any other caller keeps its own (review pass 5).
         AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms === 2500 ? 1 : ms); };
         byDefault = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
       } finally { AbortSignal.timeout = realTimeout; }
@@ -3350,7 +3350,8 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       const spent = calls, gets = modelsHits - seenModels, limit = allowed(since);
       const rounds = getsAtCall.slice(0, spent).map((m) => m - seenModels);
       const st = h.state();
-      assert(st.status === "unreachable" && st.clears === "call" && spent >= 2 && spent <= limit && (gets === spent || gets === spent + 1) && rounds.every((g, i) => g === i + 1), `a call's timeout stands while the call-shaped probe fails, one an interval, each after a GET /models that answered (${JSON.stringify(st)}; ${spent} call(s), at most ${limit}, ${gets} GET, the calls after GETs ${JSON.stringify(rounds)})`);
+      assert(st.status === "unreachable" && st.clears === "call" && spent >= 2 && spent <= limit && (gets === spent || gets === spent + 1) && rounds.every((g, i) => g === i + 1),
+        `a call's timeout stands while the call-shaped probe fails, one an interval, each after a GET /models that answered (${JSON.stringify(st)}; ${spent} call(s), at most ${limit}, ${gets} GET, the calls after GETs ${JSON.stringify(rounds)})`);
       failing = false;
       assert(await until(() => h.state().status === "answering", 1500), "…and the provider back, the next call-shaped probe ends it");
       const after = calls;
@@ -3459,7 +3460,7 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     loop3.stop();
     await sleep(7 * INTERVAL_MS);
     // Both silent probes ended at their own bounds, 1.5 s and 1 s, not at
-    // production's 2.5 s (review passes 2 and 3): each socket's life against
+    // production's 2.5 s (review passes 2 to 5): each socket's life against
     // its own, 0.7 s and 1 s late allowed. A life runs from the listener's
     // open, after the probe's clock started, so it reads short by the connect
     // (up to 103 ms seen); one left at 2.5 s fails unless its connect takes
@@ -3471,10 +3472,10 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     assert(lives.length === 2 && life2 < 2200 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 1 s)`);
   }
 
-  // Production's own clocks, no test setting (SMD-4715 review pass 1: every
-  // row above passes its own): a closing listener's first probe at start, the
-  // next a whole second after the first ends (990–1450 ms: 0.45 s late
-  // allowed), each asking for a 2.5 s bound.
+  // Production's own clocks, no test setting (SMD-4715 review pass 1: each
+  // timed loop row above sets its own): a closing listener's first probe at
+  // start, the next a whole second after the first ends (990–1450 ms: 0.45 s
+  // late allowed), each asking for a 2.5 s bound.
   // A pace in the wrong unit, one 1.5 times slow (review pass 3: main's rows
   // caught that), or a first probe an interval late, fails it.
   {
@@ -3483,10 +3484,10 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const realTimeout = AbortSignal.timeout;
     const asked: number[] = [];
-    // Watched inside the try, so a throw restores it (review pass 2). It
-    // counts every caller: nothing else in the suite asks for one meanwhile.
     const since = performance.now();
     let loop: { stop: () => void } | undefined;
+    // Watched inside the try, so a throw restores it (review pass 2). It
+    // counts every caller: nothing else in the suite asks for one meanwhile.
     try {
       AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms); };
       loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
@@ -3497,8 +3498,9 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       `production's pace: a probe at start, the next a second on, each bounded at 2.5 s (the first at ${Math.round(first)} ms, the next ${Math.round(gap)} ms after; bounds ${JSON.stringify(asked)})`);
   }
 
-  // A test clock that is no positive number of milliseconds throws (review
-  // pass 3): a 0 would re-probe at once, a bad bound read as an outage.
+  // A test clock that is no whole number of milliseconds a timer can hold
+  // throws (review pass 3): a 0 would re-probe at once, a bad bound read as an
+  // outage.
   {
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const ep = () => ({ base: "http://127.0.0.1:9/v1" }) as never;

@@ -275,8 +275,8 @@ export function probeClears(s: ProviderState): boolean {
  * loop runs (0 is off, whatever `intervalMs` says) and is what `reprobeS`
  * reports. Nothing else passes them. Each, when given, must be a whole
  * number of milliseconds a timer can hold: a 0 would re-probe at once, and
- * a bad bound would read as an outage, so either throws (probeProvider's
- * promise rejects).
+ * a bad bound would read as an outage, so either throws at the start
+ * (probeProvider, given a bad `timeoutMs`, returns a rejected promise).
  */
 export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown>; intervalMs?: number; probeTimeoutMs?: number }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
   testClock("intervalMs", opts.intervalMs);
