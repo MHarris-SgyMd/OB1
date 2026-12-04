@@ -59,14 +59,14 @@
  * client that may refresh, signs the operator in for it with
  * `offline_access`, refreshes once (so the token it holds is one the server
  * took: `--refused` has its control), and prints its id and refresh token as
- * JSON, for CI to revoke its grant on the GUI's page. Before it prints, it
- * reads the grant's id from the admin listener (the GUI's secret from the
- * container's environment) and holds both access tokens to it: each names
- * the grant by the SHA-256 of that id, as base64url, and neither carries the
- * id (SMD-4493). That read is from 127.0.0.1, the
- * address `--admin` dials, and each `--admin` run counts five failures
- * toward that address's 20 in 15 minutes. So four `--admin` runs on one
- * server with no restart between reach the limit: the fourth is turned away
+ * JSON, for CI to revoke its grant on the GUI's page. Before it prints,
+ * it reads the grant's id from the admin listener (the GUI's secret from
+ * the container's environment) and holds both access tokens to it: each
+ * names the grant by the SHA-256 of that id, as base64url, and neither
+ * carries the id (SMD-4493). That read is from 127.0.0.1, the address
+ * `--admin` dials, and each `--admin` run counts five failures toward
+ * that address's 20 in 15 minutes. So four `--admin` runs on one server
+ * with no restart between reach the limit: the fourth is turned away
  * (429), and so is a `--hold-grant` after it. `--admin` holds the admin
  * listener (admin.ts, on 3001) to its rules: no credential, another
  * client's own and a wrong secret are 401, the GUI's lists the grants, and the

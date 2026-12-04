@@ -864,6 +864,11 @@ async function audiences(c: Ctx, mcpToken: string | undefined, guiToken: string 
   row("A8 every token issued with no brain scope is refused where it is presented", a8, `${results.join("; ")}; issued ${issuedKeys.join(", ") || "none"} (this candidate: ${wantIssued.join(", ")})`);
 }
 
+/** What an access token says of its grant: the claim's name written out, not read from the layout, since it is what the MCP server is to read, and a change to it fails the rows below. */
+const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
+/** Whether a value has the digest's shape, 43 characters of base64url. A grant's id has it too: these rows hold the shape, and --hold-grant the value. */
+const digestShaped = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+
 /**
  * The deploy's own rules (SMD-2286), the winner's alone, not criteria of the
  * comparison: refresh rotation is the server's setting, not the library's
@@ -877,11 +882,6 @@ async function audiences(c: Ctx, mcpToken: string | undefined, guiToken: string 
  * can be read: deploy/auth/restart-check.ts --hold-grant, on the deploy's
  * own stack.
  */
-/** What an access token says of its grant: the claim's name written out, not read from the layout, since it is what the MCP server is to read, and a change to it fails the rows below. */
-const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
-/** Whether a value has the digest's shape, 43 characters of base64url. A grant's id has it too: these rows hold the shape, and --hold-grant the value. */
-const digestShaped = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
-
 async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefined) {
   const { L, meta, env } = c;
   const P1 = "P1 rotation is the deploy's: a confidential client's refresh token rotates too (the library's default would keep it)";
@@ -937,10 +937,9 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
   }
   const tier = grantOf(canary.accessToken);
   const traded = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api("") }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
-  const digest = digestShaped;
   // Never the value: a wrong build's claim could hold the grant's id.
-  const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `no string (${typeof v})`);
-  const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && digest(tier) && tier !== g1 && tier !== other && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
+  const said = (v: unknown) => (v === undefined ? "none" : digestShaped(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `no string (${typeof v})`);
+  const p4 = digestShaped(g1) && g2 === g1 && digestShaped(other) && other !== g1 && digestShaped(tier) && tier !== g1 && tier !== other && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
   row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other !== undefined && other === g1 ? "the same as theirs" : said(other)}; the canary tier's ${tier !== undefined && (tier === g1 || tier === other) ? "the same as another grant's" : said(tier)}; exchanged (${errOf(traded).trim()}) ${said(grantOf(traded.body.access_token))}`);
 }
 
@@ -974,7 +973,6 @@ async function sharing(c: Ctx) {
       if (t.status !== 200) throw new Error(`a code answered ${errOf(t)}`);
       return grantOf(t.body.access_token);
     };
-    const digest = digestShaped;
     /** One client through one browser twice, then through another: whether the values are as they should be, and the pages of the second sign-in. */
     const three = async (id: string, redirect: string) => {
       const one = new Browser(env.OB1_AUTH_OPERATOR_PASSWORD);
@@ -983,7 +981,7 @@ async function sharing(c: Ctx) {
       const second = await signIn(one, id, redirect);
       const pages = one.prompts.slice(shown).join("→") || "no page";
       const other = await signIn(new Browser(env.OB1_AUTH_OPERATOR_PASSWORD), id, redirect);
-      return { ok: digest(first) && second === first && digest(other) && other !== first, said: `${digest(first) ? "a digest" : "no digest"}, then ${!digest(second) ? "no digest" : second === first ? "the same" : "another"} after ${pages}, and through another browser ${digest(other) ? (other === first ? "the same" : "another") : "no digest"}` };
+      return { ok: digestShaped(first) && second === first && digestShaped(other) && other !== first, said: `${digestShaped(first) ? "a digest" : "no digest"}, then ${!digestShaped(second) ? "no digest" : second === first ? "the same" : "another"} after ${pages}, and through another browser ${digestShaped(other) ? (other === first ? "the same" : "another") : "no digest"}` };
     };
     const n = await three(native, NATIVE_REDIRECT);
     const w = await three(web, WEB_REDIRECT);
@@ -1161,7 +1159,7 @@ async function selfCheck(): Promise<number> {
   expect("a chain rotates until 30 days old and no further (so the 1 s floor never stretches it)", chainRotates(undefined, T) && chainRotates(T - 30 * DAY + 1, T) && !chainRotates(T - 30 * DAY, T) && !chainRotates(T - 31 * DAY, T));
   expect("the GUI stays the GUI beside services", W?.clients.gui?.kind === "gui");
   // What an access token says of its grant (SMD-4493): one for an MCP server names it by a digest, and no other token does.
-  // Two ids as the library makes them, 43 characters of base64url's alphabet in both cases, each with its digest by
+  // Two ids as the library makes them, 43 characters of base64url's alphabet in both letter cases, each with its digest by
   // openssl: a digest of an id lower-cased or cut short, or one digest for every id, is another value.
   const ID = "Ab-_0123456789abcdefghijklmnopqrstuvwxyzABC";
   const DIGEST = "2-KXFD3sUBInsds18WoZZKt7vBxtNM7g87HWkuuPZ2Y";
