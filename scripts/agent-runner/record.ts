@@ -167,9 +167,9 @@ export type RunRecord = {
   /**
    * When the publish's tries first stopped before their push (the check before publishing, or its renewal, unreadable),
    * uncounted (cut 3b-3c review pass 4), and when they last did (`publishStalledLast`, review pass 5): both cleared by a
-   * try that reaches its push. Step 0 hands the run back once the stops it saw span its bound (reconcile.ts
-   * PUBLISH_STALL_HOURS), so a lasting fault doesn't hold the ticket for good, and time with no tick (a weekend, the
-   * Mac asleep) never counts as a fault.
+   * try that reaches its push. Step 0 hands the run back once the stops it saw span its bound, a gap between two counting
+   * at most PUBLISH_STALL_GAP_HOURS (reconcile.ts PUBLISH_STALL_HOURS; review pass 6), so a lasting fault doesn't hold
+   * the ticket for good, and time with no tick (a weekend, the Mac asleep) isn't taken for a fault.
    */
   publishStalledSince?: string;
   publishStalledLast?: string;

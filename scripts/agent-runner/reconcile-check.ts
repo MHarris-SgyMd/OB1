@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_HOURS, PUBLISH_TRIES, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
+import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
@@ -1536,23 +1536,56 @@ export async function selfCheck(): Promise<number> {
       const ssx = withPub(deps(shutStall, {}, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(shutStall, OWED()).pub);
       await reconcile(ssx.d);
       ok(readRecord(shutStall.dir).outcome === "no-op" && updates(ssx.seq).length === 0 && comments(ssx.gqlCalls) === 0, "stalled past the bound on a ticket closed since: released and left, no Linear write (review pass 5)");
-      // Ticks with a clock that moves: the start is kept from the first stop, the last moves, and the run is handed back
-      // only once the stops it saw span the bound (review pass 5).
-      const moving = owedWorld((r) => { r.stop = { step: "precheck", final: false, acted: false, pushed: false, unsent: false }; });
-      const tickAt = async (h: number) => {
-        const mp = stubPub(moving, OWED("precheck", { leaseRenewed: false }));
-        const mx = withPub(deps(moving, {}, {}, [], {}, { prs: [] }), mp.pub);
-        mx.d.now = () => new Date(NOW + h * 3600_000);
-        await reconcile(mx.d);
-        return mp.calls.length;
+      // Ticks with a clock that moves: the start is kept from the first stop, the last moves, a gap counts at most
+      // PUBLISH_STALL_GAP_HOURS, and the run is handed back in the tick whose own failed try brings the stops it saw to
+      // the bound (review passes 5, 6).
+      const ticking = () => {
+        const w = owedWorld((r) => { r.stop = { step: "precheck", final: false, acted: false, pushed: false, unsent: false }; });
+        const at = async (h: number) => {
+          const mp = stubPub(w, OWED("precheck", { leaseRenewed: false }));
+          const mx = withPub(deps(w, {}, {}, [], {}, { prs: [] }), mp.pub);
+          mx.d.now = () => new Date(NOW + h * 3600_000);
+          await reconcile(mx.d);
+          lastTick = mx;
+          return mp.calls.length;
+        };
+        let lastTick: ReturnType<typeof deps> | null = null;
+        return { w, at, lastRelease: () => lastTick?.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "" };
       };
-      const t0 = await tickAt(0);
-      const t1 = await tickAt(24);
-      const t2 = await tickAt(49);
-      const mr = readRecord(moving.dir);
-      ok(t0 === 1 && t1 === 1 && t2 === 1 && mr.publishStalledSince === ago(0) && mr.publishStalledLast === new Date(NOW + 49 * 3600_000).toISOString() && mr.outcome === null, "three ticks stopping at the check: each tried, the start kept from the first, the last moved (review pass 5)");
-      const t3 = await tickAt(50);
-      ok(t3 === 0 && readRecord(moving.dir).outcome === "work-failure", "the next tick, the stops it saw spanning the bound: handed back without another try (review pass 5)");
+      const every4 = ticking();
+      let tried4 = 0;
+      for (let h = 0; h < PUBLISH_STALL_HOURS; h += 4) tried4 += await every4.at(h);
+      const r4 = readRecord(every4.w.dir);
+      ok(tried4 === PUBLISH_STALL_HOURS / 4 && r4.outcome === null && r4.publishStalledSince === ago(0) && r4.publishStalledLast === new Date(NOW + (PUBLISH_STALL_HOURS - 4) * 3600_000).toISOString(), "ticks every 4 hours stopping at the check: each tried, the start kept from the first, the last moved (review passes 5, 6)");
+      const last4 = await every4.at(PUBLISH_STALL_HOURS);
+      ok(last4 === 1 && readRecord(every4.w.dir).outcome === "work-failure" && readRecord(every4.w.dir).notes.some((n) => n.includes(`${PUBLISH_STALL_HOURS} hours`)) && every4.lastRelease().includes("the runner's tries didn't get it done"), "the tick whose own failed try brings the stops it saw to the bound: tried, then handed back that tick (review pass 6)");
+      const weekend = ticking();
+      await weekend.at(0);
+      await weekend.at(63);
+      const wk = readRecord(weekend.w.dir);
+      ok(wk.outcome === null && wk.publishStalledSince === new Date(NOW + (63 - PUBLISH_STALL_GAP_HOURS) * 3600_000).toISOString(), `a stop, a 63-hour weekend, a stop: the gap counts ${PUBLISH_STALL_GAP_HOURS} hours, its start moved on by the rest (review pass 6)`);
+      ok(await weekend.at(63.25) === 1 && readRecord(weekend.w.dir).outcome === null, "and the next tick is tried, not handed back (review pass 6)");
+      const sparse = ticking();
+      let ticks = 0;
+      for (let h = 0; readRecord(sparse.w.dir).outcome === null && ticks < 20; h += 20, ticks++) await sparse.at(h);
+      ok(readRecord(sparse.w.dir).outcome === "work-failure" && ticks === PUBLISH_STALL_HOURS / PUBLISH_STALL_GAP_HOURS + 1, `ticks 20 hours apart: each gap counts ${PUBLISH_STALL_GAP_HOURS} hours, so the stall ends after ${PUBLISH_STALL_HOURS / PUBLISH_STALL_GAP_HOURS + 1} failed tries, not two (review pass 6)`);
+      const diedTry = ticking();
+      await diedTry.at(0);
+      updateRecord(diedTry.w.dir, (r) => { r.stop = { step: "push", final: false, acted: false, pushed: false, unsent: false }; r.pushed = "maybe"; });
+      await diedTry.at(1);
+      ok(readRecord(diedTry.w.dir).publishStalledSince === new Date(NOW + 3600_000).toISOString(), "a stop after a counted try the runner stopped during starts the stall again (review pass 6)");
+      const aheadLast = stallWorld(ago(10), new Date(NOW + 50 * 3600_000).toISOString());
+      const alp = stubPub(aheadLast, OWED("precheck", { leaseRenewed: false }));
+      await reconcile(withPub(deps(aheadLast, {}, {}, [], {}, { prs: [] }), alp.pub).d);
+      ok(alp.calls.length === 1, "a last stop ahead of the clock: no stall, tried (review pass 6)");
+      for (const [what, g, outcome] of [["closed", { state: { name: "Done", type: "completed" } }, "no-op"], ["unreadable", { readFail: "down" as const }, null]] as const) {
+        const nb = stallWorld(ago(46), ago(2));
+        const nbp = stubPub(nb, OWED("precheck", { leaseRenewed: false }));
+        const nbx = withPub(deps(nb, {}, g, [], {}, { prs: [] }), nbp.pub);
+        nbx.d.now = () => new Date(NOW + 2 * 3600_000);
+        await reconcile(nbx.d);
+        ok(nbp.calls.length === 1 && readRecord(nb.dir).outcome === outcome && updates(nbx.seq).length === 0 && comments(nbx.gqlCalls) === 0, `its own failed try brings the stall to its bound, its ticket ${what}: ${outcome === null ? "left owed, settled next tick" : "released and left"}, no Linear write (review pass 6)`);
+      }
       const goneClaim = owedWorld((r) => { r.claimLost = { at: "t", why: "The brain has no such claim any more" }; });
       const gcx = withPub(deps(goneClaim, { release: "notfound" }, {}, [], {}, { prs: [] }), stubPub(goneClaim, OWED()).pub);
       await reconcile(gcx.d);
@@ -1624,10 +1657,10 @@ export async function selfCheck(): Promise<number> {
       const lhx2 = deps(liveHalf, {}, { state: { name: "Backlog", type: "backlog" } }, [], {}, { pr: "open", head: H });
       await reconcile(lhx2.d);
       ok(!lhx2.seq.includes("update:st-ip:-"), "the next tick doesn't owe it again (review pass 3)");
-      const half = owedWorld((r) => { r.pr = 31; });
+      const half = owedWorld((r) => { r.pr = 31; r.publishStalledSince = "2026-12-01T00:00:00.000Z"; r.publishStalledLast = "2026-12-01T06:00:00.000Z"; });
       const hx = deps(half, {}, {}, [], {}, { pr: "open", head: H });
       await reconcile(hx.d);
-      ok(!readRecord(half.dir).owed.some((o) => o.kind === "publish") && readRecord(half.dir).pushed === undefined && hx.seq.includes("gh:pr 31"), "a stop after publish.ts recorded its PR: the owed publish dropped, the run read as published (review pass 1)");
+      ok(!readRecord(half.dir).owed.some((o) => o.kind === "publish") && readRecord(half.dir).pushed === undefined && readRecord(half.dir).publishStalledSince === undefined && readRecord(half.dir).publishStalledLast === undefined && hx.seq.includes("gh:pr 31"), "a stop after publish.ts recorded its PR: the owed publish dropped, the run read as published (review pass 1)");
       const unread = owedWorld();
       const up = stubPub(unread, OWED());
       const ux = withPub(deps(unread, {}, {}, [], {}, { prs: "fail" }), up.pub);
