@@ -4080,7 +4080,7 @@ else {
       // function stands before it asks anything of a table, so a run of its own with that table standing printed the
       // same row, and one clause read it.
       let noFnUnread: { out: string }, noFnNoParts: { out: string }, noFnNoPartsOn: { out: string }, noPartsRecorded: { out: string }, noPartsUnrecorded: { out: string }, refusedBesideLedger: { out: string };
-      /** The partly settled migration as the tree names it (PR 3c-3): the read's last definer, which the remedy names last. */
+      /** The partly settled migration as the tree names it (PR 3c-3): the read's last definer, the remedy's one file where 162's read stands. */
       const PARTLY_SETTLED_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
       // This suite's brain keeps no ledger: plant one recording 149 (as [ledger] below plants 014's), removed after.
       const plantedLedger = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
@@ -4265,7 +4265,7 @@ else {
       // …and the helpers under the read. Every state above renames or closes 162's function, so the two helpers the
       // row's list also names were held by no row: taken off the list, every suite passed, and a brain whose helper
       // is away, where the validity call answers its mark not read, read ok. One away, then the other closed to the
-      // role, then both of one kind: each named, the two said apart, each with its own remedy.
+      // role, then one of each, then both of one kind: each named, the two said apart, each with its own remedy.
       const helperRun = async (make: string, undo: string): Promise<{ out: string } | null> => {
         await claims.unsafe(make);
         try { return await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } catch { return null; } finally { await claims.unsafe(undo); }

@@ -22,12 +22,13 @@ export type PartOther = { id: string; created_at: string | null; trust: string |
 /**
  * One accepted part standing on a thought: a statement of the thought that the other thought of a pair shows no
  * longer holds, or is done, as a reviewer accepted it. `statement` is the thought's own words, and `shownBy` the
- * other thought's, each as the part's row keeps them; `shownBy` is null where the read was asked for no words. `group` is what anything that acts on a part reads (151's
- * word_group), `word` the writer's label, kept as data. `otherIs`: which of the pair the other thought is, by capture
- * order. `holderEdited`: the thought's text has moved since the part was judged, the statement still in it.
- * `shownByInText`: the other thought's text says the words that show it, as written or as the fold reads them. When
- * a part stands, and how a text is asked for a quote, is the function's rule: 162's header, item 2, and its COMMENT
- * (PR 3c-1's review pass 4: the rule was written out here as well, one of a dozen copies to keep alike).
+ * other thought's, each as the part's row keeps them; `shownBy` is null where the read was asked for no words.
+ * `group` is what anything that acts on a part reads (151's word_group), `word` the writer's label, kept as data.
+ * `otherIs`: which of the pair the other thought is, by capture order. `holderEdited`: the thought's text has moved
+ * since the part was judged, the statement still in it. `shownByInText`: the other thought's text says the words
+ * that show it, as written or as the fold reads them. When a part stands, and how a text is asked for a quote, is
+ * the function's rule: 162's header, item 2, and its COMMENT (PR 3c-1's review pass 4: the rule was written out
+ * here as well, one of a dozen copies to keep alike).
  */
 export type PartOn = {
   id: string;
@@ -112,9 +113,10 @@ export const partsFailure = (e: unknown): string => {
  * has_table_privilege). Neither raises for a thing that is not there, and each finds its object as the statement
  * itself does. The privilege asked is the table's own SELECT, which the grant groups give. A role granted the
  * read's columns alone, by hand, is answered "ungranted" though the statement would read (review pass 6, run on
- * PostgreSQL 16 by the review: the question is stricter than the statement there, and the reason says so). Neither waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at
- * once). A table gone from under the function, which is made by hand and which preflight fails, is not told apart
- * here: the statement is sent and fails, as any other fault.
+ * PostgreSQL 16 by the review: the question is stricter than the statement there, and the reason says so). Neither
+ * waits on a lock held on the table (run on PostgreSQL 16 under ACCESS EXCLUSIVE: answered at once). A table gone
+ * from under the function, which is made by hand and which preflight fails, is not told apart here: the statement
+ * is sent and fails, as any other fault.
  *
  * PR 3c-1's review pass 5: the function is asked for by its name. It was asked for by its exact signature (to_regprocedure),
  * while the statement below is written to outlive a later file that widens it: two arguments given, columns by

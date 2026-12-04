@@ -3194,9 +3194,9 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
           // (151). The fact was read as the owner alone, and refused only under a role granted by hand.
           // Review pass 4: to the owner's own counts, as the proposals beside it are (it was held to "a queue was
           // read" by three clauses that cannot fail once one was). Review pass 5: what this clause holds is the
-          // grant, that the role's read answers. The table is empty here ([9b]'s parts went with their thoughts),
-          // so both counts are 0 and a read that swapped them passes: which status each count is, the preflight
-          // suite's queue row holds, over two pending parts and one stale.
+          // grant, that the role's read answers. The table is empty here (the parts made above went with their
+          // thoughts), so both counts are 0 and a read that swapped them passes: which status each count is, the
+          // preflight suite's queue row holds, over two pending parts and one stale.
           && f.settledParts?.pending === wantParts.pending && f.settledParts.stale === wantParts.stale,
         `a role granted capture and server alone reads the queue, the relations, what became of the findings posted and the settled parts' queue (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.settledParts)}, ${JSON.stringify(f.unread)})`);
     } finally {

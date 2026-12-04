@@ -25825,7 +25825,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
   try {
     // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
-    // comment, its four sentinels, and the index; and the helper it asks, beside it.
+    // comment, its four sentinels, and the index; and the two helpers it asks, beside it.
     const meta = await one<{ d: boolean; v: string; cols: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
@@ -25853,7 +25853,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
         // the page is folded. (That the places are asked once a row, and that the page keeps its order, were read
         // from the source too until review pass 2: rows below hold both by behaviour.)
         && /lower\(regexp_replace\(t\.content, '\\s\+', ' ', 'g'\)\) AS folded,[^;]*?\n\s+OFFSET 0\) y\n/.test(body)
-        // The pass's settle marker is one string here too, as in rebuild_derived and the settle ([74]).
+        // The pass's settle marker is one string here too, as in rebuild_derived and the settle ([61]).
         && body.split(`review_note LIKE '${PASS_SETTLED_PREFIX}%'`).length === 2
         && (await functionsNamed("ob1_quote_place")) === 1 && lastDefinerOf("ob1_quote_place") === file && place.d === false && place.v === "i" && place.par === "s" && place.lang === "plpgsql"
         && /ob1:a-quote-stands-as-whole-words/.test(place.src) && /ob1:an-end-the-pass-took-in-is-not-asked/.test(place.src) && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(placeComment)
@@ -26295,8 +26295,8 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
         && arms[0].words.join() === PART_WORDS.slice(0, 4).join() && arms[1].words.join() === PART_WORDS.slice(4).join(),
       `151's CHECK on a part's word names the pass's eight in its order, and its group column files the first four under the listing's first group and the last four under its second (${quoted(wordCheck).join()}; ${arms.map((a) => `${a.group}: ${a.words.join(" ")}`).join("; ")})`);
 
-    // The listing asks that rule of each text as it stands. A context that reaches its text's edge exactly is not
-    // cut; a statement the text says first inside a longer word is shown at its first place as whole words.
+    // The listing asks ob1_quote_place's rule of each text as it stands. A context that reaches its text's edge exactly
+    // is not cut; a statement the text says first inside a longer word is shown at its first place as whole words.
     const WO = await cap("[146] It is Compatible with PostgreSQL 16 on the fleet. The count is 5 today. Untested on staging; later tested on staging.", 96);
     const WN = await cap("[146] the fleet moved to PostgreSQL 17 and the count rose", 97);
     const pW1 = await part(WO, WN, "older", "Compatible with PostgreSQL 16", "moved to PostgreSQL 17", "updates", "[146] reason W1");
@@ -27144,8 +27144,8 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
     // Review pass 1: no piece is a span of anything. The mark's read is its code whole, under comment lines that are
     // comment lines (a statement put in above `IF r_part THEN` was inside a `[\s\S]*?` and passed, a contested thought
     // then reading unknown past fifty ids); the key is its line whole; the comment's sentence is the sentence. And
-    // four pieces more since the answer is gathered in an array and made JSON once.
-    // Review pass 2: the read is in a block of its own, under five comment lines that name the files by number.
+    // three pieces more since the answer is gathered in an array and made JSON once.
+    // Review pass 2: the read is in a block of its own, under comment lines that name the files by number.
     // Review pass 5: the read is made after the loop, so the loop is the stale parts' file's own but for the
     // gathering, and the mark is two pieces: its declarations, and after the loop its read with the answer's
     // making, where each found thought takes its key. (Read first, it gave up on a lock and the loop then waited
@@ -27457,7 +27457,7 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
       `the envelope says which it was, by the state Postgres gave and its words: a function away (the read's or the helper's), EXECUTE refused, a lock's timeout; a statement's timeout under the read fails the call, as any other failure does; and an answer whose mark was read has no such key (${why.map((w) => w.slice(0, 44)).join(" | ")})`);
 
     // Review pass 3. One read for the call, behind an IF of its own, held by counting the read's calls. (Eleven clauses
-    // read the function's source for it, and each is a clause of the comparison with the stale parts' file below. And
+    // read the function's source for it, and each is a clause of the comparison with the stale parts' file above. And
     // since review pass 2's block answers a refused read, the role's rows above pass with the read moved out of its
     // IF: a role that may not read the parts then pays a refused read and a rolled-back subtransaction at every
     // call, and no row said so.) 162's read is replaced by a copy that counts its calls and answers as the shipped

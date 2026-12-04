@@ -134,7 +134,7 @@ function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | nul
  * HIT_LABELS, the board's open tickets to BOARD_SHOWN and every title to BOARD_TITLE, the settled ones past
  * OTHERS_TITLED by key and status alone; what was left out said in one `trimmed` gap. A metadata item or a settled
  * statement cut short ends in an ellipsis and is counted in no gap, and a kept statement is read as one line (the
- * header above; review pass 4: this still said every cut is in the gap and nothing else changes). Nothing else does.
+ * header above; review pass 4: this still said every cut is in the gap and nothing else changes). Nothing else changes.
  */
 export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge: Omit<PlanContextResult["knowledge"], "hits"> & { hits: SearchHit[] } }): PlanContextResult {
   const trimmed: PlanTrimmed = { gap: "trimmed", hitText: 0, labels: 0, boardLabels: 0, tickets: 0, titles: 0, unlisted: 0 };
