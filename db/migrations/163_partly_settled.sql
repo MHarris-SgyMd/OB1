@@ -81,7 +81,12 @@
 --     read the table, and a call that waited answers whole. One state still
 --     answers at once with the mark not read: a lock held on settled_parts,
 --     and a call whose thoughts have no part's lineage row for the loop to
---     read. A call that found no thought makes no read of the parts and
+--     read. That is a role's that reads the lineage. The loop reads
+--     settled_parts in its freshness arm alone, so for a role that does not
+--     read the lineage's tables, as a server's granted the capture and
+--     server groups does not, every call under that lock answers so
+--     (review pass 7).
+--     A call that found no thought makes no read of the parts and
 --     waits on no lock of theirs (review pass 6), as under 154's body. And
 --     the call takes its locks in 154's order, settled_parts
 --     where the loop's arm reads it and else last. Made first, the read took
@@ -136,8 +141,11 @@
 --   thought before it keeps the first few. The third code review ran a
 --   hundred thoughts of 6,000 characters with a hundred accepted parts
 --   each, on PGlite: 2.6 times 154's body (SMD-4643).
---   The block around the read is one subtransaction a call, which these
---   figures include: one thought read the same with it as without.
+--   The block around the read is one subtransaction a call that found a
+--   thought, which these figures include: one thought read the same with
+--   it as without. A call that found none enters no block (review pass 7:
+--   this said "a call", which held until review pass 6 put the read under
+--   that test).
 --   Those figures are of the body that made the read before its loop and
 --   wrote the key in it. Since review pass 5 the read is made after the
 --   loop and the mark set where the answer is made, one jsonb_set a found
@@ -146,6 +154,19 @@
 --   no thought holds a part, 12.1 ms against 11.9 ms, and 154's 14.5 ms;
 --   with five accepted parts on each, 40.3 ms against 40.0 ms, and 154's
 --   25.4 ms. The two answer the same text.
+--   None of those is the dearest shape, the 2.6 times above among them
+--   (review pass 7: this section priced one arm of 162's read and not the
+--   dearer). Where the other thought's text no longer holds a part's words
+--   as written, 162 folds and fingerprints that thought's whole text, once
+--   for each such part. The seventh review ran a hundred thoughts with
+--   five parts each, all shown by one thought of 20,449 characters, on
+--   PostgreSQL 16: 2.1 times 154's body as judged (73 ms against 35), and
+--   23.8 times (669 ms against 28) with that thought re-wrapped so that a
+--   line break falls inside each quoted run of words, no word changed and
+--   every part still shown; at 60,001 characters 56 times (1,603 ms
+--   against 29), and one thought asked alone 18 times (16.3 ms against
+--   0.9). Its runs, at a load of 11 to 13: read the ratios. The cost is
+--   162's read's, paid by fetch and the pages since that file (SMD-4643).
 --
 -- Prerequisites
 --   149 (thought_validity and everything it reads), 151 (settled_parts) and

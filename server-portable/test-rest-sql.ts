@@ -4311,9 +4311,12 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
     const missingNotes = (awayMcp?.text ?? "").split("\n").filter((l) => l.startsWith("Partly settled not read"));
     assert(awayRest?.status === 200 && JSON.stringify(awayRest.body.settledUnread) === '["missing"]' && awayThoughts.length === 2 && awayThoughts.every((t) => t.validity?.settled === null && t.validity.settledMore === 0)
         && awayThoughts[0].validity?.state === "contested" && awayMcp !== null && !awayMcp.isError && JSON.stringify(awayMcp.sc.settledUnread) === '["missing"]'
-        && missingNotes.length === 1 && missingNotes[0].includes("is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back.") && !missingNotes[0].includes("EXECUTE") && !missingNotes[0].includes("lock")
+        && missingNotes.length === 1 && missingNotes[0].includes("is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back, with the server and every worker stopped.") && !missingNotes[0].includes("EXECUTE") && !missingNotes[0].includes("lock")
+        // PR 3c-3's review pass 7: the MCP reply's value carries that note too, as settledNotes; REST's value, the
+        // core's, has no such key, and nor has the MCP value where the mark was read.
+        && JSON.stringify(awayMcp.sc.settledNotes) === JSON.stringify(missingNotes) && !("settledNotes" in awayRest.body) && !("settledNotes" in markMcp.sc)
         && backRest.status === 200 && !("settledUnread" in backRest.body) && ((backRest.body.thoughts ?? []) as M28[])[0]?.validity?.settled?.length === 1,
-      `with the brain's read of the parts away, both doors answer the thoughts with the mark not read and say why by its cause, the value as a word and the reply as that cause's note alone; the read back, the value names no cause and the mark is read (${awayRest?.status} ${JSON.stringify(awayRest?.body.settledUnread)} ${missingNotes.length} note(s)${awayFault ? `; faulted: ${awayFault.slice(0, 80)}` : ""})`);
+      `with the brain's read of the parts away, both doors answer the thoughts with the mark not read and say why by its cause, the value as a word and the reply as that cause's note alone, in its text and in its value's settledNotes; the read back, the value names no cause and the mark is read (${awayRest?.status} ${JSON.stringify(awayRest?.body.settledUnread)} ${missingNotes.length} note(s)${awayFault ? `; faulted: ${awayFault.slice(0, 80)}` : ""})`);
 
     // A verification's record carries its time in the API's form ('…Z'), not jsonb's '+00:00' (review pass 2).
     const spec28 = await ins("[28] validity: the spec");

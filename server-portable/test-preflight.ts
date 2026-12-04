@@ -4275,12 +4275,28 @@ else {
       const awayAndClosed = await helperRun("ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_away_pf; REVOKE EXECUTE ON FUNCTION settled_parts_on(uuid[], int) FROM PUBLIC",
         "ALTER FUNCTION ob1_quote_place_away_pf(text, text) RENAME TO ob1_quote_place; GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int) TO PUBLIC");
       const CANNOT_RUN = "thought_validity present, but the read under its partly settled mark cannot run: ";
-      assert(helperAway !== null && validityLine(helperAway.out).includes(`${CANNOT_RUN}ob1_quote_place(text, text) missing. `) && fix(helperAway.out, "validity").includes(`db/migrations/${MARK_ON_FILE}`)
+      // PR 3c-3's review pass 7: "the files that make it" are two, 161's for the helper and the read's own, and the
+      // row asked for the second alone; and the grant's remedy is read to its end (to the command's end, its last
+      // sentence could go with every row passing).
+      assert(helperAway !== null && validityLine(helperAway.out).includes(`${CANNOT_RUN}ob1_quote_place(text, text) missing. `) && fix(helperAway.out, "validity").includes(`_parts_listing.sql, then db/migrations/${MARK_ON_FILE}`)
+             && helperClosed !== null && fix(helperClosed.out, "validity").trim() === "→ Grant the server's role EXECUTE on what is closed to it (GRANT EXECUTE ON FUNCTION <name> TO <role>): a function is PUBLIC's to run unless a REVOKE took that away."
              && helperClosed !== null && validityLine(helperClosed.out).includes(`${CANNOT_RUN}ob1_part_quote_place(text, text, boolean) closed to the server's role. `) && fix(helperClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>")
              && !fix(helperClosed.out, "validity").includes("db/migrations/")
              && awayAndClosed !== null && validityLine(awayAndClosed.out).includes(`${CANNOT_RUN}ob1_quote_place(text, text) missing; settled_parts_on(uuid[], int) closed to the server's role. `)
              && fix(awayAndClosed.out, "validity").includes(`db/migrations/${MARK_ON_FILE}`) && fix(awayAndClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>"),
         `…and a helper under the read away or closed is named as the read's own function is: one missing with the files that make it, one closed with the grant alone, and one of each said apart with both remedies (${helperAway ? validityLine(helperAway.out).slice(60, 190) : "preflight did not run"} | ${awayAndClosed ? validityLine(awayAndClosed.out).slice(60, 230) : "preflight did not run"})`);
+      // PR 3c-3's review pass 7: "then both of one kind", which the comment above promised and no run made: the third
+      // run is one of each. So each list was held for one function: a row that named the first function away of
+      // several, or the first closed, passed, and so did one that gave the grant's remedy whenever the read cannot
+      // run, with nothing closed. Two away, two closed, and no grant where a function is only away.
+      const twoAway = await helperRun("ALTER FUNCTION ob1_part_quote_place(text, text, boolean) RENAME TO ob1_part_quote_place_away_pf; ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_away_pf",
+        "ALTER FUNCTION ob1_part_quote_place_away_pf(text, text, boolean) RENAME TO ob1_part_quote_place; ALTER FUNCTION ob1_quote_place_away_pf(text, text) RENAME TO ob1_quote_place");
+      const twoClosed = await helperRun("REVOKE EXECUTE ON FUNCTION settled_parts_on(uuid[], int), ob1_quote_place(text, text) FROM PUBLIC", "GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int), ob1_quote_place(text, text) TO PUBLIC");
+      assert(twoAway !== null && validityLine(twoAway.out).includes(`${CANNOT_RUN}ob1_part_quote_place(text, text, boolean), ob1_quote_place(text, text) missing. `) && fix(twoAway.out, "validity").includes(`db/migrations/${MARK_ON_FILE}`)
+             && !fix(twoAway.out, "validity").includes("GRANT EXECUTE") && helperAway !== null && !fix(helperAway.out, "validity").includes("GRANT EXECUTE")
+             && twoClosed !== null && validityLine(twoClosed.out).includes(`${CANNOT_RUN}settled_parts_on(uuid[], int), ob1_quote_place(text, text) closed to the server's role. `)
+             && fix(twoClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>") && !fix(twoClosed.out, "validity").includes("db/migrations/"),
+        `…and both of one kind: two functions away are each named, with the files and no grant, as one away has none; two closed are each named, with the grant and no file (${twoAway ? validityLine(twoAway.out).slice(60, 200) : "preflight did not run"} | ${twoClosed ? validityLine(twoClosed.out).slice(60, 200) : "preflight did not run"})`);
       // …and the warning is for a thought_validity that carries the mark. A read from before it (a brain between the
       // parts' table and the mark's file), with 162's function away, has no mark to read: its row is ok. A function
       // of that name without the mark's sentinel stands in for the older read here.

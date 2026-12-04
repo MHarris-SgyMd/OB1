@@ -2086,7 +2086,8 @@ REST and MCP alike:
   - **No `settled` key, beside a `settledMore` of 0,** says the brain's read carries no
     mark: its `thought_validity` is from before 163. Where 163 isn't applied a plain
     `migrate.ts` run applies it. Where an earlier file's read was applied by hand over
-    it, `migrate.ts --reapply` runs every file again: a plain run skips a recorded file.
+    it, `migrate.ts --reapply` runs every file again, with the server and every worker
+    stopped: a plain run skips a recorded file.
     A REST core from before the mark sends neither key. MCP's text tells the two apart,
     and names no migrator command for an older core (review pass 3).
   - **MCP's text** puts `, partly settled (N parts)` after the state, gives a line to
@@ -2103,6 +2104,16 @@ REST and MCP alike:
     that shows it: the mark carries that thought's id alone. A part whose id, or whose
     showing thought's id, is no id in lower case makes the mark a shape this server does
     not read, as on a page (review pass 6: a text was enough, and an empty one printed).
+    So does a count of more parts beside none listed, as on a page and on `fetch` (review
+    pass 7: it was counted, "2 parts" of which the value lists none). Each mark stands
+    beside the thought it is of, as on a page: `(edited since judged)` with the
+    statement, before "shown by", and the showing thought's after its id.
+  - **`settledNotes`**, in MCP's value alone, carries the notes the text says for a mark
+    that wasn't read, in the order said; absent where none is said (review pass 7). Three
+    clients hand a model the value and not the text (`render.ts`'s head): the text alone
+    had each remedy, and the three causes only the reply tells (a value that names no
+    cause, a REST core from before the mark, a mark of a shape this server does not
+    read). REST's value has no such key.
 - **The records keep the database's keys** (`superseded_by`, `checkpoint_reads`,
   `produced_by`), as the record's shape names them; a judge's number carries
   `calibrated: false`, and a record's `at` is in the API's time form.

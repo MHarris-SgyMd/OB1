@@ -6155,6 +6155,15 @@ state once the parts' store lands.
   | `settled_parts` | 207 ms, the mark not read (55P03) | 1,513 ms, the mark read |
   | `thoughts` | 1,520 ms, the mark read | 1,521 ms, the mark read |
 
+  The cells are a role's that reads the lineage, the owner's here (review
+  pass 7: the table did not say whose). The loop reads `settled_parts` in its
+  freshness arm alone, which a role enters only where it reads the lineage's
+  tables. A server's role granted `--groups capture,server` does not: neither
+  group holds `thought_entities` or `ob1_entity_edges`. Such a role has the
+  first row's first cell for every thought. The seventh review ran one: 206
+  and 211 ms and the mark not read, for a thought with a part's lineage row
+  (its runs).
+
   A call that found no thought, an id that is none or a list with no id,
   reads no part and waits on no lock of the parts' table, as under 154's
   body (review pass 6). The sixth review ran the body that read for it: under
@@ -6200,6 +6209,20 @@ state once the parts' store lands.
     thought holds a part, and 40.3 ms against 40.0 ms with five accepted
     parts on each; 154's body took 14.5 ms and 25.4 ms. The two answer the
     same text.
+  - **None of those is the dearest shape** (review pass 7: this priced one
+    arm of 162's read and not the dearer). Where the other thought's text no
+    longer holds a part's words as written, 162 folds and fingerprints that
+    thought's whole text, once for each such part. The seventh review ran a
+    hundred thoughts with five parts each, all shown by one thought of
+    20,449 characters, on PostgreSQL 16: 2.1 times 154's body as judged
+    (73 ms against 35), and 23.8 times (669 ms against 28) with that thought
+    re-wrapped so that a line break falls inside each quoted run of words,
+    no word changed and every part still shown. At 60,001 characters it was
+    56 times (1,603 ms against 29), and one thought asked alone 18 times
+    (16.3 ms against 0.9). A re-wrap that breaks no quote cost nothing more.
+    Those are its runs, at a load of 11 to 13: read the ratios. The cost is
+    162's read's, which `fetch` and the pages have paid since that file
+    (SMD-4643).
 - **The `validity` operation gives it** as `settled` and `settledMore`
   (`server-portable/README.md`, Validity).
 

@@ -27103,9 +27103,15 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
   // three counts were retyped); and it names no count of the server's, which a change of fetch's bound would have
   // left wrong in every brain.
   const C_PARTS = /\bc_parts\s+constant\s+int\s*:=\s*(\d+)\s*;/.exec(readFileSync(join(MIGRATIONS, file), "utf8"))?.[1] ?? "no c_parts";
-  const MARK_SENTENCE = ` Since migration ${file.slice(0, 3)} (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (${onFile.slice(0, 3)}) reads them, at most ${C_PARTS} in the order its text says them with total counting them all (fetch shows more of a thought's, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope's settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read's 200 ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.`;
+  const markSentence = (lockMs: string) => ` Since migration ${file.slice(0, 3)} (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (${onFile.slice(0, 3)}) reads them, at most ${C_PARTS} in the order its text says them with total counting them all (fetch shows more of a thought's, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope's settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read's ${lockMs} ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.`;
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("thought_validity", "settled_parts_on", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
+  // Review pass 7: the bound that sentence names is the read's own setting, read from the catalog once the shipped
+  // read stands, as its count of parts is read from the file. It was typed here and in the comment, so a later
+  // carrier of the read with another bound left every brain's comment naming one the read no longer has, with
+  // this row passing.
+  const LOCK_MS = /lock_timeout=(\d+)ms/.exec(String((await one<{ c: unknown }>(`SELECT proconfig AS c FROM pg_proc WHERE oid = 'settled_parts_on(uuid[], int)'::regprocedure`)).c))?.[1] ?? "no lock_timeout";
+  const MARK_SENTENCE = markSentence(LOCK_MS);
   await db.exec(`DELETE FROM thoughts WHERE content LIKE '[148]%'`);
   await db.exec(`SELECT set_agent_kind('[148] op', 'operator')`);
 
@@ -27552,10 +27558,12 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     // Review pass 2's rows put these back themselves; here for a row that threw between its two halves. Before the
     // file is applied again (review pass 3: after it, where the file's own guard refused a schema without the read
-    // and nothing below it ran). The counting row's stand-in goes the same way.
+    // and nothing below it ran). The counting row's stand-in goes the same way. Review pass 7: so does the stand-in
+    // the lock's and the timeout's rows put under the read's name, should the statement that takes it away throw:
+    // the read was put back only where nothing stood under its name, and that stand-in does.
     await db.exec(`DO $$ BEGIN
       IF to_regprocedure('settled_parts_on_shipped(uuid[], int)') IS NOT NULL THEN EXECUTE 'DROP FUNCTION IF EXISTS settled_parts_on(uuid[], int)'; EXECUTE 'ALTER FUNCTION settled_parts_on_shipped(uuid[], int) RENAME TO settled_parts_on'; END IF;
-      IF to_regprocedure('settled_parts_on_away(uuid[], int)') IS NOT NULL AND to_regprocedure('settled_parts_on(uuid[], int)') IS NULL THEN EXECUTE 'ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on'; END IF;
+      IF to_regprocedure('settled_parts_on_away(uuid[], int)') IS NOT NULL THEN EXECUTE 'DROP FUNCTION IF EXISTS settled_parts_on(uuid[], int)'; EXECUTE 'ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on'; END IF;
       IF to_regprocedure('ob1_quote_place_away(text, text)') IS NOT NULL AND to_regprocedure('ob1_quote_place(text, text)') IS NULL THEN EXECUTE 'ALTER FUNCTION ob1_quote_place_away(text, text) RENAME TO ob1_quote_place'; END IF;
       IF to_regprocedure('settled_parts_on(uuid[], int)') IS NOT NULL THEN EXECUTE 'GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int) TO PUBLIC'; END IF;
       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_148_closed') THEN EXECUTE 'DROP OWNED BY ob1_148_closed'; EXECUTE 'DROP ROLE ob1_148_closed'; END IF;
