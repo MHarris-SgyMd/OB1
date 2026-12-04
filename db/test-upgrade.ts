@@ -8493,6 +8493,21 @@ console.log("\n[20cy] Migration 162: onto a populated brain at the file before i
          && madeWithout === "false/false" && withoutPlace === `${NEEDS}; this schema lacks ob1_quote_place(text, text)` && madeWithoutPlace === "false/false"
          && withoutPartPlace === `${NEEDS}; this schema lacks ob1_part_quote_place(text, text, boolean)` && madeWithoutPartPlace === "false/false",
     `without 151's settled_parts the file is refused by name, the table and its seven columns, and without either of 161's two helpers by that one's name; none makes the read or its index (${without}; ${withoutPlace}; ${withoutPartPlace}; ${madeWithout}, ${madeWithoutPlace}, ${madeWithoutPartPlace})`);
+  // Review pass 7. …and without 016's content_fingerprint_of, by which the read says a text has moved, and without
+  // thoughts.metadata, where it reads the other thought's trust: the guard's first name and its last. No leg took
+  // either away, though [7]'s comment cites this section for 016, and a guard that asked for neither passed the four
+  // sections that hold the cut (the review's two mutants). Both are taken at once, so the refusal names the two in
+  // the guard's order.
+  // A rename moves no row, and what the catalog ties to either (an index, a view, a default) follows it by id;
+  // nothing that names one in a body is called meanwhile.
+  await sql`ALTER FUNCTION content_fingerprint_of(text) RENAME TO content_fingerprint_of_away`;
+  await sql`ALTER TABLE thoughts RENAME COLUMN metadata TO metadata_away`;
+  const withoutRule = await apply162();
+  const madeWithoutRule = await made();
+  await sql`ALTER TABLE thoughts RENAME COLUMN metadata_away TO metadata`;
+  await sql`ALTER FUNCTION content_fingerprint_of_away(text) RENAME TO content_fingerprint_of`;
+  assert(withoutRule === `${NEEDS}; this schema lacks content_fingerprint_of(text), thoughts.metadata` && madeWithoutRule === "false/false" && (await parts()) === before,
+    `without 016's content_fingerprint_of and without thoughts.metadata the file is refused naming both, the function first; the read and its index are not made, and the parts are as they were (${withoutRule}; ${madeWithoutRule})`);
 
   const applied = await apply162();
   type On = { holder_id: string; id: string; statement: string; other_is: string; other_id: string; other_head: string; holder_edited: boolean; shown_by_in_text: boolean; place: number; total: number };

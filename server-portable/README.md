@@ -1202,14 +1202,19 @@ supersedes whole shows its parts all the same, and `fetch` does not name what su
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
-remembers for a minute that it could read, so neither sends a statement to fail at every fetch (review pass 4).
+remembers for a minute that it could read: a read the catalog rules out sends no statement to fail (review pass 4).
 It asks for the function by its name, so a brain whose later migration widened the read is still read; a read it
 rules out is the store's answer, not a fault of the store's operation; and it asks the catalog again only where
 a statement's failure may say its answer has changed, a function not there or a privilege refused (review pass 5),
 and once for the same failure: where the catalog still says the read can be made, as with EXECUTE revoked on the
-function or a helper of it gone, that failure does not ask it again within the minute (review pass 6). The grant
-it asks after is the table's own `SELECT`; a role granted the read's columns alone, by hand, is answered as
-ungranted.
+function or a helper of it gone, that failure does not ask it again within the minute (review pass 6). So a
+statement can still go out to fail, each with an ERROR line in the Postgres log: once where the brain changed
+under a store that remembered it could read; at every fetch while the catalog cannot name the cause, with one
+question a minute; and until the remembered minute ends where the cause changed under the same failure and the
+catalog could name it by now, as when a namesake of other arguments is dropped after the function, or the table's
+grant is taken after EXECUTE (review pass 7: this paragraph said neither state sends a statement to fail at every
+fetch). The fetch carries `settled: null` throughout. The grant it asks after is the table's own `SELECT`; a role
+granted the read's columns alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 

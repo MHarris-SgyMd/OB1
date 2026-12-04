@@ -6908,6 +6908,39 @@ console.log("\n[26] A provider call, a store operation and a job's body under sp
     await real.close().catch(() => {});
     const realSpan = named("countThoughts");
     assert(realSpan?.status.code === SpanStatusCode.ERROR && attrs(realSpan)["ob1.store"] === "sql" && !said().includes("u:pw"), `createStore's store spans its operations (${JSON.stringify(attrs(realSpan))})`);
+    // SMD-4446 PR 3c-1, review pass 7: the read of a thought's settled parts is one of the store's operations, and
+    // its two ends are two things to a collector. A read the catalog rules out is the store's answer: its span ends
+    // ok, and its point counts no fault. A statement that fails is thrown: its span is an error with the SQLSTATE,
+    // and its point is one the faults series counts. Review pass 5 wrote both sentences (parts-on.ts, the README)
+    // and no row held either: with the read's entry in store.ts's STORE_OPERATIONS turned false this suite passed
+    // whole (the review's run), the read's database call under no span and on no point. In a block of its own: its
+    // names are no other row's.
+    // The traced store is called by a type of the row's own: the row holds the span, not the read's arguments.
+    {
+      spans.reset();
+      const settledRead = tracedStore({
+        kind: "sql",
+        settledPartsAmong: async (ids: string[]) => {
+          if (ids[0] === "fails") throw Object.assign(new Error(`refused ${PLANTED}`), { name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "42883" });
+          return { unread: "no_function", parts: null };
+        },
+      } as unknown as import("./store.ts").ThoughtStore) as unknown as { settledPartsAmong: (ids: string[], per: number) => Promise<unknown> };
+      const settledEnds: string[] = [];
+      await withToolSpan("fetch", async () => {
+        settledEnds.push(await settledRead.settledPartsAmong(["ruled-out"], 20).then((answer) => JSON.stringify(answer), (e: { errno?: unknown } | null) => `thrown ${String(e?.errno)}`));
+        settledEnds.push(await settledRead.settledPartsAmong(["fails"], 20).then((answer) => JSON.stringify(answer), (e: { errno?: unknown } | null) => `thrown ${String(e?.errno)}`));
+      });
+      const fetchSpan = named("execute_tool fetch");
+      const settledOps = spans.getFinishedSpans().filter((span) => span.name === "settledPartsAmong");
+      const settledPoints = (await pointsOf("db.client.operation.duration")).filter((p) => p.attributes["db.operation.name"] === "settledPartsAmong");
+      const settledFaults = settledPoints.filter((p) => "error.type" in p.attributes);
+      assert(settledEnds.join(" | ") === '{"unread":"no_function","parts":null} | thrown 42883' && settledOps.length === 2
+          && settledOps.every((span) => span.kind === SpanKind.CLIENT && fetchSpan !== undefined && span.parentSpanContext?.spanId === fetchSpan.spanContext().spanId)
+          && JSON.stringify(attrs(settledOps[0])) === JSON.stringify({ "db.system.name": "postgresql", "db.operation.name": "settledPartsAmong", "ob1.store": "sql", "ob1.outcome": "ok" }) && settledOps[0].status.code !== SpanStatusCode.ERROR
+          && attrs(settledOps[1])["error.type"] === "42883" && attrs(settledOps[1])["db.response.status_code"] === "42883" && settledOps[1].status.code === SpanStatusCode.ERROR
+          && settledPoints.length === 2 && settledPoints.every((p) => p.value.count === 1) && settledFaults.length === 1 && settledFaults[0].attributes["error.type"] === "42883" && !said().includes(PLANTED),
+        `the read of a thought's settled parts is a store operation, a client span under its tool's and a point on db.client.operation.duration: a read the catalog rules out ends ok and counts no fault, and a statement that fails is an error with its SQLSTATE and a point the faults series counts, its message in neither (${settledEnds.join(" | ")}; ${JSON.stringify(settledOps.map(attrs))}; ${settledPoints.length} point(s), ${settledFaults.length} a fault)`);
+    }
 
     // A job's body starts a trace of its own, linked to the call that started it; what it does is its child.
     spans.reset();
@@ -11611,7 +11644,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && fetchedMarked.settled[0].shownBy === "the exporter shipped on Thursday" && fetchedMarked.settled[1].shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday`
       && fetchedMarked.settled[1].statement === "the count stands at 40" && JSON.stringify(fetchedMarked).split(INGESTED_NOTICE).length === 2 && hit!.settled[1].shownBy === "the exporter shipped on Thursday"
       && !("settledNote" in fetchedMarked) && plainFetch.title === "A title" && !("settled" in plainFetch) && !("settledNote" in plainFetch)
-      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two lasting causes).`
+      && unread.title === "[settled parts not read] A title" && unread.settled === null && unread.settledNote === `Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two usual lasting causes).`
       && fetchedOutside.title.startsWith("[ingested] [settled in part: 5] A title"),
     `fetch's reply: the title says how many parts stand, those shown and those not, after the other marks; the text is the thought's own; a thought of outside text that shows a part has its title marked and its words under the ingested notice, once, and no other's are; parts not read are said in the title and a note; a thought with none is as it was (${fetchedMarked.title} | ${unread.title} | ${fetchedOutside.title})`);
   // Review pass 3: the title's mark is one helper's, for a related thought and for the thought that shows a part.
