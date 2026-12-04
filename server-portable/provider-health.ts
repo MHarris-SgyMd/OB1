@@ -204,6 +204,11 @@ export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
   }
 }
 
+/** A test-only clock (SMD-4715), when given, is a positive number of milliseconds; anything else throws. */
+function testClock(name: string, ms: number | undefined): void {
+  if (ms !== undefined && !(Number.isFinite(ms) && ms > 0)) throw new RangeError(`${name} must be a positive number of milliseconds, not ${ms}`);
+}
+
 /**
  * One probe, as preflight's: GET /models, no credential, no redirect followed,
  * PROVIDER_PROBE_TIMEOUT_MS (`timeoutMs`, test-only, sets another bound for
@@ -215,6 +220,7 @@ export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
  * carry the URL.
  */
 export async function probeProvider(at: Pick<ProviderEndpoint, "base">, timeoutMs = PROVIDER_PROBE_TIMEOUT_MS): Promise<{ reason: string; detail: string } | null> {
+  testClock("timeoutMs", timeoutMs);
   try {
     const r = await fetch(`${at.base}/models`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
     await r.body?.cancel();
@@ -261,9 +267,13 @@ export function probeClears(s: ProviderState): boolean {
  * of `intervalS` whole seconds, and `probeTimeoutMs` bounds each GET /models
  * in place of PROVIDER_PROBE_TIMEOUT_MS. `intervalS` still says whether the
  * loop runs (0 is off, whatever `intervalMs` says) and is what `reprobeS`
- * reports. Nothing else passes them.
+ * reports. Nothing else passes them. Each, when given, must be a positive
+ * number of milliseconds: a 0 would re-probe at once, and a bad bound would
+ * read as an outage, so either throws.
  */
 export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown>; intervalMs?: number; probeTimeoutMs?: number }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
+  testClock("intervalMs", opts.intervalMs);
+  testClock("probeTimeoutMs", opts.probeTimeoutMs);
   const at = opts.endpoint();
   if (!probeable(at)) return { stop: () => {}, reprobeS: null, byCall: false };
   let stopped = false;

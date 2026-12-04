@@ -3059,10 +3059,11 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   // The loop's clocks at a test's length (SMD-4715). Production re-probes
   // every whole second at the least and bounds a probe at 2.5 s; the loop's
   // rows pace its timer at INTERVAL_MS (`intervalMs`, test-only) and bound a
-  // silent probe at their own (`probeTimeoutMs`), keeping each row's ratio to
-  // the interval. Timers never fire early, so a count that must be reached is
-  // waited for (`until`), and one that must not be passed is read against the
-  // time elapsed: n intervals since the loop started allow n + 1 probes.
+  // silent probe at their own (`probeTimeoutMs`). Timers never fire early, so
+  // a count that must be reached is waited for (`until`), and one that must
+  // not be passed is read against the time elapsed: n intervals since the
+  // loop started, or since an outage was set on a loop idle while answering,
+  // allow n + 1 probes.
   const INTERVAL_MS = 250;
   const allowed = (since: number) => Math.floor((performance.now() - since) / INTERVAL_MS) + 1;
 
@@ -3154,7 +3155,7 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       // Within 6 intervals of its coming up (review pass 1: 2.5 s was 10 at this pace; main's was 2.5 at 1 s).
       const upAt = performance.now();
       const cameUp = await until(() => h.state().status === "answering", 2500), upTook = performance.now() - upAt;
-      assert(cameUp && upTook <= 6 * INTERVAL_MS, `the provider comes up: a re-probe within the interval sees it (${JSON.stringify(h.state())}, ${Math.round(upTook)} ms)`);
+      assert(cameUp && upTook <= 6 * INTERVAL_MS, `the provider comes up: a re-probe within 6 intervals sees it (${JSON.stringify(h.state())}, ${Math.round(upTook)} ms)`);
       const reached = h.state();
       assert(reached.status === "answering" && reached.by === "probe", "…answering by the probe: reachable, nothing said of the calls (review pass 4)");
       assert(lines.length === 2 && /answers again/.test(lines[1]), `…one line down, one line back (${JSON.stringify(lines)})`);
@@ -3422,19 +3423,22 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const since = performance.now();
     const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
     // 2.5 intervals, as main's 2.5 s at 1 s; two probes waited for, and no
-    // more than the intervals allow. The second within 4 intervals of the
-    // first (review pass 1): a loop four times slow fails it.
+    // more than the intervals allow. The second within 3 intervals of the
+    // first (review passes 1 and 3): a loop four times slow fails it by an
+    // interval, whatever the probe's own time.
     await sleep(2.5 * INTERVAL_MS);
     await until(() => resetAt.length >= 2, 20 * INTERVAL_MS);
     const paced = resetAt.length, limit = allowed(since), gap = resetAt[1] - resetAt[0];
     loop.stop();
     closer.stop(true);
-    assert(paced >= 2 && paced <= limit && gap <= 4 * INTERVAL_MS && h.state().status === "unreachable", `an outage every probe: one probe an interval (${paced} probe(s), at most ${limit}; the first two ${Math.round(gap)} ms apart)`);
+    assert(paced >= 2 && paced <= limit && gap <= 3 * INTERVAL_MS && h.state().status === "unreachable", `an outage every probe: one probe an interval (${paced} probe(s), at most ${limit}; the first two ${Math.round(gap)} ms apart)`);
 
     // The silent provider's probe is bounded at 6 intervals (`probeTimeoutMs`),
     // well past the window of 3 (main: a 2.5 s bound, a 2.2 s window).
+    // Each socket's life is kept, by the order it opened (review pass 3).
     let open = 0, most = 0, opened = 0;
-    const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { open++; opened++; most = Math.max(most, open); }, close() { open--; }, data() {} } });
+    const openedAt = new Map<object, number>(), lives: { at: number; ms: number }[] = [];
+    const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { open++; opened++; most = Math.max(most, open); openedAt.set(sk, performance.now()); }, close(sk) { open--; const at = openedAt.get(sk) ?? 0; lives.push({ at, ms: performance.now() - at }); }, data() {} } });
     const h2 = createProviderHealth({ base: () => "x", log: () => {} });
     const loop2 = startProviderReprobe(h2, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 6 * INTERVAL_MS });
     await sleep(3 * INTERVAL_MS);
@@ -3450,18 +3454,22 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     loop3.stop();
     await sleep(5 * INTERVAL_MS);
     // Both silent probes ended at their own bounds, 1.5 s and 0.5 s, not at
-    // production's 2.5 s (review pass 2): by now about 2 s after the first
-    // began, allowed 1 s more, while one left at 2.5 s ends near 3.3 s.
-    const closed = await until(() => open === 0, 4 * INTERVAL_MS), stillOpen = open;
+    // production's 2.5 s (review passes 2 and 3): each socket's life against
+    // its own, 0.9 s and 1.5 s late allowed. Timers never fire early, so one
+    // left at 2.5 s fails whatever the load. Waited for once both have closed.
+    await until(() => open === 0, 12 * INTERVAL_MS);
+    const [life2, life3] = [...lives].sort((a, b) => a.at - b.at).map((l) => Math.round(l.ms));
     hung.stop(true);
     assert(h3.state().status === "unknown" && opened - before === 1, `stop() with a probe in flight: its outcome not written, no probe after (${JSON.stringify(h3.state())}, ${opened - before} opened)`);
-    assert(closed, `each silent probe ended at the bound the loop was given (${stillOpen} still open)`);
+    assert(lives.length === 2 && life2 < 2400 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 0.5 s)`);
   }
 
   // Production's own clocks, no test setting (SMD-4715 review pass 1: every
   // row above passes its own): a closing listener's first probe at start, the
-  // next a whole second after the first ends, each asking for a 2.5 s bound.
-  // A pace in the wrong unit, or a first probe an interval late, fails it.
+  // next a whole second after the first ends (990–1450 ms: 0.45 s late
+  // allowed), each asking for a 2.5 s bound.
+  // A pace in the wrong unit, one 1.5 times slow (review pass 3: main's rows
+  // caught that), or a first probe an interval late, fails it.
   {
     const openAt: number[] = [];
     const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { openAt.push(performance.now()); sk.end(); }, data() {} } });
@@ -3478,8 +3486,19 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       await until(() => openAt.length >= 2, 4000);
     } finally { loop?.stop(); closer.stop(true); AbortSignal.timeout = realTimeout; }
     const first = openAt[0] - since, gap = openAt[1] - openAt[0];
-    assert(openAt.length >= 2 && first < 500 && gap >= 990 && gap <= 1800 && asked.length >= 2 && asked.every((ms) => ms === 2500),
+    assert(openAt.length >= 2 && first < 500 && gap >= 990 && gap <= 1450 && asked.length >= 2 && asked.every((ms) => ms === 2500),
       `production's pace: a probe at start, the next a second on, each bounded at 2.5 s (the first at ${Math.round(first)} ms, the next ${Math.round(gap)} ms after; bounds ${JSON.stringify(asked)})`);
+  }
+
+  // A test clock that is no positive number of milliseconds throws (review
+  // pass 3): a 0 would re-probe at once, a bad bound read as an outage.
+  {
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const ep = () => ({ base: "http://127.0.0.1:9/v1" }) as never;
+    const refuses = (f: () => { stop: () => void }) => { try { f().stop(); return false; } catch (e) { return e instanceof RangeError; } };
+    const probeRefuses = await probeProvider({ base: "http://127.0.0.1:9/v1" }, -1).then(() => false, (e) => e instanceof RangeError);
+    assert(refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 0 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, probeTimeoutMs: Number.NaN })) && probeRefuses,
+      `an interval of 0, a bound of NaN, and a probe's bound of -1 each throw`);
   }
 
   // update_thought's re-embed feeds the state too (review pass 1): an outage
