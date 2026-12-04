@@ -3,6 +3,13 @@
 # Built from the repo root (compose: orchestration-runner), like the server and
 # the migrator; the root .dockerignore lets in what is copied here.
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): this image has no `bun install`, so Bun would fetch from
+# npm any package a module here came to import. It reaches the runner, the
+# ingester and reembed, which get the runner's environment; an emitter gets
+# one of its own, where runner.ts sets the same (EMITTER_ENV). The build's
+# steps below run under it too.
+ENV BUN_OPTIONS=--no-install
 # su-exec runs each step as its own user. A pipeline's emitter runs as a uid of
 # its own (runner.ts emitterUid, no passwd entry needed), which owns nothing and
 # cannot read the runner's or the ingester's environment (a process's
@@ -18,13 +25,6 @@ FROM oven/bun:1.4.3-alpine
 RUN apk add --no-cache python3 py3-pip su-exec nftables setpriv \
  && python3 --version && python3 -m pip --version && nft --version && setpriv --version
 WORKDIR /app
-# Bun with auto-install off, as the server's image has it and for its reason
-# (SMD-4872; check 60): this image installs no package, so Bun would fetch from
-# npm any that a module here came to import. It reaches the runner, the
-# ingester and reembed, which get the runner's environment; an emitter gets
-# one of its own, where runner.ts sets the same (EMITTER_ENV). The build's
-# steps below run under it too.
-ENV BUN_OPTIONS=--no-install
 # The pipeline's import graph, as the checkout has it, so `bun db/ingest-records.ts`
 # and `bun db/reembed.ts` run here exactly as from a checkout. Not bundled: a
 # bundle runs scripts/changes-index.ts's main block, which rewrites changes/README.md.

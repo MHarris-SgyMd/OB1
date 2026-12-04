@@ -4630,19 +4630,30 @@ jobs:
 
       # SMD-4872: every image built on Bun sets BUN_OPTIONS=--no-install, and
       # check 60 holds the line. That Bun reads the variable so is held here,
-      # on the server image: a module with no node_modules directory above it
-      # imports a package the image does not hold, and Bun must fail naming it.
-      # With the network, on purpose: without the setting Bun fetches the
-      # package and the module runs, exit 0 (measured on main's image), where
-      # with no network both fail the same way, the one without the setting
-      # some 30 s later.
+      # on the server image, with no network. One Bun program stands up a
+      # registry of its own on 127.0.0.1 that records what it is asked, and
+      # runs a child Bun, with the image's environment, on a module in /tmp
+      # (no node_modules directory above it) that imports a package the image
+      # does not hold, pointed at that registry. The child must fail naming
+      # the package and the registry must be asked nothing; main's image asked
+      # it for /left-pad (measured). Not by the child's exit and words alone:
+      # those are the same with the setting and without it wherever the
+      # registry does not serve the package (review pass 1).
       - name: The server image's Bun fetches no package at run time
         working-directory: deploy
         run: |
           IMG="$(docker compose -f compose.yaml config --format json | jq -r .services.api.image)"
-          if out=$(docker run --rm --entrypoint sh "$IMG" -c 'echo "import \"left-pad\";" > /tmp/probe.ts && exec bun /tmp/probe.ts' 2>&1); then code=0; else code=$?; fi
-          echo "$out"
-          if [ "$code" != 1 ] || ! grep -F "Cannot find package 'left-pad'" <<< "$out" > /dev/null; then echo "expected Bun to fail naming the package it could not resolve, exit 1; exit $code" >&2; exit 1; fi
+          docker run --rm --network none --entrypoint bun "$IMG" -e '
+            const asked = [];
+            const registry = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) { asked.push(new URL(r.url).pathname); return new Response("{}", { status: 404 }); } });
+            await Bun.write("/tmp/probe.ts", "import \"left-pad\";\n");
+            const child = Bun.spawn([process.execPath, "/tmp/probe.ts"], { env: { ...process.env, BUN_CONFIG_REGISTRY: "http://127.0.0.1:" + registry.port + "/" }, stdout: "ignore", stderr: "pipe" });
+            const said = await new Response(child.stderr).text();
+            const code = await child.exited;
+            console.log(JSON.stringify({ code, asked, said: said.trim().split("\n")[0] }));
+            if (code !== 1 || asked.length || !said.includes("Cannot find package") || !said.includes("left-pad")) { console.error("expected the child to fail naming left-pad, exit 1, and the registry to be asked nothing"); process.exit(1); }
+            process.exit(0);
+          '
 
       # SMD-2212: the import runner's image copies the ingestion pipeline's
       # import graph file by file, and its build resolves every import. So a

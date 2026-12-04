@@ -61,8 +61,6 @@ RUN bun run build
 # server-portable's node_modules (SMD-2310; before, the server sat at /app and
 # db/ at /db, which a plugin's import could not mirror).
 FROM oven/bun:1.4.3-alpine
-WORKDIR /app/server-portable
-ENV NODE_ENV=production
 # Bun with auto-install off, in every Bun process a container of this image
 # runs (SMD-4872): Bun reads BUN_OPTIONS as arguments ahead of its own, so the
 # entrypoint's two, a compose command, an `--entrypoint bun`, an exec and
@@ -70,8 +68,11 @@ ENV NODE_ENV=production
 # Bun fetches from npm, as the container starts, a package that a module with
 # no node_modules directory above it imports and no install here holds: db/'s
 # modules, a plugin's and dashboard/serve.ts are such modules. Check 60 of
-# scripts/check-consistency.ts holds the line in every image built on Bun.
+# scripts/check-consistency.ts holds the line in every image built on Bun:
+# this line as written, the first under the file's last FROM.
 ENV BUN_OPTIONS=--no-install
+WORKDIR /app/server-portable
+ENV NODE_ENV=production
 COPY --from=deps /app/server-portable/node_modules ./node_modules
 COPY --from=mcp-deps /app/mcp-server/node_modules /app/mcp-server/node_modules
 COPY --from=rest-client-deps /app/rest-client/node_modules /app/rest-client/node_modules

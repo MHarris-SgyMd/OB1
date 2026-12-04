@@ -15,6 +15,10 @@
 # published by release.yml — it is an operator's tool that runs a checkout, not
 # a release artifact.
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, as the server's image has it (SMD-4872; check 60).
+# The tree deploy/tier.sh copies in brings db/bunfig.toml, which turns it off
+# for a command run from /repo/db; this holds for one run from anywhere else.
+ENV BUN_OPTIONS=--no-install
 # The client major matches the stack's server, pgvector/pgvector:0.8.6-pg16.
 # refreshToolsReady refuses a pg_dump older than either server (the source for
 # the dump, --to for the probe that reads it before the reset). A newer one
@@ -27,10 +31,6 @@ FROM oven/bun:1.4.3-alpine
 RUN apk add --no-cache postgresql16-client \
  && pg_dump --version | grep -Eq '\) 16\.' \
  && pg_restore --version | grep -Eq '\) 16\.'
-# Bun with auto-install off, as the server's image has it (SMD-4872; check 60).
-# The tree deploy/tier.sh copies in brings db/bunfig.toml, which turns it off
-# for a command run from /repo/db; this holds for one run from anywhere else.
-ENV BUN_OPTIONS=--no-install
 USER bun
 WORKDIR /repo/db
 CMD ["bun", "tier.ts"]

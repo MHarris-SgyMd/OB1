@@ -703,15 +703,17 @@
  *      as what, a two-line probe the line it reports, and a long line of
  *      prefixes that the shell reader stays linear
  *  60. a container's Bun does not auto-install (SMD-4872): each tracked
- *      Dockerfile whose last stage is built on oven/bun, through earlier
- *      stages or not, sets `ENV BUN_OPTIONS` there with --no-install among
- *      its words, and so does the `environment` of each service of a tracked
- *      compose file that runs the stock oven/bun image, and of any service
- *      that sets the variable at all. Bun reads it as arguments ahead of its
- *      own, in every process that gets the container's environment. Not
- *      held: a process a program starts with an environment of its own, an
- *      image that gets Bun another way, and a `run` of the stock image from
- *      a script or a workflow
+ *      Dockerfile that names oven/bun has `ENV BUN_OPTIONS=--no-install`, as
+ *      written, as the first line under its last FROM, and names the
+ *      variable on no other line; each service of a tracked compose file
+ *      whose image names oven/bun has `BUN_OPTIONS: --no-install` in its
+ *      environment, and no compose file writes the variable another way.
+ *      Bun reads it as arguments ahead of its own, in every process that
+ *      gets the container's environment. One written form for each kind of
+ *      file, and no Dockerfile parsed. Not held: a process a program starts
+ *      with an environment of its own making, an image that gets Bun with
+ *      no line naming oven/bun, and a `run` of the stock image from a
+ *      script or a workflow
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -10716,7 +10718,8 @@ checkSuitesRun();
  * `cd` it names) that holds a package.json carries a bunfig.toml that sets it. A directory with no package.json is
  * not read: it has no install of its own to hold to, and a file at the root would reach every command run from it,
  * recipes with installs of their own included (changes/291's Not taken). So a script run from the root, deploy/ or
- * deploy/orchestration/ still auto-installs; none imports a package today (changes/smd-2978.md's Not taken).
+ * deploy/orchestration/ still auto-installs; none imports a package today (changes/smd-2978.md's Not taken). A
+ * container's Bun is turned off another way, by its environment, and where exactly Bun fetches is in check 60's words.
  */
 /** Why a bunfig.toml leaves auto-install on, given its text (null for no file); null when the file turns it off. */
 function autoInstallLeftOn(text: string | null): string | null {
@@ -13026,7 +13029,7 @@ checkIgnoreExceptions();
 // one above the module does). In an image that is most of what is copied
 // beside an install rather than under it: the server image's db/, plugins/ and
 // dashboard/serve.ts, all of the migrator's and the import runner's, which
-// install nothing. A module there that came to import a package no install
+// have no install. A module there that came to import a package no install
 // held ran on whatever npm served as the container started, and with no
 // network waited some 30 s on the registry before it failed. Check 44 turned
 // this off for the directories CI runs scripts from, with a bunfig.toml each;
@@ -13035,91 +13038,66 @@ checkIgnoreExceptions();
 // Bun reads BUN_OPTIONS as arguments ahead of its own, so `--no-install`
 // there reaches every Bun process that gets the container's environment: the
 // entrypoint, a compose command, an `--entrypoint bun`, an exec, a
-// healthcheck, and a child started with its parent's environment. So each
-// tracked Dockerfile whose last stage is built on oven/bun (itself, or the
-// earlier stages its FROM names, back to an image) sets it by ENV somewhere
-// along those stages, the last ENV that names it deciding; and each service
-// of a tracked compose file that runs the stock oven/bun image sets it in its
-// `environment`, as does any service that sets it at all, which would
-// otherwise replace an image's. A process a program starts with an environment
-// of its own is that program's to hold: the coordinator's passes get the flag
-// on their command line, the runner's emitters the variable (EMITTER_ENV).
-// Not read: an image that gets Bun without a FROM of oven/bun, a stage a
-// build names as its target other than the last, a compose `extends` or
-// env_file, and a `run` of the stock image written in a script or a workflow.
-const NO_INSTALL = "--no-install";
-const BUN_OPTIONS = "BUN_OPTIONS";
-/** An image reference that is oven/bun, under any registry, tag or digest. */
-const BUN_BASE = /(?:^|\/)oven\/bun(?=[:@]|$)/;
-/** The files this check reads as compose files, as every one in the tree is named: `compose.yaml`, `compose.<name>.yaml`, a `docker-compose` or a `.yml` too. */
-const COMPOSE_NAME = /(?:^|\/)(?:docker-)?compose(?:\.[^/]+)?\.ya?ml$/;
-/** Whether a BUN_OPTIONS value turns auto-install off: --no-install is one of its words. */
-const turnsInstallOff = (value: unknown): boolean => typeof value === "string" && value.split(/\s+/).includes(NO_INSTALL);
-/** A Dockerfile's instructions, each as its word in upper case and the rest: a comment line is dropped, inside a continued instruction too, and a line ending in `\` goes on in the next. */
-function dockerInstructions(text: string): [string, string][] {
-  const out: [string, string][] = [];
-  let held = "";
-  const end = () => { const m = /^\s*(\S+)\s*([\s\S]*)$/.exec(held); if (m) out.push([m[1].toUpperCase(), m[2].trim()]); held = ""; };
-  for (const raw of text.split("\n")) {
-    if (raw.trim().startsWith("#")) continue;
-    const line = raw.trimEnd();
-    if (line.endsWith("\\")) held += `${line.slice(0, -1)} `; else { held += line; end(); }
-  }
-  end();
-  return out;
+// healthcheck, and a child started with its parent's environment. This holds
+// the variable in one written form for each kind of file and parses no
+// Dockerfile. Its first form read stages, the forms of ENV and a value's
+// words, and review pass 1 built files it read otherwise than Docker or Bun
+// does: an ENV line in a heredoc's body, one a continued RUN swallows past a
+// blank line, a `FROM 0`, a quoted word Bun glues to the flag before it.
+//  - A tracked Dockerfile with a line that names oven/bun and is no comment:
+//    the first line under its last FROM that is neither blank nor a comment
+//    is `ENV BUN_OPTIONS=--no-install`, as written, and no other line but a
+//    comment names the variable. So nothing stands between the FROM and the
+//    line to swallow it, and nothing after replaces it. A file whose last
+//    stage is another image's, an earlier one Bun's, is asked for the line
+//    too; it costs nothing there.
+//  - A tracked compose file: each service whose image names oven/bun has
+//    `BUN_OPTIONS: --no-install` in its environment; every line that names
+//    the variable and is no comment is that entry, as written, so no service
+//    replaces what its image sets; and a file with such a service gives no
+//    `environment:` a YAML tag, which compose obeys (`!reset`) and the
+//    parser here drops.
+// A process a program starts with an environment of its own making is that
+// program's to hold: the import runner's emitters get the variable from
+// EMITTER_ENV. Not read: an image that gets Bun with no line naming oven/bun,
+// a stage a build names as its target other than the last, an image a compose
+// file names wholly by a variable, a compose `extends` or env_file, an overlay
+// that resets the environment of a service another file defines, and a `run`
+// of the stock image written in a script or a workflow.
+const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
+const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
+/** A line or an image reference that names oven/bun, and no longer name that begins so. */
+const NAMES_BUN = /oven\/bun(?![\w-])/;
+/** Whether check 60 reads a tracked path as a Dockerfile: any name that holds Dockerfile or Containerfile, in any case, but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. */
+const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
+/** A file's lines, trimmed (a CRLF file's too); and whether a trimmed line is other than a comment. */
+const trimmedLines = (text: string): string[] => text.split("\n").map((l) => l.trim());
+const isNoComment = (line: string): boolean => !line.startsWith("#");
+/** Whether a Dockerfile names oven/bun outside a comment, and what is wrong with its BUN_OPTIONS line if so (null: nothing). */
+function bunDockerfileProblem(text: string): { namesBun: boolean; problem: string | null } {
+  const lines = trimmedLines(text);
+  if (!lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
+  const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
+  const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
+  if (from < 0 || under !== NO_INSTALL_ENV)
+    return { namesBun: true, problem: `names oven/bun, and the first line under its last FROM is ${under === undefined || from < 0 ? "none" : `\`${under}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it` };
+  const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
+  if (named !== 1) return { namesBun: true, problem: `names BUN_OPTIONS on ${named} lines that are not comments, where the one under its last FROM is all that is read and a later one could replace it — leave that one line` };
+  return { namesBun: true, problem: null };
 }
-/** The variables an ENV instruction sets: `K=V …`, a value quoted or with an escaped space, or the older `K V`, whose value is the rest of the line. */
-function envAssignments(rest: string): [string, string][] {
-  const words = [...rest.matchAll(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g)].map((m) => m[0]);
-  const bare = (w: string) => w.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/g, (_m, d?: string, s?: string, e?: string) => (d !== undefined ? d.replace(/\\(.)/g, "$1") : s ?? e ?? ""));
-  if (!words.length) return [];
-  if (!words[0].includes("=")) return [[words[0], bare(rest.slice(words[0].length).trim())]];
-  return words.filter((w) => w.includes("=")).map((w): [string, string] => [w.slice(0, w.indexOf("=")), bare(w.slice(w.indexOf("=") + 1))]);
-}
-/** Whether a Dockerfile's last stage is built on oven/bun, and what is wrong with its BUN_OPTIONS if so (null: nothing). */
-function bunImageProblem(text: string): { onBun: boolean; problem: string | null } {
-  const stages: { base: string; name: string | null; env: [string, string][] }[] = [];
-  for (const [word, rest] of dockerInstructions(text)) {
-    if (word === "FROM") {
-      const w = rest.split(/\s+/).filter((x) => !x.startsWith("--"));
-      stages.push({ base: w[0] ?? "", name: w[1]?.toUpperCase() === "AS" && w[2] ? w[2].toLowerCase() : null, env: [] });
-    } else if (word === "ENV" && stages.length) stages[stages.length - 1].env.push(...envAssignments(rest));
+/** Each service of a compose file whose image names oven/bun, and what is wrong with the file's BUN_OPTIONS, given its text and what it parses to. */
+function bunComposeProblems(text: string, doc: unknown): { stock: string[]; problems: string[] } {
+  const lines = trimmedLines(text);
+  const stock: string[] = [];
+  const problems = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS") && l !== NO_INSTALL_ENTRY)
+    .map((l) => `has the line \`${l}\`, which names BUN_OPTIONS otherwise than \`${NO_INSTALL_ENTRY}\`, the one form read: an entry of a service's environment mapping, as written — another value, a list entry, a tag or a comment after it is not read, and an entry replaces what the service's image sets`);
+  if (!isMapping(doc)) return { stock, problems: [...problems, "does not parse to one mapping (two documents in the file, or none), so its services cannot be read"] };
+  for (const [name, s] of Object.entries(isMapping(doc.services) ? doc.services : {})) {
+    if (!isMapping(s) || typeof s.image !== "string" || !NAMES_BUN.test(s.image)) continue;
+    stock.push(name);
+    if (!isMapping(s.environment) || s.environment.BUN_OPTIONS !== "--no-install") problems.push(`services.${name} runs the oven/bun image, which sets no BUN_OPTIONS, and its environment has no \`${NO_INSTALL_ENTRY}\` — add it, as deploy/compose.yaml's forwarder has it`);
   }
-  if (!stages.length) return { onBun: false, problem: null };
-  // The last stage's own line of stages, the image first: a FROM that names an earlier stage builds on it, its ENV included.
-  const line = [stages[stages.length - 1]];
-  for (let at = stages.length - 1; ;) {
-    const from = stages.slice(0, at).map((s) => s.name).lastIndexOf(stages[at].base.toLowerCase());
-    if (from < 0) break;
-    line.unshift(stages[from]);
-    at = from;
-  }
-  const base = line[0].base;
-  if (base.includes("$")) return { onBun: false, problem: `names the image its last stage is built on by a variable (${base}), so whether that is oven/bun cannot be read — name the image in the FROM` };
-  if (!BUN_BASE.test(base)) return { onBun: false, problem: null };
-  const set = line.flatMap((s) => s.env).filter(([k]) => k === BUN_OPTIONS).pop();
-  if (!set) return { onBun: true, problem: `builds its last stage on ${base} and sets no ${BUN_OPTIONS} there — add \`ENV ${BUN_OPTIONS}=${NO_INSTALL}\` to that stage, as server-portable/Dockerfile has it` };
-  if (!turnsInstallOff(set[1])) return { onBun: true, problem: `sets ${BUN_OPTIONS} to ${JSON.stringify(set[1])} in its last stage, with no ${NO_INSTALL} among its words — write it as a word of the value, in the Dockerfile itself` };
-  return { onBun: true, problem: null };
-}
-/** Each service of a parsed compose file that runs the stock oven/bun image, and what is wrong with any service's BUN_OPTIONS. */
-function composeBunProblems(doc: unknown): { stock: string[]; problems: string[] } {
-  const stock: string[] = [], problems: string[] = [];
-  for (const [name, s] of Object.entries(isMapping(doc) && isMapping(doc.services) ? doc.services : {})) {
-    if (!isMapping(s)) continue;
-    const env = s.environment;
-    // A mapping's value, or a list's last `BUN_OPTIONS=…`; null where it is named with no value, which is the host's to give.
-    let set: unknown;
-    if (isMapping(env) && BUN_OPTIONS in env) set = env[BUN_OPTIONS];
-    else if (Array.isArray(env)) {
-      const said = env.filter((e): e is string => typeof e === "string" && (e === BUN_OPTIONS || e.startsWith(`${BUN_OPTIONS}=`))).pop();
-      if (said !== undefined) set = said.includes("=") ? said.slice(said.indexOf("=") + 1) : null;
-    }
-    const isStock = typeof s.image === "string" && BUN_BASE.test(s.image);
-    if (isStock) stock.push(name);
-    if (set !== undefined && !turnsInstallOff(set)) problems.push(`services.${name} sets ${BUN_OPTIONS} to ${JSON.stringify(set)}, with no ${NO_INSTALL} among its words, which replaces what its image sets — write \`${BUN_OPTIONS}: ${NO_INSTALL}\`, with whatever else it needs after it, or take the entry off`);
-    else if (set === undefined && isStock) problems.push(`services.${name} runs the stock oven/bun image, which sets no ${BUN_OPTIONS} — give its \`environment\` \`${BUN_OPTIONS}: ${NO_INSTALL}\`, as deploy/compose.yaml's forwarder has it`);
-  }
+  if (stock.length && lines.some((l) => isNoComment(l) && /^environment:\s*!/.test(l))) problems.push("gives an `environment:` a YAML tag beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
   return { stock, problems };
 }
 function checkContainerBunInstall() {
@@ -13127,70 +13105,74 @@ function checkContainerBunInstall() {
     fail(SELF, `check 60 parses compose files with Bun.YAML (Bun 1.2+) and this runtime has none — run \`bun ${SELF}\`, as CI does (SMD-4872)`);
     return;
   }
-  const ON = `ENV ${BUN_OPTIONS}=${NO_INSTALL}\n`;
-  // [why, the Dockerfile, whether its last stage is read as built on oven/bun, what its problem says (null: none)]
+  const FIRST = "the first line under its last FROM is", AGAIN = "names BUN_OPTIONS on 2 lines";
+  // [why, the Dockerfile, whether it names oven/bun, what its problem says (null: none)]
   const images: [string, string, boolean, string | null][] = [
-    ["the line, in the one stage", `FROM oven/bun:1-alpine\nWORKDIR /app\n${ON}CMD ["bun", "x.ts"]\n`, true, null],
-    ["no line", `FROM oven/bun:1-alpine\nCMD ["bun", "x.ts"]\n`, true, "sets no BUN_OPTIONS"],
-    ["the line in an install stage alone, which the last stage is not built on", `FROM oven/bun:1 AS deps\n${ON}RUN bun install\nFROM oven/bun:1\nCOPY --from=deps /app/node_modules ./node_modules\n`, true, "sets no BUN_OPTIONS"],
-    ["the line in an earlier stage the last one is built on, by its name in another case", `FROM docker.io/oven/bun:1@sha256:${"a".repeat(64)} AS Base\n${ON}FROM --platform=linux/amd64 base AS mid\nRUN true\nFROM mid\nCMD ["bun", "x.ts"]\n`, true, null],
-    ["a later ENV in the last stage that drops the word", `FROM oven/bun:1\n${ON}ENV ${BUN_OPTIONS}=--smol\n`, true, 'to "--smol"'],
-    ["a later ENV of an earlier stage's, replaced again in the last", `FROM oven/bun:1 AS base\nENV ${BUN_OPTIONS}=--smol\nFROM base\nENV ${BUN_OPTIONS}="--smol ${NO_INSTALL}"\n`, true, null],
-    ["the word among others, quoted, on a continued ENV with a comment inside it, and in lower case", `FROM oven/bun:1\nenv NODE_ENV=production \\\n  # why\n  ${BUN_OPTIONS}='${NO_INSTALL} --smol' \\\n  PORT=1\n`, true, null],
-    ["the older form, a name and the rest of the line", `FROM oven/bun:1\nENV ${BUN_OPTIONS} --smol ${NO_INSTALL}\n`, true, null],
-    ["a word that only holds the flag", `FROM oven/bun:1\nENV ${BUN_OPTIONS}=${NO_INSTALL}-not\n`, true, `to "${NO_INSTALL}-not"`],
-    ["the line commented out, and one in a RUN", `FROM oven/bun:1\n# ${ON}RUN ${BUN_OPTIONS}=${NO_INSTALL} bun x.ts\n`, true, "sets no BUN_OPTIONS"],
-    ["another variable that ends in the name", `FROM oven/bun:1\nENV MY_${BUN_OPTIONS}=${NO_INSTALL}\n`, true, "sets no BUN_OPTIONS"],
-    ["an image that is not Bun's needs none", "FROM docker.io/library/alpine:3\nRUN apk add --no-cache tcpdump\n", false, null],
-    ["nor one whose name only holds it, nor a last stage built on another image after a Bun stage", "FROM oven/bun:1 AS build\nRUN bun build x.ts\nFROM example/oven/bunny:1\nCOPY --from=build /out /out\n", false, null],
-    ["a base named by a variable cannot be read", `ARG BASE=oven/bun:1\nFROM \${BASE}\n${ON}`, false, "by a variable"],
-    ["a file with no FROM", "# nothing yet\n", false, null],
+    ["the line, first under the one FROM", `FROM oven/bun:1-alpine\n${NO_INSTALL_ENV}\nWORKDIR /app\nCMD ["bun", "x.ts"]\n`, true, null],
+    ["under the last of two FROMs, past comments and a blank line, in a file with CRLF ends and a lower-case from", `FROM oven/bun:1 AS deps\r\nRUN bun install\r\nfrom docker.io/oven/bun:1@sha256:${"a".repeat(64)}\r\n# why\r\n\r\n  # more\r\n${NO_INSTALL_ENV}\r\nCMD ["bun", "x.ts"]\r\n`, true, null],
+    ["no line", `FROM oven/bun:1-alpine\nCMD ["bun", "x.ts"]\n`, true, `${FIRST} \`CMD ["bun", "x.ts"]\``],
+    ["a file that ends at its FROM", "FROM oven/bun:1\n", true, `${FIRST} none`],
+    ["the line under an install stage's FROM alone", `FROM oven/bun:1 AS deps\n${NO_INSTALL_ENV}\nRUN bun install\nFROM oven/bun:1\nCOPY --from=deps /app/node_modules ./node_modules\n`, true, `${FIRST} \`COPY`],
+    ["the line second under the FROM", `FROM oven/bun:1\nWORKDIR /app\n${NO_INSTALL_ENV}\n`, true, `${FIRST} \`WORKDIR /app\``],
+    ["…where a continued RUN swallows it past a blank line, as Docker reads one", `FROM oven/bun:1\nRUN true \\\n\n${NO_INSTALL_ENV}\n`, true, `${FIRST} \`RUN true \\\``],
+    ["…and in a heredoc's body", `FROM oven/bun:1\nCOPY <<EOF /note\n${NO_INSTALL_ENV}\nEOF\n`, true, `${FIRST} \`COPY <<EOF /note\``],
+    ["a later line that names the variable again", `FROM oven/bun:1\n${NO_INSTALL_ENV}\nENV BUN_OPTIONS=--smol\n`, true, AGAIN],
+    ["…in a RUN, or as a part of another name", `FROM oven/bun:1\n${NO_INSTALL_ENV}\nRUN echo $MY_BUN_OPTIONS_X\n`, true, AGAIN],
+    ["the line commented out", `FROM oven/bun:1\n# ${NO_INSTALL_ENV}\nCMD ["bun"]\n`, true, `${FIRST} \`CMD ["bun"]\``],
+    ["Bun's in an earlier stage, the last built on it by its number: asked too", "FROM oven/bun:1\nRUN true\nFROM 0\nCMD [\"bun\"]\n", true, `${FIRST} \`CMD ["bun"]\``],
+    ["Bun's named by an ARG's default alone", `ARG BASE=oven/bun:1\nFROM \${BASE}\nCMD ["bun"]\n`, true, FIRST],
+    ["…and by a COPY's source, with no FROM at all", "COPY --from=oven/bun:1 /usr/local/bin/bun /bin/\n", true, `${FIRST} none`],
+    ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
   ];
-  const wrongImages = images.map(([why, df, onBun, says]) => ({ why, onBun, says, got: bunImageProblem(df) }))
-    .filter((c) => c.got.onBun !== c.onBun || (c.says === null ? c.got.problem !== null : !c.got.problem?.includes(c.says))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
+  // Each is the line otherwise than as written: quoted, with another word, in the older form, beside another variable, with a comment's mark after it.
+  for (const said of ['ENV BUN_OPTIONS="--no-install"', "ENV BUN_OPTIONS=--no-install --smol", "ENV BUN_OPTIONS --no-install", "ENV NODE_ENV=production BUN_OPTIONS=--no-install", "ENV BUN_OPTIONS=--no-install-x"]) images.push([`the line written \`${said}\``, `FROM oven/bun:1\n${said}\n`, true, `${FIRST} \`${said}\``]);
+  const wrongImages = images.map(([why, df, namesBun, says]) => ({ why, namesBun, says, got: bunDockerfileProblem(df) }))
+    .filter((c) => c.got.namesBun !== c.namesBun || (c.says === null ? c.got.problem !== null : !c.got.problem?.includes(c.says))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongImages.length) fail(SELF, `check 60 no longer reads its Dockerfile probes as written: ${JSON.stringify(wrongImages)} — each case's why says what it holds (SMD-4872)`);
-  const STOCK = "image: docker.io/oven/bun:1-alpine";
-  // [why, the compose file, the services read as running the stock image, what each problem says, in order]
+  const misnamed = [...["Dockerfile", "a/Dockerfile", "a/x.Dockerfile", "a/Dockerfile.dev", "a/Containerfile", "a/x.dockerfile"].filter((f) => !isBunDockerfileName(f)), ...["a/Dockerfile.md", "changes/1-a-dockerfile-note.md", "a/Dockerfile.dockerignore", ".dockerignore", "a/Dockerfile/x.ts"].filter(isBunDockerfileName)];
+  if (misnamed.length) fail(SELF, `check 60 no longer reads these names as written: ${misnamed.join(", ")} — a name that holds Dockerfile or Containerfile is one, but an ignore file's or a doc's (SMD-4872)`);
+  const STOCK = "image: docker.io/oven/bun:1-alpine", ENTRY = `environment:\n      ${NO_INSTALL_ENTRY}\n`;
+  const runs = (name: string) => `services.${name} runs the oven/bun image`, line = (said: string) => `has the line \`${said}\``;
+  // [why, the compose file, the services read as on the oven/bun image, what each problem says, in order]
   const composes: [string, string, string[], string[]][] = [
-    ["the stock image with the variable, as a mapping", `services:\n  a:\n    ${STOCK}\n    environment:\n      ${BUN_OPTIONS}: ${NO_INSTALL}\n`, ["a"], []],
-    ["…as a list, the last entry of the name deciding", `services:\n  a:\n    ${STOCK}\n    environment:\n      - ${BUN_OPTIONS}=--smol\n      - X=1\n      - ${BUN_OPTIONS}=--smol ${NO_INSTALL}\n`, ["a"], []],
-    ["the stock image with none, another environment or not, and with the flag on its command alone", `services:\n  a:\n    ${STOCK}\n  b:\n    ${STOCK}\n    environment:\n      X: "1"\n    command: ["bun", "${NO_INSTALL}", "/x.ts"]\n`, ["a", "b"], ["services.a runs the stock", "services.b runs the stock"]],
-    ["the image and the variable through a merged anchor, which the parser resolves", `x-bun: &bun\n  ${STOCK}\n  environment:\n    ${BUN_OPTIONS}: ${NO_INSTALL}\nx-bare: &bare\n  ${STOCK}\nservices:\n  a:\n    <<: *bun\n    command: ["bun", "a.ts"]\n  b:\n    <<: *bare\n`, ["a", "b"], ["services.b runs the stock"]],
-    ["a service of an image of the stack's own that replaces the variable", `services:\n  api:\n    image: x-server\n    environment:\n      ${BUN_OPTIONS}: --smol\n  mcp:\n    image: x-server\n    environment:\n      ${BUN_OPTIONS}: ""\n`, [], ['services.api sets BUN_OPTIONS to "--smol"', 'services.mcp sets BUN_OPTIONS to ""']],
-    ["the variable left to the host: named with no value, in a mapping and in a list", `services:\n  a:\n    image: x-server\n    environment:\n      ${BUN_OPTIONS}:\n  b:\n    ${STOCK}\n    environment:\n      - ${BUN_OPTIONS}\n`, ["b"], ["services.a sets BUN_OPTIONS to null", "services.b sets BUN_OPTIONS to null"]],
-    ["a value read from the host's environment", `services:\n  a:\n    ${STOCK}\n    environment:\n      ${BUN_OPTIONS}: \${${BUN_OPTIONS}:-}\n`, ["a"], ['services.a sets BUN_OPTIONS to "${BUN_OPTIONS:-}"']],
-    ["services of other images, and a file with no services, need none", `services:\n  db:\n    image: pgvector/pgvector:1\n  own:\n    build: .\n    environment:\n      ${BUN_OPTIONS}: ${NO_INSTALL} --smol\n  near:\n    image: example/oven/bunny\n`, [], []],
+    ["the stock image with the entry", `services:\n  a:\n    ${STOCK}\n    ${ENTRY}`, ["a"], []],
+    ["the stock image with none, another entry or not, and with the flag on its command alone", `services:\n  a:\n    ${STOCK}\n  b:\n    ${STOCK}\n    environment:\n      X: "1"\n    command: ["bun", "--no-install", "/x.ts"]\n`, ["a", "b"], [runs("a"), runs("b")]],
+    ["the image and the entry through a merged anchor, which the parser resolves", `x-bun: &bun\n  ${STOCK}\n  ${ENTRY.replace(/\n {6}/, "\n    ")}x-bare: &bare\n  ${STOCK}\nservices:\n  a:\n    <<: *bun\n    command: ["bun", "a.ts"]\n  b:\n    <<: *bare\n`, ["a", "b"], [runs("b")]],
+    ["the image through a variable's default, with a registry before it or none", `services:\n  a:\n    image: \${BUN_IMAGE:-oven/bun:1-alpine}\n  b:\n    image: \${BUN_IMAGE:-docker.io/oven/bun:1}\n    ${ENTRY}`, ["a", "b"], [runs("a")]],
+    ["the entry as a list's, which is not read", `services:\n  a:\n    ${STOCK}\n    environment:\n      - BUN_OPTIONS=--no-install\n`, ["a"], [line("- BUN_OPTIONS=--no-install"), runs("a")]],
+    ["a service of the stack's own image that replaces the variable: another value, none, the host's, a second word, a tag, a comment after it", `services:\n  api:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --smol\n  mcp:\n    image: x-server\n    environment:\n      BUN_OPTIONS: ""\n  app:\n    image: x-server\n    environment:\n      BUN_OPTIONS:\n  c:\n    image: x-server\n    environment:\n      BUN_OPTIONS: \${BUN_OPTIONS:-}\n  d:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install --smol\n  e:\n    image: x-server\n    environment:\n      BUN_OPTIONS: !reset --no-install\n  f:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install # off\n`, [], [line("BUN_OPTIONS: --smol"), line('BUN_OPTIONS: ""'), line("BUN_OPTIONS:"), line("BUN_OPTIONS: ${BUN_OPTIONS:-}"), line("BUN_OPTIONS: --no-install --smol"), line("BUN_OPTIONS: !reset --no-install"), line("BUN_OPTIONS: --no-install # off")]],
+    ["a tagged environment over the entry, which compose empties", `services:\n  a:\n    ${STOCK}\n    environment: !reset\n      ${NO_INSTALL_ENTRY}\n`, ["a"], ["gives an `environment:` a YAML tag"]],
+    ["two documents in one file, which compose merges", `services:\n  a:\n    image: x\n---\nservices:\n  b:\n    ${STOCK}\n`, [], ["does not parse to one mapping"]],
+    ["services of other images, one with the entry, tags on another key and on an environment no Bun service is beside, and a longer name that begins as Bun's", `services:\n  db:\n    image: pgvector/pgvector:1\n    ports: !reset []\n    environment: !override\n      X: "1"\n  own:\n    build: .\n    ${ENTRY}  near:\n    image: example/oven/bunny\n`, [], []],
     ["no services", "name: x\n", [], []],
   ];
-  const wrongComposes = composes.map(([why, yaml, stock, says]) => ({ why, stock, says, got: composeBunProblems(Bun.YAML.parse(yaml)) }))
+  const wrongComposes = composes.map(([why, yaml, stock, says]) => { let doc: unknown; try { doc = Bun.YAML.parse(yaml); } catch (e) { doc = `unparsed: ${(e as Error).message}`; } return { why, stock, says, got: bunComposeProblems(yaml, doc) }; })
     .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
-  const misnamed = [...["compose.yaml", "deploy/compose.yaml", "deploy/compose.host-ports.yaml", "a/docker-compose.yml"].filter((f) => !COMPOSE_NAME.test(f)), ...["a/compose.yaml.md", "a/decompose.yaml", "a/compose/x.yaml", "a/compose.sh"].filter((f) => COMPOSE_NAME.test(f))];
-  if (misnamed.length) fail(SELF, `check 60's COMPOSE_NAME no longer reads these names as written: ${misnamed.join(", ")} (SMD-4872)`);
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
   const text = (rel: string) => (statSync(join(ROOT, rel), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(ROOT, rel), "utf8") : null);
-  const why = "Bun then fetches from npm, as a container starts, a package that a module with no node_modules directory above it imports and no install holds, at whatever version npm serves (check 60, SMD-4872)";
-  const onBun: string[] = [];
-  for (const rel of tracked.filter((f) => DOCKERFILE_NAME.test(f))) {
+  const why = "without it Bun fetches from npm, as a container starts, a package that a module with no node_modules directory above it imports and no install holds, at whatever version npm serves (check 60, SMD-4872)";
+  const onBun: string[] = [], stock: string[] = [];
+  for (const rel of tracked) {
+    const isDockerfile = isBunDockerfileName(rel);
+    if (!isDockerfile && !COMPOSE_FILE.test(posix.basename(rel))) continue;
     const t = text(rel);
     if (t === null) continue;
-    const read = bunImageProblem(t);
-    if (read.onBun) onBun.push(rel);
-    if (read.problem) fail(rel, `${read.problem} — ${why}`);
-  }
-  const stock: string[] = [];
-  for (const rel of tracked.filter((f) => COMPOSE_NAME.test(f))) {
-    const t = text(rel);
-    if (t === null) continue;
+    if (isDockerfile) {
+      const read = bunDockerfileProblem(t);
+      if (read.namesBun) onBun.push(rel);
+      if (read.problem) fail(rel, `${read.problem}: ${why}`);
+      continue;
+    }
     let doc: unknown;
     try { doc = Bun.YAML.parse(t); } catch (e) { fail(rel, `does not parse, so check 60 cannot read its services' images and environments: ${(e as Error).message.split("\n")[0]} (SMD-4872)`); continue; }
-    const read = composeBunProblems(doc);
+    const read = bunComposeProblems(t, doc);
     stock.push(...read.stock.map((s) => `${rel}: ${s}`));
-    for (const p of read.problems) fail(rel, `${p} — ${why}`);
+    for (const p of read.problems) fail(rel, `${p}: ${why}`);
   }
   // The server's image and the stack's forwarder: were either not read as Bun's, the reading is broken, not the tree clean.
-  for (const known of ["server-portable/Dockerfile", "db/Dockerfile"]) if (!onBun.includes(known)) fail(SELF, `check 60 does not read ${known} as built on oven/bun — the reading is broken, not the tree clean`);
-  if (!stock.includes("deploy/compose.yaml: forwarder")) fail(SELF, "check 60 does not read deploy/compose.yaml's forwarder as running the stock oven/bun image — the reading is broken, not the tree clean");
+  for (const known of ["server-portable/Dockerfile", "db/Dockerfile"]) if (!onBun.includes(known)) fail(SELF, `check 60 does not read ${known} as naming oven/bun — the reading is broken, not the tree clean`);
+  if (!stock.includes("deploy/compose.yaml: forwarder")) fail(SELF, "check 60 does not read deploy/compose.yaml's forwarder as running the oven/bun image — the reading is broken, not the tree clean");
 }
 checkContainerBunInstall();
 

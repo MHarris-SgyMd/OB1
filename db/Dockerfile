@@ -15,12 +15,12 @@
 # db/package.json's one dependency, PGlite, is the tests'. The benches, tests
 # and workers beside it in db/ stay out.
 FROM oven/bun:1.4.3-alpine
-WORKDIR /app
 # Bun with auto-install off, as the server's image has it and for its reason
 # (SMD-4872; check 60): this image installs nothing, so no node_modules
 # directory is above any module here, and Bun would fetch from npm any package
 # one of them came to import.
 ENV BUN_OPTIONS=--no-install
+WORKDIR /app
 # The runner, the two contracts it shares with the server, its flag scanner, its
 # connection module and the migrations — at the paths migrate.ts reads them
 # (./config.mjs, ./version.mjs, ./cli.ts, ./connect.ts, ./migrations) — and
