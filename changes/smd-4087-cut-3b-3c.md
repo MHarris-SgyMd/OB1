@@ -79,6 +79,8 @@ Cut 3b-3c of SMD-4087. Cut 3b-3a built step 0's reconcile of dead runs and owed 
 | 7 | A run past its bound whose settle hadn't landed (its ticket unreadable then, or the runner stopped) was handed back at its next tick without a try, after Linear came back | run-it lane | the stall is checked only after a failed try |
 | 7 | Nothing pinned the renewal while the ticket can't be read at the bound, the stall's restart after a try stopped at its draft PR, or a gone or moved ticket at the bound; two comments had drifted | cold read, run-it lane | pinned; reworded |
 
+**Tidied while the files were open.** Two tidy readers' 55 items and two of mine: docblocks, comments and test titles brought to the code, locals named for what they hold, no behaviour changed (all 131 mutants give the same verdicts after).
+
 **Not taken.**
 - The cap counts tries that reach their push, not time. How long a ticket waits on five is the schedule's pace (cut 3c). The 48 hours bounding tries that stop before it, and the 6 hours a gap between them counts, are my call: at ticks further apart than 6 hours, the bound takes more failed tries to reach.
 - A retry's renewal answered unattributed with an operator to act hands the run back at once, where CLAUDE.md step 4 would hold the claim and tell the user (publish.ts `renewVerdict`, cut 3b-2; review pass 4): SMD-4848.

@@ -10,8 +10,9 @@
  * its publish has its claim released and is left as the person left it. A final stop at the check or the renewal that
  * is someone's act (the ticket moved, assigned, blocked, relabelled or edited; another claim, branch or PR on its work;
  * the claim ended) is handed over: the claim released with a comment, the ticket relabelled for a person, its state
- * left as it is. A publish a retry may mend is left owed, its claim held, for step 0 to retry from the run's record
- * (cut 3b-3c); any other publish short of a PR is handed back as a work failure. Each says what stopped it in the runner's own words (the publish's own reason can carry other
+ * left as it is. Once step 0 runs (`stepZero`), a publish a retry may mend is left owed, its claim held, for step 0 to
+ * retry from the run's record (cut 3b-3c); any other publish short of a PR is handed back as a work failure. Each says
+ * what stopped it in the runner's own words (the publish's own reason can carry other
  * people's text, so it goes to the run's record alone).
  *
  * Every run not published, closed or handed over — a pass not asked to publish included — ends with the claim
@@ -293,7 +294,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // push of the gated commit and the draft PR (publish.ts). A published run keeps its claim, now at a week's lease, and
   // its ticket In Progress, its record open for step 0's reconcile. A ticket closed before its publish is left as the
   // person left it. A publish a retry may mend is left owed, its claim held, for step 0 to retry from the record, once
-  // step 0 runs (`stepZero`, cut 3b-3c). Anything else short of a PR is handed back below, what stopped it said in the runner's own words:
+  // step 0 runs (`stepZero`, cut 3b-3c). Anything else short of a PR is handed back below, what stopped it said in the
+  // runner's own words:
   // the publish's `reason` can carry other people's text (a claim label, a branch name), so it goes to the run's record
   // alone (docs, 3b-2b). A final stop that is someone's act (`acted`) is handed over: relabelled for a person, its state
   // left as that person or holder left it; any other is handed back to Backlog.
@@ -360,17 +362,18 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       const done = await doHandBack(d, ready.base, input.cfg, result.dir, claimId, token, ident, null, ahead, null, owed);
       return { stage: "ran", claimId, outcome: "no-op", ran: true, handedBack: false, commented: false, released: done.released, owed, notes, prUrl: null, detail: "not published: the ticket was closed before publishing" };
     }
-    // A publish a retry may mend (its result owes a `publish`, nobody's act) is left owed once step 0 runs (`stepZero`,
-    // cut 3b-3c): its claim held at
-    // the day's lease the renewal set, its ticket In Progress, its record open with what stopped it, for step 0 to retry
-    // from the record, up to a cap. A record that can't be written then is handed back below instead.
     const pushed: Unpublished["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : "no";
+    // A publish a retry may mend (its result owes a `publish`, nobody's act) is left owed once step 0 runs (`stepZero`,
+    // cut 3b-3c): its claim held at the day's lease the renewal set, its ticket In Progress, its record open with what
+    // stopped it, for step 0 to retry from the record, up to a cap. A record that can't be written then is handed back
+    // below instead.
     if (d.stepZero && !res.handToPerson && res.owed.some((o) => o.kind === "publish")) {
       const kept = settle(result.dir, (r) => {
         r.owed.push(...res.owed);
         r.stop = { step: res.step, final: false, acted: false, pushed: res.pushed, unsent: res.unsent };
         if (pushed !== "no") r.pushed = pushed;
-        // A try that stopped before its push is uncounted, as step 0's are, its stall's start kept (review pass 4).
+        // A try that stopped before its push is uncounted, as step 0's are, its stall's start and last stop kept
+        // (review passes 4, 5).
         if (res.step === "precheck" || res.step === "renew") {
           r.publishTries = 0;
           r.publishStalledSince = r.publishStalledLast = new Date().toISOString();
@@ -502,10 +505,10 @@ async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, c
  * one that never started, `unsent`), whether the run was handed over (`over`: a person or another holder acted, so the
  * ticket is relabelled for a person and its state left as it is) rather than handed back to Backlog, and whether its
  * claim's release landed before the comment was written.
- */
-/**
- * `released`: the claim released, its release owed (false), not releasable, its token gone (`lost`, cut 3b-3c review
- * pass 2), found already ended by someone else (`ended`, review pass 3), or not in the brain (`gone`, review pass 4).
+ *
+ * `released`: the claim released (true), its release owed (false), not releasable, its token gone (`lost`, cut 3b-3c
+ * review pass 2), found already ended by someone else (`ended`, review pass 3), or not in the brain (`gone`, review
+ * pass 4).
  */
 export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean | "lost" | "ended" | "gone" };
 
@@ -562,8 +565,8 @@ function settle(dir: string, f: Parameters<typeof updateRecord>[1]): boolean {
  */
 export function stopWords(res: PublishResult, triesRanOut = false): string {
   const final = res.handToPerson;
-  // A stop a retry may mend reaches a hand-back once step 0's tries ran out (`triesRanOut`, cut 3b-3c); before step 0
-  // runs, or with its record unwritable, after the one try (review pass 2).
+  // A stop a retry may mend reaches a hand-back once step 0's tries ran out or its stall reached its bound
+  // (`triesRanOut`, cut 3b-3c); before step 0 runs, or with its record unwritable, after the one try (review pass 2).
   const later = triesRanOut ? "the runner's tries didn't get it done, so the ticket comes back to a person" : "it couldn't be done now, so the ticket comes back to a person";
   switch (res.step) {
     case "error":

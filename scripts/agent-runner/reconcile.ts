@@ -13,9 +13,9 @@
  *     ticket assigned or delegated), its claim released; still open, its claim renewed, and CI's result on the head
  *     the runner pushed said once; a claim taken meanwhile stops the runner's part, the ticket labelled for a person;
  *   - a run that stopped during its publish has its PR looked for on GitHub, and is published once the App's PR from
- *     its branch is found; without one its owed publish is retried from its record (cut 3b-3c), up to
- *     PUBLISH_TRIES tries that reach their push and PUBLISH_STALL_HOURS of tries stopping before it, then handed back
- *     as a stopped publish;
+ *     its branch is found; without one its owed publish is retried from its record (cut 3b-3c), up to PUBLISH_TRIES
+ *     tries that reach their push and, of tries stopping before it, stops spanning PUBLISH_STALL_HOURS (each gap
+ *     between them counting at most PUBLISH_STALL_GAP_HOURS), then handed back as a stopped publish;
  *   - a run whose record never named its claim is settled with nothing to hand back (its claim's token is then an
  *     orphan's, below), and a record whose claim was released but which never said how it ended is settled with
  *     nothing written to Linear;
@@ -294,14 +294,14 @@ function relabelledOf(r: RunRecord): Relabelled {
   return r.handed ?? true;
 }
 
+/** Why an owed publish was handed over with its claim's token gone (cut 3b-3c review pass 2), in the runner's words. */
+const TOKEN_GONE = "the runner's token for its claim is gone, so it couldn't renew or release the claim";
+
 /**
  * The comment a run owes, rebuilt from its record in the runner's own words, never model text and never a publish's
  * own reason: a dead run's (`died`), a published run's (its PR link, or what became of its PR: `about`, cut 3b-3b), or
  * the hand-back's (live.ts handbackComment), its stopped publish said from `stop`.
  */
-/** Why an owed publish was handed over with its claim's token gone (cut 3b-3c review pass 2), in the runner's words. */
-const TOKEN_GONE = "the runner's token for its claim is gone, so it couldn't renew or release the claim";
-
 export function commentFor(dir: string, r: RunRecord, repo: string, about?: CommentAbout): string {
   if (r.died) return diedComment(dir, r);
   if (r.pr !== null && about !== undefined && about !== "pr-link") return publishedComment(r, repo, about);
@@ -312,7 +312,8 @@ export function commentFor(dir: string, r: RunRecord, repo: string, about?: Comm
         words: r.stop.lost ? TOKEN_GONE : stopWords({ ...STOPPED, step: r.stop.step as PublishResult["step"], handToPerson: r.stop.final, acted: r.stop.acted, pushed: r.stop.pushed, unsent: r.stop.unsent === true }, (r.publishTries ?? 0) >= PUBLISH_TRIES || r.publishStalledSince !== undefined),
         pushed: r.pushed ?? "no",
         over: r.outcome === "handed-over",
-        // How the claim ended, as its release found it (review pass 3): a token gone, or someone else's end.
+        // How the claim ended, as its release found it (review passes 3, 4): a token gone, someone else's end, or no
+        // such claim in the brain.
         released: r.claimEnd === "lost" ? "lost" : r.claimEnd === "ended" ? "ended" : r.claimEnd === "gone" ? "gone" : !r.owed.some((o) => o.kind === "release"),
       }
     : null;
@@ -852,7 +853,7 @@ async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[])
  * Whether a published run owes the move to In Progress: the move at the claim may not have landed
  * (`publishInput.leftIn`), and none was made or owed since (`publishMoved`; cut 3b-3c review passes 2, 3). The ticket
  * is kept In Progress while its PR is open. A PR that merges first drops the move (cut 3b-3b's settle), so a ticket
- * whose claim's move never landed can still be left in Backlog: a follow-up.
+ * whose claim's move never landed can still be left in Backlog: a follow-up, SMD-4843.
  */
 function owesMove(r: RunRecord): boolean {
   return r.publishInput !== undefined && r.publishInput.leftIn !== "In Progress" && r.publishMoved !== true && !r.owed.some((o) => o.kind === "move" && o.to === "In Progress");
@@ -872,7 +873,8 @@ export const PUBLISH_TRIES = 5;
 /**
  * How long a publish's tries may keep stopping before their push, uncounted (the check before publishing, or its
  * renewal, unreadable), before step 0 hands the run back as it does at the cap (cut 3b-3c review pass 4): an outage
- * uses up no tries, but a lasting fault (a check that throws every time) doesn't hold the ticket for good.
+ * uses up no tries, but a lasting fault (a check that throws every time) doesn't hold the ticket for good. It is
+ * measured over the stops the runner saw, first to last (`publishStalledSince` to `publishStalledLast`, review pass 5).
  */
 export const PUBLISH_STALL_HOURS = 48;
 
@@ -882,7 +884,7 @@ export const PUBLISH_STALL_HOURS = 48;
  */
 export const PUBLISH_STALL_GAP_HOURS = 6;
 
-/** Where a publish stopped, as the record keeps it (`stop`), and whether its branch reached GitHub (`pushed`), from a result or an earlier stop. */
+/** Where a publish stopped, as the record keeps it (`stop`), and whether its branch reached GitHub (`pushed`), from a result and the record's `pushed` before it (`was`). */
 function stopOf(res: Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent">, was: RunRecord["pushed"]): { stop: NonNullable<RunRecord["stop"]>; pushed: RunRecord["pushed"] } {
   const now: RunRecord["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : undefined;
   // A push an earlier try landed, or may have, stays so: a later try that stopped before its push says nothing of it.
@@ -897,19 +899,22 @@ function stopOf(res: Pick<PublishResult, "step" | "handToPerson" | "acted" | "pu
  * counted in the record before it is made, with a stop that says its push may have run, so a stop during it still
  * counts it and the hand-back after it doesn't say nothing was pushed (review pass 1). Then it settles as the live
  * run's would:
- *   - published: its record names its PR, owing what the publish owed and, if the move to In Progress never landed,
- *     that move; the next tick reads it as a published run's;
+ *   - published: its record names its PR, owing what the publish owed and, if the move to In Progress may not have
+ *     landed, that move; the next tick reads it as a published run's;
  *   - owed again (a retry may mend it): left owed, what stopped it kept, its claim renewed if the try didn't renew it.
  *     Once the tries run out (PUBLISH_TRIES), the next tick hands it back as a stopped publish, its comment saying the
- *     runner's tries didn't get it done, once GitHub has been read for a PR the last try opened (review pass 1);
+ *     runner's tries didn't get it done, once GitHub has been read for a PR the last try opened (review pass 1). A try
+ *     that stopped before its push is uncounted; once such stops span PUBLISH_STALL_HOURS, the run is handed back the
+ *     same way in that try's own tick, its ticket read first (review passes 4 to 7);
  *   - the ticket closed before it: its claim released, the ticket left as the person left it (`no-op`);
  *   - someone's act stopped it: handed over, relabelled for a person, its state left (`handed-over`);
  *   - any other final stop: handed back to Backlog, relabelled for a person (`work-failure`).
  * A claim a renewal said was lost (`claimLost`) is handed over without a try, or, lost to the ticket's closing, released
  * with the ticket left as it is. A claim whose token is gone is handed over, nothing released, whatever else stopped it.
  * A record whose commit or PR body is gone can't be published, and is handed back. Those settles and the cap's make no
- * check before publishing, so the ticket is read first: closed or gone since, it is released and left as it is; not
- * readable, it waits a tick (review pass 2). What a settle owes is written ahead, then done as any owed step is.
+ * check before publishing, so the ticket is read first: closed, gone or moved since, it is settled as closed and left
+ * as it is (its claim released unless its token is gone); not readable, it waits a tick, its claim held (review
+ * passes 2, 3). What a settle owes is written ahead, then done as any owed step is.
  */
 async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<void> {
   const pub = d.publish!;
@@ -922,6 +927,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
   const where = (pushed: RunRecord["pushed"]): string => pushed === "yes" ? `branch ${r.branch} pushed to GitHub, a draft PR from it unconfirmed` : pushed === "maybe" ? `branch ${r.branch} may have reached GitHub, no draft PR opened` : `branch ${r.branch} in the bare repository, not pushed`;
   type Stopped = Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent" | "closed">;
   // `lost`: the claim's token is gone, so nothing is released, and its record says how the claim ended (review pass 2).
+  // `ranOut`: the stall reached its bound, said as the runner's tries having run out.
   const settleStop = async (res: Stopped, why: string, lost = false, ranOut = false): Promise<void> => {
     const { stop, pushed } = stopOf(res, prior);
     const outcome: Outcome = res.closed ? "no-op" : res.handToPerson && res.acted ? "handed-over" : "work-failure";
@@ -961,8 +967,8 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
   } catch (e) {
     bodyWhy = errLine(e, 160);
   }
-  // The settles below make no check before publishing, so the ticket is read first: one closed or gone since is
-  // released and left as it is, as a closed check's is, never relabelled or told (review pass 2).
+  // The settles below make no check before publishing, so the ticket is read first: one closed, gone or moved since is
+  // settled as closed and left as it is, as a closed check's is, never relabelled or told (review pass 2).
   if (r.claimLost || tokenGone || tries >= PUBLISH_TRIES || body === null) {
     const t = await ticketNow(d.gql, r.ticket);
     if (!t.ok && !t.gone) {
@@ -1012,7 +1018,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
     // Progress if it may not have landed: the ticket stays In Progress while its PR is open, as the live run's published
     // path does (review pass 1).
     const isLink = (o: OwedStep): boolean => o.kind === "comment" && o.about === "pr-link";
-    const more: OwedStep[] = [...res.owed.filter((o) => o.kind !== "publish")];
+    const more: OwedStep[] = res.owed.filter((o) => o.kind !== "publish");
     updateRecord(dir, (rec) => {
       if (rec.pr === null && n !== null) rec.pr = n;
       rec.owed = rec.owed.filter((o) => o.kind !== "publish");
@@ -1032,7 +1038,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
     // Kept owed even at the cap: the next tick reads GitHub first (adopt), so a PR this try opened, its answer lost, is
     // the run's, and only then does the cap hand it back (review pass 1).
     // A try that stopped before its push (the check before publishing, or the renewal, unreadable) is not counted: an
-    // outage of a read uses up no tries, as the brain's isn't ready doesn't (review pass 3). The count stood during the
+    // outage of a read uses up no tries, as a brain not ready doesn't (review pass 3). The count stood during the
     // try, so one that stops the runner still counts.
     const counted = res.step === "push" || res.step === "pr";
     const { stop, pushed } = stopOf(res, prior);
@@ -1068,7 +1074,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
     if (!counted && Number.isFinite(span) && span >= PUBLISH_STALL_HOURS * 3600_000) {
       const t = await ticketNow(d.gql, r.ticket);
       if (t.ok && !SETTLED_STATE_TYPES.includes(t.state.type)) return settleStop({ ...res, closed: false }, `its publish's tries kept stopping before their push across ${PUBLISH_STALL_HOURS} hours or more, the runner's bound, without a PR`, false, true);
-      if (!t.ok && t.gone || t.ok) return settleStop(closedStop(), `its ticket is ${t.ok ? `closed (${t.state.name})` : "gone from Linear, or moved to another team"}, so its publish isn't retried`);
+      if (t.ok || t.gone) return settleStop(closedStop(), `its ticket is ${t.ok ? `closed (${t.state.name})` : "gone from Linear, or moved to another team"}, so its publish isn't retried`);
       did.push(`its publish's stall reached its bound, but its ticket couldn't be read (${t.detail}): tried again next tick, and handed back if that try fails too`);
     }
     // A try that stopped before its renewal (the check before publishing threw) renewed nothing: the claim is held as
@@ -1085,8 +1091,9 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
  * (cut 3b-3b review pass 2). A renewal saying the claim is no longer the runner's (taken over, revived with another
  * claim made meanwhile, its ticket closed) is kept in the record (`claimLost`), and the claim renewed no more: the
  * owed publish's retry (cut 3b-3c) hands the run over on it, and the published-run read takes it if its PR turns up
- * (review pass 3). It holds, too, a run whose publish can't be retried: no publish wiring, or a record from before
- * what a retry needs was kept.
+ * (review pass 3). It holds, too, a run whose publish can't be retried (no publish wiring, or a record from before
+ * what a retry needs was kept), and, for retryPublish, one whose ticket can't be read before a settle and one whose
+ * try renewed nothing (cut 3b-3c).
  */
 async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<void> {
   if (r.claimId === null) return;

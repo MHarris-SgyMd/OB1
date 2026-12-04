@@ -19,7 +19,7 @@ import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, isFinished, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord, prBodyFile } from "./record.ts";
+import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -699,7 +699,8 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("an owed publish is left owed for step 0, its claim held, its record keeping what a retry needs (cut 3b-3c)", async () => {
-      const p = publishing("owed", { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" });
+      const OWED_PUSH: Partial<PublishResult> = { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" };
+      const p = publishing("owed", OWED_PUSH);
       p.input.deps.stepZero = true;
       const r = await liveRun(p.input);
       const rec = readRecord(p.run.dir);
@@ -712,7 +713,6 @@ export async function selfCheck(): Promise<number> {
       u.input.deps.stepZero = true;
       await liveRun(u.input);
       ok(readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran: owed, its record holding no push and saying unsent");
-      const OWED_PUSH: Partial<PublishResult> = { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" };
       const pc = publishing("owed-piece", OWED_PUSH);
       pc.input.deps.stepZero = true;
       pc.input.piece = "PR 2";
@@ -725,7 +725,7 @@ export async function selfCheck(): Promise<number> {
       const ren = publishing("owed-renew", { step: "renew", owed: [{ kind: "publish", why: "renew before publishing: the registry can't attribute the key yet", at: "t" }], reason: "renew" });
       ren.input.deps.stepZero = true;
       await liveRun(ren.input);
-      ok(readRecord(ren.run.dir).publishTries === 0 && typeof readRecord(ren.run.dir).publishStalledSince === "string", "a try whose renewal didn't land: uncounted too (review pass 5)");
+      ok(readRecord(ren.run.dir).publishTries === 0 && typeof readRecord(ren.run.dir).publishStalledSince === "string", "a try whose renewal didn't land: uncounted too, its stall started (review pass 5)");
       const fo = publishing("final-owing", { ...OWED_PUSH, handToPerson: true });
       fo.input.deps.stepZero = true;
       const fr = await liveRun(fo.input);
