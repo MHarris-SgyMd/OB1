@@ -47,8 +47,9 @@
  * is asked the password all the same, and is on a grant of its own, which the
  * first one's revocation — sent while its consent page is up — leaves; and
  * with the AS's session live, prompt=none is answered login_required (review
- * passes 4 and 5). Its access tokens, which are for the REST core, name no
- * grant (SMD-4493). It prints one line saying so, or why not, and no token.
+ * passes 4 and 5). The first sign-in's two access tokens, which are for the
+ * REST core, name no grant (SMD-4493). It prints one line saying so, or why
+ * not, and no token.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > held.json
  *   compose exec -T auth bun restart-check.ts --admin
@@ -332,7 +333,7 @@ if (process.argv.includes("--register")) {
   const second = await asGui("/token", { grant_type: "refresh_token", refresh_token: first.refresh_token, resource });
   if (second.status !== 200 || !second.body.access_token || !second.body.refresh_token) fail(`the refresh answered ${second.status} ${second.body.error ?? ""}`);
   if (second.body.refresh_token === first.refresh_token || second.body.access_token === first.access_token) fail("the refresh handed back the same tokens: it did not rotate");
-  // The GUI's tokens are for the REST core, and name no grant: the claim is an MCP server's token's alone (SMD-4493).
+  // The GUI's tokens are for the REST core, and name no grant: the claim is an MCP server's token's alone (SMD-4493). Read of this sign-in's two.
   for (const [which, jwt] of [["first", first.access_token], ["refreshed", second.body.access_token]]) {
     const says = claimsOf(jwt);
     if (!says || "ob1_grant" in says) fail(`the GUI's ${which} access token ${says ? "names a grant, where one for the REST core names none" : "would not read as a JWT"}`);
@@ -355,7 +356,7 @@ if (process.argv.includes("--register")) {
   const nextRefreshed = await asGui("/token", { grant_type: "refresh_token", refresh_token: next.refresh_token, resource });
   if (nextRefreshed.status !== 200 || !nextRefreshed.body.refresh_token) fail(`revoking one sign-in's refresh token ended the next one's too (${nextRefreshed.status} ${nextRefreshed.body.error ?? ""}): they shared a grant`);
   await revoke(nextRefreshed.body.refresh_token);
-  console.log("gui: the code gave a refresh token, the refresh rotated it, once revoked it is refused; a sign-in without prompt=login was asked the password, on a grant of its own; its tokens, for the REST core, name no grant");
+  console.log("gui: the code gave a refresh token, the refresh rotated it, once revoked it is refused; a sign-in without prompt=login was asked the password, on a grant of its own; its first sign-in's two tokens, for the REST core, name no grant");
 } else if (process.argv.includes("--hold-grant")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
   const origin = process.env.OB1_PUBLIC_ORIGIN ?? "";
