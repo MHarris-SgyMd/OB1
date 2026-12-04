@@ -7,7 +7,9 @@
  * src/lib/parts.ts makes it from a row of the listing: server-portable/test-support.ts's fixture, read through the
  * store's own normalisePart. No stack, no server and no file written: a Bun plugin compiles the component as it is
  * imported, writes SvelteKit's `$lib` as the library's own path in what it loads, and stands in for `$app/paths` and
- * for the reader the page's server load calls the core through. So the load itself runs here too.
+ * for the reader the page's server load calls the core through. So the load itself runs here too. The error page
+ * (src/routes/+error.svelte) is compiled the same way and rendered with `$app/state` stood in for: review pass 6
+ * renders it for the way back it offers from a refusal.
  *
  * It needs no generated file. Review pass 3: an onResolve for `$lib` stood in the plugin and Bun never called it, the
  * alias resolving through the tsconfig `svelte-kit sync` writes; in a tree where that had not run (a plain export, an
@@ -35,8 +37,9 @@ import { restartOf } from './src/lib/restart.ts';
 import svelteConfig from './svelte.config.js';
 
 // The page as the server renders it, and its server load. `$lib` is written as the library's own path in what the
-// plugin loads: the page's compiled code and the load's source. `$app/paths` is stood in for, and so is the reader
-// the load calls the core through, which answers `core.answer` and keeps what it was asked.
+// plugin loads: the page's compiled code, the error page's and the load's source. `$app/paths` and `$app/state`
+// are stood in for, and so is the reader the load calls the core through, which answers `core.answer` and keeps
+// what it was asked.
 const LIB = join(import.meta.dir, 'src/lib');
 const CORE = 'gui-test:the-core';
 const core: { asked: { op: string; input: unknown }[]; answer: unknown } = { asked: [], answer: null };
@@ -191,7 +194,7 @@ console.log('▸ the suite itself');
 	// Review pass 3: the page and its load reach Bun with no `$lib` in them, so nothing here is resolved through a
 	// tsconfig that `svelte-kit sync` generates.
 	// Review pass 4: and no module of the library imports through `$lib` itself. The row read the two files the plugin
-	// loads and said the suite needs no generated file: one such import in a module the page reaches is resolved
+	// loaded and said the suite needs no generated file: one such import in a module the page reaches is resolved
 	// through that file, or not at all. And the rewrite, on what it must not break.
 	// Review pass 6: every module of the library, its directories too, by its imports as Bun's own parser reads them.
 	// The row read the top-level files alone, by a match on their text: a module under src/lib/server was not read,
@@ -430,7 +433,7 @@ console.log('▸ a page of several parts');
 console.log('▸ the way back from a refusal');
 {
 	// Review pass 4: the error page's links, by value. They were chosen in that page's script, which no offline suite
-	// renders, and the smoke holds one address of the four and the presence of two more: with an entry dropped, two
+	// rendered, and the smoke holds one address of the four and the presence of two more: with an entry dropped, two
 	// labels exchanged, or a way back offered on a fault, every read passed. Each view's words and address; the settled
 	// parts' keeps the list's status and size, and no cursor.
 	const at = (view: string, status: number, query = '') => restartOf('/dashboard', `/dashboard${view}`, status, new URLSearchParams(query));

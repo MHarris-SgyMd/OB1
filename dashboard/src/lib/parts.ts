@@ -155,7 +155,9 @@ export function shownLine(text: string | null | undefined, max: number): string 
  * A text's own guillemets, shown as single ones, as the listing's reply shows them: the page marks a part's quote
  * with « and », and a text that holds either mark would close the quote early or open one of its own. On every line
  * that prints a thought's, a judge's or a reviewer's words, as the listing's block has it since its own second
- * review (review pass 2: a reason, a note and a thought's first words kept theirs, beside the part's quote).
+ * review (review pass 2: a reason, a note and a thought's first words kept theirs, beside the part's quote), but for
+ * the writer's word, which keeps its own (the store holds it to migration 151's eight labels), and the judge's key,
+ * which is printed whole or escaped (judgeKeyText). The listing's block leaves the same two.
  */
 const ownMarks = (s: string): string => s.replace(/«/g, '‹').replace(/»/g, '›');
 
@@ -354,8 +356,8 @@ export const firstPageOf = (q: Pick<PartsQuery, 'status' | 'limit'>, path: strin
 export function partsPage(v: PartsResult, q: PartsQuery, path: string) {
 	const parts = v.parts.map(partRow);
 	return {
-		// The filters alone. The cursor is in `next` and `first`, which are made here, and the page reads it nowhere
-		// else (review pass 2: it rode every later page's data a second time).
+		// The filters alone, not the address's cursor: it decides whether `first` is given, `next` holds the core's, both
+		// are made here, and the page reads it nowhere (review pass 2: it rode every later page's data a second time).
 		q: { status: q.status, limit: q.limit },
 		parts,
 		next: v.cursor ? addressOf(path, { status: q.status, limit: q.limit, after: v.cursor }, PARTS_DEFAULTS) : null,

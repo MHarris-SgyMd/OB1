@@ -8286,13 +8286,13 @@ console.log("\n[34] list_supersession_proposals names who decided each decided r
   // pointer": the listing said that of it, one sentence for every such row. (Review pass 6: the reason given was
   // that 114's own trigger is the only writer of the column. 114's backfill writes it too, for a row decided before
   // 114 whose decision wrote a pointer: a row that carries a name can be from before 114, and cannot be one that
-  // wrote no pointer.) A row that records nothing
-  // keeps both causes (the row above). (Review pass 7: the value this row hands the renderer, a reviewer whose name
-  // shows nothing with no agent recorded, is one a core built before PR 3a-1's sixth review pass still sends. This
-  // tree's store gives such a row no reviewer since that pass (store-sql.ts), so its own listing says both causes
-  // of it, the sentence of the row above; the renderer's arm answers the older core's value, and this row holds
-  // that arm.) And a name of more unseen characters than the line prints is none either: it
-  // was cut first, and the cut's own ellipsis is a character a reader can see, so it printed as a name of "…".
+  // wrote no pointer.) A row that records nothing keeps both causes (the section's first row). (Review pass 7: the
+  // value this row hands the renderer, a reviewer whose name shows nothing with no agent recorded, is one a core
+  // built before PR 3a-1's sixth review pass still sends. This tree's store gives such a row no reviewer since that
+  // pass (store-sql.ts), so its own listing says both causes of it, the sentence of the section's first row; the
+  // renderer's arm answers the older core's value, and this row holds that arm.) And a name of more unseen
+  // characters than the line prints is none either: it was cut first, and the cut's own ellipsis is a character a
+  // reader can see, so it printed as a name of "…".
   const ZW = String.fromCodePoint(0x200b);
   const lastLine = (reviewer: unknown) => page(true, [row("00000000-0000-4000-8000-0000000033c7", "rejected", reviewer)]).content[0].text.split("\n").pop();
   const shownNothing = ["   ", ZW, ZW.repeat(81), ZW.repeat(200)].map((name) => lastLine({ name, agentRecorded: false, kind: null, kindNow: null }));
@@ -9750,7 +9750,6 @@ console.log("\n[36h] The dashboard's build stage copies every module the dashboa
   // It reads no .svelte file whole, so of a component it reads the script blocks, which hold its imports. A text it
   // cannot read fails the row, and so does a module whose loading it cannot follow (unfollowedIn).
   const parser36 = new Bun.Transpiler({ loader: "ts", target: "bun" });
-  /** What a module loads at run time, as the parser names it: every import, export-from and import() of a text. */
   const loadsOf = (source: string): string[] => parser36.scan(source).imports.map((i) => i.path);
   /** A component's script blocks, in the file's order. A quoted value of the opening tag may hold a `>`. */
   const scriptsOf = (svelte: string): string[] => [...svelte.matchAll(/<script\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/script\s*>/g)].map((m) => m[1]);
@@ -9840,8 +9839,8 @@ console.log("\n[36h] The dashboard's build stage copies every module the dashboa
   // and named two modules that import nothing; the smoke reaches seven, and no check walked from it: a package
   // imported by any of them passed every offline suite and failed in the stack job alone.
   // Review pass 6: a module's imports by Bun's own parser, as [28] reads them, and the specifier sorted after. The
-  // walk read two patterns of its own for a package or an alias and the older two above for its edges, and six
-  // forms passed them, one of them a form this repository writes (deploy/auth/target.ts's `await import(name as
+  // walk read two patterns of its own for a package or an alias and the walk above's two for its edges, and six
+  // forms passed them, one of them a form this repository writes (deploy/auth/target.ts's `await import("koa" as
   // string)`): a dynamic import in a template literal, one behind a cast, an alias behind a cast, an import with no
   // space about its braces, one over several lines with an apostrophe in a comment inside it, and a `require()`. A
   // module reached only through such an import was never read. The parser reads the first five, and gives a type's
@@ -9861,8 +9860,9 @@ console.log("\n[36h] The dashboard's build stage copies every module the dashboa
     "const o = await import('./o.ts' as string);"].join("\n");
   const NO_REQUIRE = ['export const said = "call require(\'x\') never"; // require("y")', 'export const tpl = `require("z") ${1}`;', "export const o = { require: (n: string) => n };",
     'export function local(require: (n: string) => string) { return require("w"); }', "export const own = (module: { require: (n: string) => string }) => module.require('v');"].join("\n");
-  // An import() of what is no text, five ways; and what is none: a text in each of its forms, a second argument, a
-  // type's import, the words in a text, a template's text, a pattern and a comment, and a method of that name.
+  // An import() of what is no text, six ways; and what is none: a text in each of its forms, a second argument, a
+  // type's import, the words in a text, a template's text, a pattern and a comment, a method of that name, and one
+  // text imported twice.
   const COMPUTED = ["export const a = (name: string) => import(name);", "export const b = (n: string) => import(`@sveltejs/${n}`);", "export const c = (n: string) => import('./' + n + '.ts');",
     "const hidden = './x.ts';\nexport const d = () => import(hidden);", "export const e = (n: string) => import /* spaced */ (n as string);", "export const f = [import('./f.ts'), import('./f.ts'), import(String(1))];"];
   const NOT_COMPUTED = ["export const a = () => import('./a.ts');", "export const b = () => import(`./b.ts`);", "export const c = () => import('./c.ts' as string);", "export const d = () => import('./d.json', { with: { type: 'json' } });",
@@ -13078,8 +13078,9 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     { ...Q, text: `the ${LRI}count${PDI}`, before: `${NEL}a line${LS}`, after: `${PS}and after${ALM}`, moreAfter: true },
     { ...Q, text: `done${RG} forged ${LG}x`, before: `say ${LG}this${RG} `, after: ` then ${RG}${RG} and ${LG}that` },
     { ...Q, text: "the count stands at 40", before: "", after: "", moreBefore: true, moreAfter: true },
-    // Review pass 2: a quote past a reason's 300 characters, its last words the ones that say what is settled, and one
-    // at the store's bound. The page cut both at 300, and printed after the cut the text after the quote's true end.
+    // Review pass 2: a quote past the 300 characters a reason was then cut at, its last words the ones that say what
+    // is settled, and one at the store's bound. The page cut both at 300, and printed after the cut the text after
+    // the quote's true end.
     { ...Q, text: `The nightly export ${"runs and ".repeat(35)}finishes at 04:10`, before: "Operations. ", after: ", every night." },
     { ...Q, text: "q".repeat(2000), before: "before ", after: " after" },
     // Review pass 3: a text that reads, before a quote in place, as the page's words for one that is gone.
@@ -13359,8 +13360,9 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && z.object(SPECS.list_settled_parts.inputSchema).safeParse(gui.partsInput(read(`status=all&limit=200&after=${cursor}`))).success,
     "what the page asks of the listing is its status and size, and the cursor only on a page that follows one: an input the operation takes");
 
-  // Everything the page is given: its parts as rows, the next page's address while more follow, the first page's
-  // from a page that followed a cursor, how many follow, and an empty page's words. Nothing beside them.
+  // Everything the page is given: its filters without the cursor, its parts as rows, the next page's address while
+  // more follow, the first page's from a page that followed a cursor, how many follow, and an empty page's words.
+  // Nothing beside them.
   const answer = (over: Record<string, unknown> = {}) => ({ status: "all", parts: [part(), part({ id: W })], cursor, remaining: 7, pastCursor: false, ...over }) as never;
   const firstPage = gui.partsPage(answer(), read("status=all&limit=2"), "/dashboard/parts");
   const laterPage = gui.partsPage(answer({ cursor: null, remaining: 0 }), read(`limit=2&after=${cursor}`), "/dashboard/parts");

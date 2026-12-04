@@ -245,12 +245,12 @@ once, Previous and First page going back, a trust filter, a refused cursor in wo
 search finding the driven thought by meaning and by exact text and paging the latter,
 the change feed walked a change at a time from a start and a bad start refused in words,
 the proposals and workers rendering, the settled parts (each part read alone: one thought holding
-its statement and one showing it; a page of one walked by Next; a refused cursor's way back to the
-same list; and under `--require-rows`, for the two parts CI plants: each quote in its thought's text,
-the ingested thought's notice before its quote and the reason's line saying that thought is outside text,
-the wait on the part CI set stale and on no other, what the pass does with one said once, the whole-thought
-proposal on their pair with its link followed at its own status, an empty status, and no form on the page
-but its filter), the query
+its statement and one showing it; no form on the page but its filter; a page of one walked by Next;
+a refused cursor's way back to the same list; and under `--require-rows`, for the two parts CI plants:
+each quote in its thought's text, the ingested thought's notice before its quote and the reason's line
+saying that thought is outside text, the wait on the part CI set stale and on no other, what the pass
+does with one said once, the whole-thought proposal on their pair with its link followed at its own
+status, and an empty status), the query
 log holding the smoke's own search,
 each list's data holding only the fields it shows, no page, header, script or cookie
 holding the key, sign-out and a
