@@ -14,7 +14,8 @@ import { SETTLED_LABEL, settledReason } from "./settled.ts";
 /**
  * The validity read's value: the cap on distinct ids, and each thought asked for, in the order given, a repeat once.
  * `settledUnread`: why the partly settled mark was not read, each cause that holds (validity.ts's MARK_UNREAD), absent
- * where it was read (review pass 4: the causes were the answer's shape to tell, which REST's clients could not).
+ * where it was read or no thought was found (review pass 4: the causes were the answer's shape to tell, which REST's
+ * clients could not).
  */
 export type ValidityResult = { cap: number; thoughts: ValidityThought[]; settledUnread?: MarkUnread[] };
 /** None: the schema holds the list to the cap, so 149 has nothing to refuse a call from here. */

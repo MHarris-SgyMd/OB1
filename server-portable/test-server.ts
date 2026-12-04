@@ -12740,7 +12740,7 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   // - The failure is kept under the settled label's name, by the key a page's thrown failure is kept by: what a page
   //   said of one is not said again by a validity call, and a validity call whose mark was read makes the page's
   //   next one said. With a label of the validity read's own, every row passed. (Review pass 6: the page here is
-  //   this suite calling the rule with that key. The row after this one makes a page's read, and holds what the key
+  //   this suite calling the rule with that key. That pass's row, below, makes a page's read, and holds what the key
   //   is not.)
   // - Once a REASON: a second cause under one SQLSTATE is said, and so is the same words under another state. With
   //   the key cut to the state, or to the words, or made one constant, every row passed.
@@ -12785,7 +12785,7 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   } catch (e) { coreSaid7.push(`threw: ${String(e).slice(0, 80)}`); } finally { console.error = realError39; readAgain39(LABEL39); }
   assert(coreSaid7.length === 1 && coreSaid7[0] === `validity: the partly settled mark's read failed (55P03): ${"p".repeat(199)}Q; thoughts carry settled: null`,
     `the log's line for a failed read of the mark carries the first 200 characters of what Postgres said, and no more (${coreSaid7.length} line(s), ${coreSaid7[0]?.length} characters)`);
-  // Review pass 6, what that row did not hold.
+  // Review pass 6, what review pass 5's row did not hold.
   // - A page's read. The "page" above is this suite calling the said-once rule with the key function under test, so a
   //   validity key typed again with its words cut at 40 passed every row. Here the label's own reader is called
   //   over a store whose statement Postgres refuses: what it said, a validity call with the same state and words

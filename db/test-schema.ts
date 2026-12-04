@@ -27144,8 +27144,8 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
     // Review pass 1: no piece is a span of anything. The mark's read is its code whole, under comment lines that are
     // comment lines (a statement put in above `IF r_part THEN` was inside a `[\s\S]*?` and passed, a contested thought
     // then reading unknown past fifty ids); the key is its line whole; the comment's sentence is the sentence. And
-    // four pieces more since the answer is gathered in an array and made JSON once.
-    // Review pass 2: the read is in a block of its own, under five comment lines that name the files by number.
+    // three pieces more since the answer is gathered in an array and made JSON once.
+    // Review pass 2: the read is in a block of its own, under comment lines that name the files by number.
     // Review pass 5: the read is made after the loop, so the loop is the stale parts' file's own but for the
     // gathering, and the mark is two pieces: its declarations, and after the loop its read with the answer's
     // making, where each found thought takes its key. (Read first, it gave up on a lock and the loop then waited
@@ -27457,7 +27457,7 @@ console.log("\n[148] Migration 163: the validity read's partly settled mark — 
       `the envelope says which it was, by the state Postgres gave and its words: a function away (the read's or the helper's), EXECUTE refused, a lock's timeout; a statement's timeout under the read fails the call, as any other failure does; and an answer whose mark was read has no such key (${why.map((w) => w.slice(0, 44)).join(" | ")})`);
 
     // Review pass 3. One read for the call, behind an IF of its own, held by counting the read's calls. (Eleven clauses
-    // read the function's source for it, and each is a clause of the comparison with the stale parts' file below. And
+    // read the function's source for it, and each is a clause of the comparison with the stale parts' file above. And
     // since review pass 2's block answers a refused read, the role's rows above pass with the read moved out of its
     // IF: a role that may not read the parts then pays a refused read and a rolled-back subtransaction at every
     // call, and no row said so.) 162's read is replaced by a copy that counts its calls and answers as the shipped

@@ -4155,7 +4155,7 @@ const settledMark = (n: number | null): string => (n === null ? ", partly settle
  * null indexed SETTLED_SAID, and a REST core ahead of this server's words printed "undefined").
  */
 const validityPartLine = (p: ValidityPart): string => {
-  // Its marks in the pages' own words, by the pages' own function (review pass 2: a second wording stood here, and
+  // Its marks in the pages' own words, by the pages' own functions (review pass 2: a second wording stood here, and
   // the reply gave no key for a part edited since judged, which every page gives).
   // …and no superseder: the mark's part carries the id alone of the thought that shows it (ValidityPart), so the
   // two flags alone are handed over (review pass 5: a superseder that a core of another release sent was read
