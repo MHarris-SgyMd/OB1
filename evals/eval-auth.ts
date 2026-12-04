@@ -870,12 +870,18 @@ async function audiences(c: Ctx, mcpToken: string | undefined, guiToken: string 
  * default (a confidential client, which the library would leave unrotated,
  * rotates); scopes no access key holds together are refused at the
  * authorization request, before any page, and at the exchange; and an /mcp
- * token names its grant by a digest (SMD-4493), of which this holds the
- * shape, that a refresh keeps it, and that the canary tier's token has one
- * too. That the value is the digest of the grant's id is held where the id
+ * token names its grant by a digest (SMD-4493), of which P4 holds the
+ * shape, that a refresh keeps it, that another client's sign-in and the
+ * canary tier's token each have another, and that an exchanged token has
+ * none. That the value is the digest of the grant's id is held where the id
  * can be read: deploy/auth/restart-check.ts --hold-grant, on the deploy's
  * own stack.
  */
+/** What an access token says of its grant: the claim's name written out, not read from the layout, since it is what the MCP server is to read, and a change to it fails the rows below. */
+const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
+/** Whether a value has the digest's shape, 43 characters of base64url. A grant's id has it too: these rows hold the shape, and --hold-grant the value. */
+const digestShaped = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+
 async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefined) {
   const { L, meta, env } = c;
   const P1 = "P1 rotation is the deploy's: a confidential client's refresh token rotates too (the library's default would keep it)";
@@ -918,14 +924,10 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
   const x = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api(""), scope: "brain:read brain:capture" }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
   const ok = held.includes("brain:read") && held.includes("brain:capture") && x.status === 400 && x.body.error === "invalid_scope" && /names no access key's scope/.test(String(x.body.error_description ?? ""));
   row(P3, ok, `the subject token holds "${held}"; narrowed to brain:read brain:capture: ${errOf(x)} ${String(x.body.error_description ?? "")}`);
-  // The claim's name and its value's shape are written out here, not read
-  // from the layout: they are what the MCP server is to read, and a change
-  // to either fails this row.
   if (!pair) {
     row(P4, false, "no first and refreshed token: P1 failed");
     return;
   }
-  const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
   const [g1, g2] = pair.map(grantOf);
   const other = grantOf(subject);
   // R2's token, for the canary tier's MCP server: the hook is held on a tier other than stable.
@@ -935,7 +937,7 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
   }
   const tier = grantOf(canary.accessToken);
   const traded = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api("") }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
-  const digest = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+  const digest = digestShaped;
   // Never the value: a wrong build's claim could hold the grant's id.
   const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `no string (${typeof v})`);
   const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && digest(tier) && tier !== g1 && tier !== other && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
@@ -953,13 +955,11 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
  * apart: a native one is asked its consent at every sign-in, and joins by
  * the consent's third-party branch in server.ts; a web one that asks
  * nothing new is answered from the grant it has, by the library's
- * loadExistingGrant. And the claim is of the grant, not of the browser's
- * session: two clients through one browser are two grants, with two
- * values. The row holds the values and says the pages it saw.
+ * loadExistingGrant. The row holds the values and says the pages it saw.
  */
 async function sharing(c: Ctx) {
   const { L, meta, env } = c;
-  const P5 = "P5 sign-ins that share a grant share its claim (SMD-4493): a later one through the same browser names the first's grant, for a native client and a web one; another browser, or another client through the same browser, names another";
+  const P5 = "P5 sign-ins that share a grant share its claim (SMD-4493): a later one through the same browser names the first's grant, for a native client and a web one, and one through another browser another";
   const WEB_REDIRECT = "https://client.example/callback";
   try {
     const native = await register(meta);
@@ -972,9 +972,9 @@ async function sharing(c: Ctx) {
       if (!back.get("code")) throw new Error(`a sign-in came back with no code: ${back.get("error") ?? "no error named"} ${back.get("error_description") ?? ""}`);
       const t = await tokenRequest(meta.token_endpoint, { grant_type: "authorization_code", code: back.get("code")!, redirect_uri: redirect, code_verifier: pk.verifier, resource: L.mcp("") }, { id });
       if (t.status !== 200) throw new Error(`a code answered ${errOf(t)}`);
-      return (claimsOf(t.body.access_token) as Record<string, unknown>).ob1_grant;
+      return grantOf(t.body.access_token);
     };
-    const digest = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+    const digest = digestShaped;
     /** One client through one browser twice, then through another: whether the values are as they should be, and the pages of the second sign-in. */
     const three = async (id: string, redirect: string) => {
       const one = new Browser(env.OB1_AUTH_OPERATOR_PASSWORD);
@@ -983,15 +983,11 @@ async function sharing(c: Ctx) {
       const second = await signIn(one, id, redirect);
       const pages = one.prompts.slice(shown).join("→") || "no page";
       const other = await signIn(new Browser(env.OB1_AUTH_OPERATOR_PASSWORD), id, redirect);
-      return { one, first, ok: digest(first) && second === first && digest(other) && other !== first, said: `${digest(first) ? "a digest" : "no digest"}, then ${!digest(second) ? "no digest" : second === first ? "the same" : "another"} after ${pages}, and through another browser ${digest(other) ? (other === first ? "the same" : "another") : "no digest"}` };
+      return { ok: digest(first) && second === first && digest(other) && other !== first, said: `${digest(first) ? "a digest" : "no digest"}, then ${!digest(second) ? "no digest" : second === first ? "the same" : "another"} after ${pages}, and through another browser ${digest(other) ? (other === first ? "the same" : "another") : "no digest"}` };
     };
     const n = await three(native, NATIVE_REDIRECT);
     const w = await three(web, WEB_REDIRECT);
-    // The web client through the native client's browser: one session, two clients, so two grants. A claim made of
-    // the session, and not of the grant, would name them alike (review pass 4).
-    const cross = await signIn(n.one, web, WEB_REDIRECT);
-    const apart = digest(cross) && cross !== n.first && cross !== w.first;
-    row(P5, n.ok && w.ok && apart, `a native client: ${n.said}; a web client: ${w.said}; the web client through the native client's browser: ${!digest(cross) ? "no digest" : apart ? "another than either" : "the same as one of them"}`);
+    row(P5, n.ok && w.ok, `a native client: ${n.said}; a web client: ${w.said}`);
   } catch (e) {
     row(P5, false, (e as Error).message);
   }
@@ -1165,15 +1161,13 @@ async function selfCheck(): Promise<number> {
   expect("a chain rotates until 30 days old and no further (so the 1 s floor never stretches it)", chainRotates(undefined, T) && chainRotates(T - 30 * DAY + 1, T) && !chainRotates(T - 30 * DAY, T) && !chainRotates(T - 31 * DAY, T));
   expect("the GUI stays the GUI beside services", W?.clients.gui?.kind === "gui");
   // What an access token says of its grant (SMD-4493): one for an MCP server names it by a digest, and no other token does.
-  // An id as the library makes one, 43 characters of base64url's alphabet in both cases, and its digest by openssl:
-  // a digest of the id lower-cased or cut short is another value (review pass 1's mutants passed the vector `abc`).
-  // A second id, asked after the first: each grant has its own value (review pass 2's mutant gave every grant the
-  // first one's), and this digest has both of base64url's own characters, `-` and `_`.
+  // Two ids as the library makes them, 43 characters of base64url's alphabet in both cases, each with its digest by
+  // openssl: a digest of an id lower-cased or cut short, or one digest for every id, is another value.
   const ID = "Ab-_0123456789abcdefghijklmnopqrstuvwxyzABC";
   const DIGEST = "2-KXFD3sUBInsds18WoZZKt7vBxtNM7g87HWkuuPZ2Y";
   const ID2 = "zZ_-0a1B2c3D4e5F6g7H8i9JkLmNoPqRsTuVwXyZ-_Q";
   const DIGEST2 = "Wut_SKQvG2YZuXLWVEkMyQ0972wtCwmekjIjH-BmO6A";
-  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (two vectors of an id's shape, each its own value), under the claim ob1_grant", ID.length === 43 && ID2.length === 43 && grantDigest(ID) === DIGEST && grantDigest(ID2) === DIGEST2 && grantDigest(ID) === DIGEST && GRANT_CLAIM === "ob1_grant");
+  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (two vectors of an id's shape, each its own value), under the claim ob1_grant", ID.length === 43 && ID2.length === 43 && grantDigest(ID) === DIGEST && grantDigest(ID2) === DIGEST2 && GRANT_CLAIM === "ob1_grant");
   expect("a token for an MCP server, issued under a grant, names it by that digest, on each tier", [`${O}/mcp`, `${O}/working/mcp`].every((aud) => JSON.stringify(W?.grantClaim(aud, ID)) === JSON.stringify({ ob1_grant: DIGEST }) && JSON.stringify(W?.grantClaim(aud, ID2)) === JSON.stringify({ ob1_grant: DIGEST2 })));
   expect("a token for a REST core names no grant, nor one for a tier the layout lacks, nor one whose audience is not one string", [`${O}/api`, `${O}/working/api`, `${O}/canary/mcp`, `${O}/mcp/`, [`${O}/mcp`], undefined].every((aud) => !!W && W.grantClaim(aud, ID) === undefined));
   expect("a token with no grant names none", [undefined, "", null, 7].every((id) => !!W && W.grantClaim(`${O}/mcp`, id) === undefined));

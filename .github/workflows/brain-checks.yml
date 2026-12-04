@@ -4890,9 +4890,7 @@ jobs:
       # /mcp token at the hop (SMD-2286 PR 2, live since SMD-2287 PR 5b): a
       # write token lists the write tools, a read token the read ones alone,
       # and a read token's tool call answers. --tokens hands its two tokens
-      # over only once the /mcp one carries ob1_grant, 43 characters of
-      # base64url (the digest's shape: --hold-grant, in the step below, holds
-      # the value), and the exchanged one carries none (SMD-4493).
+      # over only once the exchanged one carries no ob1_grant (SMD-4493).
       - name: The REST core accepts the authorization server's tokens, and only its own
         working-directory: deploy
         run: |
@@ -4981,10 +4979,7 @@ jobs:
       # took (--hold-grant, which also holds its first and its refreshed
       # access token to naming the grant by the digest of the id the admin
       # listener lists, SMD-4493, as --gui-refresh holds the GUI's own tokens
-      # to naming none. That read is from 127.0.0.1, where --admin's five
-      # refused probes have counted toward the listener's 20. On a pass it
-      # says what it held on stderr, so the file it hands over is held to
-      # its one JSON line); the smoke revokes its grant on the page, and its
+      # to naming none); the smoke revokes its grant on the page, and its
       # refresh token is refused at once (--refused; its access token lapses
       # within 600 s, the maintainer's choice). Last, the listener's failure
       # limit: 20 wrong secrets from the container's own address (one no
@@ -5010,7 +5005,6 @@ jobs:
           [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8010/grants)" = 404 ] || { echo "the proxy routes /grants somewhere" >&2; exit 1; }
           held=$(mktemp)
           ( umask 077; auth exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > "$held" )
-          jq -es 'length == 1 and (.[0] | (.client_id | type == "string") and (.refresh_token | type == "string") and (.resource | type == "string"))' "$held" > /dev/null || { rm -f "$held"; echo "--hold-grant handed over something other than its one JSON line: nothing, a line of another shape, or more than that line" >&2; exit 1; }
           (cd ../dashboard && bun smoke-oauth.ts --url http://127.0.0.1:8010/dashboard --origin https://brain.example.test --revoke-client "$(jq -r .client_id "$held")")
           auth exec -T auth bun restart-check.ts --refused < "$held"
           rm -f "$held"

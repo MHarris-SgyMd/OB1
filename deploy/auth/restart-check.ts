@@ -31,10 +31,9 @@
  * environment) for a REST-core token, as the MCP server does at the hop. It
  * prints them as JSON `{ mcp, api, client }`, `client` the id it registered,
  * for CI to present to the REST core, which names the caller by that client
- * (SMD-3064). Before it prints, the `/mcp` token must carry `ob1_grant`, 43
- * characters of base64url, and the exchanged one none (SMD-4493). That is
- * the digest's shape and no more: a grant's id has it too, and `--hold-grant`
- * holds the value.
+ * (SMD-3064). Before it prints, the exchanged token, which is for the REST
+ * core, must carry no `ob1_grant` (SMD-4493). What the `/mcp` token's claim
+ * is, `--hold-grant` holds.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --gui-refresh
  *
@@ -64,7 +63,7 @@
  * reads the grant's id from the admin listener (the GUI's secret from the
  * container's environment) and holds both access tokens to it: each names
  * the grant by the SHA-256 of that id, as base64url, and neither carries the
- * id (SMD-4493); it says so on stderr. That read is from 127.0.0.1, the
+ * id (SMD-4493). That read is from 127.0.0.1, the
  * address `--admin` dials, and each `--admin` run counts five failures
  * toward that address's 20 in 15 minutes. So four `--admin` runs on one
  * server with no restart between reach the limit: the fourth is turned away
@@ -252,12 +251,9 @@ if (process.argv.includes("--register")) {
     `mcp:${mcpSecret}`,
   );
   if (api.status !== 200 || !api.body.access_token) fail(`the exchange answered ${api.status} ${api.body.error ?? ""}`);
-  // The /mcp token carries the claim, in a digest's shape, and the token exchanged from it, which is for the REST core, carries none (SMD-4493).
-  const [mcpSays, apiSays] = [claimsOf(mcp.body.access_token), claimsOf(api.body.access_token)];
-  if (!mcpSays || !apiSays) fail("a token issued would not read as a JWT");
-  // Said by its kind and never its value: a wrong build's claim could hold the grant's id (review pass 1).
-  const named = mcpSays!.ob1_grant;
-  if (typeof named !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(named)) fail(`the /mcp token's ob1_grant has not a digest's shape: it is ${named === undefined ? "absent" : typeof named === "string" ? `a string of ${named.length} characters, not 43 of base64url` : `a ${typeof named}`}`);
+  // The token exchanged from the /mcp one is for the REST core, and carries no claim of a grant (SMD-4493).
+  const apiSays = claimsOf(api.body.access_token);
+  if (!apiSays) fail("the exchanged token would not read as a JWT");
   if ("ob1_grant" in apiSays!) fail("the exchanged token, which is for the REST core, names a grant");
   console.log(JSON.stringify({ mcp: mcp.body.access_token, api: api.body.access_token, client: client_id }));
 } else if (process.argv.includes("--gui-refresh")) {
@@ -445,7 +441,6 @@ if (process.argv.includes("--register")) {
     if (says!.ob1_grant !== want) fail(`the ${which} access token's ob1_grant is ${says!.ob1_grant === undefined ? "absent" : typeof says!.ob1_grant === "string" ? "another value" : `a ${typeof says!.ob1_grant}`}, not the digest of its grant's id`);
     if (JSON.stringify(says).includes(id)) fail(`the ${which} access token carries its grant's id itself`);
   }
-  console.error("the held grant's first and refreshed access tokens name it by the digest of its id, and neither carries the id");
   console.log(JSON.stringify({ client_id, refresh_token: rotated.refresh_token, resource: `${origin}/mcp` }));
 } else if (process.argv.includes("--refused")) {
   const { client_id, refresh_token, resource } = JSON.parse(await Bun.stdin.text()) as { client_id: string; refresh_token: string; resource: string };
