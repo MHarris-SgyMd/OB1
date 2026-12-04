@@ -149,7 +149,8 @@ export const SECRET_PATTERNS = [
   // found where `password` stands, and only digits are read back from there, so a run of `_` and digits is read once.
   // - Review pass 1: the value's guard reads a name as main did. Read with digits, it took a weak password for a name
   //   (`password=Password123: x`) and a quoted value from its name on (`'PASSWORD2=<a b c>'`), and sent each, where main
-  //   blanked them. A name with a digit given as another's value is blanked with its own value (SMD-4713).
+  //   blanked them. A name with a digit given as another's value is blanked as that value, and its own value after it
+  //   (SMD-4713).
   ["password assignment", /(?:\bpasswd|password(?<!(?<!\w)\d+password)(?:_?\d+)?)\b["']?\s*[:=]\s*(?:(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*(?=(?:"[^"'`‘’“”«»\n]*"|'[^"'`‘’“”«»\n]*'|`[^"'`‘’“”«»\n]*`|‘[^"'`‘’“”«»\n]*’|“[^"'`‘’“”«»\n]*”|«[^"'`‘’“”«»\n]*»)\s*[,)]))?(?<q>["'`‘“«])?(?<v>(?!\[|(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]|(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*["'`‘“«]\[redacted:[^\]\n]*\]["'`’”»]\s*[,)])(?:(?<=["'`‘“«])(?=[^"'`‘’“”«»\n]*\d)(?![^"'`‘’“”«»\n]*\b[a-z]{3,}\b)[^\s"'`‘’“”«»{<$][^"'`‘’“”«»\n]{5,}(?=["'`’”»])|[^\s"'`‘’“”«»]{6,}))/di],
   // Daemonic Brain's own access keys are 64 hex characters (keygen.ts), as are
   // their digests — told apart only by where they sit: a digest follows

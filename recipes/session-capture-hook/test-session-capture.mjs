@@ -1164,9 +1164,9 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   assert(cases4781.every((x) => x.ok), `the redaction's caches give what a fresh reading gives: a key in prose after a key alone on its line, a key on the last line, a key that is the whole text, a private key header with \`Ab1=\` glued to it, a quoted key before a line break, and a block of a hex key, a key line and a capitalised word (SMD-4781) (${JSON.stringify(cases4781.filter((x) => !x.ok))})`);
   // SMD-4768: a password's name with a digit in it was no name (`[A-Z_]*` took no digit), so its value was sent: the
   // ticket's names, one in lower case, and a number of two digits. A name is any word that ends in `password`, or ends
-  // in it and a number. A name with a digit given as another's value is blanked with its own value (main sent the one
-  // after `REDIS_PASSWORD_2 =`). A word after `password`, and a word of digits and `password` (a product's name), name
-  // none, as on main; `passwd` is still a name.
+  // in it and a number. A name with a digit given as another's value is blanked as that value, and its own value after
+  // it (main sent the one after `REDIS_PASSWORD_2 =`). A word after `password`, and a word of digits and `password` (a
+  // product's name), name none, as on main; `passwd` is still a name.
   // Review pass 1: the value's guard reads a name as main did. Read with digits, it took a weak password for a name, and
   // a quoted value from its name on, and sent each: these four main blanked.
   const PA4768 = "[redacted:password assignment]";
