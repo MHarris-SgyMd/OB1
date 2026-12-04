@@ -51,7 +51,7 @@
 --   rows that differ only in the case of a piece included. A server from
 --   before this file reads the kind off the message, which is unchanged, so it
 --   answers as before; a server from this file on reads the field, and on a
---   brain whose writer is still 158's it answers kind null. MINOR under
+--   brain whose writer is still 158's it reads 158's message. MINOR under
 --   MAINTAINING.md's versioning: an answer gains a field. test-schema [146],
 --   test-upgrade [20cx].
 --

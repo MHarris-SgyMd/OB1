@@ -7754,10 +7754,12 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   const fromField = [["agent", "claude-code is ingested"], ["ingested", "claude-code is agent"], [null, "claude-code is agent"], [7, "claude-code is ingested"]].map(([k, m]) => normaliseWaitingAnswer(notOpJ(`only an operator key parks a claim; ${m}`, k), "t").kind);
   assert(JSON.stringify(fromField) === '["agent","ingested",null,null]',
     `NOT_OPERATOR's kind is read from the answer's kind field, the message reworded to end with another kind: agent, ingested, and null for a null or a value that is no string (${JSON.stringify(fromField)})`);
-  // A brain whose writer is still 158's (a server newer than its brain) answers no field: the kind is null, never read out of 158's message.
+  // A brain whose writer is still 158's (a server newer than its brain) answers no field: there alone the kind is the last word of 158's
+  // message, so an agent key is not told it is unclassified (review pass 1). Another wording with no field reads null.
   const absent = ["agent", "ingested", "unclassified", "named by its name alone"].map((k) => normaliseWaitingAnswer(notOpJ(`only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is ${k}`), "t"));
-  assert(absent.every((a) => "kind" in a && a.kind === null),
-    `with no kind field in the answer (158's writer), NOT_OPERATOR's kind is null whatever 158's message ends with (${JSON.stringify(absent.map((a) => a.kind))})`);
+  const absentReworded = normaliseWaitingAnswer(notOpJ("this key is no operator's: the registry holds it as an agent's key"), "t");
+  assert(absent.every((a) => "kind" in a) && JSON.stringify(absent.map((a) => a.kind)) === '["agent","ingested",null,null]' && "kind" in absentReworded && absentReworded.kind === null,
+    `with no kind field in the answer (158's writer), NOT_OPERATOR's kind is the last word of 158's message, agent or ingested, and null for its other endings or another wording (${JSON.stringify(absent.map((a) => a.kind))}; ${JSON.stringify(absentReworded.kind)})`);
   const why = (errno: string, message: string) => waitingUnreadWhy(Object.assign(new Error(message), { errno }));
   assert(why("42883", "function ob1_work_claim_waiting(work_claims, timestamp with time zone) does not exist") === "before_158" && why("42501", "permission denied for table work_claim_waits") === "ungranted"
       && why("42501", "permission denied for table work_claims") === null && why("42883", "function list_work_claims(text[], text, boolean) does not exist") === null && why("57014", "canceling statement") === null,
@@ -7802,7 +7804,7 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   const notYours = await named(setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_NOT_YOURS", "held by codex", claimJ({ holder: "codex" }))) as never, P, input({ token: TOKEN })));
   // 161's answer carries the kind as a field; the message here is reworded, so a read of its last word would give null.
   const notOp = await named(setClaimWaiting(core(notOpJ("this key is no operator's: the registry holds it as an agent's key", "agent")) as never, P, input({ state: "parked" })));
-  // 158's answer, no field, under this server: the refusal's kind is null.
+  // 158's answer, no field, under this server: the refusal's kind is its message's last word, and the words tell an agent key to use the operator's own.
   const notOp158 = await named(setClaimWaiting(core(notOpJ("only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is agent")) as never, P, input({ state: "parked" })));
   const raisedMsg = "only a claim waiting on the maintainer waits behind other work; the state given is work";
   const raised = await named(setClaimWaiting(core(new ClaimRefused("argument", "behind", raisedMsg)) as never, P, input({ state: "work", token: TOKEN, behind_piece: "PR 1" })));
@@ -7816,8 +7818,8 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
       && !raised.ok && raised.refusal.code === "REFUSED_CLAIM_INPUT" && raised.refusal.problem === "behind" && raised.refusal.message === raisedMsg
       && /set_work_claim_waiting.*does not exist/.test(fault),
     `158's refusals as the house codes: a string no uuid and no such claim CLAIM_NOT_FOUND, an ended claim CLAIM_RELEASED, another's CLAIM_NOT_YOURS, NOT_OPERATOR as REFUSED_NOT_OPERATOR with the kind the answer's field carries under a reworded message, a raise REFUSED_CLAIM_INPUT in the database's words; any other failure a fault (${[notUuid, notFound, ended, notYours, notOp, raised].map((o) => (!o.ok ? o.refusal.code : "ok")).join(" ")})`);
-  assert(!notOp158.ok && notOp158.refusal.code === "REFUSED_NOT_OPERATOR" && notOp158.refusal.kind === null && notOp158.refusal.key === "claude-code" && !("unidentified" in notOp158.refusal),
-    `an answer with no kind field (a brain whose writer is still 158's) is REFUSED_NOT_OPERATOR with kind null, though 158's message ends "is agent" (${JSON.stringify(!notOp158.ok ? notOp158.refusal : "ok")})`);
+  assert(!notOp158.ok && notOp158.refusal.code === "REFUSED_NOT_OPERATOR" && notOp158.refusal.kind === "agent" && notOp158.refusal.key === "claude-code" && !("unidentified" in notOp158.refusal),
+    `an answer with no kind field (a brain whose writer is still 158's) is REFUSED_NOT_OPERATOR with the kind 158's message ends with, agent: never null, which the words would call unclassified (${JSON.stringify(!notOp158.ok ? notOp158.refusal : "ok")})`);
 
   // The agent id not to hand. A holder's own claim, proved by its token: CLAIM_UNATTRIBUTED as renew_claim answers it,
   // with its lapse; a wrong token stays CLAIM_NOT_YOURS. An operator's state: nothing reaches the store.

@@ -2805,8 +2805,8 @@ case-folded, as a claim's own piece is everywhere; the row keeps the spelling of
 the stamp that was written. And its `NOT_OPERATOR` answer carries `kind`, as
 140's and 145's do: what the registry classifies the key by its agent id, NULL
 where the call names no agent id or the key is unclassified. The server reads
-that field, and no longer the end of the message; on a brain whose writer is
-still 158's it answers kind null. One function redefined on 158's body, its
+that field. It reads the end of the message only from a brain whose writer is
+still 158's, which answers no field. One function redefined on 158's body, its
 signature unchanged; no row is written, and the stamps standing are kept. Its
 header also corrects 158's: the session hook (1.13.0 on) stamps `work` at each
 prompt, not at each turn. Needs 046, 115 and 158; a re-apply is a no-op.
