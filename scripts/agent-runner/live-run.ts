@@ -74,6 +74,12 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 /** The branch a published run's draft PR goes into, and the one Linear's git automation is read for. */
 export const PUBLISH_BASE = "main";
 
+/**
+ * `--execute`'s exit code by how far the live run got: 0 once it ran (handed back, closed, published, or its publish
+ * owed for step 0 to retry, its claim held, cut 3b-3c), 1 when it stopped at the brain or the claim.
+ */
+export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "published" || stage === "owed" ? 0 : 1;
+
 /** The App as the publish uses it: its ids, this repo, its bot's login, and its key. */
 export type PublishSetup = { app: App & { botLogin: string }; pem: string };
 
@@ -927,7 +933,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
     if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
     if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));
-    return result.stage === "ran" || result.stage === "closed" || result.stage === "published" ? 0 : 1;
+    return exitOf(result.stage);
   } finally {
     lock.release();
   }
