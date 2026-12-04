@@ -1568,10 +1568,10 @@ try {
   const bill = await part("older", "we bill monthly", "we bill annually now", "revises");
   const pilot = await part("older", "the pilot is open", "the pilot closed", "resolves");
   const back = await part("newer", "the pilot closed", "the pilot is open", "corrects");
-  // Review pass 5: the store answers the parts, or why its catalog rules the read out, as a value. A row that
+  // PR 3c-1's review pass 5: the store answers the parts, or why its catalog rules the read out, as a value. A row that
   // wants the parts reads them through this, and fails where the answer is "not read".
-  const partsOf = async (s: SqlStore, ids: string[], per: number) => {
-    const answer = await s.settledPartsAmong(ids, per);
+  const partsOf = async (s: SqlStore, ids: string[], per: number, words = true) => {
+    const answer = await s.settledPartsAmong(ids, per, words);
     if (answer.unread !== null) throw new Error(`the parts were not read: ${answer.unread}`);
     return answer.parts;
   };
@@ -1592,6 +1592,14 @@ try {
   assert(row?.other.created_at === capturedAt[newer.id] && got[newer.id]?.parts[0]?.other.created_at === capturedAt[older.id] && capturedAt[older.id] !== capturedAt[newer.id]
          && row?.other.created_at !== row?.acceptedAt,
     `…the other thought's time is that thought's own capture time: the older's part gives the newer's, and the newer's the older's (${row?.other.created_at} / ${got[newer.id]?.parts[0]?.other.created_at})`);
+  // Review pass 1: asked for no words, as a page asks, the read gives the same parts in the same order and count, and
+  // neither the other thought's words nor its head: the statement gives NULL for both, so that text stays in Postgres.
+  // A read that throws here is the row's failure, not the suite's end (review pass 2).
+  const lean = await partsOf(store, [older.id, newer.id, bare.id], 5, false).catch(() => ({}) as typeof got);
+  const strip = (r: typeof got) => JSON.stringify(Object.fromEntries(Object.entries(r).map(([id, v]) => [id, { total: v.total, parts: v.parts.map((part) => ({ ...part, shownBy: null, other: { ...part.other, head: null } })) }])));
+  assert(JSON.stringify(lean) === strip(got) && strip(got) !== JSON.stringify(got) && lean[older.id]?.parts.every((part) => part.shownBy === null && part.other.head === null && part.statement !== "") === true
+         && !JSON.stringify(lean).includes("annually") && JSON.stringify(got).includes("annually"),
+    `asked for no words, the read gives each part as it gives it with them, less the other thought's words and its first words, which no row carries (${lean[older.id]?.parts.length} of ${lean[older.id]?.total})`);
   // As many of each thought as asked, the total whatever is shown; an id that is no uuid is passed over, and
   // nothing asked reads nothing.
   // A read that throws here is the row's failure, not the suite's end: the id that is no uuid must not reach Postgres.
@@ -1608,7 +1616,7 @@ try {
   // Review pass 5: a read the catalog rules out is the store's answer, and only a statement that failed is thrown.
   const tried = async (s: SqlStore) => {
     try {
-      const answer = await s.settledPartsAmong([older.id], 5);
+      const answer = await s.settledPartsAmong([older.id], 5, false);
       return answer.unread !== null ? `ruled out ${answer.unread}: ${PARTS_UNREAD_WHY[answer.unread]}` : `read ${answer.parts[older.id]?.total ?? 0}`;
     } catch (e) { return `failed ${String((e as { errno?: unknown }).errno ?? "no code")}: ${(e as Error).message}`; }
   };

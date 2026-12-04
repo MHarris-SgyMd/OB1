@@ -894,7 +894,7 @@ as the pass's, with the settle's note. REST's answer carries each quote with its
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
 `status` and `judge_key`, with a cursor of its own. Nothing decides a part through a surface yet.
-An accepted part shows on its thought when it is fetched ("Settled parts on a thought", below).
+An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
 where each is shown; `none pending` when there is none, `no table — migration
@@ -1156,13 +1156,15 @@ gives `relations: null` on the reads, and faults the `relations` operation, the 
 ## Settled parts on a thought (SMD-4446)
 
 A settled part is a statement in one thought that the other thought of a pair shows no longer holds, or is done
-(migration 151; `list_settled_parts` lists them). Once a reviewer accepts one, **`fetch` shows it on the thought that
-holds the statement** (PR 3c-1), through migration 162's `settled_parts_on` and the one read every surface makes
-(`parts-on.ts`). The accept supersedes and demotes nothing, and nothing ranks by a part. A thought that another
-supersedes whole shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
+(migration 151; `list_settled_parts` lists them). Once a reviewer accepts one, **the reads of a thought show it on the
+thought that holds the statement**: `fetch` whole (PR 3c-1), and `search_thoughts`, `search_thoughts_keyword` and
+`list_thoughts` as a mark (PR 3c-2). All of them read migration 162's `settled_parts_on` through one read
+(`parts-on.ts`). The accept supersedes and demotes nothing, and nothing ranks by a part: a search gives the same
+results, in the same order, with the same scores. A thought that another supersedes whole shows its parts all the
+same, and `fetch` does not name what supersedes it (SMD-4686).
 
-- **`settled`** rides only where the thought holds one: the first 20 parts in the order its text says them, with
-  `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
+- **On `fetch`, `settled`** rides only where the thought holds one: the first 20 parts in the order its text says
+  them, with `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
   - **Each part** carries its id; its `group` (`no_longer_holds` or `done_or_settled`; null for a group this server
     doesn't know) and the writer's `word`; `statement`, the thought's own words; `shownBy`, the words that show it;
     and `by`, the thought they are from: its id, title, `trust`, time and `supersededBy`. Over MCP an outside text's
@@ -1180,11 +1182,11 @@ supersedes whole shows its parts all the same, and `fetch` does not name what su
   (SMD-4638); so is one run on from an end of its own that is an emphasis mark, an opening bracket or a closing
   parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"; SMD-4529). A pending,
   stale or rejected part never is.
-  - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
-    settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
-    migration 151's open question, for the surface that decides a part. Nor is a part read against another: one
-    whose showing words a later accept settled in their own thought still shows, every flag clean, a second case
-    of that question.
+  - **Standing is read from the words at each read**, a fetch's or a page's. A statement that left the text and is
+    in it again is shown settled again, by the judgement made before it left. Nothing retires an accepted part when
+    its text moves: migration 151's open question, for the surface that decides a part. Nor is a part read against
+    another: one whose showing words a later accept settled in their own thought still shows, every flag clean, a
+    second case of that question.
   - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
     letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
     (PR 3a-1's review pass 2). Two runs the pass can take were found by no read, though their thought never moved
@@ -1194,27 +1196,70 @@ supersedes whole shows its parts all the same, and `fetch` does not name what su
 - **Over MCP the title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A
   part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
   is the thought's own. REST's title is unmarked: `settled` and `settledMore` say it there.
-- **`settled: null`** says the parts couldn't be read: the log says why, and the fetch goes on. Over MCP the title
-  then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause; REST's answer
-  carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 162's own bound, as 098's):
-  past that it is not read.
-- **The pages carry none yet.** `search_thoughts`, `search_thoughts_keyword` and `list_thoughts` follow (PR 3c-2).
+- **`settled: null`** says the parts couldn't be read, and the fetch goes on. The log says why once a reason, until a
+  read of the parts succeeds, a page's among them: the line may be an earlier read's, a search's hours before. Over
+  MCP the title then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause;
+  REST's answer carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 162's own bound,
+  as 098's): past that it is not read.
+- **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
+  - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
+    mark's type says it has neither, so a whole part is no mark: review pass 2), and by a read that leaves both in the
+    database (review pass 1). `statement` is the result's own text. The thought that
+    shows it is named by id. A label must not carry outside text into a read filtered to keep it out, as the
+    relations label was decided.
+  - **MCP prints one line a result:** `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result 3; «the
+    cap is 40 seats» is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words
+    that show each (its first 20 parts)`.
+    - Another result on the page is named by its place, any other thought by `ID` and its id, as the relations line
+      names one.
+    - A statement is quoted up to 160 characters, on the one line, its own guillemets shown as single ones.
+    - A part's marks stand in brackets, each beside the thought it is of. After the statement: its thought edited
+      since it was judged, which the reply keys once. After the thought that shows it: that thought superseded, and
+      its text no longer holding the words that showed it. (Review pass 7: the three stood in one bracket after the
+      thought that shows the part, where the first read as that thought's edit.)
+    - A slot goes to a part, not to a statement: one that several thoughts each show settled is quoted once for each
+      (SMD-4619).
+    - The line stands after who wrote the text and after the ingested notice, on every page: it quotes the result's
+      own text.
+  - **MCP's structured value** carries each part's id, group, word and flags and the other thought's id, trust, time
+    and superseding thought. It carries no statement.
+  - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on. The log
+    says why once a reason, until a read succeeds: every page read asks, so a line a read would be a line a search
+    (review pass 2). A reason is the error's code and the head of its message, so a second cause under one code
+    is said too (review pass 3), and one cause can be said under two; a read the catalog rules out is kept under
+    the catalog's word, `no_function` or `ungranted`; the log keeps twenty reasons, and a twenty-first is not
+    written until a read succeeds (review pass 6: the note promised a line for each cause).
+    The page's note says the log has the cause, in the words fetch's note says it.
+  - **A part of another core's shape is not read either.** Over MCP a result's parts are taken whole or not at all:
+    each part's statement, both flags, its own id, the showing thought's id and its superseder, each an id in lower
+    case, which thought of the pair shows it, the times and the trust as texts or none, and the count of the rest,
+    which stands only beside the parts shown (review pass 6: the value's half rode in unasked). One that does not
+    fit prints no line, and the page answers and says the parts were sent in a form this server does not read: a
+    REST core and an MCP server of different builds, which no log has a line for (review pass 4: a part was taken
+    on two fields, and one of another shape printed a mark it does not have or failed the page; review pass 5: one
+    reading of a result for its line, the notes and the value, a count of null no count, and that note in place of
+    the one that names the log).
+- **`plan_context`'s knowledge hits** are `search_thoughts`' hits: they print the same line, held to the reply's
+  budget (one part a hit, its statement as one line, cut to 80 characters and an ellipsis where it is longer, the
+  rest counted), and its lean value counts the parts on each by the same reading (`settled`, null when not read).
+- **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
-remembers for a minute that it could read: a read the catalog rules out sends no statement to fail (review pass 4).
-It asks for the function by its name, so a brain whose later migration widened the read is still read; a read it
-rules out is the store's answer, not a fault of the store's operation; and it asks the catalog again only where
-a statement's failure may say its answer has changed, a function not there or a privilege refused (review pass 5),
-and once for the same failure: where the catalog still says the read can be made, as with EXECUTE revoked on the
-function or a helper of it gone, that failure does not ask it again within the minute (review pass 6). So a
-statement can still go out to fail, each with an ERROR line in the Postgres log: once where the brain changed
-under a store that remembered it could read; at every fetch while the catalog cannot name the cause, with one
-question a minute; and until the remembered minute ends where the cause changed under the same failure and the
-catalog could name it by now, as when a namesake of other arguments is dropped after the function, or the table's
-grant is taken after EXECUTE (review pass 7: this paragraph said neither state sends a statement to fail at every
-fetch). The fetch carries `settled: null` throughout. The grant it asks after is the table's own `SELECT`; a role
-granted the read's columns alone, by hand, is answered as ungranted.
+remembers for a minute that it could read: a read the catalog rules out sends no statement to fail
+(PR 3c-1's review pass 4). It asks for the function by its name, so a brain whose later migration widened the read
+is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it asks the
+catalog again only where a statement's failure may say its answer has changed, a function not there or a privilege
+refused (PR 3c-1's review pass 5), and once for the same failure: where the catalog still says the read can be
+made, as with EXECUTE revoked on the function or a helper of it gone, that failure does not ask it again within
+the minute (PR 3c-1's review pass 6). So a statement can still go out to fail, each with an ERROR line in the
+Postgres log: once where the brain changed under a store that remembered it could read; at every fetch and every
+page read while the catalog cannot name the cause, with one question a minute; and until the remembered minute ends
+where the cause changed under the same failure and the catalog could name it by now, as when a namesake of other
+arguments is dropped after the function, or the table's grant is taken after EXECUTE (PR 3c-1's review pass 7: this
+paragraph said neither state sends a statement to fail at every fetch and every page read). Each read carries
+`settled: null` throughout. The grant it asks after is the table's own `SELECT`; a role granted the read's columns
+alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 
@@ -1853,7 +1898,7 @@ it, each over REST and MCP alike:
 | `item_history` | `GET /v1/items/{id}` | read | `{item, events, proposals}` |
 | `list_items` | `GET /v1/items` | read | `{items, truncated}`, each item with `overdue` and `pendingProposals` |
 | `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`) |
-| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,500 to 17,200 characters at the default 8 hits and about 55,500 for the largest shape tested: each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations and 3 priorities, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers and one holder of each kind kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; each cut counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap. A query_log row of its own kind (126), saying why a board was not read |
+| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,600 to 17,300 characters at the default 8 hits and about 55,700 for the largest shape tested (about 3,400 and 8,100 more with settled parts on every hit, each with its marks): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers and one holder of each kind kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; what is left out, and each text or title cut short, counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap, while a metadata item or a settled statement cut short ends in an ellipsis and is counted nowhere. A query_log row of its own kind (126), saying why a board was not read |
 
 - **Capture proposes items** (SMD-3665 PR 3a). A capture that writes a thought opens a
   `proposed` item for each distinct non-blank action item the extractor reads from it, at

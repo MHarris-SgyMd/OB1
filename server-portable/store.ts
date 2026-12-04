@@ -1071,6 +1071,41 @@ export function ticketList(tickets: string[]): string[] {
   return [...new Set(tickets.filter((t) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(t)))];
 }
 
+/** The stated-status label's name where the said-once rule keeps its reasons (labelUnreadOnce): one, for the failure and for the read that succeeds (SMD-4446 PR 3c-2's review pass 4: each call typed it). */
+const STATED_STATUS_LABEL = "stated-status";
+/**
+ * The stated-status label's read failed (SMD-2540): said once per reason
+ * until a read succeeds, so a lock or a timeout under load is one line, not
+ * one per search. A brain before 095 (42883) is
+ * expected and brain_info's version check names it behind, so it is not
+ * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
+ * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
+ */
+export function labelReadFailed(code: string, cause: string): void {
+  if (code === "42883" || !labelUnreadOnce(STATED_STATUS_LABEL, code)) return;
+  console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
+}
+export const labelReadOk = (): void => labelReadAgain(STATED_STATUS_LABEL);
+/** How many reasons a label keeps: a read whose message differs at every call writes that many lines and no more until one succeeds. */
+export const LABEL_REASONS = 20;
+const labelsUnread = new Map<string, Set<string>>();
+/**
+ * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
+ * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
+ * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
+ * another way). What a reason is, is the label's: a code; or a code and the head of a message, and for a read the
+ * catalog rules out the catalog's word, `no_function` or `ungranted` (the settled label's). A label holds at most
+ * LABEL_REASONS of them.
+ */
+export function labelUnreadOnce(label: string, reason: string): boolean {
+  const said = labelsUnread.get(label) ?? new Set<string>();
+  labelsUnread.set(label, said);
+  if (said.has(reason) || said.size >= LABEL_REASONS) return false;
+  said.add(reason);
+  return true;
+}
+export const labelReadAgain = (label: string): void => { labelsUnread.get(label)?.clear(); };
+
 /**
  * ticket_status_inputs's rows → TicketStatusInputs. A history row's elements are the ticket's statuses
  * in the log's order, kept in it; `at` is ms since the epoch. Never throws:
@@ -1080,22 +1115,6 @@ export function ticketList(tickets: string[]): string[] {
  * never a search (SMD-2540 PR 2a's third review pass; the label is an
  * enhancement, as supersededAmong's).
  */
-/**
- * The stated-status label's read failed (SMD-2540): said once per reason
- * until a read succeeds, so a lock or a timeout under load is one line, not
- * one per search. A brain before 095 (42883) is
- * expected and brain_info's version check names it behind, so it is not
- * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
- * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
- */
-const labelUnread = new Set<string>();
-export function labelReadFailed(code: string, cause: string): void {
-  if (code === "42883" || labelUnread.has(code)) return;
-  labelUnread.add(code);
-  console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
-}
-export const labelReadOk = (): void => labelUnread.clear();
-
 export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   const out: TicketStatusInputs = { lifecycle: new Set(), heads: new Map(), history: new Map() };
   const text = (v: unknown) => (typeof v === "string" ? v : null);
@@ -3700,14 +3719,15 @@ export interface ThoughtStore {
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
    * of each in the order its text says them and how many stand in all: migration 162's read (parts-on.ts; SMD-4446
    * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
-   * and ranks nothing. Its `parts` are empty when nothing is given or none holds a part. On a schema before 162, or for
-   * a role that may not read the parts, it answers `unread` with the reason and no parts (SqlStore: the catalog asked
-   * and no statement sent to fail, review pass 4; a value and not an error since review pass 5, PartsRead). It
-   * throws for any other fault, and for one of those two while a SqlStore still remembers that it could read: a
-   * minute at most (review pass 7; store-sql.ts's settledUnreadNow says when). The label's reader (core/settled.ts)
-   * takes each as not read, and the read it labels goes on.
+   * and ranks nothing. `words`: with the other thought's words and head, as fetch shows a part, or without them,
+   * left in the database, as a page marks one. Its `parts` are empty when nothing is given or none holds a part. On
+   * a schema before 162, or for a role that may not read the parts, it answers `unread` with the reason and no parts
+   * (SqlStore: the catalog asked and no statement sent to fail, PR 3c-1's review pass 4; a value and not an error
+   * since its review pass 5, PartsRead). It throws for any other fault, and for one of those two while a SqlStore
+   * still remembers that it could read: a minute at most (its review pass 7; store-sql.ts's settledUnreadNow says
+   * when). The label's reader (core/settled.ts) takes each as not read, and the read it labels goes on.
    */
-  settledPartsAmong(ids: string[], per: number): Promise<PartsRead>;
+  settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead>;
 
   /**
    * Migration 052's change feed (SMD-1296): one page of thought_audit, oldest
