@@ -110,7 +110,7 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // `-` or `+` is read once. Tried at each word, it read to the run's end each time, and 400 KB took seconds.
   // SMD-4718: the user may be empty. `redis://:<password>@cache:6379/0` is Redis's own form; read with a user of one
   // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
-  // credential's name may, but no letter or digit: `1https://` is still none.
+  // credential's name may, but not a letter or a digit: `1https://` is still none.
   ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)[^\s/]{4,})@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients

@@ -39381,13 +39381,14 @@ if (want("51")) {
       ];
       const misread4718 = urls4718.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       // …and the copied rule takes a password with a `:` in it whole: a user that may hold a `:` takes `cd1234` alone.
-      const colon4718 = new RegExp(SECRET_SHAPES.find(([name]) => name === "url with a password")![1].source, "di").exec("redis://:ab:cd1234@h")?.indices?.groups?.v;
+      const source4718 = SECRET_SHAPES.find(([name]) => name === "url with a password")![1].source;
+      const colon4718 = new RegExp(source4718, "di").exec("redis://:ab:cd1234@h")?.indices?.groups?.v;
       const own4718 = urls4718.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password") && colon4718?.join() === "9,18";
       assert(misread4718.length === 0 && own4718, `a URL's password with no user before it, or with a scheme after \`_\`, restricts its text by the copied URL rule, one with a \`:\` in it read whole and one with a scheme in capitals; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder and a path's \`name:digits@\` name none (SMD-4718) (${JSON.stringify(misread4718)})`);
       // 400 KB of `x_y://:p`, of `redis://:`, or of schemes glued after a digit, then a URL's password with no user: the
       // copied rule reads it in under 50 ms and finds the password at its offset, and sensitivityOf restricts it in under
       // 0.5 s. Read as before, each shape is timed and the first slow one ends the test.
-      const rule4718 = new RegExp(SECRET_SHAPES.find(([name]) => name === "url with a password")![1].source, "dig");
+      const rule4718 = new RegExp(source4718, "dig");
       const long4718: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
       for (const unit of ["x_y://:p", "redis://:", "1aaaaaaaaaaaaaaaaaaa://:zzzz@h/"]) {
         const text = fill4768(() => unit) + " redis://:zq8pw1234@cache:6379 end";
