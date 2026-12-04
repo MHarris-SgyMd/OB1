@@ -343,7 +343,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and sixty-one (161) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and sixty-two (162) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -384,7 +384,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4446, 162 SMD-4446).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -3397,7 +3397,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
-| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 161's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); the validity read takes a part's lineage row by its part (154); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
+| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 161's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` reads the accepted parts standing on its thought through 162's function, which runs as the caller too (SMD-4446 PR 3c-1); the validity read takes a part's lineage row by its part (154); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", `fetch` still answers its thought, with `settled: null` (over MCP a title and a note also say the parts were not read) and a line in the log at each fetch, the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
 | | `board_findings_posted` (087) | `SELECT` — `brain_info`'s `Findings` row reads what became of the findings board-sync posted to the board (SMD-2682); without it that row says the table is not readable by this role, and nothing else changes. A role granted before SMD-2682 needs `--grant` again |
 | | `listen_stream_orders` (160) | `SELECT, INSERT` — an operator's orders that end one caller's listen streams (SMD-4493). A row is history once written: an UPDATE, a DELETE and a TRUNCATE are refused by trigger, for the owner too, as is a row that names a key the registry does not classify operator, or a time that is not finite or is more than a minute ahead of the clock. Nothing bounds how many rows there are, and one is removed, as for a secret typed into a reason, only by the owner putting the trigger `listen_stream_orders_history` aside for the statement. `POST /v1/callers/standing` reads each name's latest order at every pass of an MCP server, and `end_listen_streams` writes one through `order_listen_streams_end`, which runs as the caller and reads the table too. Without `SELECT` the pass is answered with no order, which its answer and one line of the REST core's say, and the operation faults; without `INSERT` the operation faults (a 500 over REST with Postgres's own words; the tool's hint names this grant). The least time between two orders on a name is the function's alone: a role that writes the table directly is not held to it. 160 carries `SELECT` to every role that reads `ob1_agent_keys` already, and `INSERT` to one that inserts there |
 | | `forget_thought(uuid, jsonb, boolean)` (144) | `EXECUTE` — `forget_thought`, which runs as its owner since 144 (SMD-1723) and is not PUBLIC's: the one privilege forgetting needs, the stores it reaches staying the owner's. Without it the forget tool alone fails, naming the function, and preflight's `forget definer` row says so. 144 carries a grant 139's function held to the wrapper; a role granted before 144 needs `--grant` again |
@@ -5972,6 +5972,120 @@ this said the worker group held all of them). No grant changes. Needs 016,
 holds a SHARE lock on the parts' table for as long as it takes, a few
 milliseconds at the dogfood brains' size. test-schema [146], test-upgrade
 [20cx], test-live [16].
+
+**Migration 162 reads the settled parts that stand on a thought** (SMD-4446
+PR 3c): what a read of a thought shows of its accepted parts.
+
+- **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
+  that holds one, the accepted parts that stand on it: the first `per` of each
+  (3 by default, 1 to 50), with `total`, how many stand in all. Nothing lists
+  the rest of one thought's parts yet (SMD-4685).
+  - **A part stands on its holder** while the holder's text says the
+    statement (161's `ob1_part_quote_place`), both read as the part's
+    identity reads a statement: case and white space folded, as the listing
+    reads a quote. A text that has not moved since the part was judged is
+    not judged again: the pass found the statement there. One that has moved
+    is asked for whole words, no letter or digit on either side (review pass
+    3: every holder was asked, by the database's classes, and an accepted
+    part did not show on a thought nobody had edited where those are not
+    the pass's). A statement edited out of its thought, or that
+    an edit ran on into a letter or digit ("The count is 5" in "the count is
+    52"), is on no read; its row stays, and the listing shows it with its
+    quote said gone. (But for an end the helper does not ask beside, as the
+    listing's paragraph above says of a quote: a statement that begins on an
+    emphasis mark or `[`, or ends on an emphasis mark or `)`, still stands
+    when an edit runs on from that end; review pass 5, SMD-4529.) A mark is a
+    boundary: a number or word an edit continued
+    past one ("$5" in "$5.50", "open" in "open-ended") is still said, and the
+    part still shown, with `holder_edited` true (SMD-4638 is the rule for
+    those). A pending, stale or rejected part is on no read.
+  - **Standing is read from the words at each read.** Nothing acts on an
+    accepted part when its text moves, so a statement that left the text and
+    is in it again is shown settled again, by the judgement made before it
+    left. What an edit does to a decided part is 151's open question. No part
+    is read against another: one whose showing words a later accept settled
+    in their own thought still shows, every flag clean, a second case of it.
+  - **The read counts parts.** A part is one pair's judgement: a statement
+    that several later thoughts each show settled is a row for each, in
+    `total` and among the first `per` alike.
+  - **What is looked for is the run the pass stored.** The pass takes an
+    emphasis mark or a link's bracket at a run's edge in with the run, so a
+    run can begin or end on a mark that stands against a letter (`_max is 3`
+    from `x_max is 3`). `ob1_quote_place` does not ask what stands beside
+    such an end (PR 3a-1's review pass 2), so the part is found. Two runs the
+    pass can take were found by no read, though their thought never moved: one
+    cut where the pass stops reading, at 6,000 characters, and one beside a
+    letter outside the Basic Multilingual Plane (SMD-4623). Both are found on
+    an unmoved thought now, which is not judged again (review pass 3). On a
+    thought that has moved the database's rule still differs from the pass's
+    there. SMD-4529 replaces that search.
+  - **Each row** is the part's own words (the statement, the words that show
+    it, the writer's word and its group) and the other thought of the pair,
+    which holds those words: which of the pair it is, its id, capture time,
+    trust and first 500 characters, the length the reads title a thought
+    from. `holder_edited` says the holder's text
+    has moved since the part was judged, and `shown_by_in_text` whether the
+    other thought still holds the words that show it, read the same way.
+  - **The order is the text's.** `place` is where the holder's folded text
+    first says the folded statement, from 1: one scale for every part of a
+    thought, which orders them and is no offset into the text as written.
+    Ties by id. (Review pass 1 of PR 3c-1: a part found as written was placed
+    by its offset in the text and one found through the fold by its offset in
+    the folded text, so an edit of capitals inside one statement could put it
+    before the statement the text says first.)
+  - **A holder is read once.** Its text is folded for the places and
+    fingerprinted once a read, however many parts it holds, and the other
+    thought's text is read for the rows returned alone. Measured in turn with
+    the body that did both for each part, on the same machine and hour: a
+    page of ten took 0.8 times as long and two hundred 0.7 times. What the
+    cut does not bound is SMD-4643: the fingerprint is 016's function, which
+    folds the text once more; every accepted part of a holder is placed
+    before the first `per` are kept; and an other thought that no longer
+    holds the words as written is folded for each row returned.
+  - **The statement is planned once a connection.** The function sets
+    `plan_cache_mode` to `force_generic_plan` for itself. Left to the session,
+    a connection whose first calls ask one thought, as `fetch` does, plans it
+    again at every call for good. On PostgreSQL 16, 2,000 calls in one
+    session, five runs in turn on a busy machine: a thought that holds none
+    cost 0.09 to 0.22 ms a call against 0.014 to 0.020, seven to eleven
+    times, and one that holds parts 0.22 to 0.55 against 0.17 to 0.23, 1.2 to
+    2.4 times. At ten to a thousand thoughts the two forms run alike (0.99 to
+    1.05 times in one session).
+  - **The holders are read by their keys** (review pass 4). Asked as
+    `IN (SELECT …)`, that one plan was a hash semi-join over every thought of
+    a small brain. On PostgreSQL 16, 600 thoughts of about 1,100 characters
+    with five accepted parts on every other one: 122 buffers for one holder,
+    against 25 by its key.
+  - **It waits at most 200 ms for a lock**, 098's bound. A lock held on
+    `settled_parts` costs a read 200 ms and its label, never the hold: the
+    call fails with `55P03`, which the servers' reads take as parts not
+    read. The claimed, relations and priority labels have no bound yet
+    (SMD-4699).
+- **`settled_parts_accepted_holder_idx`** on `(holder_id)`, for accepted rows
+  alone: a read asks by the page of thoughts it returns. Measured on 30,000
+  parts over 3,000 thoughts of about 1,100 characters, 14,000 of them
+  accepted: a page of ten thoughts takes 1.8 ms through it and 4.2 ms without.
+  A page of ten that hold none, which is most pages, takes 0.13 ms against
+  2.6 ms. (Measured with the word-edge rule of PR 3a-1's review pass 1, which
+  costs a page of ten about 0.2 ms: the plain substring it replaced read
+  1.6 ms on the same run. And before PR 3c-1's own review pass reshaped the
+  read, above.) While the table's statistics predate its accepted rows, the
+  read goes through 161's listing index and reads every accepted row at each
+  call: on PostgreSQL 16, with 2,900 of the 30,000 parts accepted since the
+  last ANALYZE, 511 buffers for one thought against 4 through this index.
+  Autoanalyze ends it once 50 rows and a tenth of the table have changed, and
+  `ANALYZE settled_parts` at once (review pass 3; SMD-4643).
+- **`fetch` carries them** (PR 3c-1; `server-portable/README.md`), through the
+  one read the server's store makes (`server-portable/parts-on.ts`). The
+  search and list pages follow (PR 3c-2), and the validity read's mark (PR
+  3c-3). Nothing ranks, demotes or supersedes by a part.
+
+It is SECURITY INVOKER and reads `settled_parts` and `thoughts`. The server
+group holds the first since 151 and the capture group the second. A role
+without the parts is refused, and the servers' reads then say the parts were
+not read. No grant changes. Needs 016, 151 and 161. No row is written at apply
+time; the index build holds a SHARE lock on the parts' table for as long as
+it takes. test-schema [147], test-upgrade [20cy].
 
 ### `consolidate.ts`
 

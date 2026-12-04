@@ -2662,7 +2662,9 @@ export const ROLE_GRANTS = Object.freeze({
     // through 161's listing, which runs as the caller and reads thoughts, the
     // proposals and ob1_agents too (SMD-4446 PR 3a-2); the brain's record, which counts the
     // queue for brain_info, keyed /health and preflight's settled parts row
-    // (PR 3a-3); preflight's lineage census and its proposals row; and
+    // (PR 3a-3); fetch, through 162's read of the accepted parts standing on a
+    // thought, which runs as the caller and reads thoughts too (PR 3c-1);
+    // preflight's lineage census and its proposals row; and
     // thought_validity (154). The decision arrives with the
     // ticket's later review surfaces, and 151 carries this grant to the roles
     // that hold the proposals' (SELECT and UPDATE both) so those surfaces need

@@ -27,6 +27,7 @@ import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
+import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
@@ -105,7 +106,7 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
   return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
 }
 
-/** How long a store remembers that 158's state of a claim was readable, before it asks the catalog again. */
+/** How long a store remembers that 158's state of a claim was readable, and that 162's read of a thought's parts was, before it asks the catalog again. */
 const WAITING_READABLE_MS = 60_000;
 
 /**
@@ -280,6 +281,10 @@ export class SqlStore implements ThoughtStore {
    * answer pays nothing more. "Unreadable" is never remembered: there the catalog is asked at each read (review pass 1).
    */
   private waitingReadableAt = 0;
+  /** The same for migration 162's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
+  private settledReadableAt = 0;
+  /** The failure after which the catalog was last asked again about the parts' read, by its code and words (parts-on.ts's partsFailure): null once a read has answered or the catalog has ruled the read out. */
+  private settledFailedAs: string | null = null;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
   constructor(url: string, opts: { max?: number; pluginPassword?: string } = {}) {
@@ -1884,6 +1889,60 @@ export class SqlStore implements ThoughtStore {
     // Migration 161, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
     // columns by name, and a cursor whose time Postgres cannot read refused as the caller's.
     return listParts(this.sql, opts);
+  }
+
+  /**
+   * Null when migration 162's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
+   * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the catalog rules
+   * the read out, one small catalog read at each label and no statement sent to fail, with its ERROR line in the
+   * Postgres log (review pass 4: fetch sent one at every call, on a brain before 162 and for a role without the
+   * table).
+   *
+   * Review pass 7: this read "where the read cannot be made … never a statement sent to fail", which is wider than
+   * the memory. While "readable" is remembered the catalog is not asked and the statement goes out, and it can fail
+   * as a function not there or a privilege refused: once for a failure new to the store, which then asks again, and
+   * at each read until the remembered minute ends for the failure it last asked about (settledPartsAmong; review
+   * pass 6). Where the catalog cannot name the cause, that is every read while the state lasts, with one question a
+   * minute. Where it could name the cause by now, it is the rest of that minute: the cause changed under the same
+   * failure (a namesake of other arguments dropped after the function, the table's grant taken after EXECUTE), or an
+   * answer of "readable" reached the store after another read's refusal. The reader gets `settled: null` either
+   * way. test-store-sql [10c] holds the minute.
+   */
+  private async settledUnreadNow(): Promise<PartsUnread | null> {
+    if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
+    const unread = await partsUnreadNow(this.sql);
+    if (unread === null) this.settledReadableAt = Date.now();
+    // The catalog names the cause now: a failure after this is another one, and asks again.
+    else this.settledFailedAs = null;
+    return unread;
+  }
+
+  async settledPartsAmong(ids: string[], per: number): Promise<PartsRead> {
+    // Migration 162, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
+    // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
+    // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
+    // sent (review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
+    // same is thrown. Where its failure may say the catalog's answer has changed, "readable" remembered from before a
+    // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
+    // a lock's 55P03 among them, leaves it (review pass 5: every failure dropped it). And the same failure drops it
+    // once: where the catalog, asked again, still answers "readable", it does not name that failure, and asking at
+    // every read bought the question and the failing statement each time (review pass 6: EXECUTE revoked on the
+    // function or a helper, a helper gone, a namesake of other arguments).
+    const asked = idList(ids);
+    if (asked.length === 0) return { unread: null, parts: {} };
+    const unread = await this.settledUnreadNow();
+    if (unread !== null) return { unread, parts: null };
+    try {
+      const parts = await partsOn(this.sql, asked, per);
+      this.settledFailedAs = null;
+      return { unread: null, parts };
+    } catch (e) {
+      if (partsAnswerChanged(e)) {
+        const failed = partsFailure(e);
+        if (failed !== this.settledFailedAs) { this.settledFailedAs = failed; this.settledReadableAt = 0; }
+      }
+      throw e;
+    }
   }
 
   async listChanges(f: ChangeFilters): Promise<AuditChange[]> {

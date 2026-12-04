@@ -1277,6 +1277,115 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql.close();
 }
 
+console.log("\n[9c] fetch shows the accepted settled parts standing on a thought (SMD-4446 PR 3c): each statement a later record settled, in the order the text says them, with the words that show it and the thought they are from; the title says how many; a pending or rejected part, and a statement edited out of its thought, on no read; the thought that shows a part marked where it is outside text; a brain without the read says the parts were not read, and fetch goes on");
+// Review pass 3: the section is a try, so a reply that does not parse or a row that reads past what a value holds
+// is a failed row here and not the suite's end with no tally. Its body is the block it was.
+try {
+  const sql = new SQL({ url: URL_, max: 1 });
+  const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 6 ? 1 : 0)).join(",")}]`;
+  const seed = async (content: string, daysAgo: number, event?: Record<string, unknown>) => {
+    const id = ((await sql`SELECT upsert_thought(${content}, ${{ metadata: {}, ...(event ? { event } : {}) }}::jsonb, ${vec}::vector) AS r`)[0].r as { id: string }).id;
+    await sql`UPDATE thoughts SET created_at = now() - make_interval(days => ${daysAgo}) WHERE id = ${id}::uuid`;
+    return id;
+  };
+  const KEY = "consolidate:stub+writer@p4d6";
+  const part = async (o: string, n: string, holder: string, statement: string, shown: string, word: string) =>
+    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, ${holder}, ${statement}, ${shown}, ${word}, 'a made-up reason', ${KEY},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${o}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${n}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const decide = async (id: string, decision: string) => {
+    const [{ r }] = await sql`SELECT review_settled_part(${id}::uuid, ${decision}, 'made up', ${{ name: "e2e-reviewer", via: "e2e" }}::jsonb) AS r`;
+    if ((r as { ok?: boolean }).ok !== true) throw new Error(`not decided: ${JSON.stringify(r)}`);
+  };
+  type By = { id: string; title: string; trust: string | null; created_at: string | null; supersededBy: string | null };
+  type Shown = { id: string; group: string | null; word: string; statement: string; shownBy: string; otherIs: string; by: By; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean };
+  type Fetched = { id: string; title: string; text: string; settled?: Shown[] | null; settledMore?: number; settledNote?: string };
+  const fetched = async (id: string) => { const r = await result("fetch", { id }); return { raw: r.text, v: JSON.parse(r.text) as Fetched, sc: r.sc as Fetched | undefined }; };
+
+  // A pair: the older thought says four things, the newer, an outside text, shows three of them settled. The parts
+  // are recorded out of the order the older text says them.
+  const older = await seed("on-thought older: we ship the exporter by Friday; the count stands at 40; the review is open; the rota is Ana's", 9);
+  const newer = await seed("on-thought newer: the exporter shipped on Thursday; the count is 52 now; the review closed; the rota went to Cy", 0, { trust: "ingested" });
+  const pCount = await part(older, newer, "older", "the count stands at 40", "the count is 52 now", "updates");
+  const pShip = await part(older, newer, "older", "we ship the exporter by Friday", "the exporter shipped on Thursday", "implements");
+  const pReview = await part(older, newer, "older", "the review is open", "the review closed", "resolves");
+  const pRota = await part(older, newer, "older", "the rota is Ana's", "the rota went to Cy", "revises");
+  const pBack = await part(older, newer, "newer", "the rota went to Cy", "the rota is Ana's", "corrects");
+
+  // With nothing accepted, fetch is as it was: no field and no mark.
+  const before = await fetched(older);
+  await decide(pCount, "accept"); await decide(pShip, "accept"); await decide(pBack, "accept"); await decide(pRota, "reject");
+  const mine = await fetched(older), theirs = await fetched(newer);
+  const [ship, count] = mine.v.settled ?? [];
+  assert(!("settled" in before.v) && !before.v.title.includes("settled") && mine.v.settled?.length === 2 && !("settledMore" in mine.v) && !("settledNote" in mine.v)
+      // Review pass 1: the newer thought is outside text, so its words come under the ingested notice, as its own text does.
+      && ship.id === pShip && ship.statement === "we ship the exporter by Friday" && ship.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && ship.word === "implements" && ship.group === "done_or_settled"
+      && ship.otherIs === "newer" && ship.by.id === newer && ship.by.trust === "ingested" && /^\[ingested\] .* - on-thought newer: the exporter shipped on Thursday/.test(ship.by.title) && ship.by.supersededBy === null
+      && typeof ship.acceptedAt === "string" && ship.editedSince === false && ship.shownByInText === true
+      && count.id === pCount && count.group === "done_or_settled" && !mine.v.settled.some((p) => p.id === pReview || p.id === pRota),
+    `with nothing accepted, fetch carries no part; then the accepted parts of its thought, in the order the text says them and not the order they were recorded in, each with its statement, the words that show it under the ingested notice, its word and group, and the thought they are from, marked as outside text; a pending and a rejected part on no read (${mine.v.settled?.length}: ${ship?.id === pShip}/${count?.id === pCount})`);
+  assert(mine.v.title.startsWith("[settled in part: 2] ") && /on-thought older/.test(mine.v.title) && mine.v.text.startsWith("on-thought older: we ship the exporter by Friday")
+      && JSON.stringify(mine.sc) === JSON.stringify(mine.v) && mine.raw.split(INGESTED_NOTICE).length === 3
+      && theirs.v.settled?.length === 1 && theirs.v.settled[0].id === pBack && theirs.v.settled[0].otherIs === "older" && theirs.v.settled[0].by.id === older && theirs.v.settled[0].by.trust !== "ingested"
+      && !theirs.v.settled[0].by.title.startsWith("[ingested]") && theirs.v.settled[0].group === "no_longer_holds" && /\[settled in part: 1\] /.test(theirs.v.title)
+      // The newer thought's own part is shown by the operator's thought: those words come as they are. The notice stands
+      // in its reply once, before its own text.
+      && theirs.v.settled[0].shownBy === "the rota is Ana's" && theirs.raw.split(INGESTED_NOTICE).length === 2 && theirs.v.text.startsWith(INGESTED_NOTICE),
+    `the title says how many parts stand, the text is the thought's own, the notice stands once before each of the outside thought's two quotes and nowhere else, and the structured value is the reply's; the newer thought's own part names the older as the one that shows it, unmarked, its words as they are (${mine.v.title.slice(0, 40)} | ${theirs.v.title.slice(0, 60)})`);
+
+  // An edit elsewhere in the text: the parts stand and say their thought has moved. An edit that takes a statement
+  // out: that part is on no read, and the title counts the one left.
+  await sql`SELECT update_thought(${older}::uuid, ${"on-thought older: we ship the exporter by Friday; the count stands at 40; the review is open; the rota is Ana's; a line added later"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
+  const elsewhere = await fetched(older);
+  await sql`SELECT update_thought(${older}::uuid, ${"on-thought older: we ship the exporter by Friday; the count was taken again; the review is open; the rota is Ana's; a line added later"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
+  const out = await fetched(older);
+  // The words that show the remaining part edited out of the other thought: still shown, and said so.
+  await sql`SELECT update_thought(${newer}::uuid, ${"on-thought newer: the exporter went out early; the count is 52 now; the review closed; the rota went to Cy"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
+  const unshown = await fetched(older);
+  assert(elsewhere.v.settled?.length === 2 && elsewhere.v.settled.every((p) => p.editedSince === true)
+      && out.v.settled?.length === 1 && out.v.settled[0].id === pShip && out.v.title.startsWith("[settled in part: 1] ")
+      // The rewrite of the newer thought is this session's, which declares no trust: that thought is no longer outside
+      // text, so the part's words, its old characters, come unmarked. The mark follows the thought's trust as it is
+      // now (SMD-4618 asks whether it should follow the trust the quote was read under).
+      && unshown.v.settled?.length === 1 && unshown.v.settled[0].shownByInText === false && unshown.v.settled[0].shownBy === "the exporter shipped on Thursday" && unshown.v.settled[0].by.trust !== "ingested"
+      && !unshown.v.settled[0].by.title.startsWith("[ingested]") && out.v.settled?.[0]?.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && /on-thought newer: the exporter went out early/.test(unshown.v.settled[0].by.title),
+    `a text edited elsewhere keeps its parts, each saying it has moved since; a statement edited out of its thought is on no read, and the title counts what is left; the words that show a part edited out of the other thought are still given, and said to be no longer in it (${elsewhere.v.settled?.length} → ${out.v.settled?.length}; ${unshown.v.settled?.[0]?.shownByInText})`);
+
+  // A brain without the read: fetch goes on, and says the parts were not read. A fetch that faults here is the row's
+  // failure, not the suite's end, and the file is applied again whatever it did (review pass 1: the reply was parsed
+  // with nothing to catch it, so the change this row is there for ended the suite with no tally and the read dropped).
+  await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
+  let pre162: Awaited<ReturnType<typeof fetched>> | null = null, pre162Threw = "";
+  try { pre162 = await fetched(older); } catch (e) { pre162Threw = (e as Error).message; }
+  finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
+  const back = await fetched(older);
+  assert(pre162 !== null && pre162.v.settled === null && pre162.v.title.startsWith("[settled parts not read] ") && (pre162.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and`)
+      && pre162.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
+    `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre162 ? pre162.v.title.slice(0, 40) : `the fetch faulted: ${pre162Threw.slice(0, 120)}`})`);
+
+  // Review pass 3. fetch shows the first twenty of its thought's parts and counts the rest, and a part's time is
+  // when it was accepted, not when it was judged. No row held any of the three through fetch or the store's own
+  // statement: the third code review asked three, dropped `settledMore` and read `judged_at AS accepted_at`, and
+  // each passed every suite. Twenty-three accepted parts on one thought, written as an accept leaves them, each
+  // judged a day before it was accepted.
+  const many = await seed(`on-thought many: ${Array.from({ length: 23 }, (_, i) => `item ${String(i + 1).padStart(2, "0")} stands;`).join(" ")}`, 3);
+  const manyOther = await seed("on-thought many, later: every item was closed", 1);
+  await sql`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+            SELECT ${many}::uuid, ${manyOther}::uuid, 'older', 'item ' || lpad(g::text, 2, '0') || ' stands', 'every item was closed', 'resolves', 'a made-up reason',
+                   (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${many}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${manyOther}::uuid), ${KEY},
+                   timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00'
+              FROM generate_series(1, 23) g`;
+  const twenty = await fetched(many);
+  await sql`DELETE FROM thoughts WHERE id IN (${many}::uuid, ${manyOther}::uuid)`;
+  assert(twenty.v.settled?.length === 20 && twenty.v.settledMore === 3 && twenty.v.title.startsWith("[settled in part: 23] ")
+      && twenty.v.settled[0]?.statement === "item 01 stands" && twenty.v.settled[19]?.statement === "item 20 stands" && twenty.v.settled.every((p) => p.acceptedAt === "2026-10-02T00:00:00.000Z"),
+    `fetch shows the first twenty of a thought's twenty-three parts, in the order its text says them, and counts the other three, the title counting all; each part's time is when it was accepted, a day after it was judged (${twenty.v.settled?.length} + ${twenty.v.settledMore}; ${twenty.v.title.slice(0, 26)}; ${twenty.v.settled?.[0]?.acceptedAt})`);
+
+  await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid)`;
+  await sql.close();
+} catch (e) {
+  assert(false, `[9c] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+}
+
 // ── The opt-in query log (034, SMD-1295), through the real handlers ──────────
 // The flag is on for the suite (set at boot). A search records one row with the
 // query and the ids it returned; a fetch of a returned id records an action row
