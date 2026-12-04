@@ -1230,7 +1230,11 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`;
   const pre161 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
   await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_listing\.sql$/.test(f) });
-  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre161)
+  // The hint whole, as consolidate-decide.ts words it, and its file's name by this row's own pin (the merge of PR
+  // 3a-1's review pass 7: the row pinned the hint's words by a pattern of its own, and that pass gave the hint a
+  // second remedy).
+  const { PARTS_LISTING_HINT } = await import("./consolidate-decide.ts");
+  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && pre161.includes(` — ${PARTS_LISTING_HINT}`) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\)/.test(pre161)
       && (await call("list_settled_parts", {})).startsWith("1 pending settled part(s)"),
     `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre161.replace(/\n/g, " ").slice(0, 160)})`);
 
