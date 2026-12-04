@@ -162,11 +162,12 @@ export interface DatabaseFacts {
   /**
    * The settled parts' queue (151, SMD-4446 PR 3a-3): the parts a decide-mode pass recorded that no reviewer has
    * decided. `pending` and `stale` by status, as stored, and the oldest pending part's age in seconds since it was
-   * judged, by the database's clock (null when none is pending). A pending part whose text has moved since it was
-   * judged counts as pending here: which parts wait for the pass, and for what, is consolidate.ts --status's count
-   * and preflight's lineage row's, which compare the texts. Null when the table is absent (no `unread` entry: before
-   * 151, or a table gone from a brain past it, which preflight's row tells apart by the ledger, settledPartsCheck) or not
-   * read (`unread` names it). Not a stats read: preflight's settled parts row reads it.
+   * judged, by the database's clock (null when none is pending, or no pending part was judged at a finite time). A
+   * pending part whose text has moved since it was judged counts as pending here: which parts wait for the pass, and
+   * for what, is consolidate.ts --status's count and preflight's lineage row's, which compare the texts. Null when
+   * the table is absent (no `unread` entry: before 151, or a table gone from a brain past it, which preflight's row
+   * tells apart by the ledger, settledPartsCheck) or not read (`unread` names it). Not a stats read: preflight's
+   * settled parts row reads it.
    */
   settledParts: SettledPartsQueue | null;
   /**
