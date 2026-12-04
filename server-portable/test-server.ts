@@ -916,7 +916,7 @@ console.log("\n[13] The MCP endpoint answers GET with 405, not an SSE stream not
 
 console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's judgement, the rendering, why a read did not answer, the deadline keeping what was read, a failed savepoint or COMMIT (SMD-2041)");
 {
-  const { ago, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadReason } = await import("./brain-info.ts");
+  const { ago, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf } = await import("./brain-info.ts");
   type Facts = Awaited<ReturnType<typeof readDatabaseFacts>>;
   assert(ledgerStatus(52, 52) === "current" && ledgerStatus(51, 52) === "behind" && ledgerStatus(53, 52) === "ahead" && ledgerStatus(null, 52) === null,
     "the ledger's highest against the tree's last: current, behind, ahead, unjudged");
@@ -926,16 +926,18 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const sizes = [formatBytes(999), formatBytes(1000), formatBytes(45_200_000), formatBytes(10_779_671)];
   assert(sizes.join("|") === "999 B|1.0 kB|45.2 MB|10.8 MB", `bytes in decimal units, one place (${sizes.join("|")})`);
   const pgError = (msg: string, errno: string) => Object.assign(new Error(msg), { errno });
-  assert(unreadReason(pgError("x", "42501")) === "refused" && unreadReason(pgError("x", "57014")) === "timeout" && unreadReason(pgError("x", "55P03")) === "timeout" && unreadReason(new Error("x")) === "error",
+  assert(unreadOf(pgError("x", "42501")).reason === "refused" && unreadOf(pgError("x", "57014")).reason === "timeout" && unreadOf(pgError("x", "55P03")).reason === "timeout" && unreadOf(new Error("x")).reason === "error",
     "a failed read's reason is its SQLSTATE's: refused, timeout (statement or lock), anything else");
   // SMD-4446 PR 3a-3, review pass 5. A failed read's entry keeps that SQLSTATE beside the reason and the message's
   // first line; an error with none, or with an errno that is no SQLSTATE (a socket's number), keeps no such key.
-  const { unreadOf } = await import("./brain-info.ts");
   const entries = [pgError("canceling statement due to lock timeout\nCONTEXT: a second line", "55P03"), pgError("permission denied for table t", "42501"), new Error("boom"), Object.assign(new Error("connect ECONNREFUSED"), { errno: -61 }),
     // Review pass 6: nor a number of five digits, which read as a state while `errno` was made a string first.
-    Object.assign(new Error("connect refused"), { errno: 10061 }), Object.assign(new Error("odd"), { errno: 42501 })].map((e) => JSON.stringify(unreadOf(e)));
-  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"} {"reason":"error","message":"connect refused"} {"reason":"error","message":"odd"}',
-    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one as a string of five characters; a number is none, and gives no reason of a state's (${entries.join(" ")})`);
+    Object.assign(new Error("connect refused"), { errno: 10061 }), Object.assign(new Error("odd"), { errno: 42501 }),
+    // Review pass 7: nor a string of another shape, a system error's name or five characters that are not capitals
+    // and digits. The row gave no string but a state, so with every string that is not empty kept as one it passed.
+    pgError("connect ECONNREFUSED", "ECONNREFUSED"), pgError("odd", "42p01")].map((e) => JSON.stringify(unreadOf(e)));
+  assert(entries.join(" ") === '{"reason":"timeout","message":"canceling statement due to lock timeout","sqlstate":"55P03"} {"reason":"refused","message":"permission denied for table t","sqlstate":"42501"} {"reason":"error","message":"boom"} {"reason":"error","message":"connect ECONNREFUSED"} {"reason":"error","message":"connect refused"} {"reason":"error","message":"odd"} {"reason":"error","message":"connect ECONNREFUSED"} {"reason":"error","message":"odd"}',
+    `a failed read's entry: its reason, its message's first line, and its SQLSTATE where the error carries one as a string of five capitals and digits; a number is none, nor is a string of another shape, and neither gives a reason of a state's (${entries.join(" ")})`);
 
   // A fake client answering by statement text, in one transaction with a
   // savepoint per guarded read: ob1_entities refused, the ledger timed out,
@@ -980,6 +982,7 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     if (/WITH s_all AS/.test(text)) return [{ threads: 2, thoughts: 5, standing: 3, whole: 3, unlinked: 0, orphaned: 0, first: [], keys: 2, complete: true }];
     if (/FROM thought_facets/.test(text)) return [relationsAnswer];
     if (/FROM ob1_config/.test(text)) return [{ key: "schema_version", value: "1.1.0+upstream.9543c29" }];
+    if (capThoughts && /FROM thoughts\b/.test(text) && /count\(\*\)::float8/.test(text)) throw pgError("canceling statement due to statement timeout", "57014");
     if (lockThoughts && /FROM thoughts\b/.test(text) && /count\(\*\)::float8/.test(text)) throw pgError("canceling statement due to lock timeout", "55P03");
     if (lockParts && /FROM settled_parts/.test(text)) throw pgError(LOCK_IN_OTHER_WORDS, "55P03");
     if (/FROM settled_parts/.test(text)) return [partsAnswer];
@@ -989,6 +992,8 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   let boardAnswer: unknown = "2026-09-24T12:00:00.000Z";
   let heartbeatRows: unknown[] = [];
   let lockThoughts = false;
+  // The counts of thoughts cancelled at the statement cap, which is a timeout and no refused lock (review pass 7).
+  let capThoughts = false;
   let catalogLinked = true;
   // 120's thread_relink: absent unless a case puts it there (SMD-3306 PR 7a-2c).
   let catalogThreads = false;
@@ -1166,7 +1171,9 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     "one statement a read, of the undecided alone": partsSent.length === 2 && partsSent.every((t) => t.includes(`WHERE ${partUndecidedSql("s")}`)),
     "the pending counted by its status": partsSent.every((t) => /count\(\*\) FILTER \(WHERE s\.status = 'pending'\)::int AS pending/.test(t)),
     "the stale counted by its status": partsSent.every((t) => /count\(\*\) FILTER \(WHERE s\.status = 'stale'\)::int AS stale/.test(t)),
-    "the age the oldest pending part's": partsSent.every((t) => /min\(s\.judged_at\) FILTER \(WHERE s\.status = 'pending'\)/.test(t)),
+    // Review pass 7: of the pending parts judged at a finite time. One judged at '-infinity', which a row made by
+    // hand can be, failed the whole statement on PostgreSQL 16 (test-preflight [5] makes one).
+    "the age the oldest pending part's, of those judged at a finite time": partsSent.every((t) => /min\(s\.judged_at\) FILTER \(WHERE s\.status = 'pending' AND isfinite\(s\.judged_at\)\)/.test(t)),
     "an answer that is not counts unread, the proposals beside it read": oddParts.settledParts === null && oddParts.unread.settledParts?.reason === "error" && /^the settled parts read answered .*not a count/.test(oddParts.unread.settledParts.message) && oddParts.proposals?.pending === 6,
     "invisible and not queried where the role cannot reach it": hiddenParts.settledParts === null && hiddenParts.unread.settledParts?.reason === "invisible" && /schema vault/.test(hiddenParts.unread.settledParts.message) && hiddenSent === 0,
     "a release that fails after the read leaves it null and unread": partsReleaseFailed.settledParts === null && partsReleaseFailed.unread.settledParts?.reason === "error" && partsReleaseFailed.proposals?.pending === 6,
@@ -1283,7 +1290,8 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   lockThoughts = false;
   catalogThreads = false;
   // The threads' census joins thoughts, so it is not sent either, and its row names the table locked (review pass 3).
-  assert(lockedOut.threads === null && lockedOut.unread.threads?.reason === "timeout" && /^not tried — a lock on thoughts/.test(lockedOut.unread.threads?.message ?? "")
+  // Review pass 7: and its entry carries the refused lock's state, as pass 6 made it, which no row read.
+  assert(lockedOut.threads === null && lockedOut.unread.threads?.reason === "timeout" && lockedOut.unread.threads?.sqlstate === "55P03" && /^not tried — a lock on thoughts/.test(lockedOut.unread.threads?.message ?? "")
       && !statements.some((t) => /WITH s_all AS/.test(t)) && threadsLine(lockedOut) === "? (thoughts not read in time)",
     `after a refused lock on thoughts the threads' census is not sent, and its row names thoughts (${JSON.stringify(lockedOut.unread.threads)} | ${threadsLine(lockedOut)})`);
   // …and leaves nothing pending, so a deadline after it cannot rename it (run-it, review pass 1).
@@ -1291,6 +1299,21 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const skipped = ["boardSync", "relations.boardPairs", "proposals.boardPairs"].filter((f) => lockedOut.unread[f]?.reason === "timeout" && /^not tried — a lock on thoughts \(the table or one of its indexes\) was refused/.test(lockedOut.unread[f]?.message ?? ""));
   assert(lockedOut.unread["counts.thoughts"]?.reason === "timeout" && skipped.length === 3 && lockedOut.proposals?.pending === 6 && lockedOut.relations?.related === 9 && !statements.some((t) => /linear_updated_at|NOT consolidation_tickets_linked/.test(t)) && lockedOut.schemaVersion !== null,
     `after a refused lock on thoughts the reads that touch it are named, not sent (${skipped.join(", ")})`);
+  // SMD-4446 PR 3a-3, review pass 7. The other side of that rule: a statement's timeout (57014) refuses no lock, so
+  // the reads that touch the table after it are tried. With the line that remembers a refused lock taking any
+  // timeout, every row passed, and a count of thoughts cancelled at the statement cap left the vectorless count, the
+  // watermark, the census and both board counts "not tried — a lock on thoughts".
+  capThoughts = true;
+  catalogThreads = true;
+  statements.length = 0;
+  const cappedOut = await readDatabaseFacts(fake);
+  capThoughts = false;
+  catalogThreads = false;
+  assert(JSON.stringify(cappedOut.unread["counts.thoughts"]) === '{"reason":"timeout","message":"canceling statement due to statement timeout","sqlstate":"57014"}'
+      && JSON.stringify(cappedOut.unread.vectorless) === JSON.stringify(cappedOut.unread["counts.thoughts"]) && statements.filter((t) => /FROM thoughts WHERE embedding IS NULL/.test(t)).length === 1
+      && cappedOut.boardSync === "2026-09-24T12:00:00.000Z" && cappedOut.threads?.threads === 2 && cappedOut.proposals?.boardPairs === 4 && cappedOut.relations?.boardPairs === 11
+      && !Object.values(cappedOut.unread).some((u) => /^not tried/.test(u.message)),
+    `after a statement's timeout on thoughts, which refuses no lock, the reads that touch the table are tried: the vectorless count is sent and times out for itself, and the watermark, the census and both board counts are read (${JSON.stringify(cappedOut.unread)})`);
   // Unlocked, the same fake answers it.
   catalogThreads = true;
   const threadsRead = await readDatabaseFacts(fake, { stats: false });
@@ -1948,7 +1971,8 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const dropped = await guard(brainInfo(server, (progress) => readDatabaseFacts(fake, {}, progress), 1000));
   failCommit = false;
   assert(dropped !== null && !("error" in dropped.database) && dropped.database.postgres === "16.15" && dropped.database.schemaVersion === "1.1.0+upstream.9543c29"
-      && /terminating connection/.test(dropped.database.unread.transaction?.message ?? ""),
+      // Review pass 7: with its error's SQLSTATE, as pass 6 made the entry by the function every other is made by.
+      && /terminating connection/.test(dropped.database.unread.transaction?.message ?? "") && dropped.database.unread.transaction?.sqlstate === "57P01",
     `a failure after every read answered keeps the facts, and is named rather than lost (review pass 4: ${JSON.stringify(dropped && !("error" in dropped.database) ? dropped.database.unread.transaction : null)})`);
   // A savepoint that fails after its read wrote (its RELEASE): the value is
   // taken back, so the ledger is not both read and unread (review pass 4:
@@ -11346,6 +11370,10 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     settledPartsLine({ settledParts: queueOf(3, 2, 75), unread: {} }),
     settledPartsLine({ settledParts: queueOf(0, 2, null), unread: {} }),
     settledPartsLine({ settledParts: queueOf(1, 0, null), unread: {} }),
+    // Review pass 7: the object the row names is the one the refusal names, which need not be the parts' table. A
+    // policy on it that calls a function this role may not execute is refused by the function's name (run on
+    // PostgreSQL 16). With the table's name typed into the line every row passed.
+    settledPartsLine({ settledParts: null, unread: { settledParts: { reason: "refused", message: "permission denied for function parts_policy_check" } } }),
   ];
   // Review pass 5: with no table the row is one sentence, and takes no fact of the ledger (the table's own row, in
   // [13a], holds it under three ledgers).
@@ -11353,8 +11381,8 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && partLines[3] === "none pending" && partLines[4] === `3 pending, the oldest judged 2 d ago — ${SHOWN}`
       && partLines[5] === `3 pending, the oldest judged 75 s ago; 2 stale — ${SHOWN} (status stale, or --parts stale, for the stale ones)`
       && partLines[6] === "none pending; 2 stale — the list_settled_parts tool with status stale, or cd db && bun consolidate.ts --url $DATABASE_URL --parts stale, shows each"
-      && partLines[7] === `1 pending, the oldest judged at an unknown time — ${SHOWN}`,
-    `brain_info's Settled parts row: with no table, that and preflight's row named; unread by a refusal or a timeout; none; the pending with the oldest's age and where each is shown, the stale beside them with the status that lists them, the stale alone, and an age not known (${partLines.join(" | ")})`);
+      && partLines[7] === `1 pending, the oldest judged at an unknown time — ${SHOWN}` && partLines[8] === "? (parts_policy_check not readable by this role)",
+    `brain_info's Settled parts row: with no table, that and preflight's row named; unread by a refusal, which names what was refused, or a timeout; none; the pending with the oldest's age and where each is shown, the stale beside them with the status that lists them, the stale alone, and an age not known (${partLines.join(" | ")})`);
   // Preflight's row and brain_info's are one wording (settledPartsRow): each state, a queue never a warning, and each
   // reason a read did not answer with its own remedy.
   const unreadPart = (reason: string, message: string, sqlstate?: string) => settledPartsRow(null, { reason, message, ...(sqlstate ? { sqlstate } : {}) } as never);
@@ -11397,7 +11425,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     "the words alone decide nothing: no SQLSTATE, or a statement's, gets both": partRows[13].fix === `${CAPPED} ${OR_LOCKED}` && partRows[14].fix === `${CAPPED} ${OR_LOCKED}`,
     // Every remedy of the row but the grant's, read as the row gives it: none names a migration, by a number or by a
     // file (review pass 4: the clause read three remedies that equalities above it already held, by a pattern that
-    // saw neither a file's name nor a number from 162 on, so it could not fail). Review pass 5: the timeouts' and
+    // saw neither a file's name nor a number from 160 on, so it could not fail). Review pass 5: the timeouts' and
     // the last remedy are each held whole by an equality here too, so what this clause alone holds is the search
     // path's remedy and the deadline's, which the clauses under it read by one word and by their first words.
     "no remedy but the grant's names a migration, by number or by file": partRows.filter((_, i) => i !== 1).every((r) => !/migration \d|\d{3}_[a-z0-9_]+\.sql|(?<![0-9])[0-9]{3}(?![0-9])/.test(r.fix ?? ""))
@@ -11429,7 +11457,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // entry, a deadline's or an error's, every row passed, and a lock on the table then read as a table "made between
   // this run's two reads".
   const OTHER_ENTRIES: Entry[] = [{ reason: "timeout", message: "canceling statement due to lock timeout", sqlstate: "55P03" }, { reason: "timeout", message: "canceling statement due to statement timeout", sqlstate: "57014" },
-    { reason: "deadline", message: "not read by the deadline" }, { reason: "error", message: "boom" }];
+    { reason: "deadline", message: "not read before the deadline" }, { reason: "error", message: "boom" }];
   const LEDGERS: (boolean | { unread: string })[] = [true, false, { unread: "this role cannot read schema_migrations" }];
   const RECORDS: [ReturnType<typeof queueOf> | null, Entry | undefined][] = [[null, undefined], [null, refusedEntry], [null, hiddenEntry], [queueOf(3, 2, 75), undefined],
     ...OTHER_ENTRIES.map((e): [null, Entry] => [null, e])];

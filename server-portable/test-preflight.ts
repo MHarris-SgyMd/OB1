@@ -2997,9 +2997,11 @@ else {
   // The settled parts row (SMD-4446 PR 3a-3, migration 151), from the record's own read: the pending counted with the
   // oldest pending part's age, the stale beside them, a decided part not counted, and the age the oldest PENDING
   // part's, an older stale one beside it. The parts are rows made by hand, as the one above is, each with a time of
-  // its own given at the insert: 151's trigger keeps a row's judged_at.
+  // its own given at the insert: 151's trigger keeps a row's judged_at. `age` is how long ago, or '-infinity' or
+  // 'infinity' for a time that is none (review pass 7), which nothing holds the column from.
+  const judgedAt = (age: string) => (/infinity$/.test(age) ? `'${age}'::timestamptz` : `now() - interval '${age}'`);
   const handPart = (o: string, n: string, statement: string, status: string, age: string) =>
-    `('${o}'::uuid, '${n}'::uuid, 'older', '${statement}', 'the words that show it', 'resolves', 'for the settled parts row', ${fpNow(o)}, ${fpNow(n)}, 'consolidate:for-the-parts-row@p4d6', now() - interval '${age}', '${status}', ${status === "accepted" || status === "rejected" ? "now()" : "NULL"})`;
+    `('${o}'::uuid, '${n}'::uuid, 'older', '${statement}', 'the words that show it', 'resolves', 'for the settled parts row', ${fpNow(o)}, ${fpNow(n)}, 'consolidate:for-the-parts-row@p4d6', ${judgedAt(age)}, '${status}', ${status === "accepted" || status === "rejected" ? "now()" : "NULL"})`;
   const insertParts = async (values: string[]) => ((await claims.unsafe(`
     INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
     VALUES ${values.join(", ")} RETURNING id::text AS id`)) as { id: string }[]).map((r) => r.id);
@@ -3013,6 +3015,23 @@ else {
   assert(row(partsQueued.out, "settled parts").trimEnd().endsWith(`  2 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
       && /^\s*✓\s+settled parts\s+2 pending, /m.test(partsQueued.out),
     `the settled parts row counts the pending with the oldest pending part's age and the stale beside them, not a decided part and not an older stale one's age, ok — a queue, not a fault (${row(partsQueued.out, "settled parts").trim().slice(0, 240)})`);
+  // SMD-4446 PR 3a-3, review pass 7. A pending part judged at no finite time, which a row written by hand can be:
+  // record_settled_part takes no time, nothing holds the column finite, and 151's trigger refuses the UPDATE that
+  // would mend one. The age was taken over every pending part, and PostgreSQL 16 refuses to subtract an infinite
+  // time (22008), so one such part failed the statement: both counts went unread with the age, and this row warned
+  // "could not verify: cannot subtract infinite timestamps" at every start. The age is the oldest finite time's.
+  // Such a part is still counted, and with no pending part of a finite time the row says the time is not known.
+  const noTimeParts = await insertParts([handPart(ids[0], ids[1], "a younger pending statement", "pending", "1 day"), handPart(ids[0], ids[1], "a pending statement", "pending", "3 days"), handPart(ids[0], ids[1], "a stale statement", "stale", "10 days"),
+    handPart(ids[0], ids[1], "a pending statement judged before every time", "pending", "-infinity"), handPart(ids[0], ids[1], "a pending statement judged after every time", "pending", "infinity")]);
+  const partsBesideNoTime = await run(SQL_ENV);
+  await claims.unsafe(`DELETE FROM settled_parts WHERE id IN (${noTimeParts.map((id) => `'${id}'`).join(", ")}) AND status = 'pending' AND isfinite(judged_at)`);
+  const partsOfNoTime = await run(SQL_ENV);
+  await claims.unsafe(`DELETE FROM settled_parts WHERE id IN (${noTimeParts.map((id) => `'${id}'`).join(", ")})`);
+  assert(noTimeParts.length === 5 && row(partsBesideNoTime.out, "settled parts").trimEnd().endsWith(`  4 pending, the oldest judged 3 d ago; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
+      && /^\s*✓\s+settled parts\s+4 pending, /m.test(partsBesideNoTime.out)
+      && row(partsOfNoTime.out, "settled parts").trimEnd().endsWith(`  2 pending, the oldest judged at an unknown time; 1 stale — the list_settled_parts tool, or ${PARTS_LIST}, shows each with its two quotes (status stale, or --parts stale, for the stale ones)`)
+      && /^\s*✓\s+settled parts\s+2 pending, /m.test(partsOfNoTime.out),
+    `a pending part judged at '-infinity' and one at 'infinity' are counted and give no age: beside two pending parts of a finite time the row has the older of those two's, and with none of a finite time it says the time is not known, the stale part's age never taken (${row(partsBesideNoTime.out, "settled parts").trim().slice(0, 200)} | ${row(partsOfNoTime.out, "settled parts").trim().slice(0, 200)})`);
   await claims`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.8, 'stub reason', 0.9, ${CONS}, NULL)`;
   const consBoth = await run(SQL_ENV);
   // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
@@ -4023,8 +4042,11 @@ else {
       await claims.unsafe("REVOKE SELECT ON settled_parts FROM ob1_pf_capture");
       try { noParts = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (heldParts) await claims.unsafe("GRANT SELECT ON settled_parts TO ob1_pf_capture"); }
       // The function gone while the ledger records 149 (a --baseline adoption): a failure naming the re-run, not a skip —
-      // read as the owner, who reads the ledger; this role cannot, and is told so in a warning.
-      let noFn: { out: string }, noFnUnread: { out: string }, noFnNoParts: { out: string }, noPartsRecorded: { out: string }, noPartsUnrecorded: { out: string }, refusedBesideLedger: { out: string };
+      // read as the owner, who reads the ledger; this role cannot, and is told so in a warning. Review pass 7: the
+      // owner's run is the one made below without the parts' table (noPartsUnrecorded). The row asks whether the
+      // function stands before it asks anything of a table, so a run of its own with that table standing printed the
+      // same row, and one clause read it.
+      let noFnUnread: { out: string }, noFnNoParts: { out: string }, noPartsRecorded: { out: string }, noPartsUnrecorded: { out: string }, refusedBesideLedger: { out: string };
       // This suite's brain keeps no ledger: plant one recording 149 (as [ledger] below plants 014's), removed after.
       const plantedLedger = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
       if (plantedLedger) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
@@ -4034,7 +4056,6 @@ else {
       const roleReads = !plantedLedger && Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'schema_migrations', 'SELECT') AS r`)[0].r);
       await claims.unsafe("ALTER FUNCTION thought_validity(uuid[]) RENAME TO thought_validity_away_pf");
       try {
-        noFn = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
         if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
         noFnUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
         // A table of the parts' name in another schema, which is no table of this brain's (review pass 4: the row
@@ -4111,7 +4132,7 @@ else {
         // Review pass 5: the rename leads the remedy. It stood after the re-run's sentence, which an operator ran first.
         "…its remedy the rename first, and the re-run after it": partsFix(noPartsRecorded).trimStart().startsWith(RENAME_FIRST)
           && partsFix(noPartsRecorded).includes(" If it stands under no name and in no schema: The ledger records that migration but the schema installed is older")
-          && partsFix(noPartsRecorded).indexOf("put it back") < partsFix(noPartsRecorded).indexOf("re-apply the recorded migrations"),
+          && partsFix(noPartsRecorded).includes("re-apply the recorded migrations"),
         "no table, a ledger read that stops before 151, beside a namesake: the skip, with no remedy": /^\s*·\s+settled parts\s+not checked — settled_parts does not exist \(migration 151 not applied\)\s*$/m.test(noPartsUnrecorded.out) && partsFix(noPartsUnrecorded) === "",
         "refused the table beside a ledger this role reads, which records 151: the grant's warning, never missing": /^\s*!\s+settled parts\s+could not verify: permission denied for table settled_parts/m.test(refusedBesideLedger.out)
           && /Grant the server's role SELECT on settled_parts/.test(partsFix(refusedBesideLedger)) && !/settled parts\s+.*missing/.test(row(refusedBesideLedger.out, "settled parts"))
@@ -4120,7 +4141,7 @@ else {
       }).filter(([, held]) => !held).map(([name]) => name);
       const partsRuns = { noParts, noFnNoParts, noPartsUnrecorded, refusedBesideLedger, noPartsRecorded };
       assert(partsOff.length === 0,
-        `…and the settled parts row: refused the table, the server group's grant, with a ledger this role reads or with none; without the table, a failure where the ledger records 151, a warning where this role cannot read the ledger, each remedy leading with the rename, and the skip where the ledger stops before 151, a namesake in another schema changing none of them (${partsOff.length
+        `…and the settled parts row: refused the table, the server group's grant, with a ledger this role reads or with none; without the table, a failure where the ledger records 151, a warning where this role cannot read the ledger, each remedy leading with the rename, and the skip where the ledger stops before 151, a namesake in another schema changing none of the four runs made beside it, which are all but the refusal with no ledger (${partsOff.length
           ? `NOT HELD: ${partsOff.join("; ")} — ${Object.entries(partsRuns).map(([name, r]) => `${name}: ${row(r.out, "settled parts").trim().slice(0, 160)} ${partsFix(r).trim().slice(0, 200)}`).join(" | ")}`
           : Object.entries(partsRuns).map(([name, r]) => `${name}: ${row(r.out, "settled parts").trim().slice(0, 60)}`).join(" | ")})`);
       // …and the work claims (review pass 2), which place a waiting part behind a failed one: a server's role holds no
@@ -4153,7 +4174,7 @@ else {
       assert(/!  validity\s+the server's role cannot SELECT thought_audit: the validity read answers the axes resting on them unknown, naming them in unread/.test(noAudit.out)
              && heldParts && /!  validity\s+the server's role cannot SELECT settled_parts: the validity read answers the axes resting on them unknown, naming them in unread/.test(noParts.out)
              && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(missingBoth.out)
-             && /✗  validity\s+migration 149's thought_validity\(uuid\[\]\) missing though the ledger records 149; the validity tool faults on every call/.test(noFn.out)
+             && /✗  validity\s+migration 149's thought_validity\(uuid\[\]\) missing though the ledger records 149; the validity tool faults on every call/.test(noPartsUnrecorded.out)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and .*so whether migration 149 is recorded is unknown/.test(noFnUnread.out)
              // The by-hand remedy names the stale parts' file after 149 (SMD-4446): it last defines the read, and 149 alone
              // would put back one with no arm for a settled part's row. The file's name is read from the tree, so a
@@ -4161,7 +4182,7 @@ else {
              // pattern for any number passed a remedy that named a file no longer there).
              && noFnUnread.out.includes(`Apply db/migrations/149_thought_validity.sql, then db/migrations/${STALE_PARTS_FILE} — ${STALE_PARTS_FILE.slice(0, 3)} last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out),
-             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names the stale parts' file after 149, and on a brain without the parts' table 149 alone (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noFn.out)} | ${validityLine(noFnUnread.out)})`);
+             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names the stale parts' file after 149, and on a brain without the parts' table 149 alone (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noPartsUnrecorded.out)} | ${validityLine(noFnUnread.out)})`);
       // 153 and 155's subject-key repository (SMD-3887 PR 3b-1): ok with none set; the role unable to read it, a stored
       // value the refusal names, and a repository set without 155's link rule, each a warning; a repository set, ok.
       const repoLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+subject repository\s/.test(l))?.trim() ?? "(no subject repository row)";

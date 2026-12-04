@@ -982,7 +982,8 @@ read is one transaction whose statements are capped at 800 ms and whose lock
 waits at 300 ms (never above a stricter setting the role already has), a read
 that does not answer is named in `unread` with its reason (`refused`,
 `timeout`, `deadline`, `invisible`, `error`), its message's first line and,
-where its error carried one, its `sqlstate`, the facts read by the deadline
+where its own error carried one, its `sqlstate` (a read not tried behind a
+refused lock carries that lock's, 55P03), the facts read by the deadline
 are kept, and a database whose catalog has not answered by then is
 `database.error`. Concurrent probes share one read, and requests of one key share
 one agent-registry lookup (at /health and the MCP route alike), so a burst during
