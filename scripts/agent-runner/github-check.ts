@@ -438,12 +438,13 @@ export async function selfCheck(): Promise<number> {
 
     await section("pushBranch: a config that includes a real file is refused before a token is minted — a file setting a proxy by the key it sets, a file git cannot parse as final too (SMD-4750)", async () => {
       ok(!existsSync(join(root, "no-such-include")) && !existsSync(join(root, "ssh-command-ran")), "the section before left nothing at the paths its values name: no sshCommand ran");
-      const push = async (name: string, included: string) => {
+      const push = async (name: string, included: string, after?: (file: string, repo: string) => void) => {
         const tampered = join(root, `tampered-${name}.git`);
         const file = join(root, `${name}.inc`);
         sh(["clone", "-q", "--bare", source, tampered]);
         writeFileSync(file, included);
         sh(["-C", tampered, "config", "include.path", file]);
+        after?.(file, tampered);
         const before = mints(mintRoute.sent), pushes = seen.filter((x) => x.argv.includes("push")).length;
         const r = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: localGit, bareRepo: tampered, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
         return { r, quiet: mints(mintRoute.sent) === before && seen.filter((x) => x.argv.includes("push")).length === pushes, file };
@@ -452,6 +453,12 @@ export async function selfCheck(): Promise<number> {
       ok(!proxy.r.ok && proxy.r.final === true && proxy.r.detail.includes("include.path (local)") && proxy.r.detail.includes("http.proxy (local)") && proxy.quiet, "an included file that sets a proxy: refused as final, the include and the key it sets both named, no token minted, no push run");
       const bad = await push("include-unparseable", "these are section timings, not git config\n");
       ok(!bad.r.ok && bad.r.final === true && bad.r.detail.includes("git cannot read") && bad.r.detail.includes("bad config") && bad.r.detail.includes("tampered") && bad.quiet, "an included file git cannot parse: refused as final, in git's words, no token minted, no push run");
+      // What git says of these two is not "bad config": the repository's own file, its includes not followed, names the key (review pass 1).
+      const closed = await push("include-unopenable", "[gc]\n\\tauto = 0\n", (file) => chmodSync(file, 0o000));
+      chmodSync(closed.file, 0o600);
+      ok(!closed.r.ok && closed.r.final === true && closed.r.detail.includes("include.path (local)") && closed.r.detail.includes("unable to access") && closed.quiet, "an included file git cannot open: refused as final, the include named, no token minted, no push run");
+      const circular = await push("include-circular", "", (_file, repo) => sh(["-C", repo, "config", "include.path", "config"]));
+      ok(!circular.r.ok && circular.r.final === true && circular.r.detail.includes("include.path (local)") && circular.r.detail.includes("include depth") && circular.quiet, "a config that includes itself: refused as final, the include named, no token minted, no push run");
     });
 
     await section("pushBranch: a proxy in config.worktree, which --local alone doesn't list, is refused", async () => {
@@ -472,18 +479,32 @@ export async function selfCheck(): Promise<number> {
     await section("pushBranch: a config git cannot parse is refused as final, any other failure of the listing is a retry — neither mints a token or pushes", async () => {
       const before = mints(mintRoute.sent);
       const listing = (stderr: string, code = 128) => appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => (argv.includes("config") ? { code, stdout: "", stderr } : { code: 0, stdout: "", stderr: "" }), bareRepo: source, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
-      for (const words of ["fatal: bad config line 3 in file /x/config", "fatal: bad config file line 3 in /x/config", "error: bad config variable 'http.proxy' in file '/x/config' at line 3"]) {
-        const r = await listing(words);
-        ok(!r.ok && r.final === true && r.detail.includes(words.slice(0, 30)) && r.detail.includes("tampered"), `${words.slice(0, 34)}…: final, in git's words`);
-      }
+      const parse = await listing("fatal: bad config line 3 in file /x/config");
+      ok(!parse.ok && parse.final === true && parse.detail.includes("bad config line 3 in file") && parse.detail.includes("tampered"), "fatal: bad config line 3 in file: final, in git's words");
       for (const words of ["fatal: not a git repository: '/x'", "fatal: unable to read config file '/x/config': Input/output error", "error: could not lock config file", ""]) {
         const r = await listing(words);
         ok(!r.ok && !r.final && r.detail.includes("config exited 128"), `${words.slice(0, 34) || "no words"}…: a retry, not final`);
       }
-      ok(mints(mintRoute.sent) === before, "no token minted by any of the seven");
+      // A failure in other words: the repository's own listing, its includes not followed, decides. It is asked once, with --no-includes.
+      const asked: string[][] = [];
+      const second = (own: { code: number; stdout: string } | "throws") => appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => {
+        if (!argv.includes("config")) return { code: 0, stdout: "", stderr: "" };
+        asked.push(argv);
+        if (!argv.includes("--no-includes")) return { code: 128, stdout: "", stderr: "fatal: exceeded maximum include depth (10)" };
+        if (own === "throws") throw new Error("spawn EAGAIN");
+        return { ...own, stderr: "" };
+      }, bareRepo: source, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+      const names = await second({ code: 0, stdout: "core.bare\ninclude.path\nhttp.proxy\n" });
+      ok(!names.ok && names.final === true && names.detail.includes("include.path (local), http.proxy (local)") && !names.detail.includes("core.bare") && names.detail.includes("include depth"), "the own listing names keys outside the allowlist: final, those keys and git's first words");
+      ok(asked.length === 2 && !asked[1].includes("-C") && asked[1].join(" ").includes(`--file ${source}/config`) && asked[1].includes("--no-includes") && asked[1].includes("--name-only"), "it is asked once, of the repository's own file by its path and from no repository, with includes off");
+      for (const [what, own] of [["only allowed keys", { code: 0, stdout: "core.bare\ngc.auto\n" }], ["nothing", { code: 0, stdout: "" }], ["a failure of its own", { code: 128, stdout: "include.path\n" }], ["a throw", "throws"]] as const) {
+        const r = await second(own);
+        ok(!r.ok && !r.final && r.detail.includes("config exited 128") && r.detail.includes("include depth"), `the own listing answers ${what}: a retry, in the first failure's words`);
+      }
+      ok(mints(mintRoute.sent) === before, "no token minted by any of them");
       const r0 = await listing("warning: bad config line 3 was skipped", 0);
       ok((r0.ok || !r0.final) && mints(mintRoute.sent) === before + 1, "the same words on a listing that exited 0 refuse nothing: the push goes on to its token");
-      ok(BAD_CONFIG.test("fatal: bad config line 1 in file /tmp/x") && !BAD_CONFIG.test("a bad configuration") && !BAD_CONFIG.test("bad config"), "BAD_CONFIG is git's phrase with its line or variable, not the two words alone");    });
+      ok(BAD_CONFIG.test("fatal: bad config line 1 in file /tmp/x") && !BAD_CONFIG.test("a bad configuration") && !BAD_CONFIG.test("bad config") && !BAD_CONFIG.test("bad config line in file"), "BAD_CONFIG is git's phrase with its line number, not the two words alone");    });
 
     await section("pushBranch: a config listing whose git throws is a result, never a throw", async () => {
       const c = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => { if (argv.includes("config")) throw new Error(`spawn EAGAIN ${TOKEN}`); return { code: 0, stdout: "", stderr: "" }; }, bareRepo: source, home, remote: target, now: () => NOW });

@@ -326,8 +326,8 @@ export function repoConfigProblems(listing: string): string[] {
     .map(({ scope, key }) => `${key} (${scope})`);
 }
 
-/** git's own words for a config file it cannot parse, the repository's or one it includes: `fatal: bad config line 3 in file /x`, `bad config file line 3 in /x` in older gits, `bad config variable`. */
-export const BAD_CONFIG = /\bbad config (file )?(line|variable)\b/i;
+/** git's own words for a config file it cannot parse, the repository's or one it includes: `fatal: bad config line 3 in file /x` (git 2.54, under gitEnv's LANG=C). */
+export const BAD_CONFIG = /\bbad config line \d+ in file\b/i;
 
 /** One git invocation's result. */
 export type GitOut = { code: number; stdout: string; stderr: string };
@@ -497,7 +497,23 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     // (include.path): the runner writes neither so, and no retry mends it. Final, as tampering (SMD-4750). Any other
     // failure of the listing stays a retry.
     if (keys.code !== 0 && BAD_CONFIG.test(keys.stderr)) return { final: true, detail: `refusing to ${verb} from a bare repository whose config git cannot read (${said(keys.stderr, 160)}): the runner writes no such config, so it was tampered with` };
-    if (keys.code !== 0) return { detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
+    if (keys.code !== 0) {
+      // git says other things for what an include can do (a circular one: "exceeded maximum include depth"; a file it
+      // cannot open: "unable to access"), so the words are not asked. The repository's own file is listed with its
+      // includes not followed: a key outside the allowlist there, `include.path` among them, is tampering whatever the
+      // file it names does (review pass 1). Where that listing fails too, or names nothing, the first failure is a retry.
+      const retry = { detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
+      let own: GitOut;
+      try {
+        // By the file, from no repository: with -C git reads the repository's config, includes followed, before it lists, and dies the same way.
+        own = await d.git(["config", "--file", `${d.bareRepo}/config`, "--no-includes", "--name-only", "--list"], gitEnv(d.home));
+      } catch {
+        return retry;
+      }
+      if (own.code !== 0) return retry;
+      const named = repoConfigProblems(own.stdout.split("\n").filter((l) => l.trim()).map((l) => `local\t${l.trim()}`).join("\n"));
+      return named.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${named.slice(0, 5).join(", ")}, and git could not read it whole (${said(keys.stderr, 120)}): the runner writes no such key, so it was tampered with` } : retry;
+    }
     const risky = repoConfigProblems(keys.stdout);
     return risky.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` } : null;
   };
