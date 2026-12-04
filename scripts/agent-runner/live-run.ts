@@ -43,10 +43,12 @@ import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, typ
 import { linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { TICKET_ID, type Ticket } from "./select.ts";
-import { branchFor } from "./record.ts";
+import { branchFor, listRuns, readRecord, runDir } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
-import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps } from "./reconcile.ts";
+import { brainReady, claimsDir, tokenState } from "./claims.ts";
 import { IN_PROGRESS } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
@@ -144,6 +146,58 @@ export function livePublishFor(setup: PublishSetup, reads: PrecheckDeps, bareRep
     precheck: (input) => prePublishCheck(input, reads),
     scanSecrets, botLogin: setup.app.botLogin, baseBranch: PUBLISH_BASE,
   };
+}
+
+/** What step 0 is handed for a publish (cut 3b-3d): the App, the publish's own wiring, the read token, and where the App's git runs. */
+export type StepZeroPublish = { setup: PublishSetup; live: LivePublish; githubToken: string | null; bareRepo: string; home: string };
+
+/**
+ * What step 0's reconcile is handed by --execute (cut 3b-3d; docs, "Reconciling open runs"):
+ *   - the run records under `state`, and the claim tokens under `runnerDir`;
+ *   - the pinned Claude Code's path, which a leftover session's command line starts with;
+ *   - the run's own brain and Linear readers, the board's two labels, and the process table.
+ * With a publish, also GitHub's reads of a published run (github.ts `prReads`, with the read token or none, never the
+ * App's), the App's branch deletion (`appClient`, from the bare repository as the push is), and the publish's own
+ * wiring, for an owed publish's retry. Without one, a run that published, or stopped during its publish, is held, its
+ * claim renewed, until a publish's wiring is given.
+ */
+export function stepZeroDeps(a: { state: string; runnerDir: string; claude: string; fetch: Fetch; brainKey: string; cfg: Config; gql: Gql; readyLabelId: string; handedBackLabelId: string; processes: ProcessDeps; publish?: StepZeroPublish }): ReconcileDeps {
+  const deps: ReconcileDeps = {
+    state: a.state, runnerDir: a.runnerDir, claude: a.claude, fetch: a.fetch, brainKey: a.brainKey, cfg: a.cfg, gql: a.gql,
+    readyLabelId: a.readyLabelId, handedBackLabelId: a.handedBackLabelId, processes: a.processes,
+  };
+  if (!a.publish) return deps;
+  const { setup, live, githubToken, bareRepo, home } = a.publish;
+  const app = appClient({ app: setup.app, pem: setup.pem, fetch: a.fetch, git: realGitSpawn, bareRepo, home });
+  return { ...deps, github: { ...prReads({ fetch: a.fetch, app: setup.app, token: githubToken }), deleteBranch: app.deleteBranch }, publish: live };
+}
+
+/** The live run's deps from --execute: told that step 0 runs at every --execute (cut 3b-3d), so a publish a retry may mend is left owed for it (live.ts `stepZero`). */
+export function liveDepsFor(d: Omit<LiveDeps, "stepZero">): LiveDeps {
+  return { ...d, stepZero: true };
+}
+
+/**
+ * The run records step 0 would reconcile, for --plan (cut 3b-3d): each open one (not finished, or still holding its
+ * claim's token) by its run, its ticket and its kind (reconcile.ts `classify`). Read-only: each record is read and its
+ * token's path looked at, and nothing is written.
+ */
+export function openRunLines(state: string, runnerDir: string): string[] {
+  const listed = listRuns(state);
+  if (!listed.exists) return ["  step 0:   no run records yet"];
+  const open: string[] = [];
+  for (const run of listed.runs) {
+    try {
+      const r = readRecord(runDir(state, run));
+      const kind = classify(r, r.claimId === null ? "none" : tokenState(claimsDir(runnerDir), r.claimId));
+      if (kind !== "finished") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, ${kind})`);
+    } catch {
+      open.push(`${shownText(run, 60)} (its record can't be read)`);
+    }
+  }
+  for (const u of listed.unreadable) open.push(`${shownText(u, 120)} (can't be read)`);
+  if (open.length === 0) return ["  step 0:   no open run records"];
+  return [`  step 0:   ${open.length} open run record(s), which --execute reconciles before its run: ${open.slice(0, 10).join(", ")}${open.length > 10 ? ", …" : ""}`];
 }
 
 /**
@@ -718,6 +772,8 @@ export type Io = {
   spawnImpl: SpawnImpl;
   /** The runner's state directory, STATE_DIR (the bare repository, the probe stamp, the run records) unless the self-check gives its own. */
   stateDir?: string;
+  /** The process table step 0 ends a dead run's leftovers through (reconcile.ts REAL_PROCESSES unless the self-check gives its own; cut 3b-3d). */
+  processes?: ProcessDeps;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -869,6 +925,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         ...publishLines,
+        ...openRunLines(state, io.runnerDir),
         "",
         `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
@@ -880,6 +937,29 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse(pinnedNeeded);
     let claudePath: string;
     try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
+
+    // The hook's secret scanner, which the publish's body and step 0's retry of an owed publish both read.
+    // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
+    const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
+    const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
+    // The publish (cut 3b-2b-2): the App's client, pushing from the bare repository with git's own empty HOME, and the
+    // reads before a publish over the same readers the selection uses.
+    const publish = setup?.ok && gitHome !== null && gitRun !== null ? livePublishFor(setup.setup, { run: gitRun, fetch: safeFetch, brainKey, githubToken, gql, cfg }, bareRepo, gitHome, scanSecrets) : undefined;
+
+    // Step 0 (cut 3b-3d; docs, "A run, step by step"): under the lock, after the brain check, the runner's own open runs
+    // reconciled before this run's own checks (the Anthropic key, the stamp) and its claim. A brain that isn't ready
+    // starts neither. Each run step 0 settles or leaves owed is said; this run then goes on, whatever step 0 left.
+    const ready = await brainReady(safeFetch, cfg, brainKey);
+    if (!ready.ok) { io.err(`live-run: the brain isn't ready, so neither step 0 nor a run starts: ${mask(ready.detail)}`); return 1; }
+    const zeroPublish: StepZeroPublish | undefined = publish && setup?.ok && gitHome !== null ? { setup: setup.setup, live: publish, githubToken, bareRepo, home: gitHome } : undefined;
+    const zero = await reconcile(stepZeroDeps({
+      state, runnerDir: io.runnerDir, claude: claudePath, fetch: safeFetch, brainKey, cfg, gql,
+      readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, processes: io.processes ?? REAL_PROCESSES(),
+      ...(zeroPublish ? { publish: zeroPublish } : {}),
+    }));
+    const zeroLines = reconcileLines(zero);
+    io.out(mask(zeroLines.length ? zeroLines.map((l) => `step 0: ${l}`).join("\n") : "step 0: no open run records"));
+
     const keyFile = join(io.runnerDir, "anthropic.key");
     let keyMode: number;
     try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
@@ -897,11 +977,6 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
     if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
 
-    // The hook's secret scanner, loaded before any temp directory is made (so an import failure leaks nothing).
-    // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
-    const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
-    const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
-
     // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
     mkdirSync(state, { recursive: true, mode: 0o700 });
     const botConfig = writeBotConfig(state, bot);
@@ -916,10 +991,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     };
     const deps = runDepsFor(ctx, scanSecrets);
     const runInput: Omit<RunInput, "claimId"> = { state, ticket: built.ticket, base: bare.base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
-    // The publish (cut 3b-2b-2): the App's client, pushing from the bare repository with git's own empty HOME, and the
-    // reads before a publish over the same readers the selection uses.
-    const publish = setup?.ok && gitHome !== null && gitRun !== null ? livePublishFor(setup.setup, { run: gitRun, fetch: safeFetch, brainKey, githubToken, gql, cfg }, bareRepo, gitHome, scanSecrets) : undefined;
-    const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) };
+    const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
 
     io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
     let result: LiveResult;

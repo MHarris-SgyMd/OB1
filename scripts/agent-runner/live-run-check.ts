@@ -13,7 +13,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, livePublishFor, lockBareRepo, main, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -24,6 +24,9 @@ import { pathsProblem } from "./profile.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
 import type { Ticket } from "./select.ts";
+import type { ProcessDeps } from "./reconcile.ts";
+import { readRecord, runDir, startRecord, updateRecord } from "./record.ts";
+import { claimsDir, writeToken } from "./claims.ts";
 
 /** A stub board row: ticketFor reads only its identifier. */
 const row = (identifier: string): Ticket => ({ identifier }) as unknown as Ticket;
@@ -596,6 +599,8 @@ export async function selfCheck(): Promise<number> {
     writeFileSync(join(runnerDir, "linear.key"), `lin_api_${"k".repeat(40)}\n`, { mode: 0o600 });
     const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
     const appConfig = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner" };
+    // A process table of the self-check's own, handed to every case through main: step 0 never reads the real one here.
+    const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("no signal in the self-check"); }, sleep: async () => {}, self: { pid: 1, pgid: 1 } };
     const writeConfig = (extra: Record<string, string>): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
     const drive = async (argv: string[]): Promise<{ code: number; err: string; fetches: number; spawns: number }> => {
       let fetches = 0;
@@ -603,7 +608,7 @@ export async function selfCheck(): Promise<number> {
       const errs: string[] = [];
       const io: Io = {
         // A state directory of the self-check's own: a case that wrongly got past its refusal must not reach the runner's.
-        argv, env: {}, runnerDir, execArgv: [...START_FLAGS], cwd: pubRoot, stateDir: join(pubRoot, "drive-state"),
+        argv, env: {}, runnerDir, execArgv: [...START_FLAGS], cwd: pubRoot, stateDir: join(pubRoot, "drive-state"), processes: NO_PROCS,
         fetch: async () => { fetches++; throw new Error("no network in the self-check"); },
         git: () => ({ code: 1, stdout: "", stderr: "no git in the self-check" }),
         spawnImpl: () => { spawns++; throw new Error("no spawn in the self-check"); },
@@ -644,16 +649,17 @@ export async function selfCheck(): Promise<number> {
     };
     const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     const stream = (text: string): ReadableStream<Uint8Array> => new Response(text).body as ReadableStream<Uint8Array>;
-    const liveDrive = async (o: { rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[] }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
+    const liveDrive = async (o: { rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[]; brain?: unknown }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
       const sent: string[] = [];
       const spawned: string[][] = [];
       const errs: string[] = [];
       let made = false;
       let home = "";
       const io: Io = {
-        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: [...START_FLAGS], cwd: pubRoot,
+        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: [...START_FLAGS], cwd: pubRoot, processes: NO_PROCS,
         fetch: async (u, init) => {
           sent.push(u);
+          if (u.endsWith("/v1/brain") && o.brain !== undefined) return json(o.brain);
           if (u !== "https://api.linear.app/graphql") return json({ message: "the stub doesn't know this URL" }, 404);
           const q = String(JSON.parse(String(init?.body)).query);
           if (q.includes("initiatives(")) return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
@@ -698,6 +704,7 @@ export async function selfCheck(): Promise<number> {
     const planned = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planOut, rules: [rule("draft", "In Review")] });
     const planText = planOut.join("\n");
     await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
+    await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     const planFailOut: string[] = [];
     const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });
@@ -724,6 +731,60 @@ export async function selfCheck(): Promise<number> {
     const asked: { url: string; body: string }[] = [];
     const viaReads = livePublishFor({ app: { ...app, repo: "owner/name" }, pem }, { run: none.run, fetch: async (u, init) => { asked.push({ url: u, body: String(init?.body ?? "") }); return json({ message: "no" }, 500); }, brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
     await ok(async () => { const r = await viaReads.github.openDraftPr({ title: "t", head: BRANCH, base: "main", body: "b" }); return !r.ok && asked.length === 1 && asked[0].url === "https://api.github.com/app/installations/187225336/access_tokens" && JSON.parse(asked[0].body).repositories?.[0] === "name"; }, "its client asks GitHub through the readers' fetch (the no-redirect one main gives), for a token on the App's repo alone");
+
+    console.log("step 0 in --execute: under the lock, after the brain check, before the run's own checks (cut 3b-3d)");
+    const zeroState = join(pubRoot, "zero-state");
+    mkdirSync(join(zeroState, "repo.git"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(zeroState, "repo.git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(zeroState, "repo.git", RUNNER_MADE), "made\n");
+    writeFileSync(join(pubRoot, "claude"), "#!/bin/sh\n", { mode: 0o700 });
+    const EXEC = ["--ticket", "SMD-9", "--execute", ...PINNED];
+    // A run record that never named its claim: step 0 settles it with nothing written to Linear.
+    const leftover = startRecord(zeroState, { run: "run-zero", ticket: "SMD-7", base: "base0", branch: "agent/smd-7-left" });
+    const downOut: string[] = [];
+    const down = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: downOut, brain: { tier: "canary" } });
+    await ok(() => down.code === 1 && down.err.includes("the brain isn't ready, so neither step 0 nor a run starts") && down.err.includes("not stable") && !downOut.join("\n").includes("step 0:") && readRecord(runDir(zeroState, leftover.run)).outcome === null, "a brain that isn't stable's: exit 1, step 0 not run, the leftover record untouched");
+    const zeroOut: string[] = [];
+    const zeroRun = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: zeroOut, brain: { tier: "stable" } });
+    const zeroText = zeroOut.join("\n");
+    await ok(() => zeroRun.sent.some((u) => u.endsWith("/v1/brain")) && zeroText.includes("step 0: run-zero (SMD-7, unclaimed)") && readRecord(runDir(zeroState, leftover.run)).outcome === "no-op", "a stable brain: step 0 runs, settling the leftover record (no-op) and saying it");
+    await ok(() => zeroRun.code === 2 && zeroRun.err.includes("no Anthropic key") && existsSync(join(zeroState, "repo.git.lock")), "under the bare repository's lock, and before the run's own checks: the missing Anthropic key refuses only after step 0");
+    // The run's own checks past the Anthropic key (git in the developer directory, the stamp) are macOS's: stopped at the
+    // key, so the case runs on Linux too.
+    const againOut: string[] = [];
+    const again = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: againOut, brain: { tier: "stable" } });
+    await ok(() => again.code === 2 && again.err.includes("no Anthropic key") && againOut.join("\n").includes("step 0: no open run records"), "a second run: step 0 finds nothing open, and says so");
+
+    console.log("what step 0 is handed (stepZeroDeps)");
+    const zeroBase = { state: "/s", runnerDir: "/r", claude: "/c", fetch: (async () => json({}, 500)) as unknown as typeof fetch, brainKey: "ab".repeat(32), cfg: full, gql: readsGql, readyLabelId: "L-ready", handedBackLabelId: "L-back", processes: NO_PROCS };
+    const plainZero = stepZeroDeps(zeroBase);
+    await ok(() => plainZero.github === undefined && plainZero.publish === undefined && plainZero.claude === "/c" && plainZero.processes === NO_PROCS && plainZero.readyLabelId === "L-ready" && plainZero.handedBackLabelId === "L-back" && plainZero.state === "/s" && plainZero.runnerDir === "/r", "without a publish: no GitHub and no publish wiring, so a published or publishing run is held");
+    const zeroAsked: { url: string; auth: string | null }[] = [];
+    const zeroFetch = (async (u: string, init?: RequestInit) => { zeroAsked.push({ url: u, auth: new Headers(init?.headers).get("authorization") }); return json({ message: "no" }, 500); }) as unknown as typeof fetch;
+    const pubZero = stepZeroDeps({ ...zeroBase, fetch: zeroFetch, publish: { setup: { app, pem }, live: lp, githubToken: `ghp_${"t".repeat(36)}`, bareRepo: "/nonexistent/repo.git", home: "/nonexistent/home" } });
+    await ok(() => pubZero.publish === lp && pubZero.github !== undefined && ["pr", "prsFrom", "basedOn", "changesRequested", "ci", "deleteBranch"].every((k) => typeof (pubZero.github as Record<string, unknown>)[k] === "function"), "with a publish: GitHub's reads and the branch deletion, and the publish's own wiring for an owed publish's retry");
+    await ok(async () => { const r = await pubZero.github!.pr(7, BRANCH); return !r.ok && zeroAsked.length === 1 && zeroAsked[0].url.includes("/repos/MHarris-SgyMd/OB1/pulls/7") && (zeroAsked[0].auth ?? "").includes("t".repeat(36)); }, "its reads are prReads', over the fetch it is given, with the read token");
+    await ok(async () => { const r = await pubZero.github!.deleteBranch(BRANCH, "abc"); return !r.ok && r.detail.includes("full commit id") && zeroAsked.length === 1; }, "its deletion is the App's (appClient), which refuses a commit that isn't a full id before any request");
+
+    const told = liveDepsFor({ fetch: zeroBase.fetch, gql: readsGql, brainKey: "ab".repeat(32), runnerDir: "/r", readyLabelId: "L-ready", handedBackLabelId: "L-back", run: (async () => { throw new Error("no run in the self-check"); }) as never });
+    await ok(() => told.stepZero === true && told.publish === undefined && told.runnerDir === "/r", "the live run --execute starts is told step 0 runs, so an owed publish is left owed for it");
+
+    console.log("--plan's view of step 0 (openRunLines, read-only)");
+    const viewState = join(pubRoot, "view-state");
+    const viewRunner = join(pubRoot, "view-runner");
+    mkdirSync(viewRunner, { recursive: true, mode: 0o700 });
+    await ok(() => openRunLines(viewState, viewRunner)[0].includes("no run records yet"), "no runs directory: no records yet");
+    const held = startRecord(viewState, { run: "run-held", ticket: "SMD-3", base: "b", branch: "agent/smd-3-x" });
+    updateRecord(runDir(viewState, held.run), (r) => { r.claimId = "claim-v"; });
+    writeToken(claimsDir(viewRunner), { id: "claim-v", token: `wc_${"c".repeat(64)}`, ticket: "SMD-3", piece: null, lease_seconds: 86400 });
+    const done = startRecord(viewState, { run: "run-done", ticket: "SMD-4", base: "b", branch: "agent/smd-4-x" });
+    updateRecord(runDir(viewState, done.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; });
+    mkdirSync(join(viewState, "runs", "run-odd"), { recursive: true });
+    writeFileSync(join(viewState, "runs", "run-odd", "record.json"), "not json");
+    const view = openRunLines(viewState, viewRunner).join("\n");
+    const before = readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8");
+    await ok(() => view.includes("2 open run record(s)") && view.includes("run-held (SMD-3, died)") && view.includes("run-odd (can't be read)") && !view.includes("run-done"), "the open records, each by run, ticket and kind; a finished one left out; one that can't be read said so");
+    await ok(() => readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8") === before && readRecord(runDir(viewState, held.run)).outcome === null, "and nothing written");
   } finally {
     rmSync(pubRoot, { recursive: true, force: true });
   }
