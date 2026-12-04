@@ -1567,8 +1567,10 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
 
 /**
  * The grant command a hint gives, the parts' listing's three and the decision's (reviewHint): the group to add, and
- * how, with the connection named as every other hint of this server names it (review pass 6: "<the owner's
- * connection>", where forty other lines say "connection string").
+ * how, with the connection named as every line of this server that gives a grant's command names it, preflight's
+ * and brain_info's (review pass 6: "<the owner's connection>", where forty other lines say "connection string").
+ * A hint that gives another command names the connection its own way, `<url>` or `$DATABASE_URL` (review pass 7:
+ * this said "as every other hint of this server names it").
  */
 const grantGroup = (group: "server" | "capture"): string => `add the ${group} group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups ${group})`;
 /** The hint for the parts' own table and the proposals', which one group grants. */
@@ -2778,20 +2780,32 @@ export function renderReviewProposal(o: Outcome<ProposalReview, ProposalReviewCo
   }));
 }
 
+/** 029's function and its table, each by its whole name: no longer name that begins or ends as one of them. */
+const NAMES_OF_029 = /(?<![A-Za-z0-9_])(?:review_supersession_proposal|supersession_proposals)(?![A-Za-z0-9_])/;
+
 /**
  * review_supersession_proposal's fault: the review function runs as the
  * caller (029, SECURITY INVOKER), so a server role without UPDATE on
  * supersession_proposals — the server group's since SMD-3338 — is refused the
  * decision; a database before 029 has no queue.
+ *
+ * Each arm reads a name whole (SMD-4446 PR 3a-2, review pass 7). The denial is read by brain-info.ts's deniedObject,
+ * as partsHint reads one: the table Postgres names, to the last letter, digit or underscore of its name, in the
+ * words PostgreSQL 16 prints whichever grant the role lacks ("permission denied for table supersession_proposals":
+ * run on 16.15). Review pass 6 gave this arm a pattern of its own for the name's end (a longer name that begins the
+ * same, `supersession_proposals_old`, took the hint, the fault review pass 2 mended in the parts' hints). That made
+ * a second reader of one message: it took "relation" for "table" too, which 16 does not print for a table, and read
+ * the words in one case where deniedObject reads them in any, so a message got a hint from the parts' reader and
+ * none from this one. The second arm stood as it was before this change: it took any name that holds one of 029's
+ * two, so a table named supersession_proposals_old that is not there was answered with 029 not applied, on a brain
+ * that holds it.
  */
-export const reviewHint = (msg: string): string =>
-  // The table's name to its end (review pass 6: a longer name that begins the same, `supersession_proposals_old`,
-  // took this hint, the fault review pass 2 mended in the parts' hints).
-  /permission denied for (table|relation) supersession_proposals(?![A-Za-z0-9_])/.test(msg)
-    ? ` — this server's database role may not decide a proposal: ${grantGroup("server")}, which holds UPDATE on supersession_proposals since SMD-3338`
-    : /review_supersession_proposal|supersession_proposals/.test(msg) && /does not exist|could not find/i.test(msg)
-      ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied"
-      : "";
+export const reviewHint = (msg: string): string => {
+  const denied = deniedObject(msg);
+  if (denied?.kind === "table" && denied.name === "supersession_proposals")
+    return ` — this server's database role may not decide a proposal: ${grantGroup("server")}, which holds UPDATE on supersession_proposals since SMD-3338`;
+  return NAMES_OF_029.test(msg) && /does not exist|could not find/i.test(msg) ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied" : "";
+};
 
 // ── The worker actions (SMD-2283 PR 3) ───────────────────────────────────────
 // Each answers its result as JSON, the value itself beside it; a refusal its

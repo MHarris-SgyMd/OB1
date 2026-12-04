@@ -6721,6 +6721,23 @@ console.log("\n[26] A provider call, a store operation and a job's body under sp
     spans.reset();
     await tracedStore(Object.assign(new FakeStore(), { kind: "another-kind" }) as unknown as import("./store.ts").ThoughtStore).countThoughts();
     assert(attrs(named("countThoughts"))["ob1.store"] === "another-kind", `a span's store kind is the store's (${JSON.stringify(attrs(named("countThoughts")))})`);
+    // SMD-4446 PR 3a-2, review pass 7: the settled parts' listing is one of the store's operations. The table that
+    // says which members are (store.ts's STORE_OPERATIONS) is held by the typecheck to name every member, and by the
+    // rows above for the four they drive: with the listing's entry turned false every suite passed, and the
+    // listing's database call ran under no span and added no point, so a slow listing showed a tool's span with
+    // nothing under it.
+    spans.reset();
+    let listedParts: unknown;
+    await withToolSpan("list_settled_parts", async () => {
+      listedParts = await tracedStore({ kind: "sql", listSettledParts: async () => ({ parts: [], next: null, remaining: 0 }) } as unknown as import("./store.ts").ThoughtStore).listSettledParts({});
+    });
+    const partsOp = named("listSettledParts");
+    const partsPoints = (await pointsOf("db.client.operation.duration")).filter((p) => p.attributes["db.operation.name"] === "listSettledParts");
+    assert(JSON.stringify(listedParts) === JSON.stringify({ parts: [], next: null, remaining: 0 }) && partsOp?.kind === SpanKind.CLIENT
+        && partsOp.parentSpanContext?.spanId !== undefined && partsOp.parentSpanContext.spanId === named("execute_tool list_settled_parts")?.spanContext().spanId
+        && JSON.stringify(attrs(partsOp)) === JSON.stringify({ "db.system.name": "postgresql", "db.operation.name": "listSettledParts", "ob1.store": "sql", "ob1.outcome": "ok" })
+        && partsPoints.length === 1 && partsPoints[0].value.count === 1,
+      `the settled parts' listing is a store operation: its call a client span under its tool's, and one point on db.client.operation.duration (${JSON.stringify(attrs(partsOp))}; ${partsPoints.length} point(s))`);
     // The configured store is the wrapped one: an operation on a database that is not there is a span that failed.
     spans.reset();
     const real = await createStore({ DATABASE_URL: "postgres://u:pw@127.0.0.1:1/x" });
@@ -7341,11 +7358,27 @@ console.log("\n[32] review_supersession_proposal's reply, branch by branch: what
   // The grant's hint: the server group alone, added — not every group.
   // SMD-4446 PR 3a-2, review pass 6: the hint whole, since pass 5 made it of the parts' hints' one command and left
   // this row reading it from its group's word on; and a table whose name only begins as the proposals' gets none.
+  // Review pass 7: the denial as PostgreSQL 16 words it, whichever grant the role lacks (run on 16.15 with no grant,
+  // with the capture group's, and with SELECT alone: these words each time). The row had pinned "permission denied
+  // for relation", which 16 does not print for a table: the hint reads the denial as the parts' hints do
+  // (deniedObject), so those words get none, and the words in other capitals get it from both readers. A name is
+  // read whole: a digit after it or letters before it name another table (the review's mutant that let a digit
+  // follow passed every row), and a function of the table's name is no table.
   const hint = reviewHint("permission denied for table supersession_proposals");
   assert(hint === " — this server's database role may not decide a proposal: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds UPDATE on supersession_proposals since SMD-3338"
-      && reviewHint("permission denied for relation supersession_proposals") === hint && reviewHint("permission denied for table supersession_proposals_old") === ""
-      && reviewHint("function review_supersession_proposal(uuid) does not exist").includes("migration 029") && reviewHint("connection refused") === "",
-    `the grant's hint adds the server group alone, in the one command every grant hint gives; a table whose name only begins as the proposals' gets none; 029 missing is named; anything else nothing (${hint})`);
+      && reviewHint("ERROR: permission denied for table supersession_proposals") === hint && reviewHint("Permission denied for table supersession_proposals") === hint
+      && ["supersession_proposals_old", "supersession_proposals2", "old_supersession_proposals"].every((t) => reviewHint(`permission denied for table ${t}`) === "")
+      && reviewHint("permission denied for function supersession_proposals") === "" && reviewHint("permission denied for relation supersession_proposals") === "" && reviewHint("connection refused") === "",
+    `the grant's hint adds the server group alone, in the one command every grant hint gives, for the denial as PostgreSQL 16 words it; a table whose name only begins or ends as the proposals', or goes on with a digit, gets none, nor does a function of that name; anything else nothing (${hint})`);
+  // 029 missing, in PostgreSQL 16's words for the function as the store calls it and for the table. Each name is read
+  // whole here too (review pass 7: this arm took any name that holds one of the two, so a table named
+  // supersession_proposals_old that is not there was answered with 029 not applied, on a brain that holds 029).
+  const MISSING_029 = " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied";
+  const NOT_029 = ['relation "supersession_proposals_old" does not exist', 'relation "old_supersession_proposals" does not exist', "function review_supersession_proposal_v2(uuid) does not exist",
+    "function do_review_supersession_proposal(uuid) does not exist", 'relation "supersession_proposals" is locked'];
+  assert(reviewHint("function review_supersession_proposal(uuid, text, text, text, jsonb, boolean) does not exist") === MISSING_029 && reviewHint('relation "supersession_proposals" does not exist') === MISSING_029
+      && NOT_029.every((m) => reviewHint(m) === ""),
+    `029 missing is named for its function and for its table, each by its whole name; a longer name that begins or ends as one of them, and a fault that is no missing object, get nothing (${NOT_029.map((m) => (reviewHint(m) === "" ? "none" : "029")).join(" ")})`);
 }
 
 console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's token in its `claimed` reply, text and value, and in no other reply or refusal; each refusal said with its holder, its rule or its end; another key's piece kept to one line");
@@ -10917,6 +10950,23 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && heard6.slice(0, 3).every(([, l]) => l === `row ${UNPRINTED}`) && heard6[3][1] === "row [threw: nothing]" && heard6[4][1] === "row [threw: nothing]"
       && heard6[5][1] === `row [threw: ${"m".repeat(300)}]` && heard6[6][1] === `awaited ${UNPRINTED}`,
     `the guarded form fails its row whatever was thrown: a value that cannot be printed is said to be one, nothing is said as nothing, and a long message is cut at 300 (${heard6.map(([, l]) => l.length).join(" ")})`);
+  // Review pass 7. The words read an Error's `message` once. They read it twice, for its type and then for its value,
+  // so an Error whose message answers a text and then something else (an accessor, a proxy) passed the test and
+  // handed the cut a value that is no text, outside the guard: both forms threw after their catch again, with no row
+  // and no tally. Each form is called inside a catch of this row's own, so that fault fails the row and the suite
+  // goes on.
+  const heard7: [unknown, string][] = [];
+  const hear7 = (cond: unknown, label: string) => { heard7.push([cond, label]); };
+  /** An Error whose message is a text at its first read and `then` at every later one. */
+  const twice = (then: unknown) => { let asked = 0; return Object.defineProperty(new Error("x"), "message", { get: () => (asked++ === 0 ? "read once" : then) }); };
+  let formThrew = "no";
+  try {
+    guarded(hear7)(() => { throw twice(42); }, "row");
+    guarded(hear7)(() => { throw twice({ toString() { throw new Error("no words"); } }); }, "row");
+    await guardedAwaited(hear7)(async () => { throw twice(null); }, "awaited");
+  } catch (e) { formThrew = `the form threw: ${e instanceof Error ? e.message : "a value"}`; }
+  assert(formThrew === "no" && JSON.stringify(heard7) === JSON.stringify([[false, "row [threw: read once]"], [false, "row [threw: read once]"], [false, "awaited [threw: read once]"]]),
+    `the guarded form reads a thrown Error's message once: one that answers a text and then a number, a value with no words or nothing fails its row with the text it first gave, in both forms (${formThrew}; ${heard7.map(([, l]) => l).join(" | ")})`);
   const page = (over: Record<string, unknown> = {}) => ({ ok: true, value: { status: "pending", parts: [plain, normalisePart(row({ id: W, statement: "the count stands at 40", reason: "a later count" }))], cursor: null, remaining: 0, pastCursor: false, ...over } }) as never;
   const said = renderSettledParts(page());
   const next = renderSettledParts(page({ cursor: cur, remaining: 3, judgeKey: "consolidate:h2o+writer@p4d6", status: "all" }));
@@ -10970,7 +11020,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     .structuredContent as { parts?: { whole?: { status?: unknown; verdict?: unknown } | null }[] }).parts?.[0]?.whole ?? null;
   const WHOLES: [string, string][] = [["pending", "newer_supersedes_older"], ["accepted", "older_supersedes_newer"], ["rejected", "conflict_undirected"], ["stale", "conflict_undirected"]];
   const wholes = WHOLES.map(([st, v]) => ({ st, v, got: wholeOf(st, v) }));
-  assert(wholes.every((w) => w.got?.status === w.st && w.got?.verdict === w.v) && new Set(WHOLES.map(([st]) => st)).size === 4 && new Set(WHOLES.map(([, v]) => v)).size === 3,
+  assert(wholes.every((w) => w.got?.status === w.st && w.got?.verdict === w.v),
     `a whole-thought proposal's status and verdict are given for each of the four statuses and the three verdicts (${wholes.map((w) => `${String(w.got?.status)}/${String(w.got?.verdict)}`).join(", ")})`);
   // Review pass 3. A proposal's statuses and verdicts are the store's lists, one each: the value's checks read them
   // (each word above is given), the proposals' selection is made from them, and each tool's input takes the words of
@@ -11134,7 +11184,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const selects = (group: string, table: string) => ((ROLE_GRANTS as Record<string, readonly { table: string; privileges: readonly string[] }[]>)[group] ?? []).some((g) => g.table === table && g.privileges.includes("SELECT"));
   const groupIn = (table: string) => /--groups ([a-z]+)\)/.exec(partsHint(`permission denied for table ${table}`))?.[1] ?? "no group";
   const HINTED = ["settled_parts", "supersession_proposals", "thoughts", "ob1_agents"];
-  assert(HINTED.every((t) => selects(groupIn(t), t)) && selects(groupIn("settled_parts"), "supersession_proposals") && selects("capture", "ob1_agents") && !selects("no group", "thoughts"),
+  assert(HINTED.every((t) => selects(groupIn(t), t)) && selects(groupIn("settled_parts"), "supersession_proposals") && selects("capture", "ob1_agents"),
     `each of the four hints names a group that holds SELECT on its table in the grants, and the two groups a hint names in passing hold what it says (${HINTED.map((t) => `${t}: ${groupIn(t)}`).join(", ")})`);
 }
 

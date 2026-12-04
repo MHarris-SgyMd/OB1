@@ -882,7 +882,9 @@ The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
 their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
 `consolidate.ts --parts`, one read (`part-listing.ts`, migration 161). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
-`«` and `»`; a side edited since the part was judged says so, an ingested side
+`«` and `»`; a side whose text has moved since the part was judged says so (an
+edit of capitals or spacing alone moves no text: the listing tells a move by
+the thought's fingerprint, which folds both), an ingested side
 carries the outside-text notice before its text, a side another thought
 supersedes names it, a quote that a text edited since no longer holds as whole
 words is said gone (a text that has not moved is not judged again), and the
