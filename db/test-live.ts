@@ -40315,10 +40315,10 @@ if (want("53")) {
       }
       // A row the run stops at a third time is marked failed, so one row stalls the batch three runs at most.
       const thrice = await plant("zqmn thrice row zqmnempty — stopped at twice before", { type: "observation", confidence: 0.5, consolidation_stops: 2 }, 0);
-      const third3 = await norm(local, "--limit", "1");
+      const stoppedThrice = await norm(local, "--limit", "1");
       const tm = await meta(thrice);
-      assert(third3.code === 1 && tm?.consolidation_reviewed === "failed" && tm.consolidation_stops === 3 && /stopped at this row 3 times: marked failed/.test(third3.stderr),
-        `a row the run stops at a third time is marked failed, so an empty or cut-off answer stalls the batch three runs at most (review pass 4; exit ${third3.code}: ${JSON.stringify([tm?.consolidation_reviewed, tm?.consolidation_stops])})`);
+      assert(stoppedThrice.code === 1 && tm?.consolidation_reviewed === "failed" && tm.consolidation_stops === 3 && /stopped at this row 3 times: marked failed/.test(stoppedThrice.stderr),
+        `a row the run stops at a third time is marked failed, so an empty or cut-off answer stalls the batch three runs at most (review pass 4; exit ${stoppedThrice.code}: ${JSON.stringify([tm?.consolidation_reviewed, tm?.consolidation_stops])})`);
       await sql`DELETE FROM thoughts WHERE id = ${thrice}::uuid`;
 
       // ── A list-shaped answer is read; one with no confidence is unread, not unsure at a guessed 0.5 ──

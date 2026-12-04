@@ -29,9 +29,9 @@
  *      stops the run. An answer of confidence above 0.8 that changes something material — another type, or topics where
  *      the row had none — writes `metadata.type` (the core's canonicalType of the answer: an alias resolved, a word
  *      outside the five kept as `type_raw` with the type `observation`; else the row's own word outside the five as
- *      `type_raw`, or none), the topics merged (the row's own list kept as it is), and `consolidation_reviewed`, `consolidation_model`,
- *      `consolidation_reason` and `consolidation_confidence`. Any other answer marks the row: `true` alone when nothing
- *      material changes, `"unsure"` with the confidence and reason for one of 0.8 or less, `"unread"` for one that is no
+ *      `type_raw`, or none), the topics merged (the row's own list kept as it is), and `consolidation_reviewed`,
+ *      `consolidation_model`, `consolidation_reason` and `consolidation_confidence`. Any other answer marks the row:
+ *      `true` alone when nothing material changes, `"unsure"` with the confidence and reason for one of 0.8 or less, `"unread"` for one that is no
  *      JSON object or gives no confidence — so no row is asked again and again; `--retry` clears the marks named, and
  *      the count of stops, first. Then, on a brain that has `schemas/entity-extraction`'s `consolidation_log`, a row
  *      there for a change: its shape (the types, the count of topics added, the confidence), none of the row's text,
@@ -63,8 +63,8 @@ export const HELD_TIERS: readonly string[] = ["restricted"];
  * confidence a candidate is below and an answer must be above, the candidates judged at most to fill a batch and the
  * candidates read at most counting the refused (review pass 2: refused rows, never marked, starved the rest), the
  * runs a row may stop before it is marked failed (review pass 4), the topics a re-type adds up to (the recipe's cap),
- * and the answer's token budget (none when the reasoning knob is on: it would cap
- * the thinking and the answer together, review pass 1).
+ * and the answer's token budget (none when the reasoning knob is on: it would cap the thinking and the answer together,
+ * review pass 1).
  */
 export const LIMITS = { batch: 20, batchMax: 100, maxCalls: 100, perRow: 4_000, perWord: 64, weakBelow: 0.7, applyAbove: 0.8, readMax: 500, refusedMax: 5_000, stopsToFail: 3, topics: 12, answerTokens: 512 } as const;
 /** The door this script writes through (thought_audit.origin), and the recipe's consolidation_log operation. */
@@ -89,7 +89,10 @@ export const SYSTEM_PROMPT = [
 /** The envelope's closing tag in the text softened (a zero-width space before the slash), so the text cannot close it. */
 export const escapeEnveloped = (raw: string) => raw.replace(/<\s*\/\s*thought_content\s*>/gi, "<\u200B/thought_content>");
 
-/** The first `n` characters of a text, cut between code points, never inside a surrogate pair (review pass 4: an emoji at the cut sent a lone surrogate). */
+/**
+ * The first `n` characters of a text, cut between code points, never inside a surrogate pair (review pass 4: an emoji at
+ * the cut sent a lone surrogate).
+ */
 export const cut = (s: string, n: number) => (s.length <= n ? s : Array.from(s).slice(0, n).join(""));
 
 /** The user prompt: the row's type and topics, then its text, enveloped. What the gate and the patterns judge whole. */
@@ -107,25 +110,31 @@ export function buildUserPrompt(content: string, type: string, topics: readonly 
   ].join("\n");
 }
 
+/** A confidence written as a string that is a number, ASCII spaces around it: the candidates' SQL and the reader alike. */
+const NUMERIC_STRING = "^ *[0-9]*[.]?[0-9]+ *$";
+
 /** NUL dropped, which jsonb refuses (review pass 1: one in an answer threw the run mid-batch). */
 const noNul = (s: string) => s.replace(/\u0000/g, "");
 
-/** A list of strings, NUL dropped, trimmed, blanks dropped, once each in order, at most `max`. */
-export function stringList(v: unknown, max: number = LIMITS.topics): string[] {
+/** A list of strings, NUL dropped, trimmed, blanks dropped, once each in order, at most the recipe's 12. */
+export function stringList(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
   for (const x of v) {
     if (typeof x !== "string") continue;
     const t = noNul(x).trim();
     if (t && !out.includes(t)) out.push(t);
-    if (out.length >= max) break;
+    if (out.length >= LIMITS.topics) break;
   }
   return out;
 }
 
 export type Answer = { type: string; typeRaw: string | null; topics: string[]; confidence: number; reason: string };
 
-/** Whether an answer opens with a reasoning block: a `<think>` before anything else (review pass 4: one quoted in the JSON's reason was read as a block). */
+/**
+ * Whether an answer opens with a reasoning block: a `<think>` before anything else (review pass 4: one quoted in the
+ * JSON's reason was read as a block).
+ */
 const opensThink = (text: string) => /^\s*<think>/i.test(text);
 
 /** Whether an answer opens a reasoning block it never closes: a budget spent thinking, no answer in it. */
@@ -170,7 +179,7 @@ export function readAnswer(text: string): Answer | null {
   if (!p) return null;
   const word = typeof p.type === "string" ? noNul(p.type).trim() : "";
   const named = canonicalType(word);
-  const rawConf = typeof p.confidence === "number" ? p.confidence : typeof p.confidence === "string" && /^ *[0-9]*[.]?[0-9]+ *$/.test(p.confidence) ? Number(p.confidence) : NaN;
+  const rawConf = typeof p.confidence === "number" ? p.confidence : typeof p.confidence === "string" && new RegExp(NUMERIC_STRING).test(p.confidence) ? Number(p.confidence) : NaN;
   if (!Number.isFinite(rawConf)) return null;
   const conf = Math.min(1, Math.max(0, rawConf));
   return {
@@ -205,8 +214,9 @@ export const mergedTopics = (metadata: Record<string, unknown>, a: Answer): unkn
   const added: string[] = [];
   for (const topic of a.topics) {
     if (kept.length + added.length >= LIMITS.topics) break;
-    if (seen.has(topic.toLowerCase())) continue;
-    seen.add(topic.toLowerCase());
+    const key = topic.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     added.push(topic);
   }
   return [...kept, ...added];
@@ -231,9 +241,12 @@ export const typeRawFor = (metadata: Record<string, unknown>, a: Answer): string
 
 export type Candidate = { id: string; content: string; metadata: Record<string, unknown>; bytes: number; stamp: string };
 
-/** A numeric confidence below the bar: a JSON number, or a string that is one with ASCII spaces around it (review pass 1: a regex class wider than btrim and numeric's input failed the whole read on one row). */
+/**
+ * A numeric confidence: a JSON number, or a string that is one with ASCII spaces around it (review pass 1: a regex class
+ * wider than btrim and numeric's input failed the whole read on one row). The answer's reader takes the same strings.
+ */
 const CONFIDENCE_SQL = `CASE WHEN jsonb_typeof(metadata->'confidence') = 'number' THEN (metadata->>'confidence')::numeric
-                             WHEN jsonb_typeof(metadata->'confidence') = 'string' AND metadata->>'confidence' ~ '^ *[0-9]*[.]?[0-9]+ *$'
+                             WHEN jsonb_typeof(metadata->'confidence') = 'string' AND metadata->>'confidence' ~ '${NUMERIC_STRING}'
                              THEN btrim(metadata->>'confidence', ' ')::numeric END`;
 /** What a candidate is, over a thought `t`; $1 the held tiers. */
 const candidateSql = (hasColumn: boolean) => `jsonb_typeof(metadata) = 'object'
@@ -594,10 +607,10 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       // No answer, or one the budget cut off before one was read, is the provider's or the configuration's, not the row's:
       // the run stops and marks nothing but the row's count of stops (review passes 2, 3: an empty answer alerted every
       // run; a budget spent thinking marked rows unread). An answer read is kept, cut off after it or not (review pass 4).
-      if (!answer && (content.trim() === "" || finish === "length" || unclosedThink(content))) {
+      const cutOff = finish === "length" || unclosedThink(content);
+      if (!answer && (content.trim() === "" || cutOff)) {
         errors++;
         stopped = true;
-        const cutOff = finish === "length" || unclosedThink(content);
         stopReason = cutOff ? "an answer cut off" : "an empty answer";
         console.error(!cutOff
           ? `  ${row.id}: the model's answer is empty: the run stops, the rest left for the next`
