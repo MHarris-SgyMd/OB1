@@ -7343,7 +7343,7 @@ bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the pr
 bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
 bun bio-profile.ts --url postgres://…                                  # subject "self": every person's notes are sources
 #   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 written, or nothing to write from · 1 nothing written: the egress gate refused every source or the previous profile, the profile is tiered restricted, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused · 2 usage, the URL, the worker key, or a sensitivity_tier column the role may not read
+#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
@@ -7356,7 +7356,8 @@ still the plan. One run writes one subject's profile:
   person notes (`metadata.type = 'person_note'`), decisions (the extractor's
   `type_raw = 'decision'`, or an import's `type = 'decision'`; every one, the
   recipe's importance gate gone with importance, SMD-3661), and the last 90
-  days' journals (`type_raw` or `type`), a type matched in any case and spacing.
+  days' journals (`type_raw` or `type`), a type matched in any case, leading
+  and trailing spaces trimmed.
   Newest first, once each, at most 50.
 - **Held back:** a row tiered restricted, by `metadata.sensitivity_tier`, the
   `schemas/enhanced-thoughts` column where present, and the brain's own
@@ -7373,21 +7374,24 @@ still the plan. One run writes one subject's profile:
   `observation`, so `type:decision` reaches an import's decisions alone, and a
   profile the vendored worker wrote has neither.
 - **The previous profile** goes only when the patterns and the gate allow it,
-  and none of the sources it was written from is now restricted, deleted or
-  forgotten: it summarizes them. Its `derived_from` names every source its text
-  carries (a refinement keeps the previous profile's sources beside its own),
-  and a forgotten one is read from `thought_forgotten`'s ledger, since
-  `forget_thought` takes its id out of `derived_from`. Tiered restricted itself
-  (a person's mark), it is neither sent nor rewritten, and the run exits 1. Held
-  back as restricted otherwise, the profile is rewritten from the sources alone,
-  which takes the restricted text out of it, and records the forgotten sources
-  it left behind (`metadata.forgotten_cleared`), so they hold it no longer;
-  with no source left to rewrite it from, nothing is written and the run exits 1,
-  saying it still carries what it was written from (mark it restricted, or
-  delete it). Held back by the egress gate alone, it is kept: nothing is sent and
-  the run exits 1, since a rewrite without it would drop what it holds. A profile
-  the vendored worker wrote names no sources, and is judged on its own tier and
-  text. A ledger this role may not read holds the profile back.
+  and none of the sources it was written from is now restricted, deleted,
+  forgotten or refused by the gate: it summarizes them. Its `derived_from` names
+  every source its text carries (a refinement keeps the previous profile's
+  sources beside its own, up to 1,000; past that, the profile is rewritten from
+  the run's sources alone), and a forgotten one is read from
+  `thought_forgotten`'s ledger, since `forget_thought` takes its id out of
+  `derived_from`. Tiered restricted itself (a person's mark, or
+  `backfill-metadata.ts`'s), it is left as it is: nothing sent or written, exit
+  0. Held back as restricted otherwise, the profile is rewritten from the
+  sources alone, which takes the restricted text out of it, and records the
+  forget ledger's rows it left behind (`metadata.forgotten_cleared`), so they
+  hold it no longer; with no source left to rewrite it from, nothing is written
+  and the run exits 1, saying it still carries what it was written from (delete
+  it, or mark it restricted to keep it). Held back by the egress gate alone, on
+  its own text or a source's, it is kept: nothing is sent and the run exits 1,
+  since a rewrite without it would drop what it holds. A profile the vendored
+  worker wrote names no sources, and is judged on its own tier and text. A
+  ledger this role may not read holds the profile back.
 - **The model**, asked once through `providerCall`: the egress gate judges each
   source row and the previous profile (kind `profile`, their own metadata, the
   worker key as `actor`). Under the default deny a row goes only when a term
@@ -7411,7 +7415,8 @@ still the plan. One run writes one subject's profile:
   the worker key (or
   `bio-profile`) as its actor and this script as the door. It carries a vector
   from the brain's embedder, gated as any capture's; refused, or failing, it is
-  written without one and the vector mender fills it in. On a brain with
+  written without one, and the vector mender fills it in once the provider
+  answers and the gate allows it. On a brain with
   `schemas/enhanced-thoughts`, its `type` column is left to
   `backfill_thought_types()` and its `source_type` column unset, as every core
   write leaves them; the vendored worker set them, and `importance`, by a raw

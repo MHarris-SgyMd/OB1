@@ -29,21 +29,21 @@ For the full tool and worker inventory, see `docs/05-tool-audit.md` in the repos
 - **Enhanced thoughts schema** applied — install `schemas/enhanced-thoughts` for the `type`, `importance`, `sensitivity_tier`, and `source_type` columns
 - **Entity-extraction schema** applied — install `schemas/entity-extraction` for the `consolidation_log` table
 - At least one LLM API key: OpenRouter (recommended), OpenAI, or Anthropic
-- [Bun](https://bun.sh) installed, and a checkout of this repository (the workers run from it)
+- [Bun](https://bun.sh) installed, and a checkout of this repository (the worker runs from it)
 
 ## Steps
 
-1. Check out this repository — the workers run from it, under Bun.
+1. Check out this repository — the worker runs from it, under Bun.
 2. Start `metadata-norm/index.ts` with the environment below.
 3. Set the required environment variables and API keys.
-4. Run each worker in dry-run mode first, then apply changes.
+4. Run the worker in dry-run mode first, then apply changes.
 5. Verify the resulting rows in `consolidation_log` and `thoughts`.
 
 ### 1. Check Out the Integration
 
-The workers run from a checkout of this repository: each imports the repository's SQL shim by relative path, and the access-key module from `../_shared/auth.ts` beside it (the core server's, held byte-identical by `integrations/test-auth.ts`). Nothing is copied anywhere and nothing is deployed but the two processes (SMD-1800; [Run a Vendored Server](../../primitives/deploy-remote-mcp/) walks the same steps).
+The worker runs from a checkout of this repository: it imports the repository's SQL shim by relative path, and the access-key module from `../_shared/auth.ts` beside it (the core server's, held byte-identical by `integrations/test-auth.ts`). Nothing is copied anywhere and nothing is deployed but the one process (SMD-1800; [Run a Vendored Server](../../primitives/deploy-remote-mcp/) walks the same steps).
 
-### 2. Run the Workers
+### 2. Run the Worker
 
 > **Runs under Bun.** The worker imports the repository's SQL shim (`compat/supabase-sql`, which imports `bun`) and is Bun-native — `process.env` for its environment, a default-exported `{ port, fetch }` that `bun` serves (FORK.md change 74 moved `consolidation-bio`; SMD-1798 moved `consolidation-metadata`, whose two-group `.or()` over the candidates the shim did not read until then; SMD-1799 gave both the shape) — one HTTP process each, as every server here is; from a checkout of this repository each serves on `PORT` (8000 unset — podman's `gvproxy` holds that port on macOS, so set one):
 >
@@ -51,7 +51,7 @@ The workers run from a checkout of this repository: each imports the repository'
 > PORT=8788 SUPABASE_URL='postgres://user:password@host:5432/openbrain' MCP_ACCESS_KEYS='cron:write:<sha256-of-your-key>' OPENROUTER_API_KEY='…' bun integrations/consolidation-workers/metadata-norm/index.ts
 > ```
 >
-> `SUPABASE_URL` carries the Postgres connection string (the shim's convention; `SUPABASE_SERVICE_ROLE_KEY` may be left unset), and the other variables are the secrets the steps below set, passed as environment — see [Run a migrated server under Bun](../../compat/supabase-sql/README.md#3-run-a-migrated-server-under-bun). Where the scheduler runs on the same machine, add `OB1_LISTEN_HOST=127.0.0.1`, so each worker listens on the loopback alone. `integrations/test-auth.ts` starts it this way in CI, and `integrations/test-writes.ts` drives its review against Postgres.
+> `SUPABASE_URL` carries the Postgres connection string (the shim's convention; `SUPABASE_SERVICE_ROLE_KEY` may be left unset), and the other variables are the secrets the steps below set, passed as environment — see [Run a migrated server under Bun](../../compat/supabase-sql/README.md#3-run-a-migrated-server-under-bun). Where the scheduler runs on the same machine, add `OB1_LISTEN_HOST=127.0.0.1`, so the worker listens on the loopback alone. `integrations/test-auth.ts` starts it this way in CI, and `integrations/test-writes.ts` drives its review against Postgres.
 
 ### 3. Set Environment Variables
 
@@ -61,7 +61,7 @@ export \
   OPENROUTER_API_KEY="your-openrouter-key"
 ```
 
-`MCP_ACCESS_KEYS` holds one `name:scope:sha256` entry per caller — the hash, never the key; mint one as [Run a Vendored Server, Step 3](../../primitives/deploy-remote-mcp/README.md#step-3-mint-an-access-key) shows. The older single `MCP_ACCESS_KEY` still works, compared by digest. One `MCP_ACCESS_KEYS` list serves every server you run — set the whole list, comma-separated, in each worker's environment. Both workers write, so a real run needs a `write` key; a `read` key may only `dry_run=true`.
+`MCP_ACCESS_KEYS` holds one `name:scope:sha256` entry per caller — the hash, never the key; mint one as [Run a Vendored Server, Step 3](../../primitives/deploy-remote-mcp/README.md#step-3-mint-an-access-key) shows. The older single `MCP_ACCESS_KEY` still works, compared by digest. One `MCP_ACCESS_KEYS` list serves every server you run — set the whole list, comma-separated, in the worker's environment. The worker writes, so a real run needs a `write` key; a `read` key may only `dry_run=true`.
 
 Optional multi-provider fallback:
 
@@ -133,7 +133,7 @@ LIMIT 10;
 
 ## Expected Outcome
 
-After running the workers:
+After running the worker:
 
 - **Metadata normalization**: Thoughts previously stuck with generic type="reference" or default importance=3 are reclassified with higher confidence. Each change is logged with the reason and model used. Thoughts that were reviewed but not changed are marked `consolidation_reviewed: true` to avoid re-processing.
 

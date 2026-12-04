@@ -39861,8 +39861,8 @@ if (want("52")) {
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${p1.id}::uuid`;
       chatReqs = 0;
       const tiered = await bio(local, "--name", NAME);
-      assert(tiered.code === 1 && chatReqs === 0 && /is tiered restricted\. Lift its tier/.test(tiered.stderr) && (await profileRows())[0]?.content === PROFILE_2,
-        `a profile tiered restricted is neither sent nor rewritten, so no run rebuilds it from its sources alone, again and again (review pass 4; exit ${tiered.code}: ${tiered.stderr.trim().slice(-160)})`);
+      assert(tiered.code === 0 && chatReqs === 0 && /is tiered restricted: left as it is/.test(tiered.stdout) && (await profileRows())[0]?.content === PROFILE_2,
+        `a profile tiered restricted is left as it is, neither sent nor rewritten, and the run does not fail, so marking it keeps it (review passes 4, 5; exit ${tiered.code}: ${tiered.stdout.trim().slice(-160)})`);
       await sql`UPDATE thoughts SET metadata = metadata - 'sensitivity_tier' WHERE id = ${p1.id}::uuid`;
       await sql`UPDATE thoughts SET content = content || ' She said my password is hunter2hunter2.' WHERE id = ${p1.id}::uuid`;
       await withheld(/is not sent \(the sensitivity patterns rate it restricted\)/, "a profile the patterns rate restricted");
@@ -39872,6 +39872,11 @@ if (want("52")) {
       assert(keptRun.code === 1 && chatReqs === 0 && /profile .* is kept: the egress policy keeps it on the box/.test(keptRun.stderr) && /actor:<its name>/.test(keptRun.stderr) &&
              (await profileRows())[0]?.content === PROFILE_2,
         `a profile the gate refuses is kept, not rewritten from the sources without it, nothing sent, and the run says how to allow it (review pass 2; exit ${keptRun.code}, ${chatReqs} request(s): ${keptRun.stderr.trim().slice(-200)})`);
+      // One of its sources refused by the gate now: its text carries that source, so it is kept (review pass 5).
+      chatReqs = 0;
+      const carries = await bio({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:hives east" }, "--name", NAME, "--dry-run");
+      assert(carries.code === 1 && chatReqs === 0 && new RegExp(`keeps 1 of the sources it was written from on the box \\(${ids.importDecision}\\)`).test(carries.stderr),
+        `a profile written from a source the gate now refuses is kept, not sent with that source's content in it (review pass 5; exit ${carries.code}, ${chatReqs} request(s): ${carries.stderr.trim().slice(-200)})`);
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${ids.escaped}::uuid`;
       await withheld(new RegExp(`is not sent \\(1 of the sources it was written from is now restricted, deleted or forgotten: ${ids.escaped}\\): a write would rewrite it`), "a source tiered restricted since");
       await sql`UPDATE thoughts SET metadata = metadata - 'sensitivity_tier' WHERE id = ${ids.escaped}::uuid`;
@@ -39954,10 +39959,24 @@ if (want("52")) {
       answer = "Canonical Profile: Quinn Ashe sells honey at the Saturday market.";
       const cleared = await bio(local, "--name", QUINN);
       const [qc] = (await sql`SELECT metadata->'forgotten_cleared' AS cleared FROM thoughts WHERE id = ${rival}::uuid`) as { cleared: string[] | null }[];
+      const [ledgerRow] = (await sql`SELECT id::text AS id FROM thought_forgotten WHERE thought_id = ${passing}::uuid`) as { id: string }[];
       chatPrompts = [];
       const afterClear = await bio(local, "--name", QUINN, "--dry-run");
-      assert(cleared.code === 0 && (qc?.cleared ?? []).includes(passing) && afterClear.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${answer}`),
-        `a profile rewritten from the sources alone after a forget records it, and the next run sends it again (review pass 4; exit ${cleared.code}/${afterClear.code}, cleared ${JSON.stringify(qc?.cleared)})`);
+      assert(cleared.code === 0 && ledgerRow !== undefined && (qc?.cleared ?? []).includes(ledgerRow.id) && !(qc?.cleared ?? []).includes(passing) && afterClear.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${answer}`),
+        `a profile rewritten from the sources alone after a forget records its ledger row (not the thought's id, which a reinstated thought forgotten again shares), and the next run sends it again (review passes 4, 5; exit ${cleared.code}/${afterClear.code}, cleared ${JSON.stringify(qc?.cleared)})`);
+      // Past the cap on the sources a profile carries, it is rewritten from the run's sources alone (review pass 5).
+      const fillers = (await sql.unsafe(
+        `INSERT INTO thoughts (content, metadata, content_fingerprint)
+         SELECT 'zqbio filler ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler ' || n) FROM generate_series(1, 1000) n RETURNING id::text AS id`)) as { id: string }[];
+      const [{ kept: keptDerived }] = (await sql`SELECT derived_from AS kept FROM thoughts WHERE id = ${rival}::uuid`) as { kept: unknown }[];
+      await sql`UPDATE thoughts SET derived_from = ${JSON.stringify(fillers.map((f) => f.id))}::text::jsonb WHERE id = ${rival}::uuid`;
+      chatPrompts = [];
+      const capped = await bio(local, "--name", QUINN, "--dry-run");
+      assert(capped.code === 0 && /it carries 1000 sources, and the cap is 1000\): a write would rewrite it from the sources alone/.test(capped.stderr) && !(chatPrompts[0] ?? "").includes(answer),
+        `a profile carrying more sources than the cap is rewritten from the run's sources alone (review pass 5; exit ${capped.code}: ${capped.stderr.trim().slice(-200)})`);
+      await sql`UPDATE thoughts SET derived_from = ${JSON.stringify(keptDerived)}::text::jsonb WHERE id = ${rival}::uuid`;
+      await sql`DELETE FROM thoughts WHERE content LIKE 'zqbio filler %'`;
+
       // Its one source left restricted since: nothing left to rewrite it from, so the run says it still carries it and fails.
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${lone}::uuid`;
       chatReqs = 0;

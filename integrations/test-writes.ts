@@ -24,7 +24,7 @@
  * fill it; the row invisible to dedup, a later capture of the text a twin) and
  * 021's label NULL (a vector of unknown model). The auditor is driven here
  * (the receiver, readwise-capture, is the readwise plugin's hook since
- * SMD-2690, which captures through the core); the rest are read. Three more deployments write a raw row
+ * SMD-2690, which captures through the core); the rest are read (bio's first run left with SMD-3319). Three more deployments write a raw row
  * into a database of their own, where the functions are not, and say so in
  * their headers and READMEs — they are check 10's counted exceptions, read here.
  * The text guards below are spelling-sensitive by design: a rewrite of a
@@ -38,8 +38,8 @@
  * in Daemonic Brain the worker answered 500 at its first query and everything
  * changes 69 and 71 gave its write paths was held by the text guards alone.
  * With the shim rendering the path — and handing a timestamp back as a
- * string, as PostgREST does, which the worker's prompt slices — the worker runs
- * here on both paths: the sources chosen by the filters, the first profile
+ * string, as PostgREST does, which the worker's prompt slices — the worker ran
+ * here on both paths, until SMD-3319: the sources chosen by the filters, the first profile
  * through the 3-argument upsert_thought, the rewrite through update_thought
  * with the previous profile found through three path equalities and the
  * profile's own row kept out of its sources.
