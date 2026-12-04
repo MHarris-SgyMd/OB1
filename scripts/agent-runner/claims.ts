@@ -384,14 +384,21 @@ export function listTokens(dir: string): { tokens: StoredToken[]; unreadable: st
   let names: string[];
   try {
     names = readdirSync(dir);
-  } catch {
+  } catch (e) {
+    // A directory that isn't there holds no tokens; one that can't be read is said, since it may hold some (SMD-4087
+    // cut 3b-3d review pass 4).
+    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable.push("(the claims directory itself)");
     return { tokens, unreadable };
   }
   for (const name of names) {
     const m = /^(.+)\.json$/.exec(name);
     if (!m) continue;
     try {
-      tokens.push(readToken(dir, m[1]));
+      const t = readToken(dir, m[1]);
+      // A copy under another name (a Finder duplicate) is no token the runner wrote: deleting the claim's own file
+      // would never remove it, so it is said, not counted (review pass 4).
+      if (t.id !== m[1]) throw new Error(`it holds claim ${t.id}'s token`);
+      tokens.push(t);
     } catch {
       unreadable.push(name);
     }

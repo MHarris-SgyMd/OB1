@@ -49,7 +49,7 @@ import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
-import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps } from "./reconcile.ts";
+import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
@@ -197,6 +197,39 @@ export function stepZeroClaudes(state: string, claude: string): string[] {
   return [claude, ...copies.filter((p) => p !== claude)];
 }
 
+/** What an earlier run still owes that holds its ticket (SMD-4087 cut 3b-3d review passes 3, 4): an owed comment or branch deletion holds nothing. */
+const HOLDING_STEPS = new Set(["release", "move", "label", "publish"]);
+
+/**
+ * Why `id` is held after step 0, by what the runner keeps rather than by the ticket (cut 3b-3d review passes 1 to 4), or
+ * null: a claim token file that can't be read (whose claim it keeps can't be told), or the claims directory itself; a
+ * claim token on `id`; a record of `id` still keeping its claim's token file, or still owing a release, a move, a relabel
+ * or a publish; or an earlier run of `id` step 0 reported published, publishing or released, left that tick. What is
+ * left (any other run of `id` step 0 reported) is the ticket's own read again, in main.
+ */
+export function heldAfterStepZero(state: string, runnerDir: string, id: string, zero: ReconcileResult): string | null {
+  const dir = claimsDir(runnerDir);
+  const tokens = listTokens(dir);
+  if (tokens.unreadable.length) return `a claim token file in ${dir} can't be read (${tokens.unreadable.map((u) => shownText(u, 80)).join(", ")}), so whose claim it keeps can't be told: no run goes on until it is removed (or the directory made readable)`;
+  const held = tokens.tokens.filter((t) => t.ticket === id);
+  if (held.length) return `the runner still keeps a claim token on ${id} from an earlier run (${held.map((t) => `claim ${shownText(t.id, 40)}`).join(", ")}): this run doesn't go on it while that token is there. Step 0 releases or deletes it at a tick that can (one with --publish, for a run that published), or a person releases the claim and removes the token`;
+  for (const run of listRuns(state).runs) {
+    let r: ReturnType<typeof readRecord>;
+    try {
+      r = readRecord(runDir(state, run));
+    } catch {
+      continue; // a record step 0 can't read: its token is counted above
+    }
+    if (r.ticket !== id) continue;
+    const keeps = r.claimId !== null && tokenState(dir, r.claimId) !== "none";
+    const owes = [...new Set((Array.isArray(r.owed) ? r.owed : []).map((o) => o.kind).filter((k) => HOLDING_STEPS.has(k)))];
+    if (keeps || owes.length) return `an earlier run of ${id} (${shownText(run, 60)}) still ${keeps ? "keeps its claim's token file" : `owes ${owes.join(", ")}`}: this run doesn't go on it until step 0 settles that`;
+  }
+  const fresh = zero.reports.filter((p) => p.ticket === id && (p.kind === "published" || p.kind === "publishing" || p.kind === "released"));
+  if (fresh.length) return `step 0 reported an earlier run of ${id} that ${fresh.map((p) => `${p.kind === "released" ? "ended without the runner holding its claim's token" : p.kind} (${shownText(p.run, 60)})`).join("; ")}: this run doesn't go on it this tick`;
+  return null;
+}
+
 /** The live run's deps from --execute: told that step 0 runs before every --execute's run (cut 3b-3d), so a publish a retry may mend is left owed for it (live.ts `stepZero`). */
 export function liveDepsFor(d: Omit<LiveDeps, "stepZero">): LiveDeps {
   return { ...d, stepZero: true };
@@ -212,7 +245,7 @@ export function openRunLines(state: string, runnerDir: string): string[] {
   const tokens = listTokens(claimsDir(runnerDir));
   // What can't be read first: a record (by reconcile's own test of its shape) or a token file. Step 0 releases no claim
   // token no record names while one can't be read, nor while there is no runs directory (review passes 1, 2).
-  const open: string[] = [...listed.unreadable.map((u) => `${shownText(u, 120)} (can't be read)`), ...tokens.unreadable.map((u) => `${shownText(u, 120)} (a claim token that can't be read)`)];
+  const open: string[] = [...listed.unreadable.map((u) => `${shownText(u, 120)} (can't be read)`), ...tokens.unreadable.map((u) => `${shownText(u, 120)} (a claim token that can't be read: --execute refuses every run while it is there)`)];
   const named = new Set<string>();
   for (const run of listed.runs) {
     try {
@@ -221,6 +254,7 @@ export function openRunLines(state: string, runnerDir: string): string[] {
       if (r.claimId !== null) named.add(r.claimId);
       const kind = classify(r, r.claimId === null ? "none" : tokenState(claimsDir(runnerDir), r.claimId));
       if (kind !== "finished") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, ${kind})`);
+      else if (r.claimId !== null && tokenState(claimsDir(runnerDir), r.claimId) !== "none") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, finished, its leftover claim token for step 0 to delete)`);
     } catch {
       open.unshift(`${shownText(run, 60)} (its record can't be read)`);
     }
@@ -1003,25 +1037,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     //     be open, labelled agent-ready, not for a person, and assigned and delegated to no one.
     // An owed comment or branch deletion alone holds nothing, once a person has put the ticket back.
     const id = built.ticket.identifier;
-    const tokens = listTokens(claimsDir(io.runnerDir));
-    if (tokens.unreadable.length) return refuse(`a claim token file can't be read (${tokens.unreadable.map((u) => shownText(u, 80)).join(", ")}), so whose claim it keeps can't be told: no run goes on until it is mended or removed`);
-    const held = tokens.tokens.filter((t) => t.ticket === id);
-    if (held.length) return refuse(`the runner still keeps a claim token on ${id} from an earlier run (${held.map((t) => `claim ${shownText(t.id, 40)}`).join(", ")}): this run doesn't go on it while that token is there. Step 0 releases or deletes it at a tick that can (one with --publish, for a run that published), or a person releases the claim and removes the token`);
-    for (const run of listRuns(state).runs) {
-      let r: ReturnType<typeof readRecord>;
-      try {
-        r = readRecord(runDir(state, run));
-      } catch {
-        continue; // a record step 0 can't read: its token is counted above
-      }
-      if (r.ticket !== id) continue;
-      const keeps = r.claimId !== null && tokenState(claimsDir(io.runnerDir), r.claimId) !== "none";
-      const owes = [...new Set((Array.isArray(r.owed) ? r.owed : []).map((o) => o.kind).filter((k) => k !== "comment" && k !== "branch"))];
-      if (keeps || owes.length) return refuse(`an earlier run of ${id} (${shownText(run, 60)}) still ${keeps ? "keeps its claim's token file" : `owes ${owes.join(", ")}`}: this run doesn't go on it until step 0 settles that`);
-    }
+    const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero);
+    if (heldBy) return refuse(heldBy);
     const mine = zero.reports.filter((p) => p.ticket === id && p.kind !== "finished");
-    const fresh = mine.filter((p) => p.kind === "published" || p.kind === "publishing" || p.kind === "released");
-    if (fresh.length) return refuse(`step 0 reported an earlier run of ${id} that ${fresh.map((p) => `${p.kind === "released" ? "someone else ended the claim of" : p.kind} (${shownText(p.run, 60)})`).join("; ")}: this run doesn't go on it this tick`);
     if (mine.length) {
       const again = await ticketNow(gql, id);
       if (!again.ok) { io.err(`live-run: step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`); return 1; }

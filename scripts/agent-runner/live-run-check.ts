@@ -13,7 +13,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -822,7 +822,7 @@ export async function selfCheck(): Promise<number> {
     writeFileSync(join(claimsDir(runnerDir), "garbled.json"), "not json", { mode: 0o600 });
     const garbledRun = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
     rmSync(join(claimsDir(runnerDir), "garbled.json"));
-    await ok(() => garbledRun.code === 2 && garbledRun.err.includes("a claim token file can't be read"), "a claim token file that can't be read: no run goes on, whose claim it keeps being unknown (review pass 3)");
+    await ok(() => garbledRun.code === 2 && garbledRun.err.includes("can't be read (garbled.json)") && garbledRun.err.includes(claimsDir(runnerDir)), "a claim token file that can't be read: no run goes on, whose claim it keeps being unknown (review pass 3)");
     // Another ticket's published run, held with its token: holds nothing of this one.
     const otherRec = startRecord(zeroState, { run: "run-other-held", ticket: "SMD-10", base: "base0", branch: "agent/smd-10-x" });
     updateRecord(runDir(zeroState, otherRec.run), (r) => { r.step = "publish"; r.pr = 43; r.claimId = "claim-o10"; });
@@ -844,13 +844,38 @@ export async function selfCheck(): Promise<number> {
     const relRec = sameRec("run-same-released");
     updateRecord(runDir(zeroState, relRec.run), (r) => { r.claimId = "claim-ended"; });
     const relRun = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
-    await ok(() => relRun.code === 2 && relRun.err.includes("someone else ended the claim of (run-same-released)") && relRun.err.includes("this tick"), "an earlier run whose claim someone else ended, settled by step 0: the ticket is left this tick (review pass 3)");
+    await ok(() => relRun.code === 2 && relRun.err.includes("ended without the runner holding its claim's token (run-same-released)") && relRun.err.includes("this tick"), "an earlier run whose claim someone else ended, settled by step 0: the ticket is left this tick (review pass 3)");
     const relNext = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
     await ok(() => relNext.code === 2 && relNext.err.includes("no Anthropic key"), "and the next --execute, with nothing open on it, goes on");
     // Assigned or delegated since: refused on the re-read (review pass 3).
     sameRec("run-same-assigned");
     const assigned = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" }, now: { state: { name: "Backlog", type: "backlog" }, labelIds: ["L-ready"], assignee: { id: "u", name: "Pat" } } as never });
     await ok(() => assigned.code === 2 && assigned.err.includes("assigned or delegated to someone now"), "the ticket read again assigned to someone: refused (review pass 3)");
+    sameRec("run-same-delegated");
+    const delegated = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" }, now: { state: { name: "Backlog", type: "backlog" }, labelIds: ["L-ready"], delegate: { id: "a", name: "An agent" } } as never });
+    await ok(() => delegated.code === 2 && delegated.err.includes("assigned or delegated to someone now"), "the ticket read again delegated to someone: refused (review pass 4)");
+
+    console.log("why a ticket is held after step 0, by what the runner keeps (heldAfterStepZero)");
+    const heldState = join(pubRoot, "held-state");
+    const heldRunner = join(pubRoot, "held-runner");
+    mkdirSync(heldRunner, { recursive: true, mode: 0o700 });
+    const zeroOf = (kind: string): Parameters<typeof heldAfterStepZero>[3] => ({ reports: [{ run: "run-r", ticket: "SMD-9", kind: kind as never, did: ["x"], owed: 0 }], unreadable: [], ended: [] });
+    await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", { reports: [], unreadable: [], ended: [] }) === null, "nothing kept, nothing reported: not held");
+    for (const kind of ["published", "publishing", "released"]) {
+      await ok(() => (heldAfterStepZero(heldState, heldRunner, "SMD-9", zeroOf(kind)) ?? "").includes("this tick"), `an earlier run step 0 reported ${kind}: held this tick (review passes 3, 4)`);
+    }
+    await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", zeroOf("died")) === null && heldAfterStepZero(heldState, heldRunner, "SMD-10", zeroOf("published")) === null, "a died run's report is left to the ticket's read again; another ticket's report holds nothing");
+    const capRec = startRecord(heldState, { run: "run-cap", ticket: "SMD-9", base: "b", branch: "agent/smd-9-x" });
+    updateRecord(runDir(heldState, capRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.owed = [{ kind: "capture" as never, why: "c", at: "t" }, { kind: "comment", why: "c", at: "t" }]; });
+    await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", { reports: [], unreadable: [], ended: [] }) === null, "an owed step outside the four that hold (a comment, a kind step 0 doesn't retry) holds nothing (review pass 4)");
+    writeToken(claimsDir(heldRunner), { id: "claim-h", token: `wc_${"h".repeat(64)}`, ticket: "SMD-11", piece: null, lease_seconds: 86400 });
+    writeFileSync(join(claimsDir(heldRunner), "claim-h copy.json"), readFileSync(join(claimsDir(heldRunner), "claim-h.json")), { mode: 0o600 });
+    await ok(() => (heldAfterStepZero(heldState, heldRunner, "SMD-9", { reports: [], unreadable: [], ended: [] }) ?? "").includes("claim-h copy.json"), "a token copied under another file name is said unreadable, by its name, not counted as a claim (review pass 4)");
+    rmSync(join(claimsDir(heldRunner), "claim-h copy.json"));
+    chmodSync(claimsDir(heldRunner), 0o000);
+    const shut = heldAfterStepZero(heldState, heldRunner, "SMD-9", { reports: [], unreadable: [], ended: [] });
+    chmodSync(claimsDir(heldRunner), 0o700);
+    await ok(() => process.getuid?.() === 0 || (shut ?? "").includes("the claims directory itself"), "a claims directory that can't be read holds every run (review pass 4)");
     // A session left by a run that died under an earlier pin is found by that pin's path, and ended.
     const oldPin = join(zeroState, "claude", "2.1.300");
     mkdirSync(join(zeroState, "claude"), { recursive: true, mode: 0o700 });
@@ -918,12 +943,19 @@ export async function selfCheck(): Promise<number> {
     writeFileSync(join(claimsDir(viewRunner), "bad.json"), "not json", { mode: 0o600 });
     const view2 = openRunLines(viewState, viewRunner).join("\n");
     rmSync(join(claimsDir(viewRunner), "bad.json"));
-    await ok(() => view2.includes("run-shape (its record can't be read)") && view2.includes("(a claim token that can't be read)") && view2.includes("claim claim-o; held"), "a record of a shape step 0 doesn't take is said unreadable, as step 0 says it; a token file that can't be read is said (review pass 2)");
+    await ok(() => view2.includes("run-shape (its record can't be read)") && view2.includes("(a claim token that can't be read: --execute refuses every run while it is there)") && view2.includes("claim claim-o; held"), "a record of a shape step 0 doesn't take is said unreadable, as step 0 says it; a token file that can't be read is said (review pass 2)");
     rmSync(join(viewState, "runs", shaped.run), { recursive: true, force: true });
     writeFileSync(join(claimsDir(viewRunner), "bad2.json"), "not json", { mode: 0o600 });
     const view3 = openRunLines(viewState, viewRunner).join("\n");
     rmSync(join(claimsDir(viewRunner), "bad2.json"));
-    await ok(() => view3.includes("a claim token no record names (SMD-5, claim claim-o)") && !view3.includes("held:") && view3.includes("(a claim token that can't be read)"), "once every record reads, the orphan token is one step 0 releases, a token file that can't be read beside it holding nothing (review pass 3)");
+    await ok(() => view3.includes("a claim token no record names (SMD-5, claim claim-o)") && !view3.includes("held:") && view3.includes("(a claim token that can't be read:"), "once every record reads, the orphan token is one step 0 releases, a token file that can't be read beside it holding nothing (review pass 3)");
+    const leftRec = startRecord(viewState, { run: "run-left", ticket: "SMD-12", base: "b", branch: "agent/smd-12-x" });
+    updateRecord(runDir(viewState, leftRec.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; r.claimId = "claim-left"; r.claimEnd = "released"; });
+    writeToken(claimsDir(viewRunner), { id: "claim-left", token: `wc_${"l".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
+    const view4 = openRunLines(viewState, viewRunner).join("\n");
+    rmSync(join(claimsDir(viewRunner), "claim-left.json"));
+    rmSync(runDir(viewState, leftRec.run), { recursive: true, force: true });
+    await ok(() => view4.includes("run-left (SMD-12, finished, its leftover claim token for step 0 to delete)"), "a finished record whose claim's token is left: listed, as step 0 deletes it (review pass 4)");
     const noRuns = openRunLines(join(pubRoot, "no-runs-state"), viewRunner).join("\n");
     await ok(() => noRuns.includes("claim claim-o; held: step 0 releases none while there is no runs directory"), "with no runs directory, a token is listed as held, as step 0 holds it (review pass 2)");
     await ok(() => readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8") === before && readRecord(runDir(viewState, held.run)).outcome === null, "and nothing written");
