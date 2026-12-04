@@ -10,6 +10,10 @@ RUN bun install --frozen-lockfile --production
 FROM oven/bun:1.4.3-alpine
 WORKDIR /app
 ENV NODE_ENV=production
+# Bun with auto-install off, as the server's image has it (SMD-4872; check 60).
+# Every module here has /app/node_modules above it, so Bun already fails an
+# import no install holds; this keeps that true of a module copied elsewhere.
+ENV BUN_OPTIONS=--no-install
 COPY --from=deps /app/node_modules ./node_modules
 COPY *.ts package.json ./
 # The store's directory (config.ts DEFAULT_DB), the server's user's alone: a

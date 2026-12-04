@@ -1318,6 +1318,11 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     command: ["bun", "/forwarder.ts"]
+    # Bun with auto-install off, as the stack's own images set it (SMD-4872):
+    # the stock image sets none, and an exec's bun reads this too. Check 60
+    # holds it for each service that runs the stock image.
+    environment:
+      BUN_OPTIONS: --no-install
     # Bun as PID 1 ignores SIGTERM, which the script does not handle, so
     # without init each stop, recreate and `down` would wait out the 10 s
     # grace (SMD-3193); under it bun takes the signal's default and exits.
@@ -1383,6 +1388,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     command: ["bun", "/forwarder.ts", "--port", "8001"]
+    environment:
+      BUN_OPTIONS: --no-install
     init: true
     configs:
       - source: forwarder

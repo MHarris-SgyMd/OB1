@@ -77,6 +77,8 @@ services:
       - ../evals/orchestration/front.ts:/front.ts:ro
     environment:
       UPSTREAM: http://egress-watch:5678
+      # Bun with auto-install off, as the stack's stock-image services have it (SMD-4872; check 60).
+      BUN_OPTIONS: --no-install
     command: ["bun", "/front.ts"]
     depends_on:
       n8n:

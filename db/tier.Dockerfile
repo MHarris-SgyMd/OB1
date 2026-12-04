@@ -27,6 +27,10 @@ FROM oven/bun:1.4.3-alpine
 RUN apk add --no-cache postgresql16-client \
  && pg_dump --version | grep -Eq '\) 16\.' \
  && pg_restore --version | grep -Eq '\) 16\.'
+# Bun with auto-install off, as the server's image has it (SMD-4872; check 60).
+# The tree deploy/tier.sh copies in brings db/bunfig.toml, which turns it off
+# for a command run from /repo/db; this holds for one run from anywhere else.
+ENV BUN_OPTIONS=--no-install
 USER bun
 WORKDIR /repo/db
 CMD ["bun", "tier.ts"]

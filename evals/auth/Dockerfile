@@ -13,6 +13,11 @@ RUN bun install --frozen-lockfile --production
 FROM oven/bun:1.4.3-alpine
 WORKDIR /app/evals/auth
 ENV NODE_ENV=production
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): deploy/auth/'s three modules have no node_modules
+# directory above them here, so Bun would fetch from npm a package one of them
+# came to import. The build's resolve step below runs under it too.
+ENV BUN_OPTIONS=--no-install
 COPY --from=deps /app/evals/auth/node_modules ./node_modules
 # Each module by its name, not evals/auth/*.ts: a COPY of a wildcard takes what
 # the context holds, and one of a name fails for a file the root .dockerignore
