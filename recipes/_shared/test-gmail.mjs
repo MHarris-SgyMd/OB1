@@ -6,7 +6,9 @@
  *
  * test-gmail-fixture.json holds synthetic Gmail messages and what each
  * recipe's own processEmail made of them on main before the reader was shared,
- * so cell 1 holds both recipes to that text byte for byte.
+ * so cell 1 holds both recipes to that text byte for byte. One message,
+ * "sent from my iphone", is re-recorded for SMD-4812's fix: cell 1 holds it to
+ * the re-recording, and cell 9 holds the fix itself.
  *
  * Run: bun recipes/_shared/test-gmail.mjs
  */
@@ -18,7 +20,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssert } from "../../db/test-support.ts";
 import {
-  authorize, cleanMessageBody, gmailFetch, listenForAuthCode, listMessages, loadToken, refreshAccessToken, saveToken,
+  authorize, cleanMessageBody, gmailFetch, listenForAuthCode, listMessages, loadToken, refreshAccessToken, saveToken, stripSignature,
 } from "./gmail.mjs";
 import { processEmail as smartPullProcess } from "../gmail-smart-pull/scripts/pull-gmail.mjs";
 import { processEmail as historyProcess } from "../email-history-import/pull-gmail.ts";
@@ -126,7 +128,7 @@ function within(promise, ms = 5000) {
 
 const fixture = JSON.parse(readFileSync(join(HERE, "test-gmail-fixture.json"), "utf8"));
 
-console.log("\n[1] both recipes make of each message exactly what their own copies made on main");
+console.log("\n[1] both recipes make of each message exactly what their own copies made on main (the iPhone footer's message as SMD-4812 re-recorded it)");
 {
   const labelMap = new Map([["Label_7", "Projects/Alpha"], ["SENT", "SENT"]]);
   let smartSame = 0;
@@ -447,6 +449,37 @@ console.log("\n[8] one copy: the Gmail reader is defined once under recipes/");
   walk(join(REPO, "recipes"));
   const extra = names.filter((n) => found[n].length !== 1 || found[n][0] !== "recipes/_shared/gmail.mjs");
   assert(extra.length === 0, `each is defined in recipes/_shared/gmail.mjs alone${extra.length ? ` (not: ${extra.map((n) => `${n} in ${found[n].join(", ")}`).join("; ")})` : ""}`);
+}
+
+console.log("\n[9] a phone's footer ends the email at its own line, and the lines above it stay (SMD-4812)");
+{
+  /** A one-part text/plain message with this body. */
+  const plainMessage = (text) => ({
+    id: "m-footer", threadId: "t-footer", labelIds: ["SENT"], internalDate: "1767225600000",
+    payload: {
+      mimeType: "text/plain",
+      headers: [{ name: "From", value: "Alice Example <alice@example.com>" }, { name: "Subject", value: "Thursday" }],
+      body: { data: Buffer.from(text).toString("base64url") },
+    },
+  });
+  const short = "Can we move the review to Thursday afternoon instead?";
+  const shortCleaned = cleanMessageBody(plainMessage(`${short}\n\nSent from my iPhone\n`));
+  assert(stripSignature(`${short}\n\nSent from my iPhone\n`) === short, "a one-line email above the footer keeps its line");
+  assert(!shortCleaned.ok && shortCleaned.reason === "too_short" && shortCleaned.wordCount === 9, `with nine words it is then too short, not empty after the cut (got ${JSON.stringify(shortCleaned)})`);
+  const ten = "Can we move the quarterly review to Thursday afternoon instead?";
+  const tenCleaned = cleanMessageBody(plainMessage(`${ten}\n\nSent from my iPhone`));
+  assert(tenCleaned.ok && tenCleaned.body === ten && tenCleaned.wordCount === 10, "with ten words it is kept, its footer gone");
+
+  const twelve = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of the email.`).join("\n");
+  const footers = ["Sent from my iPhone", "Sent from my iPad", "SENT FROM MY IPHONE", "  sent from my iPad  ", "Sent from my iPhone 15 Pro"];
+  const kept = footers.filter((f) => stripSignature(`${twelve}\n\n${f}\n`) === twelve);
+  assert(kept.length === footers.length, `twelve lines above the footer all stay, the footer gone, for ${footers.map((f) => JSON.stringify(f)).join(", ")} (kept ${kept.length})`);
+  assert(stripSignature(`${twelve}\n\nSent from my iPhone\nGet the app: example.com/app`) === twelve, "what follows the footer goes with it");
+
+  const midLine = `${twelve}\nI sent from my iPhone the photos you asked for.`;
+  assert(stripSignature(midLine) === midLine, "a line that mentions the phone but doesn't start with the footer cuts nothing");
+  assert(stripSignature(`${twelve}\n\nThanks,\nAlice`) === `${twelve}\n\nThanks,` && stripSignature(`${twelve}\nSent from Outlook for iOS\nmore`) === `${twelve}\nSent from Outlook for iOS`, "sign-off lines, another \"Sent from\" among them, are still kept and end the email");
+  assert(stripSignature(`${twelve}\n-- \nAlice`) === twelve, "and a -- signature is still cut");
 }
 
 rmSync(scratch, { recursive: true, force: true });

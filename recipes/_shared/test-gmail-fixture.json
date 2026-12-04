@@ -1,5 +1,5 @@
 {
-  "about": "Synthetic Gmail format=full messages, and what each recipe's own processEmail made of them on main at ddc6b928186238a3595a3cfbd10f3c4e477aa651, before SMD-4730 shared the reader. smartPull is gmail-smart-pull's (its labelMap: Label_7 is Projects/Alpha); historyImport is email-history-import's.",
+  "about": "Synthetic Gmail format=full messages, and what each recipe's own processEmail made of them on main at ddc6b928186238a3595a3cfbd10f3c4e477aa651, before SMD-4730 shared the reader. smartPull is gmail-smart-pull's (its labelMap: Label_7 is Projects/Alpha); historyImport is email-history-import's. One message's outputs were re-recorded since: \"sent from my iphone\", by SMD-4812, whose fix keeps the lines above a phone's footer.",
   "messages": [
     {
       "name": "plain with sig dash-dash and quoted reply",
@@ -1149,10 +1149,58 @@
         }
       },
       "smartPull": {
-        "ok": false,
-        "reason": "empty_after_strip"
+        "ok": true,
+        "email": {
+          "gmailId": "18c0000000000012",
+          "threadId": "18c00000000ff001",
+          "from": "Alice Example <alice@example.com>",
+          "to": "Bob Example <bob@example.org>, carol@example.net",
+          "cc": "",
+          "fromParsed": [
+            {
+              "name": "Alice Example",
+              "email": "alice@example.com"
+            }
+          ],
+          "toParsed": [
+            {
+              "name": "Bob Example",
+              "email": "bob@example.org"
+            },
+            {
+              "name": null,
+              "email": "carol@example.net"
+            }
+          ],
+          "ccParsed": [],
+          "subject": "Mobile",
+          "date": "2026-01-01T12:00:00.000Z",
+          "labels": [
+            "SENT",
+            "Projects/Alpha"
+          ],
+          "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+          "wordCount": 24,
+          "messageId": "<m12@example.com>",
+          "inReplyTo": null,
+          "references": []
+        }
       },
-      "historyImport": null
+      "historyImport": {
+        "gmailId": "18c0000000000012",
+        "threadId": "18c00000000ff001",
+        "from": "Alice Example <alice@example.com>",
+        "to": "Bob Example <bob@example.org>, carol@example.net",
+        "subject": "Mobile",
+        "date": "2026-01-01T12:00:00.000Z",
+        "labels": [
+          "SENT",
+          "Label_7",
+          "CATEGORY_PERSONAL"
+        ],
+        "body": "We agreed to move the quarterly review to Thursday so the finance team can join, and I will send the deck by Wednesday noon.",
+        "wordCount": 24
+      }
     },
     {
       "name": "closing word kept then cut",
