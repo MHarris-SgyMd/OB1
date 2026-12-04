@@ -143,9 +143,10 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
 }
 
 /**
- * The error a brain short of migration 161 answers the listing with: the function by the six arguments listParts
- * calls it with. A later file that gives the listing other arguments is another error on a brain that holds 161,
- * and is not answered with this file's name (review pass 3 of PR 3a-2: any signature read as this one).
+ * The error a brain short of migration 161 answers the listing with, and one that records 161 whose listing was
+ * dropped since: the function by the six arguments listParts calls it with. A later file that gives the listing
+ * other arguments is another error on a brain that holds 161, and is not answered with this file's name (review
+ * pass 3 of PR 3a-2: any signature read as this one).
  */
 export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text, ?timestamp with time zone, ?uuid, ?integer\) does not exist/;
 // Whether a brain holds the listing is asked by the status lines before they name --parts (review pass 5: both named
