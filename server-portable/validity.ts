@@ -112,7 +112,8 @@ export type ValidityThought = ValidityFound | ValidityMissing;
 /**
  * thought_validity's answer: the thoughts, or its refusal of the call whole. `settledUnread`: why the found thoughts'
  * mark was not read, each cause that holds, absent where it was read or no thought was found. `markFailed`: what
- * Postgres said where 162's read was tried and could not be made, for the log; it is no part of the value.
+ * Postgres said where 162's read was tried and could not be made, for the log, absent where no thought was found
+ * (review pass 7); it is no part of the value.
  */
 export type ValidityAnswer =
   | { ok: true; cap: number; thoughts: ValidityThought[]; settledUnread?: MarkUnread[]; markFailed?: { state: string; message: string } }
@@ -211,6 +212,9 @@ export function normaliseValidity(r: unknown, what: string): ValidityAnswer {
     // The causes are the found thoughts' (`found.length &&`, below: review pass 5). Since review pass 6 this release's
     // 163 makes no read of the parts for a call that found no thought, so it names no state beside none; the clause
     // stays as a defence for an answer of another build, which test-server [39] still feeds it.
+    // Review pass 7: `markFailed` takes the same clause. For that answer the value named no cause, and the core
+    // still wrote the line for a failed read of the mark and kept its reason under the settled label: the line
+    // review pass 6's commit named as wrong, for a call that has no thought to mark.
     const found = thoughts.filter((t): t is ValidityFound => t.found);
     const causes: MarkUnread[] = [
       ...(found.some((t) => t.unread.includes("part")) ? ["role" as const] : []),
@@ -219,7 +223,7 @@ export function normaliseValidity(r: unknown, what: string): ValidityAnswer {
     ];
     return {
       ok: true, cap, thoughts, ...(causes.length ? { settledUnread: causes } : {}),
-      ...(typeof state === "string" ? { markFailed: { state, message: typeof failed?.message === "string" ? failed.message : "" } } : {}),
+      ...(found.length && typeof state === "string" ? { markFailed: { state, message: typeof failed?.message === "string" ? failed.message : "" } } : {}),
     };
   }
   if (o.ok === false && o.error === "TOO_MANY" && count(o.given) !== undefined) return { ok: false, error: "TOO_MANY", cap, given: count(o.given)! };

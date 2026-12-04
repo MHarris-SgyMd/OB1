@@ -1112,11 +1112,17 @@ export function createAssert(): {
  * What a condition threw, on the failed row's label: one line, at most 300 characters. It cannot throw itself
  * (review pass 6: it read `message` and called String() bare, so a thrown value with no prototype, one whose
  * toString throws, or an Error whose message is no string made the form throw after its catch, with no row and no
- * tally, in both forms).
+ * tally, in both forms). Review pass 7: `message` is read once. It was read twice, for its type and then for its
+ * value, so an Error whose message answers a text and then something else (an accessor, a proxy) passed the test
+ * and handed the cut below a value that is no text, outside the guard: both forms threw after their catch again.
+ * What the cut is given is a text by its type, whatever was thrown.
  */
 const threwWords = (label: string, threw: unknown): string => {
   let said: string;
-  try { said = threw instanceof Error && typeof threw.message === "string" ? threw.message : String(threw); } catch { said = `a thrown ${typeof threw} that cannot be printed`; }
+  try {
+    const message: unknown = threw instanceof Error ? threw.message : undefined;
+    said = typeof message === "string" ? message : String(threw);
+  } catch { said = `a thrown ${typeof threw} that cannot be printed`; }
   return `${label} [threw: ${said.replace(/\s+/g, " ").slice(0, 300)}]`;
 };
 /**

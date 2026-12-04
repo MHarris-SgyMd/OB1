@@ -228,10 +228,16 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   // Each case names what makes its page non-empty, so no comparison is two empty pages.
   type Case = [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown, render: (v: never) => say.Reply, filled: (v: Record<string, unknown>) => boolean];
   const has = (key: string) => (v: Record<string, unknown>) => Array.isArray(v[key]) && (v[key] as unknown[]).length > 0;
-  // The settled parts' page as the REST document's own clauses name it, for the case that reads the page's keys.
+  // The settled parts' page as the REST document names it, for the case that reads the page's keys: the names of the
+  // answer's first clause, before a part's fields, and the first name of each clause between the sentence on whose
+  // words a value carries and the refusals. Six names: the reading is test-server [38]'s, which holds the document
+  // to them. (Review pass 7: this was a cut of the answer from that sentence to its end, the refusals too, so it
+  // named nine, `after`, `made` and `list` among them.)
   const { openApiDocument } = await import("./rest/openapi.ts");
   const partsAnswer = String((openApiDocument() as { paths: Record<string, { get?: { responses?: Record<string, { description?: unknown }> } }> }).paths["/v1/settled-parts"]?.get?.responses?.["200"]?.description ?? "");
-  const PARTS_PAGE_WORDS = partsAnswer.slice(0, Math.max(0, partsAnswer.indexOf("each with its"))) + partsAnswer.slice(Math.max(0, partsAnswer.indexOf("never directions. ")));
+  const partsNamed = (clause: string) => [...clause.matchAll(/`([A-Za-z_]+)`/g)].map((m) => m[1]);
+  const partsClause = (from: string, to: string) => { const at = partsAnswer.indexOf(from), end = partsAnswer.indexOf(to, at); return at < 0 || end < 0 ? "" : partsAnswer.slice(at, end); };
+  const PARTS_PAGE_NAMES = [...partsNamed(partsClause("A page (SMD-4446):", "each with its")), ...partsClause("never directions. ", " A cursor that is none").split("; ").flatMap((c) => partsNamed(c).slice(0, 1))];
   const cases: Case[] = [
     ["search", { query: "alpha" }, "POST", "/v1/search/compat", { query: "alpha" }, (v) => say.renderSearch(ok(v)), has("results")],
     ["fetch", { id: ids[1] }, "GET", `/v1/thoughts/${ids[1]}`, undefined, (v) => say.renderFetch(ok(v)), (v) => v.id === ids[1]],
@@ -251,8 +257,10 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
       // SMD-4446 PR 3a-2, review pass 6: the part read by `?.` (it was indexed behind a test of the page's length, inside
       // assert's argument, where a page that held a null ended the suite), and the page's keys as this value has them:
       // six, each named in the page's own clauses of the REST document, which test-server [38] holds to six names.
+      // Review pass 7: the page's keys are those six names and no other. The clause asked for six keys that were
+      // each named somewhere in a cut that named nine, so the core's page with its sixth key named `made` passed.
       (v) => v.judgeKey === "consolidate:stub+writer@p4d6" && Array.isArray(v.parts) && v.parts.length === 1 && (v.parts as ({ judgeKey?: string } | null)[])[0]?.judgeKey === "consolidate:stub+writer@p4d6"
-        && Object.keys(v).length === 6 && Object.keys(v).every((k) => PARTS_PAGE_WORDS.includes(`\`${k}\``))],
+        && PARTS_PAGE_NAMES.length === 6 && [...Object.keys(v)].sort().join() === [...PARTS_PAGE_NAMES].sort().join()],
     ["thought_stats", {}, "GET", "/v1/stats", undefined, (v) => say.renderThoughtStats(ok(v)), (v) => typeof v.total === "number" && v.total > 0],
     ["thought_changes", { limit: 10, actions: ["capture"] }, "GET", "/v1/changes?limit=10&actions=capture", undefined, (v) => say.renderThoughtChanges(ok(v)), has("changes")],
     ["worker_status", {}, "GET", "/v1/workers", undefined, (v) => say.renderWorkerStatus(ok(v)), has("pools")],
@@ -459,6 +467,23 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     const mm = await mcp("list_settled_parts", { limit: 1, after: blank });
     assert(rr.status === 400 && rr.body.code === "REFUSED_CURSOR" && rr.body.reason === "shape" && mm.isError && mm.text.startsWith("Refused: `after` is not a list_settled_parts cursor"),
       `list_settled_parts after=${JSON.stringify(blank)}: refused through both doors, not the first page (${rr.status} ${String(rr.body.code)} ${String(rr.body.reason)}, ${mm.text.slice(0, 70)})`);
+  }
+  // SMD-4446 PR 3a-2 review pass 7: `after` is 512 characters at most at either listing, one input that the spec names
+  // once for both (a cursor made under a judge key of 200 characters, the longest a key can be, was 392 characters
+  // at the parts' listing and 424 at the proposals'). No row sent one longer: with the bound let go a longer text
+  // was still refused, as no cursor of the listing's, and every behaviour row passed. One of 513 characters is the
+  // schema's refusal through both doors, naming the input; one of 512 that is no cursor is the listing's own.
+  {
+    const asked: string[] = [], told: string[] = [];
+    for (const [route, tool] of [["/v1/settled-parts", "list_settled_parts"], ["/v1/proposals", "list_supersession_proposals"]]) for (const n of [513, 512]) {
+      const r = await rest("GET", `${route}?after=${"x".repeat(n)}`);
+      const m = await mcp(tool, { after: "x".repeat(n) });
+      asked.push(`${r.status} ${String(r.body.code)}, ${r.body.code === "REFUSED_INPUT" ? `naming ${String((r.body.issues as { path?: unknown }[] | undefined)?.[0]?.path)}` : String(r.body.reason)}`);
+      told.push(!m.isError ? "answered" : m.text.startsWith(`Refused: \`after\` is not a ${tool} cursor`) ? "refused as no cursor" : /\bafter\b/.test(m.text) && /\b512\b/.test(m.text) ? "refused, naming after and 512" : `another error: ${m.text.slice(0, 60)}`);
+    }
+    const SCHEMA = "400 REFUSED_INPUT, naming after", NO_CURSOR = "400 REFUSED_CURSOR, shape";
+    assert(asked.join("; ") === [SCHEMA, NO_CURSOR, SCHEMA, NO_CURSOR].join("; ") && told.join("; ") === ["refused, naming after and 512", "refused as no cursor", "refused, naming after and 512", "refused as no cursor"].join("; "),
+      `an \`after\` of 513 characters is the schema's refusal at the parts' listing and at the proposals', through both doors, and one of 512 that is no cursor is the listing's own (${asked.join("; ")}; the tools: ${told.join("; ")})`);
   }
   // SMD-4446 PR 3a-2 review pass 2: a page of either listing is 1 to 200 rows, one rule the spec names once. No row
   // asked a listing for a page past it: with the bound let go, the store's own cap answered and every suite passed.
@@ -4286,9 +4311,12 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
     const missingNotes = (awayMcp?.text ?? "").split("\n").filter((l) => l.startsWith("Partly settled not read"));
     assert(awayRest?.status === 200 && JSON.stringify(awayRest.body.settledUnread) === '["missing"]' && awayThoughts.length === 2 && awayThoughts.every((t) => t.validity?.settled === null && t.validity.settledMore === 0)
         && awayThoughts[0].validity?.state === "contested" && awayMcp !== null && !awayMcp.isError && JSON.stringify(awayMcp.sc.settledUnread) === '["missing"]'
-        && missingNotes.length === 1 && missingNotes[0].includes("is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back.") && !missingNotes[0].includes("EXECUTE") && !missingNotes[0].includes("lock")
+        && missingNotes.length === 1 && missingNotes[0].includes("is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back, with the server and every worker stopped.") && !missingNotes[0].includes("EXECUTE") && !missingNotes[0].includes("lock")
+        // PR 3c-3's review pass 7: the MCP reply's value carries that note too, as settledNotes; REST's value, the
+        // core's, has no such key, and nor has the MCP value where the mark was read.
+        && JSON.stringify(awayMcp.sc.settledNotes) === JSON.stringify(missingNotes) && !("settledNotes" in awayRest.body) && !("settledNotes" in markMcp.sc)
         && backRest.status === 200 && !("settledUnread" in backRest.body) && ((backRest.body.thoughts ?? []) as M28[])[0]?.validity?.settled?.length === 1,
-      `with the brain's read of the parts away, both doors answer the thoughts with the mark not read and say why by its cause, the value as a word and the reply as that cause's note alone; the read back, the value names no cause and the mark is read (${awayRest?.status} ${JSON.stringify(awayRest?.body.settledUnread)} ${missingNotes.length} note(s)${awayFault ? `; faulted: ${awayFault.slice(0, 80)}` : ""})`);
+      `with the brain's read of the parts away, both doors answer the thoughts with the mark not read and say why by its cause, the value as a word and the reply as that cause's note alone, in its text and in its value's settledNotes; the read back, the value names no cause and the mark is read (${awayRest?.status} ${JSON.stringify(awayRest?.body.settledUnread)} ${missingNotes.length} note(s)${awayFault ? `; faulted: ${awayFault.slice(0, 80)}` : ""})`);
 
     // A verification's record carries its time in the API's form ('…Z'), not jsonb's '+00:00' (review pass 2).
     const spec28 = await ins("[28] validity: the spec");

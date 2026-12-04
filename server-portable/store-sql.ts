@@ -1893,10 +1893,20 @@ export class SqlStore implements ThoughtStore {
 
   /**
    * Null when migration 162's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
-   * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the read cannot be
-   * made, one small catalog read at each label, never a statement sent to fail and its ERROR line in the Postgres
-   * log (PR 3c-1's review pass 4: fetch sent one at every call, on a brain before 162 and for a role without the
-   * table; with this cut every page read would have).
+   * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the catalog rules
+   * the read out, one small catalog read at each label and no statement sent to fail, with its ERROR line in the
+   * Postgres log (PR 3c-1's review pass 4: fetch sent one at every call, on a brain before 162 and for a role
+   * without the table; with this cut every page read would have).
+   *
+   * PR 3c-1's review pass 7: this read "where the read cannot be made … never a statement sent to fail", which is
+   * wider than the memory. While "readable" is remembered the catalog is not asked and the statement goes out, and
+   * it can fail as a function not there or a privilege refused: once for a failure new to the store, which then
+   * asks again, and at each read until the remembered minute ends for the failure it last asked about
+   * (settledPartsAmong; PR 3c-1's review pass 6). Where the catalog cannot name the cause, that is every read while
+   * the state lasts, with one question a minute. Where it could name the cause by now, it is the rest of that
+   * minute: the cause changed under the same failure (a namesake of other arguments dropped after the function, the
+   * table's grant taken after EXECUTE), or an answer of "readable" reached the store after another read's refusal.
+   * The reader gets `settled: null` either way. test-store-sql [10c] holds the minute.
    */
   private async settledUnreadNow(): Promise<PartsUnread | null> {
     if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;

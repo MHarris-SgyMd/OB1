@@ -38,7 +38,8 @@ export async function validity(ctx: Ctx, _principal: Principal, input: Input<"va
     // thoughts', so a call that found none names none: on a brain whose every read of the parts fails, each
     // validity call for an id that is no thought made the pages' next failure a line in the log again). Since review
     // pass 6 the brain's function makes no read of the parts for a call that found no thought and names no state
-    // for one; the rule stands as it is, since such a call proves no read.
+    // for one; the rule stands as it is, since such a call proves no read. And since review pass 7 a state that an
+    // answer of another build names beside no found thought is no `markFailed` (validity.ts), so it says no line.
     if (a.markFailed) {
       const { state, message } = a.markFailed;
       if (labelUnreadOnce(SETTLED_LABEL, settledReason(state, message))) console.error(`validity: the partly settled mark's read failed (${state}): ${message.slice(0, 200)}; thoughts carry settled: null`);

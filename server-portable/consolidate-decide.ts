@@ -1225,8 +1225,17 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
 export const PARTS_STORE_SQL = `SELECT to_regclass('public.settled_parts') IS NOT NULL AS has,
        COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads,
        to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists`;
-/** What a status line, or --parts itself, says on a brain that holds the parts' store and not their listing: the file to apply. */
-export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 161 (db/migrations/161_parts_listing.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>";
+/**
+ * What a status line, or --parts itself, says on a brain that holds the parts' store and not their listing: the
+ * file, and both ways to it. The listing's function is missing where the file is not applied, which a plain run
+ * mends; and where the ledger records the file and the function was dropped since, from outside the migrations or
+ * in a restore, where a plain run skips the recorded file and a re-apply puts the function back. Review pass 7: the
+ * hint said "which this brain has not applied" and gave the plain run alone (the review that met the change as its
+ * consumers do followed it on a brain in the second state: "applied 0, skipped 163", and the same hint again). The
+ * form is the one PR 3c-3's review pass 6 gave the line for 162's read, further up the stack, with the stop a
+ * re-apply needs, as preflight's rows say it.
+ */
+export const PARTS_LISTING_HINT = "the settled parts' listing needs migration 161 (db/migrations/161_parts_listing.sql): it is not applied on this brain (cd db && bun migrate.ts --url <url>), or it is recorded and the listing's function was dropped since (cd db && bun migrate.ts --url <url> --reapply runs every file again, with the server and every worker stopped)";
 /** The line a status prints for the parts where the role may not read them. */
 export const PARTS_UNREAD = "not read — this role holds no SELECT on settled_parts (the server group's and the worker group's since 151)";
 

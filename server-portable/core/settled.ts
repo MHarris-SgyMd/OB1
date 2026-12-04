@@ -74,7 +74,10 @@ const whole = (p: PartOn, superseded: Record<string, string>): SettledShown => {
 type Shape<P> = (p: PartOn, superseded: Record<string, string>) => P;
 /**
  * How a label reads: how many parts of a thought, with the other thought's words or without, and the shape that
- * carries them or cannot. One value, so a count, a flag and a shape of another reading do not compile together.
+ * carries them or cannot. One value, so in the two readings this file makes (WHOLE and MARKED, each typed by its
+ * part) a count, a flag and a shape of another reading do not compile together. The type alone does not close it: an
+ * argument wider than a part, `Reading<unknown>`, takes a page's count and flag with fetch's shape, and nothing here
+ * names one (review pass 7: this said "do not compile together" of every reading).
  * Review pass 2 tied the flag to the shape, where they were two positional arguments. Review pass 3 ties the count,
  * which still was one, and the part's type follows from the reading, where an assertion stood in for it. Review
  * pass 4: the count was `number` in both arms, so fetch's twenty compiled as a page's; each arm names its own.
@@ -107,9 +110,11 @@ export const settledReason = (code: string, message: string): string => `${code}
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 162, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
- * thought with none is absent. SqlStore tells the first two from the catalog and answers them `unread`, so no
- * statement is sent to fail at each read (PR 3c-1's review pass 4) and no operation of the store ends as a fault
- * for them (PR 3c-1's review pass 5); a lock not granted in the function's 200 ms is one of the reads that fail.
+ * thought with none is absent. SqlStore tells the first two from the catalog and answers them `unread`: a read it
+ * rules out sends no statement to fail (PR 3c-1's review pass 4) and ends no operation of the store as a fault
+ * (PR 3c-1's review pass 5). Where it still remembers that it could read, it sends the statement, which fails: a
+ * minute at most (PR 3c-1's review pass 7: this said no statement is sent to fail at each read; store-sql.ts's
+ * settledUnreadNow says when). That, and a lock not granted in the function's 200 ms, are among the reads that fail.
  * The superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there
  * `supersededBy` reads null and nothing is said (PR 3c-1's review pass 2: this said every failed read gives null;
  * SMD-4639). A store whose read throws is taken as not read, as the parts' is, and so is a part the shape refuses.
