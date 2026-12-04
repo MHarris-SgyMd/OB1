@@ -8393,17 +8393,21 @@ console.log("\n[20cx] Migration 161: onto a populated brain at the file before i
   await sql.unsafe(`CREATE ROLE ${READER} NOLOGIN; CREATE ROLE ${NARROW} NOLOGIN; CREATE ROLE ${WORKER} NOLOGIN; CREATE ROLE ${ALONE} NOLOGIN;
                     GRANT SELECT ON settled_parts, thoughts, supersession_proposals TO ${READER}; GRANT SELECT ON settled_parts, thoughts TO ${NARROW};
                     GRANT SELECT ON settled_parts, supersession_proposals TO ${WORKER}; GRANT SELECT ON settled_parts TO ${ALONE}`);
-  const as = async (role: string) => {
+  const as = async (role: string, selection = "") => {
     try {
-      return await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${role}`); return `listed ${((await tx.unsafe(`SELECT id FROM list_settled_parts()`)) as unknown[]).length}`; });
+      return await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${role}`); return `listed ${((await tx.unsafe(`SELECT id FROM list_settled_parts(${selection})`)) as unknown[]).length}`; });
     } catch (e) { return `${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
   };
   const asReader = await as(READER), asNarrow = await as(NARROW), asWorker = await as(WORKER), asAlone = await as(ALONE);
+  // Review pass 7. The reader holds no SELECT on ob1_agents, and lists the accepted part too, whose decision named
+  // nobody: the registry is asked only for a row that names an agent. The pending part alone was listed under a
+  // role here, so the registry asked for every decided row, one that names no agent among them, passed this leg.
+  const asReaderAccepted = await as(READER, "'accepted'");
   for (const role of [READER, NARROW, WORKER, ALONE]) await sql.unsafe(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
-  assert(asReader === "listed 1" && asNarrow === "42501: permission denied for table supersession_proposals" && asWorker === "42501: permission denied for table thoughts"
+  assert(asReader === "listed 1" && asReaderAccepted === "listed 1" && asNarrow === "42501: permission denied for table supersession_proposals" && asWorker === "42501: permission denied for table thoughts"
          && asAlone === "42501: permission denied for table supersession_proposals"
          && holds("worker") === "settled_parts,supersession_proposals" && holds("server") === "settled_parts,supersession_proposals" && holds("capture") === "thoughts",
-    `a role that reads the parts, the thoughts and the proposals lists the pending part; one without the proposals is refused by that table, as is one granted the parts alone, and one with the parts and the proposals alone, which is all of the three that the worker group or the server group grants, by thoughts, the capture group's (${asReader}; ${asNarrow}; ${asAlone}; ${asWorker}; worker: ${holds("worker")}; server: ${holds("server")}; capture: ${holds("capture")})`);
+    `a role that reads the parts, the thoughts and the proposals lists the pending part, and the accepted one, whose decision named no agent, though it may not read ob1_agents; one without the proposals is refused by that table, as is one granted the parts alone, and one with the parts and the proposals alone, which is all of the three that the worker group or the server group grants, by thoughts, the capture group's (${asReader}; accepted: ${asReaderAccepted}; ${asNarrow}; ${asAlone}; ${asWorker}; worker: ${holds("worker")}; server: ${holds("server")}; capture: ${holds("capture")})`);
 
   // A re-apply is a no-op: the parts, the index and the listing as they were.
   const again = await apply161();

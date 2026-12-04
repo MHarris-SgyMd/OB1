@@ -1180,6 +1180,40 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   assert(keyed.startsWith(`2 pending settled part(s) judged by ${KEY}, oldest judged first.`)
       && nobody === "No pending settled parts judged by consolidate:nobody+writer@p4d6. Either that pass has none in this selection, or no pass has exactly this key: the match is exact, and each part names the key that judged it (judged by consolidate:…).",
     "judge_key lists that pass's parts alone, and a key no part carries says what an empty selection can mean");
+  // SMD-4446 PR 3a-2, review pass 7. A keyed listing walked past its first page, a page left at its default size, and
+  // a place that needs its id. Every row that passed a cursor back listed with no judge key, every row that sent a
+  // key fitted one page or expected the refusal, and no row left `limit` out over more parts than a page holds: a
+  // keyed page's cursor made without its key, the place's id replaced by the highest one, and a default of twenty
+  // each passed this suite whole (the review's mutants). Eleven parts of one pass, recorded in one transaction, so
+  // they share a `judged_at` to the microsecond and the id alone orders them (the pass writes a part a statement;
+  // a transaction that records several is what makes the tie).
+  const TIED_KEY = "consolidate:tied+writer@p4d6";
+  const tiedItems = Array.from({ length: 11 }, (_, i) => `item ${String.fromCharCode(97 + i)}`);
+  const tiedOlder = await seed(`parts tied older: ${tiedItems.map((it) => `${it} stands`).join("; ")}`, 3);
+  const tiedNewer = await seed(`parts tied newer: ${tiedItems.map((it) => `${it} fell`).join("; ")}`, 0);
+  await sql.begin(async (tx) => {
+    for (const it of tiedItems) await tx`SELECT record_settled_part(${tiedOlder}::uuid, ${tiedNewer}::uuid, 'older', ${`${it} stands`}, ${`${it} fell`}, 'updates', 'a tied part', ${TIED_KEY},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${tiedOlder}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${tiedNewer}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb)`;
+  });
+  const tiedRows = (await sql`SELECT id, judged_at::text AS at FROM settled_parts WHERE judge_key = ${TIED_KEY} ORDER BY judged_at, id`) as { id: string; at: string }[];
+  const tiedOrder = tiedRows.map((r) => r.id);
+  const tiedTimes = new Set(tiedRows.map((r) => r.at)).size;
+  const keyed1 = await result("list_settled_parts", { judge_key: TIED_KEY });
+  const keyedCur = String(keyed1.sc?.cursor);
+  const keyed2 = await result("list_settled_parts", { judge_key: TIED_KEY, after: keyedCur });
+  const keyedBare = await result("list_settled_parts", { after: keyedCur });
+  await sql`DELETE FROM thoughts WHERE id IN (${tiedOlder}::uuid, ${tiedNewer}::uuid)`;
+  /** The ids of a page's parts, in the page's order, whatever the value's shape. */
+  const idsOf = (sc: Record<string, any> | undefined) => (Array.isArray(sc?.parts) ? (sc.parts as ({ id?: unknown } | null)[]).map((x) => String(x?.id)) : []);
+  reads(() => tiedOrder.length === 11 && tiedTimes === 1 && !keyed1.isError && idsOf(keyed1.sc).join() === tiedOrder.slice(0, 10).join()
+      && keyed1.sc?.remaining === 1 && keyed1.sc?.judgeKey === TIED_KEY && keyed1.sc?.pastCursor === false,
+    `a page asked with no limit is ten parts and says one more follows: eleven parts of one pass, recorded in one transaction and so judged at one time, come in the order of their ids (${idsOf(keyed1.sc).length} listed of ${tiedOrder.length}, at ${tiedTimes} time(s), remaining ${String(keyed1.sc?.remaining)})`);
+  reads(() => parsePartsCursor(keyedCur)?.selection.judgeKey === TIED_KEY && parsePartsCursor(keyedCur)?.id === tiedOrder[9]
+      && !keyed2.isError && idsOf(keyed2.sc).join() === tiedOrder[10] && keyed2.sc?.cursor === null && keyed2.sc?.remaining === 0 && keyed2.sc?.pastCursor === true && keyed2.sc?.judgeKey === TIED_KEY
+      && keyed2.text.startsWith(`1 pending settled part(s) judged by ${TIED_KEY} past the cursor, oldest judged first.`)
+      && keyedBare.isError && keyedBare.text === `Refused: that cursor was made with \`status: pending\`, \`judge_key: ${TIED_KEY}\` — pass the same filters with it, or leave out \`after\` to start the list again.`
+      && keyedBare.sc?.made?.judgeKey === TIED_KEY,
+    `a keyed page's cursor carries its judge key and the place of the page's last part: passed back with the key it lists the eleventh part and ends the walk, though the eleven share one time, and passed with no key it is refused by the filters it was made with (${keyed2.isError ? keyed2.text.slice(0, 90) : `${idsOf(keyed2.sc).length} part(s)`}; ${keyedBare.text.slice(0, 60)})`);
 
   // An edit that takes the words that show the second part out of the newer text, and a whole-thought proposal on the pair.
   await sql`SELECT update_thought(${newer}::uuid, ${"parts newer: the exporter shipped on Thursday; the count was corrected"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
@@ -1230,7 +1264,11 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   await sql`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`;
   const pre161 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
   await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_listing\.sql$/.test(f) });
-  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(pre161)
+  // The hint whole, as consolidate-decide.ts words it, and its file's name by this row's own pin (the merge of PR
+  // 3a-1's review pass 7: the row pinned the hint's words by a pattern of its own, and that pass gave the hint a
+  // second remedy).
+  const { PARTS_LISTING_HINT } = await import("./consolidate-decide.ts");
+  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && pre161.includes(` — ${PARTS_LISTING_HINT}`) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\)/.test(pre161)
       && (await call("list_settled_parts", {})).startsWith("1 pending settled part(s)"),
     `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre161.replace(/\n/g, " ").slice(0, 160)})`);
 
