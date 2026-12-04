@@ -238,7 +238,11 @@ export async function taintedSources(
   const meta = new Map(standing.map((r) => [r.id, r.metadata]));
   const refused = new Set<string>();
   const patterned = await heldByPatterns(sql, standing.map((r) => ({ id: r.id, sent: "", bytes: r.bytes })), HELD_TIERS, (id, text) => {
-    if (!leaves(rowSubject(text, meta.get(id) ?? null, actor))) refused.add(id);
+    // As a source this run is judged: what a prompt carries of it and its whole text, so an allow term the whole text
+    // meets past the first 2,000 characters lets it out no more as a source of the profile than as a source (review
+    // pass 6).
+    const sent = text.slice(0, LIMITS.perSource);
+    if (!leaves(rowSubject(`${text}\n${sent}`, meta.get(id) ?? null, actor)) || !leaves(rowSubject(sent, meta.get(id) ?? null, actor))) refused.add(id);
   });
   const fine = new Set(standing.filter((r) => !patterned.has(r.id)).map((r) => r.id));
   return { held: ids.filter((i) => !fine.has(i)), refused: ids.filter((i) => fine.has(i) && refused.has(i)) };
@@ -376,13 +380,15 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       return 0;
     }
     const carried = uuidsOf(previous.derived_from).length;
+    // The ledger read whichever way the profile goes: a rewrite from the sources alone leaves every row behind, the cap's
+    // too (review pass 6: a cap rewrite left its forgets uncleared, and the next run threw the clean profile away).
+    const ledger = await forgottenUnder(sql, previous);
+    clearedRows = ledger.rows;
     if (carried + sources.length > LIMITS.derived) {
       // Not restricted: past the cap, rewritten from this run's sources alone (review pass 5).
-      heldWhy = `it carries ${carried} sources, and the cap is ${LIMITS.derived}`;
+      heldWhy = `it carries ${carried} sources, and this run's ${sources.length} would take it past the cap of ${LIMITS.derived}`;
     } else {
       const tainted = await taintedSources(sql, previous, hasColumn, leaves, keyName);
-      const ledger = await forgottenUnder(sql, previous);
-      clearedRows = ledger.rows;
       const gone = [...new Set([...tainted.held, ...ledger.ids])];
       restrictedWhy = verdicts.get(previous.id) === "sensitive" ? "the sensitivity patterns rate it restricted"
         : ledger.unreadable ? `the forget ledger cannot be read: ${ledger.unreadable}`

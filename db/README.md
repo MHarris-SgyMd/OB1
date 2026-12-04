@@ -7375,17 +7375,18 @@ still the plan. One run writes one subject's profile:
   profile the vendored worker wrote has neither.
 - **The previous profile** goes only when the patterns and the gate allow it,
   and none of the sources it was written from is now restricted, deleted,
-  forgotten or refused by the gate: it summarizes them. Its `derived_from` names
+  forgotten or refused by the gate (on its whole text and what a prompt carries
+  of it, as a source is judged): it summarizes them. Its `derived_from` names
   every source its text carries (a refinement keeps the previous profile's
   sources beside its own, up to 1,000; past that, the profile is rewritten from
   the run's sources alone), and a forgotten one is read from
   `thought_forgotten`'s ledger, since `forget_thought` takes its id out of
   `derived_from`. Tiered restricted itself (a person's mark, or
-  `backfill-metadata.ts`'s), it is left as it is: nothing sent or written, exit
-  0. Held back as restricted otherwise, the profile is rewritten from the
+  `backfill-metadata.ts`'s, which rates its own text), it is left as it is:
+  nothing sent or written, exit 0; delete it for a run to write it afresh. Held back as restricted otherwise, the profile is rewritten from the
   sources alone, which takes the restricted text out of it, and records the
-  forget ledger's rows it left behind (`metadata.forgotten_cleared`), so they
-  hold it no longer; with no source left to rewrite it from, nothing is written
+  forget ledger's rows it left behind (`metadata.forgotten_cleared`, as a
+  rewrite past the cap does too), so they hold it no longer; with no source left to rewrite it from, nothing is written
   and the run exits 1, saying it still carries what it was written from (delete
   it, or mark it restricted to keep it). Held back by the egress gate alone, on
   its own text or a source's, it is kept: nothing is sent and the run exits 1,

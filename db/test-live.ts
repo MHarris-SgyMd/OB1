@@ -39964,21 +39964,43 @@ if (want("52")) {
       const afterClear = await bio(local, "--name", QUINN, "--dry-run");
       assert(cleared.code === 0 && ledgerRow !== undefined && (qc?.cleared ?? []).includes(ledgerRow.id) && !(qc?.cleared ?? []).includes(passing) && afterClear.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${answer}`),
         `a profile rewritten from the sources alone after a forget records its ledger row (not the thought's id, which a reinstated thought forgotten again shares), and the next run sends it again (review passes 4, 5; exit ${cleared.code}/${afterClear.code}, cleared ${JSON.stringify(qc?.cleared)})`);
-      // Past the cap on the sources a profile carries, it is rewritten from the run's sources alone (review pass 5).
+      // A source of the profile is judged as a source is: an allow term its whole text meets past the first 2,000
+      // characters lets it out as neither (review pass 6).
+      const capNote = await plant(`zqbio cap note — ${QUINN} keeps a ledger of jars`, { type: "person_note" }, 1);
+      const longQuinn = await plant(`zqbio long quinn note — ${QUINN} ${"walks the stalls ".repeat(150)}zqshare`, { type: "person_note" }, 1);
+      answer = "Canonical Profile: Quinn Ashe sells honey at the Saturday market and keeps a ledger of jars.";
+      const refinedQ = await bio(local, "--name", QUINN);
+      const [qr] = await quinnRows();
+      assert(refinedQ.code === 0 && [capNote, longQuinn].every((i) => (qr?.derived_from ?? []).includes(i)),
+        `…a refinement that adds two sources (exit ${refinedQ.code}: ${refinedQ.stderr.trim().slice(-160)})`);
+      chatReqs = 0;
+      const shared = await bio({ OB1_EGRESS_ALLOW: "source:bio-profile,marker:zqshare" }, "--name", QUINN, "--dry-run");
+      assert(shared.code === 1 && chatReqs === 0 && new RegExp(`of the sources it was written from on the box \\([^)]*${longQuinn}`).test(shared.stderr),
+        `a source whose allow marker lies past what a prompt carries of it keeps the profile on the box, as it is kept as a source (review pass 6; exit ${shared.code}: ${shared.stderr.trim().slice(-220)})`);
+
+      // Past the cap on the sources a profile carries, it is rewritten from the run's sources alone, and records the
+      // forgets it left behind, so the next run sends it (review passes 5, 6).
+      await sql`SELECT forget_thought(${capNote}::uuid)`;
+      const [capLedger] = (await sql`SELECT id::text AS id FROM thought_forgotten WHERE thought_id = ${capNote}::uuid`) as { id: string }[];
       const fillers = (await sql.unsafe(
         `INSERT INTO thoughts (content, metadata, content_fingerprint)
          SELECT 'zqbio filler ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler ' || n) FROM generate_series(1, 1000) n RETURNING id::text AS id`)) as { id: string }[];
-      const [{ kept: keptDerived }] = (await sql`SELECT derived_from AS kept FROM thoughts WHERE id = ${rival}::uuid`) as { kept: unknown }[];
       await sql`UPDATE thoughts SET derived_from = ${JSON.stringify(fillers.map((f) => f.id))}::text::jsonb WHERE id = ${rival}::uuid`;
+      answer = "Canonical Profile: Quinn Ashe keeps the honey stall.";
       chatPrompts = [];
-      const capped = await bio(local, "--name", QUINN, "--dry-run");
-      assert(capped.code === 0 && /it carries 1000 sources, and the cap is 1000\): a write would rewrite it from the sources alone/.test(capped.stderr) && !(chatPrompts[0] ?? "").includes(answer),
-        `a profile carrying more sources than the cap is rewritten from the run's sources alone (review pass 5; exit ${capped.code}: ${capped.stderr.trim().slice(-200)})`);
-      await sql`UPDATE thoughts SET derived_from = ${JSON.stringify(keptDerived)}::text::jsonb WHERE id = ${rival}::uuid`;
+      const capped = await bio(local, "--name", QUINN);
+      const [qcap] = (await sql`SELECT content, metadata->'forgotten_cleared' AS cleared FROM thoughts WHERE id = ${rival}::uuid`) as { content: string; cleared: string[] | null }[];
       await sql`DELETE FROM thoughts WHERE content LIKE 'zqbio filler %'`;
+      assert(capped.code === 0 && /it carries 1000 sources, and this run's \d+ would take it past the cap of 1000\): it is rewritten from the sources alone/.test(capped.stderr) &&
+             !(chatPrompts[0] ?? "").includes("keeps a ledger of jars.") && qcap?.content === answer && capLedger !== undefined && (qcap.cleared ?? []).includes(capLedger.id),
+        `a profile carrying more sources than the cap is rewritten from the run's sources alone, recording the forget it left behind (review passes 5, 6; exit ${capped.code}, cleared ${JSON.stringify(qcap?.cleared)}: ${capped.stderr.trim().slice(-200)})`);
+      chatPrompts = [];
+      const afterCap = await bio(local, "--name", QUINN, "--dry-run");
+      assert(afterCap.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${answer}`),
+        `…so the next run sends it, rather than throw the clean profile away for a forget it already left (review pass 6; exit ${afterCap.code}: ${afterCap.stderr.trim().slice(-160)})`);
 
       // Its one source left restricted since: nothing left to rewrite it from, so the run says it still carries it and fails.
-      await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${lone}::uuid`;
+      await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ANY(${sql.array([lone, longQuinn], "TEXT")}::uuid[])`;
       chatReqs = 0;
       const stranded = await bio(local, "--name", QUINN);
       assert(stranded.code === 1 && chatReqs === 0 && /no source is left to rewrite the profile .* still carries what it was written from/.test(stranded.stderr) &&
