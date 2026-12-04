@@ -24,7 +24,7 @@
  * fill it; the row invisible to dedup, a later capture of the text a twin) and
  * 021's label NULL (a vector of unknown model). The auditor is driven here
  * (the receiver, readwise-capture, is the readwise plugin's hook since
- * SMD-2690, which captures through the core); the rest are read. Three more deployments write a raw row
+ * SMD-2690, which captures through the core); the rest are read (bio's first run left with SMD-3319). Three more deployments write a raw row
  * into a database of their own, where the functions are not, and say so in
  * their headers and READMEs — they are check 10's counted exceptions, read here.
  * The text guards below are spelling-sensitive by design: a rewrite of a
@@ -33,13 +33,13 @@
  * the file — the cost of holding behaviour this suite cannot drive.
  *
  * SMD-1544 (FORK.md change 73) moved the bio worker from the read set to the
- * driven one. Its source and profile queries filter on JSON paths
+ * driven one (it left this suite with SMD-3319, a db/ script now, test-live [52]). Its source and profile queries filter on JSON paths
  * (`metadata->>generated_by`, `->>subject` …), which the SQL shim refused, so
  * in Daemonic Brain the worker answered 500 at its first query and everything
  * changes 69 and 71 gave its write paths was held by the text guards alone.
  * With the shim rendering the path — and handing a timestamp back as a
- * string, as PostgREST does, which the worker's prompt slices — the worker runs
- * here on both paths: the sources chosen by the filters, the first profile
+ * string, as PostgREST does, which the worker's prompt slices — the worker ran
+ * here on both paths, until SMD-3319: the sources chosen by the filters, the first profile
  * through the 3-argument upsert_thought, the rewrite through update_thought
  * with the previous profile found through three path equalities and the
  * profile's own row kept out of its sources.
@@ -85,7 +85,7 @@
  *
  * The database is Daemonic Brain's migrations plus a vendored sidecar the
  * writers assume: schemas/enhanced-thoughts (the columns the APIs write
- * beside the function — type, importance, sensitivity_tier …) — and the bio worker's log
+ * beside the function — type, importance, sensitivity_tier …) — and the metadata worker's log
  * table, `consolidation_log`, from `schemas/entity-extraction/schema.sql`'s
  * definition alone (that sidecar's other tables include a `thought_entities`
  * migration 016 owns). Their tables and
@@ -148,8 +148,8 @@ async function dropSidecars() {
 }
 await dropSidecars(); // an earlier run that aborted left its tables (CREATE TABLE IF NOT EXISTS keeps their rows)
 for (const file of SIDECARS) await sql.unsafe(readFileSync(join(ROOT, file), "utf8"));
-// The bio worker logs each run to consolidation_log (non-fatally, so a missing table would hide nothing but the log): the
-// table from the entity-extraction sidecar's own definition, alone.
+// The metadata worker logs each change to consolidation_log (the bio worker did too, until it became db/bio-profile.ts,
+// SMD-3319): the table from the entity-extraction sidecar's own definition, alone.
 const LOG_TABLE = readFileSync(join(ROOT, "schemas/entity-extraction/schema.sql"), "utf8").match(/CREATE TABLE IF NOT EXISTS public\.consolidation_log \([\s\S]*?\);/)?.[0];
 if (!LOG_TABLE) throw new Error("test-writes.ts: schemas/entity-extraction/schema.sql no longer defines consolidation_log");
 await sql.unsafe(LOG_TABLE);
@@ -164,8 +164,6 @@ function unit(text: string): number[] {
 }
 const vec = (v: number[]) => `[${v.join(",")}]`;
 const STUB_METADATA = { type: "idea", summary: "stubbed", topics: ["stubbed"], tags: [], people: [], action_items: [], dates_mentioned: [], confidence: 0.9 };
-/** The user message of each bio prompt the stub answered — what the worker's filters gathered. */
-const bioPrompts: string[] = [];
 /** Every URL the stub was handed, suite long: none may begin postgres:// (SMD-2110; the tail asserts it). */
 const reached: string[] = [];
 /** The headers of every call, beside its URL: none may carry the connection string or its password (SMD-3875; the tail). */
@@ -178,11 +176,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body ?? "{}"));
   if (url.endsWith("/embeddings")) {
     return Response.json({ data: [{ embedding: unit(String(body.input)) }] });
-  }
-  // The bio worker's prompt is answered with a profile — text, not metadata — naming its run, so each run's text is new.
-  if (/synthesizing a biographical profile/.test(String(body.messages?.[0]?.content ?? ""))) {
-    bioPrompts.push(String(body.messages?.[1]?.content ?? ""));
-    return Response.json({ choices: [{ message: { content: `Canonical Profile: Test is a reader of the Stoics (run ${bioPrompts.length}).` } }] });
   }
   // The metadata worker's classifier is answered with a confident, material reclassification (SMD-1798).
   if (/classifier for personal thoughts/.test(String(body.messages?.[0]?.content ?? ""))) {
@@ -385,109 +378,6 @@ try {
   }
 }
 
-// ── integrations/consolidation-workers/bio (SMD-1544) ────────────────────────
-
-{
-  const F = "integrations/consolidation-workers/bio/index.ts";
-  console.log(`\n[${F}]`);
-  const h = await load(F);
-  // The sources the worker gathers, planted through the function with their enhanced columns set beside it: two
-  // person notes and a decision it should read; a restricted note, a minor decision and a note an earlier bio run
-  // generated that it should not — the last kept out by `.is("metadata->>generated_by", null)`, the filter the shim refused.
-  async function note(content: string, cols: { type: string; importance?: number; tier?: string; generated_by?: string }): Promise<string> {
-    const [{ r }] = await sql`SELECT upsert_thought(${content}::text, ${{ metadata: cols.generated_by ? { generated_by: cols.generated_by } : {}, embedding_model: MODEL }}::jsonb, ${vec(unit(content))}::vector) AS r`;
-    const id = String((r as { id: string }).id);
-    await sql`UPDATE thoughts SET type = ${cols.type}, importance = ${cols.importance ?? 3}, sensitivity_tier = ${cols.tier ?? "standard"} WHERE id = ${id}`;
-    return id;
-  }
-  await note("Test keeps a commonplace book of Stoic passages.", { type: "person_note" });
-  await note("Test reads Marcus Aurelius every morning.", { type: "person_note" });
-  await note("Decided that Test will lead the reading group.", { type: "decision", importance: 5 });
-  await note("Test's medical history, in confidence.", { type: "person_note", tier: "restricted" });
-  await note("Decided that Test brings the biscuits.", { type: "decision", importance: 2 });
-  await note("An earlier profile of Test, written by a bio run.", { type: "person_note", generated_by: "consolidation-bio" });
-  await note("Other collects fountain pens.", { type: "person_note" });
-  const [{ n: logsBefore }] = await sql`SELECT count(*)::int AS n FROM consolidation_log`;
-
-  // First run: the sources through the JSON-path filter, the profile through the 3-argument upsert_thought.
-  const r = await send(h, "POST", "/?name=Test");
-  assert(r.status === 200 && r.json?.action === "created" && r.json?.previous_profile_existed === false && UUID.test(String(r.json?.thought_id)),
-    `POST /?name=Test answers 200 created with the profile's id — the shim renders the JSON-path filter the worker 500ed on (${r.status} ${JSON.stringify(r.json).slice(0, 120)})`);
-  assert(r.json?.source_thought_count === 3 && r.json?.source_types?.person_notes === 2 && r.json?.source_types?.decisions === 1,
-    `three sources, two person notes and a decision — the restricted note, the minor decision and the generated note excluded (${JSON.stringify(r.json?.source_types)})`);
-  const prompt1 = bioPrompts[bioPrompts.length - 1] ?? "";
-  assert(/commonplace book/.test(prompt1) && /reading group/.test(prompt1) && !/medical history/.test(prompt1) && !/earlier profile/.test(prompt1) && !/biscuits/.test(prompt1),
-    "…and the prompt carries exactly those — the generated note kept out by `metadata->>generated_by IS NULL`");
-  assert(/\(\d{4}-\d\d-\d\d, importance: \d+\)/.test(prompt1), "the prompt dates each source from created_at — the string PostgREST hands back, which the shim now does too");
-  const id = String(r.json?.thought_id);
-  const text1 = String(r.json?.profile);
-  if (UUID.test(id)) {
-    judgeCapture("consolidation-bio first run", await row(id, text1), text1);
-    const [side] = await sql`SELECT type, importance, source_type, metadata FROM thoughts WHERE id = ${id}`;
-    assert(side.type === "person_note" && Number(side.importance) === 5 && side.source_type === "system_profile", "the enhanced-thoughts columns follow, by the raw update that carries neither content nor vector");
-    assert(side.metadata.generated_by === "consolidation-bio" && side.metadata.subject === "Test" && side.metadata.artifact_type === "biographical_profile" && side.metadata.source_thought_count === 3,
-      "the profile's metadata names its generator, subject, kind and source count");
-    const [audit] = await sql`SELECT actor_name, source, origin FROM thought_audit WHERE thought_id = ${id} AND action = 'capture'`;
-    assert(audit?.actor_name === "MCP_ACCESS_KEY" && audit?.origin === "consolidation-bio" && audit?.source === null,
-      `008's capture row names the key and the worker as the door (046's origin — SMD-1730; the worker's name was in source until then), and no source: the profile's metadata declares none (${audit?.actor_name} ${audit?.origin} ${audit?.source})`);
-    const [log] = await sql`SELECT operation, survivor_id, details FROM consolidation_log ORDER BY id DESC LIMIT 1`;
-    assert(log?.operation === "biographical_profile" && log?.survivor_id === id && log?.details?.action === "created", "the run is logged to consolidation_log as created");
-
-    // Second run, same subject: the profile row — a person note naming Test — is kept out of the sources by its
-    // generated_by, found as the existing profile by three path equalities, fed to the prompt, and rewritten
-    // through update_thought — change 69's path on this worker, driven for the first time.
-    await plantWindows(id);
-    await sql`UPDATE thoughts SET embedding_model = 'model-before' WHERE id = ${id}`;
-    const again = await send(h, "POST", "/?name=Test");
-    assert(again.status === 200 && again.json?.action === "updated" && again.json?.thought_id === id && again.json?.previous_profile_existed === true,
-      `a second run answers updated with the same id (${again.status} ${again.json?.action} ${again.json?.previous_profile_existed})`);
-    assert(again.json?.source_thought_count === 3, `…its own profile not among the sources (${again.json?.source_thought_count})`);
-    const prompt2 = bioPrompts[bioPrompts.length - 1] ?? "";
-    assert(prompt2.includes(`<previous_profile>\n${text1}\n</previous_profile>`), "…and the previous profile in the prompt, found through `metadata->>subject`");
-    const text2 = String(again.json?.profile);
-    assert(text2 !== text1 && text2.startsWith("Canonical Profile:"), "the model answered a new profile, so the rewrite moves the text");
-    judgeEdit("consolidation-bio rewrite", await row(id, text2), await oracle("consolidation-bio", text2), text2);
-    const [side2] = await sql`SELECT type, importance, source_type, metadata FROM thoughts WHERE id = ${id}`;
-    assert(side2.type === "person_note" && Number(side2.importance) === 5 && side2.source_type === "system_profile" && side2.metadata.source_thought_count === 3 && side2.metadata.subject === "Test",
-      "the enhanced columns and the metadata are rewritten");
-    const [audit2] = await sql`SELECT actor_name, source, origin FROM thought_audit WHERE thought_id = ${id} AND action = 'update' ORDER BY created_at DESC LIMIT 1`;
-    assert(audit2?.actor_name === "MCP_ACCESS_KEY" && audit2?.origin === "consolidation-bio", `008's update row names the key and the worker as the door (${audit2?.actor_name} ${audit2?.origin})`);
-    const [log2] = await sql`SELECT details FROM consolidation_log ORDER BY id DESC LIMIT 1`;
-    assert(log2?.details?.action === "updated", "the run is logged as updated");
-
-    // Another subject: a profile of its own, the first untouched.
-    const other = await send(h, "POST", "/?name=Other");
-    assert(other.status === 200 && other.json?.action === "created" && UUID.test(String(other.json?.thought_id)) && other.json?.thought_id !== id && other.json?.source_thought_count === 1,
-      `a run for another name creates that subject's profile from its one note (${other.status} ${other.json?.action} ${other.json?.source_thought_count})`);
-    assert((await row(id, text2)).content === text2, "…and leaves the first subject's profile as it was");
-    const [{ n: logsMid }] = await sql`SELECT count(*)::int AS n FROM consolidation_log`;
-    assert(logsMid === logsBefore + 3, `three runs, three log rows (${logsMid - logsBefore})`);
-    // A dry run: the profile answered, nothing written, nothing logged.
-    const [{ n: rowsBefore }] = await sql`SELECT count(*)::int AS n FROM thoughts`;
-    const dry = await send(h, "POST", "/?name=Test&dry_run=true");
-    const [{ n: rowsAfter }] = await sql`SELECT count(*)::int AS n FROM thoughts`;
-    const [{ n: logsAfter }] = await sql`SELECT count(*)::int AS n FROM consolidation_log`;
-    assert(dry.status === 200 && dry.json?.action === "preview" && dry.json?.thought_id === null && /^Canonical Profile:/.test(String(dry.json?.profile)) && rowsAfter === rowsBefore && logsAfter === logsMid,
-      `a dry run previews the profile and writes no row and no log (${dry.status} ${dry.json?.action} ${rowsAfter - rowsBefore} ${logsAfter - logsMid})`);
-    assert((await row(id, text2)).content === text2, "…the stored profile untouched");
-
-    // A first run whose text the brain already holds — a concurrent run's row, or a hand-captured one: the function
-    // answers `existed`, and the worker reports that row as not created and leaves its columns. The stub's next
-    // profile text is predictable, so the row is planted first, typed by hand.
-    const held = `Canonical Profile: Test is a reader of the Stoics (run ${bioPrompts.length + 1}).`;
-    const heldId = await note(held, { type: "idea", importance: 2 });
-    await note("Third annotates the margins.", { type: "person_note" });
-    const third = await send(h, "POST", "/?name=Third");
-    const [heldRow] = await sql`SELECT type, importance, metadata FROM thoughts WHERE id = ${heldId}`;
-    assert(third.status === 200 && third.json?.action === "updated" && third.json?.previous_profile_existed === false && third.json?.thought_id === heldId,
-      `a first run whose text a row already holds answers that row's id as updated, not created (${third.status} ${third.json?.action} ${third.json?.thought_id === heldId})`);
-    assert(heldRow.type === "idea" && Number(heldRow.importance) === 2 && heldRow.metadata.generated_by === "consolidation-bio" && heldRow.metadata.subject === "Third",
-      `…leaving its hand-set columns, the profile's metadata merged by the function (${heldRow.type} ${heldRow.importance} ${heldRow.metadata.subject})`);
-  }
-  const none = await send(h, "POST", "/?name=Nobody");
-  assert(none.status === 404 && /No source thoughts/.test(String(none.json?.error)), `a name with no sources is 404 (${none.status})`);
-}
-
 // ── The files that cannot run here say what this test assumes ────────────────
 
 console.log("\n[the files say what this test assumes]");
@@ -496,8 +386,6 @@ const spells = (rel: string, re: RegExp, what: string) => assert(re.test(readFil
 spells("recipes/provenance-chains/mcp-tools.ts", /"upsert_thought",\s*\{\s*p_content: content,\s*p_payload: \{[^}]*embedding_model: EMBEDDING_MODEL/s, "captures content, vector and label in one 3-argument upsert_thought");
 spells("recipes/provenance-chains/mcp-tools.ts", /p_embedding: embedding,/, "…passing the vector as p_embedding");
 spells("recipes/provenance-chains/mcp-tools.ts", /\.select\("id"\)\s*\.in\("id", wellFormed\)/s, "…and resolves each well-formed ref before the call, so a ghost parent is unresolved, not a refusal");
-// The bio worker is driven above (SMD-1544); it reads its keys at import, so the one configuration it refuses is read here.
-spells("integrations/consolidation-workers/bio/index.ts", /if \(!OPENROUTER_API_KEY && !OPENAI_API_KEY\) \{\s*return json\(\{ error: "An embedding key is required/s, " refuses an Anthropic-only configuration before it pays for the profile it could not store");
 spells("integrations/telegram-capture/README.md", /rpc\("update_thought", \{\s*p_id: existing\[0\]\.id,\s*p_content: messageText,/s, "'s sample edits through update_thought");
 spells("integrations/telegram-capture/README.md", /p_embedding_model: EMBEDDING_MODEL,/, "…with the label beside the vector");
 // SMD-1524: the Python recipe and the two README samples capture through the function (the second Python recipe,
@@ -521,13 +409,13 @@ for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "re
   spells(readme, /no content fingerprint/, " says what its rows lack");
 }
 // Every runnable file the three changes touched is driven above, or read: the headers name them.
-const BIO = "integrations/consolidation-workers/bio/index.ts";
-const DRIVEN = [BIO]; // repo-learning-coach's brain.ts retired (SMD-2923); agent-memory-api and smart-ingest are plugins (SMD-2690)
+// The bio worker, driven here since SMD-1544, is db/bio-profile.ts since SMD-3319 (test-live [52] drives it).
+const DRIVEN: string[] = []; // repo-learning-coach's brain.ts retired (SMD-2923); agent-memory-api and smart-ingest are plugins (SMD-2690)
 const TEXT_ONLY = ["recipes/provenance-chains/mcp-tools.ts"];
-const DRIVEN_1524 = ["recipes/editorial-policy/auditor/index.ts", BIO]; // readwise-capture is the readwise plugin since SMD-2690
+const DRIVEN_1524 = ["recipes/editorial-policy/auditor/index.ts"]; // readwise-capture is the readwise plugin since SMD-2690
 const TEXT_ONLY_1524: string[] = []; // adaptive-capture-classification's example capture is the adaptive-capture plugin since SMD-3320
 const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts"];
-const DRIVEN_1544 = [BIO];
+const DRIVEN_1544: string[] = [];
 const DRIVEN_1541: string[] = []; // change 69's servers that held a key, agent-memory-api and smart-ingest, are plugins since SMD-2690, naming their caller through the core
 // Every vendored .ts, read once; each ticket's rule tests the same texts. The suites beside the install in
 // integrations/ (here since SMD-3747) are not vendored servers: they name the tickets they test.

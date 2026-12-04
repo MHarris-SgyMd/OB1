@@ -6,7 +6,7 @@
     "name": "Michael Harris",
     "github": "MHarris-SgyMd"
   },
-  "version": "1.13.3",
+  "version": "1.13.4",
   "requires": {
     "open_brain": true,
     "services": [],

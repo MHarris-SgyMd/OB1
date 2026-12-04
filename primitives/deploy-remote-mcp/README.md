@@ -26,7 +26,7 @@ These servers run this way, and `integrations/test-auth.ts` starts each one so i
 
 | Server | Kind | Called by |
 |--------|------|-----------|
-| [`integrations/consolidation-workers`](../../integrations/consolidation-workers/) (`bio`, `metadata-norm`) | workers | a schedule |
+| [`integrations/consolidation-workers`](../../integrations/consolidation-workers/) (`metadata-norm`; `bio` is `db/bio-profile.ts` since SMD-3319) | worker | a schedule |
 | [`recipes/editorial-policy`](../../recipes/editorial-policy/) (`auditor/index.ts`) | worker | a weekly schedule |
 
 ---
