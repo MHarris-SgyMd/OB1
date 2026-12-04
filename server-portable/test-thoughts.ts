@@ -3455,13 +3455,15 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     await sleep(5 * INTERVAL_MS);
     // Both silent probes ended at their own bounds, 1.5 s and 0.5 s, not at
     // production's 2.5 s (review passes 2 and 3): each socket's life against
-    // its own, 0.9 s and 1.5 s late allowed. Timers never fire early, so one
-    // left at 2.5 s fails whatever the load. Waited for once both have closed.
+    // its own, 0.7 s and 1.5 s late allowed. A life runs from the listener's
+    // open, after the probe's clock started, so it reads short by the connect
+    // (up to 73 ms seen); one left at 2.5 s fails unless its connect takes
+    // 0.3 s or 0.5 s. Waited for once both have closed (review pass 4).
     await until(() => open === 0, 12 * INTERVAL_MS);
     const [life2, life3] = [...lives].sort((a, b) => a.at - b.at).map((l) => Math.round(l.ms));
     hung.stop(true);
     assert(h3.state().status === "unknown" && opened - before === 1, `stop() with a probe in flight: its outcome not written, no probe after (${JSON.stringify(h3.state())}, ${opened - before} opened)`);
-    assert(lives.length === 2 && life2 < 2400 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 0.5 s)`);
+    assert(lives.length === 2 && life2 < 2200 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 0.5 s)`);
   }
 
   // Production's own clocks, no test setting (SMD-4715 review pass 1: every
@@ -3497,8 +3499,8 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const ep = () => ({ base: "http://127.0.0.1:9/v1" }) as never;
     const refuses = (f: () => { stop: () => void }) => { try { f().stop(); return false; } catch (e) { return e instanceof RangeError; } };
     const probeRefuses = await probeProvider({ base: "http://127.0.0.1:9/v1" }, -1).then(() => false, (e) => e instanceof RangeError);
-    assert(refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 0 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, probeTimeoutMs: Number.NaN })) && probeRefuses,
-      `an interval of 0, a bound of NaN, and a probe's bound of -1 each throw`);
+    assert(refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 0 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 2 ** 31 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, probeTimeoutMs: Number.NaN })) && probeRefuses,
+      `an interval of 0 or of 2^31 (which Bun runs after 1 ms; review pass 4), a bound of NaN, and a probe's bound of -1 each throw`);
   }
 
   // update_thought's re-embed feeds the state too (review pass 1): an outage

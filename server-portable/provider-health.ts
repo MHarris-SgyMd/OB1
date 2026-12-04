@@ -204,9 +204,13 @@ export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
   }
 }
 
-/** A test-only clock (SMD-4715), when given, is a positive number of milliseconds; anything else throws. */
+/**
+ * A test-only clock (SMD-4715), when given, is a whole number of
+ * milliseconds a timer can hold, 1 to 2^31 - 1: Bun runs a 0 or anything
+ * past that after 1 ms. Anything else throws.
+ */
 function testClock(name: string, ms: number | undefined): void {
-  if (ms !== undefined && !(Number.isFinite(ms) && ms > 0)) throw new RangeError(`${name} must be a positive number of milliseconds, not ${ms}`);
+  if (ms !== undefined && !(Number.isInteger(ms) && ms >= 1 && ms <= 2_147_483_647)) throw new RangeError(`${name} must be a whole number of milliseconds from 1 to 2147483647, not ${ms}`);
 }
 
 /**
@@ -267,9 +271,10 @@ export function probeClears(s: ProviderState): boolean {
  * of `intervalS` whole seconds, and `probeTimeoutMs` bounds each GET /models
  * in place of PROVIDER_PROBE_TIMEOUT_MS. `intervalS` still says whether the
  * loop runs (0 is off, whatever `intervalMs` says) and is what `reprobeS`
- * reports. Nothing else passes them. Each, when given, must be a positive
- * number of milliseconds: a 0 would re-probe at once, and a bad bound would
- * read as an outage, so either throws.
+ * reports. Nothing else passes them. Each, when given, must be a whole
+ * number of milliseconds a timer can hold: a 0 would re-probe at once, and
+ * a bad bound would read as an outage, so either throws (probeProvider's
+ * promise rejects).
  */
 export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown>; intervalMs?: number; probeTimeoutMs?: number }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
   testClock("intervalMs", opts.intervalMs);
