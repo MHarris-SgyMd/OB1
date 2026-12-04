@@ -665,20 +665,76 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  * apply ahead of 114. The stale parts' file is named after it (review pass
  * 2): 151 applied by hand writes its three catalog comments as it first had
  * them, naming no removal of a part, and that file amends them.
+ *
+ * That file also defines thought_validity, and the partly settled file
+ * defines it last (SMD-4446 PR 3c-3). So where 162's read of the parts
+ * standing on a thought is there, the chain ends at the partly settled file
+ * (APPLY_067_MARK; review pass 1 of PR 3c-3: the chain ended at the stale
+ * parts' file, and following it left a validity read without the mark, which
+ * preflight's own validity row, reading the function's presence, called ok).
+ * Between 151 and 162 it ends where it did: the partly settled file's guard
+ * would refuse a hand apply ahead of 162, and the migrator applies it in turn.
  */
-const APPLY_067_PARTS = "Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/154_stale_parts.sql — 151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused; and 154 amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part (bun migrate.ts --reapply runs every file in order).";
+// The two chains from their pieces (review pass 3 of PR 3c-3: the second retyped the first but for a file and a clause).
+const APPLY_067_CHAIN = "Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/154_stale_parts.sql";
+const APPLY_067_WHY = " — 151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused; ";
+const APPLY_067_COMMENTS = "154 amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part";
+const APPLY_067_RERUN = " (bun migrate.ts --reapply runs every file in order).";
+// Between 151 and 162 the chain ends at 154. So it does on a brain past 162 whose read of the parts was dropped, which
+// the schema alone cannot tell from it: there the ledger records 163, and 154 by hand would put back a validity read
+// without the mark (review pass 3 of PR 3c-3). The last sentence says which remedy is that brain's.
+const APPLY_067_PARTS = `${APPLY_067_CHAIN}${APPLY_067_WHY}and ${APPLY_067_COMMENTS}${APPLY_067_RERUN} Where the ledger records 163, 154 by hand leaves a validity read without the partly settled mark: take that re-run.`;
+const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/163_partly_settled.sql${APPLY_067_WHY}${APPLY_067_COMMENTS}; and 163 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 163 follows it${APPLY_067_RERUN}`;
+/** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 162's read of the parts standing on a thought. */
+const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_067 : hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS);
 /**
- * 149's thought_validity is last defined by the stale parts' file (SMD-4446),
- * which carries it whole with an arm for a settled part's lineage row. 149
+ * 149's thought_validity has two later definers, each carrying the read
+ * whole: the stale parts' file (SMD-4446), with an arm for a settled part's
+ * lineage row, and the partly settled file (SMD-4446 PR 3c-3), the last, with
+ * the accepted parts standing on a thought beside its validity state. 149
  * applied by hand alone puts back a read with no such arm: a part's row reads
  * as standing whatever its part's status, so a part a reviewer decided reads
- * stale for good once its text moves. So where the parts' table stands, 149's
- * remedy names that file after it. On a brain from before the parts' table the
- * remedy is 149's alone, and the migrator applies the file in its turn: its
- * guard would refuse a hand apply ahead of 151.
+ * stale for good once its text moves.
+ *
+ * So the by-hand remedy names one file, the last definer the brain can take
+ * (review pass 2 of PR 3c-3: it named every definer in turn, 149, 154 and
+ * 163, a chain that passes through two states where an older read is there
+ * and the validity row says ok, and grows a file, a clause and a literal with
+ * each new carrier). Where 162's read of the parts on a thought stands, that
+ * is the partly settled file. Where the parts' table stands and that read
+ * does not (a brain between 151 and 162), it is the stale parts' file, and
+ * the migrator applies the rest: the partly settled file's guard would refuse
+ * a hand apply ahead of 162. On a brain from before the parts' table it is
+ * 149's own, and the migrator applies the later files in their turn.
+ *
+ * "That read does not stand" is also a brain past 162 whose read was dropped
+ * by hand, and the schema alone cannot tell the two apart. There the ledger
+ * records the partly settled file, a plain run skips it, and the stale
+ * parts' file by hand leaves a read without the mark: the remedy says which
+ * of its two halves is that brain's (review pass 3 of PR 3c-3: it said the
+ * migrator applies the files after it, which it does only where the ledger
+ * does not record them).
  */
 const APPLY_149 = "Apply db/migrations/149_thought_validity.sql.";
-const APPLY_149_PARTS = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql — 154 last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.";
+const APPLY_149_PARTS = "Apply db/migrations/154_stale_parts.sql — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator then applies the files after it that the ledger does not record, 163 among them, the read's last definer. Where the ledger records 163, this file by hand leaves a read without the partly settled mark: take the re-run.";
+const APPLY_149_MARK = "Apply db/migrations/163_partly_settled.sql — it last defines thought_validity and carries the read whole (149's, with 154's arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or 154 applied after it puts back a read without the mark, which the validity tool then says it did not read.";
+/**
+ * The read under the partly settled mark (SMD-4446 PR 3c-3, review pass 3): 162's settled_parts_on and the two
+ * helpers of 161's it asks where a text says a quote. The two files by the names the tree gives them, the ledger
+ * asked by the second's number: test-preflight reads both names from the tree, so a renumber fails its row until
+ * these follow.
+ * content_fingerprint_of(text), which 162's read also calls, is not among them (review pass 5 asked): closed to the
+ * role it faults the tool whole, in the read's own loop and outside the mark's handler, so "the validity tool
+ * answers partly settled not read" would be false of it. EXECUTE on the functions the tool itself calls is asked
+ * by no row, as it was before the mark: SMD-4675.
+ */
+const MARK_READ_FUNCTIONS = ["settled_parts_on(uuid[], int)", "ob1_part_quote_place(text, text, boolean)", "ob1_quote_place(text, text)"] as const;
+const MARK_READ_HELPERS_FILE = "161_parts_listing.sql";
+const MARK_READ_FILE = "162_parts_on_thoughts.sql";
+const APPLY_MARK_READ = `Apply db/migrations/${MARK_READ_HELPERS_FILE}, then db/migrations/${MARK_READ_FILE} — the first holds the two helpers the read asks where a text says a quote, and the second the read.`;
+const GRANT_MARK_READ = "Grant the server's role EXECUTE on what is closed to it (GRANT EXECUTE ON FUNCTION <name> TO <role>): a function is PUBLIC's to run unless a REVOKE took that away.";
+/** 149's by-hand remedy, by what the schema holds: the parts' table (151), and 162's read of the parts standing on a thought. */
+const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_149 : hasPartsOn ? APPLY_149_MARK : APPLY_149_PARTS);
 /** The parts' table, where no ledger says whether its file is recorded: the migrator applies it and the files after it that the ledger does not record. */
 const APPLY_151 = "Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record.";
 /**
@@ -2734,7 +2790,10 @@ if (configFailed) {
                      (SELECT w.prosrc LIKE '%ob1:pass-settled-is-the-pass-to-reopen%' FROM pg_proc w WHERE w.oid = to_regprocedure('public.rebuild_derived(uuid, text, boolean, text[], boolean, boolean)')) AS reopens_settled,
                      -- The settled parts' table (SMD-4446), where its file is applied: that file last defines rebuild_derived, so 067's remedy names it there.
                      to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
-                     -- …and whether this role may read it: the server group's and the worker group's since 151. The census
+                     -- …and 162's read of the parts standing on a thought: where it stands, the partly settled file last
+                     -- defines thought_validity, and 067's remedy ends at it (SMD-4446 PR 3c-3, review pass 1).
+                     to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
+                     -- …and whether this role may read the parts' table: the server group's and the worker group's since 151. The census
                      -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
                      COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
                      -- …and the work claims, which place a waiting part behind a failed one. A server's role holds no SELECT
@@ -2756,7 +2815,7 @@ if (configFailed) {
                 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
                WHERE ns.nspname = 'public'
                  AND (p.proname IN ('update_thought', 'record_thought_entities', 'record_supersession_proposal', 'ob1_record_vector_lineage')
-                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
+                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
             const producersCurrent = bodies.records === true && Number(bodies.n) === 6 && bodies.trigger_on === true;
             const rebuildOlder = bodies.has_063 && [["ob1_record_derivation", bodies.marks_clear], ["record_supersession_proposal", bodies.replaces_stale], ["consolidation_candidates", bodies.yields_stale]].filter(([, ok]) => ok !== true).map(([name]) => name as string);
             const reopenOlder = bodies.has_067 && bodies.reopens_settled !== true;
@@ -2971,7 +3030,7 @@ if (configFailed) {
             } else if (reopenOlder) {
               add("lineage", "warn",
                   `every derived row has its lineage row, but rebuild_derived is from before 067 (063 re-applied by hand over it): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again (SMD-2297). ${coverage}`,
-                  ledgerRemedy("067", bodies.has_parts ? APPLY_067_PARTS : APPLY_067));
+                  ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on)));
             } else if (Number(c.lineage_pairs)) {
               // 070 (SMD-2313): a proposal standing on a lineage pair — judged
               // before 066, or recorded raw — is a reviewer's alone: a pending
@@ -3542,7 +3601,14 @@ if (configFailed) {
          * resting on it unknown, named in each answer's `unread`; thoughts itself faults the tool. Before 149 a skip;
          * the function missing where the ledger records 149, a failure, and where the role cannot read the ledger, a warning.
          * Since the stale parts' file (SMD-4446) the read reads a settled part's row by its part, so settled_parts is
-         * among the tables, where it stands; and a by-hand remedy for 149 names that file after it (APPLY_149_PARTS).
+         * among the tables, where it stands; and a by-hand remedy for 149 names the read's last definer the brain can
+         * take, alone: that file (APPLY_149_PARTS), or the partly settled file where 162's read stands
+         * (APPLY_149_MARK, PR 3c-3).
+         * Since that pull request's review pass 3 the row also asks whether the read under the partly settled mark
+         * can run, where thought_validity is the body that carries the mark (its sentinel): 162's function and the
+         * two helpers under it, each there and open to this role. With one away or closed the validity call still
+         * answers, with no mark, and fetch and the pages answer `settled: null`: pass 2 made that state quiet for
+         * the callers, and this row called it ok.
          */
         {
           const VALIDITY_TABLES = ["thoughts", "ob1_superseded_by", "supersession_proposals", "deliverable_events", "thought_facets", "derivations",
@@ -3550,30 +3616,48 @@ if (configFailed) {
           const vRows = await sql.unsafe(`
             SELECT to_regprocedure('public.thought_validity(uuid[])') IS NOT NULL AS has_fn,
                    to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
+                   to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
+                   COALESCE((SELECT p.prosrc LIKE '%ob1:partly-settled-sits-beside-the-state%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_mark,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS mark_read_missing,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f
+                          WHERE to_regprocedure('public.' || f) IS NOT NULL AND NOT has_function_privilege(to_regprocedure('public.' || f), 'EXECUTE')) AS mark_read_closed,
                    -- CASE, not OR: the text form raises for a table not there.
                    ARRAY(SELECT t FROM unnest(ARRAY[${VALIDITY_TABLES.map((t) => `'${t}'`).join(", ")}]) t
                           WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN false ELSE NOT has_table_privilege('public.' || t, 'SELECT') END) AS unreadable`)
-            .then((r) => r as { has_fn: boolean; has_parts: boolean; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const vl = Array.isArray(vRows) ? vRows[0] : null;
           if (!vl) {
             add("validity", "warn", `could not verify: ${(vRows as Error).message}`, "The check reads thought_validity and the tables it reads in public; the message says why it failed.");
           } else if (!vl.has_fn && ledger.has("149")) {
             // Recorded and not there (a --baseline adoption, a dropped function): the tool faults on every call (review pass 1).
-            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity tool faults on every call",
-                ledgerRemedy("149", vl.has_parts ? APPLY_149_PARTS : APPLY_149));
+            // The ledger records 149 here, so the remedy is the re-run, whatever the schema holds (review pass 3 of PR 3c-3:
+            // the by-hand text was built here and never shown).
+            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity tool faults on every call", REAPPLY);
           } else if (!vl.has_fn && ledgerPresent && !ledgerRead) {
             // Missing, and this role cannot read whether the ledger records 149: a warning, the remedy naming both.
             add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity tool faults until it is there`,
-                ledgerRemedy("149", vl.has_parts ? APPLY_149_PARTS : APPLY_149));
+                ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on)));
           } else if (!vl.has_fn) {
             add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity tool faults until it is");
           } else if (vl.unreadable.includes("thoughts")) {
             add("validity", "warn", "the server's role cannot SELECT thoughts: the validity tool faults", "Grant the server its read group (db/README.md, Grants).");
-          } else if (vl.unreadable.length) {
-            add("validity", "warn", `the server's role cannot SELECT ${vl.unreadable.join(", ")}: the validity read answers the axes resting on them unknown, naming them in unread`,
-                "Grant the server's role SELECT on them, if the read should see those records (db/README.md, Grants).");
           } else {
-            add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
+            // Two warnings that can hold at once, each said where it holds (review pass 4: the second stood behind
+            // the first as an else, so it was never said for a role that reads less than every table of the read,
+            // which the role db/README.md prescribes for a server is: capture and server, without three of them).
+            const missing = vl.mark_read_missing, closed = vl.mark_read_closed;
+            const tables = vl.unreadable.length
+              ? { what: `the server's role cannot SELECT ${vl.unreadable.join(", ")}: the validity read answers the axes resting on them unknown, naming them in unread`,
+                  remedy: "Grant the server's role SELECT on them, if the read should see those records (db/README.md, Grants)." }
+              : null;
+            const mark = vl.has_mark && (missing.length || closed.length)
+              ? { what: `the read under its partly settled mark cannot run: ${[missing.length ? `${missing.join(", ")} missing` : "", closed.length ? `${closed.join(", ")} closed to the server's role` : ""].filter(Boolean).join("; ")}. The validity tool answers partly settled not read, and fetch and the search and list pages answer settled: null`,
+                  remedy: [missing.length ? ledgerRemedy(MARK_READ_FILE.slice(0, 3), APPLY_MARK_READ) : "", closed.length ? GRANT_MARK_READ : ""].filter(Boolean).join(" ") }
+              : null;
+            if (tables && mark) add("validity", "warn", `${tables.what}; and ${mark.what}`, `${tables.remedy} ${mark.remedy}`);
+            else if (tables) add("validity", "warn", tables.what, tables.remedy);
+            else if (mark) add("validity", "warn", `thought_validity present, but ${mark.what}`, mark.remedy);
+            else add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
           }
         }
 

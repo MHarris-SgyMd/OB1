@@ -2666,7 +2666,9 @@ export const ROLE_GRANTS = Object.freeze({
     // accepted parts standing on a thought, which runs as the caller and reads
     // thoughts too (PR 3c);
     // preflight's lineage census and its proposals row; and
-    // thought_validity (154). The decision arrives with the
+    // thought_validity, which takes a part's lineage row by its part (154)
+    // and marks a thought with its accepted parts through 162's read (163,
+    // PR 3c-3). The decision arrives with the
     // ticket's later review surfaces, and 151 carries this grant to the roles
     // that hold the proposals' (SELECT and UPDATE both) so those surfaces need
     // no grant of their own. An accept reads both thoughts' texts, which is
