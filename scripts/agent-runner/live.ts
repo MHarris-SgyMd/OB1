@@ -59,9 +59,9 @@ export type LiveDeps = {
   /** The publish wiring (cut 3b-2b), given only to a run asked to publish (live-run.ts `--publish`). Without it a run that passes the gate is handed back with its branch unpushed, as before. */
   publish?: LivePublish;
   /**
-   * Step 0's reconcile runs at every tick (cut 3b-3d sets it, when live-run.ts runs it): a publish a retry may mend is
-   * then left owed, its claim held, for step 0 to retry (cut 3b-3c). Without it, nothing would retry it, so it is
-   * handed back as before (review pass 1).
+   * Step 0's reconcile runs at every tick: live-run.ts sets it, running step 0 before each --execute's run (cut 3b-3d).
+   * A publish a retry may mend is then left owed, its claim held, for step 0 to retry (cut 3b-3c). Without it, nothing
+   * would retry it, so it is handed back as before (review pass 1).
    */
   stepZero?: boolean;
 };
