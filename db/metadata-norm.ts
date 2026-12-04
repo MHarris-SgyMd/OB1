@@ -8,26 +8,29 @@
  *
  * One run:
  *   1. Reads its candidates, the newest first: thoughts whose `metadata.confidence` is a number below 0.7 (a JSON
- *      number, or a string that is one, spaces aside), that no pass wrote (`metadata.generated_by` unset), this script
- *      has not reviewed (`metadata.consolidation_reviewed` unset), and the extractor never tagged (no tags row in
- *      `derivations`: a captured row's type and topics are db/retag.ts's to mend). A row tiered restricted
- *      (`metadata.sensitivity_tier`, or the column where present) is not read.
- *   2. Judges each on what its prompt carries (its type, its topics and its first 4,000 characters) and its whole
- *      text: held back when the brain's sensitivity patterns rate it restricted, and marked so a run reads past it;
- *      refused when the egress gate refuses it. Both are read past, up to 500 candidates, so they never fill the batch.
- *   3. At each row's turn, reads it again and judges it again — a row restricted, edited or deleted since the batch was
- *      read is not sent as it was — then asks the brain's chat model (`--model`, else OB1_METADATA_MODEL) through the
- *      core's providerCall, which gates the call once more: its type (the core's five), its topics, a confidence and a
- *      reason, the row in an envelope the model is told to treat as data. At most `--max-calls` rows asked a run
- *      (100; 0 for no cap). A call that fails after its retries stops the run: the rest wait for the next.
- *   4. Writes through update_thought, guarded by the row's stamp. An answer of confidence above 0.8 that changes
- *      something material — another type, or topics where the row had none — writes `metadata.type` (the core's
- *      canonicalType of the answer: an alias resolved, a word outside the five kept as `type_raw` with the type
- *      `observation`; else the row's own word outside the five as `type_raw`, or none), the topics merged (at most 12),
- *      and `consolidation_reviewed`, `consolidation_model`, `consolidation_reason` and `consolidation_confidence`. Any
- *      other answer marks the row reviewed: `true` alone when nothing material changes, `"unsure"` with the confidence
- *      and reason for one of 0.8 or less, `"unread"` for one that is no JSON object — so no row is asked again and
- *      again. Then, on a brain that has `schemas/entity-extraction`'s `consolidation_log`, a row there for a change.
+ *      number, or a string that is one, plain spaces aside), that no pass wrote (`metadata.generated_by` unset), this
+ *      script has not reviewed (`metadata.consolidation_reviewed` unset), and the extractor never tagged or tried to (no
+ *      tags row in `derivations`, no `metadata_extraction_failed`: a captured row's type and topics are db/retag.ts's to
+ *      mend). A row tiered restricted (`metadata.sensitivity_tier`, or the column where present) is not read.
+ *   2. Judges each on what its prompt carries (its type and each topic cut to 64 characters, its text to 4,000) and its
+ *      whole text: held back when the brain's sensitivity patterns rate it restricted, and marked so a run reads past
+ *      it; refused when the egress gate refuses it, unmarked. Both are read past (500 candidates judged held or
+ *      sendable at most, 5,000 read with the refused), so they never fill the batch.
+ *   3. Asks the brain's chat model (`--model`, else OB1_METADATA_MODEL) for each through the core's
+ *      providerCallPrepared, which reads the row and judges it again inside the model's slot on every attempt — one
+ *      restricted, edited, tagged or deleted since the batch was read is not sent as it was — and gates the call once
+ *      more: its type (the core's five), its topics, a confidence and a reason, the row in an envelope the model is told
+ *      to treat as data. At most `--max-calls` rows asked a run (100; 0 for no cap). A failure that is the row's own (a
+ *      timeout, a prompt no context holds) marks it failed and the run goes on; one every row would meet stops the run.
+ *   4. Writes through update_thought, guarded by the row's stamp; a refusal other than a stale stamp or a deleted row
+ *      stops the run. An answer of confidence above 0.8 that changes something material — another type, or topics where
+ *      the row had none — writes `metadata.type` (the core's canonicalType of the answer: an alias resolved, a word
+ *      outside the five kept as `type_raw` with the type `observation`; else the row's own word outside the five as
+ *      `type_raw`, or none), the topics merged (at most 12), and `consolidation_reviewed`, `consolidation_model`,
+ *      `consolidation_reason` and `consolidation_confidence`. Any other answer marks the row: `true` alone when nothing
+ *      material changes, `"unsure"` with the confidence and reason for one of 0.8 or less, `"unread"` for one that is no
+ *      JSON object — so no row is asked again and again; an empty answer, the provider's, leaves it. Then, on a brain
+ *      that has `schemas/entity-extraction`'s `consolidation_log`, a row there for a change.
  *
  * `--dry-run` reads, judges and asks the model; nothing is written.
  *
@@ -39,7 +42,7 @@ import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
 import { workerIdentity, egressDescription, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
-import { providerCall, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
+import { providerCallPrepared, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { mayLeaveBox, type EgressSubject } from "../server-portable/egress.ts";
 import { reasoningOn } from "../server-portable/entities.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -50,12 +53,14 @@ import { canonicalType, THOUGHT_TYPES } from "../server-portable/thoughts.ts";
 /** The tiers held back: restricted alone, as the recipe held back (the maintainer's call, 2026-12-03). */
 export const HELD_TIERS: readonly string[] = ["restricted"];
 /**
- * The batch's default and ceiling, the rows asked a run by default, the characters of a row the prompt carries, the
- * confidence a candidate is below and an answer must be above, the candidates read at most to fill a batch, the topics a
- * row keeps (the recipe's cap), and the answer's token budget (none when the reasoning knob is on: it would cap the
- * thinking and the answer together, review pass 1).
+ * The batch's default and ceiling, the rows asked a run by default, the characters of a row's text the prompt carries
+ * and of its type and each topic (review pass 2: an import's long type or topic made a prompt no context held), the
+ * confidence a candidate is below and an answer must be above, the candidates judged at most to fill a batch and the
+ * candidates read at most counting the refused (review pass 2: refused rows, never marked, starved the rest), the
+ * topics a row keeps (the recipe's cap), and the answer's token budget (none when the reasoning knob is on: it would cap
+ * the thinking and the answer together, review pass 1).
  */
-export const LIMITS = { batch: 20, batchMax: 100, maxCalls: 100, perRow: 4_000, weakBelow: 0.7, applyAbove: 0.8, readMax: 500, topics: 12, answerTokens: 512 } as const;
+export const LIMITS = { batch: 20, batchMax: 100, maxCalls: 100, perRow: 4_000, perWord: 64, weakBelow: 0.7, applyAbove: 0.8, readMax: 500, refusedMax: 5_000, topics: 12, answerTokens: 512 } as const;
 /** The door this script writes through (thought_audit.origin), and the recipe's consolidation_log operation. */
 export const VIA = "db/metadata-norm.ts";
 export const OPERATION = "metadata_quality";
@@ -111,17 +116,25 @@ export function stringList(v: unknown, max: number = LIMITS.topics): string[] {
 
 export type Answer = { type: string; typeRaw: string | null; topics: string[]; confidence: number; reason: string };
 
-/** The JSON object an answer holds: the whole text, a fenced block, or the first `{` to the last `}` around prose. */
+/**
+ * The JSON object an answer holds: the whole text, or what follows a reasoning block's `</think>` (each, the first
+ * first, as lint-sweep reads it: review pass 2, a model that leaves its reasoning in the answer), each read whole, then
+ * as a fenced block, then from its first `{` to its last `}` around prose.
+ */
 function jsonObjectOf(text: string): Record<string, unknown> | null {
-  const trimmed = text.trim();
-  const fenced = /```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/.exec(trimmed);
-  const open = trimmed.indexOf("{"), close = trimmed.lastIndexOf("}");
-  for (const candidate of [trimmed, fenced?.[1], open >= 0 && close > open ? trimmed.slice(open, close + 1) : undefined]) {
-    if (candidate === undefined) continue;
-    try {
-      const parsed: unknown = JSON.parse(candidate.trim());
-      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-    } catch { /* the next reading */ }
+  const parts = [text];
+  for (let at = text.indexOf("</think>"); at >= 0; at = text.indexOf("</think>", at + 1)) parts.push(text.slice(at + "</think>".length));
+  for (const part of parts) {
+    const trimmed = part.trim();
+    const fenced = /```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/.exec(trimmed);
+    const open = trimmed.indexOf("{"), close = trimmed.lastIndexOf("}");
+    for (const candidate of [trimmed, fenced?.[1], open >= 0 && close > open ? trimmed.slice(open, close + 1) : undefined]) {
+      if (candidate === undefined) continue;
+      try {
+        const parsed: unknown = JSON.parse(candidate.trim());
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+      } catch { /* the next reading */ }
+    }
   }
   return null;
 }
@@ -178,6 +191,7 @@ const CONFIDENCE_SQL = `CASE WHEN jsonb_typeof(metadata->'confidence') = 'number
 const candidateSql = (hasColumn: boolean) => `jsonb_typeof(metadata) = 'object'
         AND metadata->>'generated_by' IS NULL AND metadata->>'consolidation_reviewed' IS NULL
         AND (${CONFIDENCE_SQL}) < ${LIMITS.weakBelow}${tierExcluded(hasColumn, "$1")}
+        AND metadata->>'metadata_extraction_failed' IS NULL
         AND NOT EXISTS (SELECT 1 FROM derivations d WHERE d.artifact_kind = 'metadata' AND d.artifact_id = thoughts.id AND d.produced_by = 'metadata')`;
 const COLUMNS = `thoughts.id::text AS id, left(content, ${LIMITS.perRow}) AS content, metadata, octet_length(content) AS bytes,
             COALESCE(updated_at, created_at)::text AS stamp, created_at::text AS at`;
@@ -220,7 +234,7 @@ export const rowSubject = (content: string, metadata: Record<string, unknown>, a
 });
 
 /** The prompt a row's call sends: its type, its topics and its text. */
-const promptOf = (r: Candidate) => buildUserPrompt(r.content, currentType(r.metadata) || "(none)", stringList(r.metadata.topics));
+const promptOf = (r: Candidate) => buildUserPrompt(r.content, (currentType(r.metadata) || "(none)").slice(0, LIMITS.perWord), stringList(r.metadata.topics).map((w) => w.slice(0, LIMITS.perWord)));
 
 type Verdict = "send" | "held" | "refused";
 
@@ -260,12 +274,11 @@ async function withProviderRetry<T>(label: string, tries: { n: number }, fn: () 
 
 type ChatCompletion = { choices?: { message?: { content?: string } }[] };
 
-async function classify(cfg: EmbedConfig, model: string, user: string, subject: EgressSubject, id: string, tries: { n: number }): Promise<string> {
-  const budget = reasoningOn(cfg) ? {} : { max_tokens: LIMITS.answerTokens };
-  const body = { model, ...budget, temperature: 0.1, ...cfg.metadataReasoning, messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: user }] };
-  const d = await withProviderRetry(`thought ${id}`, tries, () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, [subject]));
-  return d.choices?.[0]?.message?.content ?? "";
-}
+/** The chat body for a prompt: no token budget with the reasoning knob on. */
+const bodyFor = (cfg: EmbedConfig, model: string, user: string) => ({
+  model, ...(reasoningOn(cfg) ? {} : { max_tokens: LIMITS.answerTokens }), temperature: 0.1, ...cfg.metadataReasoning,
+  messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: user }],
+});
 
 /**
  * What to say when the egress policy refuses every candidate: under deny, the term that lets the rows out (the worker
@@ -306,16 +319,16 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   const worded = await wordedConfidences(sql);
   if (worded > 0) console.log(`  ${worded} row(s) carry a confidence that is no number (a word, as the ChatGPT import writes it): no candidates`);
 
-  // The batch: candidates read a page at a time, each judged, until the batch is full, the candidates end, or
-  // LIMITS.readMax are read — so rows held back or refused never fill it.
+  // The batch: candidates read a page at a time, each judged, until the batch is full, the candidates end, LIMITS.readMax
+  // are judged held or sendable, or LIMITS.refusedMax are read in all — so rows held back or refused never fill it.
   const leaves = (s: EgressSubject) => mayLeaveBox(s, cfg.chat, cfg.egress).allowed;
   const batch: Candidate[] = [];
   const heldRows: Candidate[] = [];
   let read = 0, refused = 0;
   let ended = false;
   let after: { at: string | null; id: string } | null = null;
-  while (batch.length < args.limit && read < LIMITS.readMax) {
-    const page = await readCandidates(sql, hasColumn, Math.min(LIMITS.readMax - read, Math.max(args.limit * 2, 20)), after);
+  while (batch.length < args.limit && read - refused < LIMITS.readMax && read < LIMITS.refusedMax) {
+    const page = await readCandidates(sql, hasColumn, Math.min(LIMITS.refusedMax - read, Math.max(args.limit * 2, 20)), after);
     if (page.length === 0) {
       ended = true;
       break;
@@ -332,8 +345,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     }
   }
   console.log(`  candidates: ${read} read, ${batch.length} to classify${heldRows.length ? `, ${heldRows.length} held back (the sensitivity patterns rate them restricted)` : ""}${refused ? `, ${refused} the egress policy keeps on the box` : ""}`);
-  if (!ended && batch.length < args.limit && read >= LIMITS.readMax) {
-    console.error(`  the read stopped at ${LIMITS.readMax} candidates: older candidates were not read this run`);
+  if (!ended && batch.length < args.limit) {
+    console.error(`  the read stopped at ${read} candidates (${LIMITS.readMax} judged, or ${LIMITS.refusedMax} read with the refused): older candidates were not read this run`);
   }
 
   const store = args.dryRun ? null : new SqlStore(url, { max: 1 });
@@ -341,8 +354,12 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   let asked = 0, changed = 0, reviewed = 0, unsure = 0, marked = 0, errors = 0, stale = 0, gone = 0, refusedLate = 0, heldLate = 0;
   const tries = { n: 0 };
   let capped = false, stopped = false;
-  /** A patch through update_thought, with the row's stamp: "ok", or what stopped it (said). */
-  const write = async (r: Candidate, patch: Record<string, unknown>): Promise<"ok" | "skip"> => {
+  /**
+   * A patch through update_thought, with the row's stamp: "ok"; "skip" for a row changed or deleted meanwhile; "stop"
+   * for a refusal or a throw, which every write would meet (a privilege, the function's signature): the run stops
+   * rather than ask the model for answers it cannot write (review pass 2).
+   */
+  const write = async (r: Candidate, patch: Record<string, unknown>): Promise<"ok" | "skip" | "stop"> => {
     if (!store) return "ok";
     try {
       const w = await store.updateThought({ id: r.id, metadataPatch: patch, ifUnchangedSince: r.stamp, actor });
@@ -355,78 +372,123 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
         console.error(`  ${r.id}: deleted since it was read: not written`);
       } else {
         errors++;
-        console.error(`  ${r.id}: update_thought refused (${w.error})`);
+        stopped = true;
+        console.error(`  ${r.id}: update_thought refused (${w.error}): the run stops`);
+        return "stop";
       }
     } catch (e) {
       errors++;
-      console.error(`  ${r.id}: the write failed: ${(e as Error).message.split("\n")[0]}`);
+      stopped = true;
+      console.error(`  ${r.id}: the write failed: ${(e as Error).message.split("\n")[0]}: the run stops`);
+      return "stop";
     }
     return "skip";
   };
   try {
     // Rows the patterns hold back are marked, so the next run reads past them (review pass 1: 500 of them starved every
     // older candidate); clear the key to have one judged again.
-    for (const r of heldRows) if ((await write(r, { consolidation_reviewed: "held" })) === "ok") marked++;
+    for (const r of heldRows) {
+      const w = await write(r, { consolidation_reviewed: "held" });
+      if (w === "ok") marked++;
+      if (w === "stop") break;
+    }
     for (const queued of batch) {
+      if (stopped) break;
       if (args.maxCalls > 0 && asked >= args.maxCalls) {
         capped = true;
         break;
       }
-      // Read and judged again at its turn: the batch was judged as it was read, maybe minutes ago (review pass 1).
-      const r = await readAgain(sql, hasColumn, queued.id);
-      if (!r) {
-        gone++;
-        console.log(`  ${queued.id}: no longer a candidate (restricted, reviewed, tagged or deleted since it was read): not sent`);
-        continue;
-      }
-      const verdict = (await judge(sql, [r], leaves, keyName)).get(r.id);
-      if (verdict === "held") {
-        heldLate++;
-        if ((await write(r, { consolidation_reviewed: "held" })) === "ok") marked++;
-        continue;
-      }
-      if (verdict === "refused") {
-        refusedLate++;
-        continue;
-      }
-      const oldType = currentType(r.metadata);
-      const oldTopics = stringList(r.metadata.topics);
+      // Read and judged again inside the model's slot, on every attempt, retries included: the batch was judged as it
+      // was read, maybe minutes ago (review pass 1), and a slot's wait or a retry's pause is minutes more (review pass 2).
+      let r: Candidate | null = null;
+      let late: "gone" | "held" | "refused" | null = null;
+      const prepare = async () => {
+        r = await readAgain(sql, hasColumn, queued.id);
+        if (!r) {
+          late = "gone";
+          return null;
+        }
+        const verdict = (await judge(sql, [r], leaves, keyName)).get(r.id);
+        late = verdict === "send" ? null : (verdict ?? "refused");
+        return late ? null : { body: bodyFor(cfg, model, promptOf(r)), subjects: [rowSubject(promptOf(r), r.metadata, keyName)] };
+      };
       asked++;
-      let answer: Answer | null;
+      let content: string;
       try {
-        answer = readAnswer(await classify(cfg, model, promptOf(r), rowSubject(promptOf(r), r.metadata, keyName), r.id, tries));
+        const d = await withProviderRetry(`thought ${queued.id}`, tries, () => providerCallPrepared<ChatCompletion>(cfg, "/chat/completions", model, "retag", prepare));
+        content = d === null ? "" : (d.choices?.[0]?.message?.content ?? "");
       } catch (e) {
         if ((e as { kind?: string }).kind === "egress") {
           refusedLate++;
           continue;
         }
+        const failed = r as Candidate | null;
+        if (classifyError(e) === "thought" && failed) {
+          // This row's own (a timeout, a prompt no context holds, a content filter): marked, and the run goes on, rather
+          // than stop every run at this row (review pass 2).
+          errors++;
+          console.error(`  ${queued.id}: the model failed on this row: ${(e as Error).message.split("\n")[0]}: marked failed, not asked again`);
+          if ((await write(failed, { consolidation_reviewed: "failed", consolidation_model: model, consolidation_reason: (e as Error).message.split("\n")[0].slice(0, 200) })) === "stop") break;
+          continue;
+        }
         // A call that failed after its retries, or one no retry mends (a 4xx): the next would too (review pass 1).
         errors++;
         stopped = true;
-        console.error(`  ${r.id}: the model failed: ${(e as Error).message.split("\n")[0]}; the run stops, the rest left for the next`);
+        console.error(`  ${queued.id}: the model failed: ${(e as Error).message.split("\n")[0]}; the run stops, the rest left for the next`);
         break;
       }
+      const lateWhy = late as "gone" | "held" | "refused" | null;
+      if (lateWhy === "gone") {
+        asked--;
+        gone++;
+        console.log(`  ${queued.id}: no longer a candidate (restricted, reviewed, tagged or deleted since it was read): not sent`);
+        continue;
+      }
+      if (lateWhy === "held" && r) {
+        asked--;
+        heldLate++;
+        const w = await write(r, { consolidation_reviewed: "held" });
+        if (w === "ok") marked++;
+        if (w === "stop") break;
+        continue;
+      }
+      if (lateWhy === "refused") {
+        asked--;
+        refusedLate++;
+        continue;
+      }
+      const row = r as Candidate | null;
+      if (!row) continue;
+      if (content.trim() === "") {
+        // No answer at all is the provider's, not the row's: said, not marked (review pass 2).
+        errors++;
+        console.error(`  ${row.id}: the model's answer is empty: not marked, asked again next run`);
+        continue;
+      }
+      const oldType = currentType(row.metadata);
+      const oldTopics = stringList(row.metadata.topics);
+      const answer = readAnswer(content);
       if (!answer) {
         errors++;
-        console.error(`  ${r.id}: the model's answer is no JSON object: marked unread, not asked again`);
-        await write(r, { consolidation_reviewed: "unread", consolidation_model: model });
+        console.error(`  ${row.id}: the model's answer is no JSON object: marked unread, not asked again`);
+        await write(row, { consolidation_reviewed: "unread", consolidation_model: model });
         continue;
       }
       if (answer.confidence <= LIMITS.applyAbove) {
-        console.log(`  ${r.id}: left as it is, marked unsure (the answer's confidence ${answer.confidence} is not above ${LIMITS.applyAbove})`);
-        if ((await write(r, { consolidation_reviewed: "unsure", consolidation_model: model, consolidation_confidence: answer.confidence, consolidation_reason: answer.reason })) === "ok") unsure++;
+        console.log(`  ${row.id}: left as it is, marked unsure (the answer's confidence ${answer.confidence} is not above ${LIMITS.applyAbove})`);
+        if ((await write(row, { consolidation_reviewed: "unsure", consolidation_model: model, consolidation_confidence: answer.confidence, consolidation_reason: answer.reason })) === "ok") unsure++;
         continue;
       }
       const material = isMaterial(oldType, oldTopics, answer);
       const topics = stringList([...oldTopics, ...answer.topics]);
-      const typeRaw = typeRawFor(r.metadata, answer);
+      const typeRaw = typeRawFor(row.metadata, answer);
       const patch: Record<string, unknown> = material
         ? { type: answer.type, type_raw: typeRaw, topics, consolidation_reviewed: true, consolidation_model: model, consolidation_reason: answer.reason, consolidation_confidence: answer.confidence }
         : { consolidation_reviewed: true };
       console.log(material
-        ? `  ${r.id}: ${oldType || "(no type)"} → ${answer.type}${typeRaw ? ` (${typeRaw})` : ""}; topics ${JSON.stringify(oldTopics)} → ${JSON.stringify(topics)} (confidence ${answer.confidence}: ${answer.reason})`
-        : `  ${r.id}: nothing material to change; marked reviewed`);
-      if ((await write(r, patch)) !== "ok") continue;
+        ? `  ${row.id}: ${oldType || "(no type)"} → ${answer.type}${typeRaw ? ` (${typeRaw})` : ""}; topics ${JSON.stringify(oldTopics)} → ${JSON.stringify(topics)} (confidence ${answer.confidence}: ${answer.reason})`
+        : `  ${row.id}: nothing material to change; marked reviewed`);
+      if ((await write(row, patch)) !== "ok") continue;
       if (!material) {
         reviewed++;
         continue;
@@ -435,10 +497,10 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       if (hasLog && store) {
         try {
           const details = { old_type: oldType, new_type: answer.type, type_raw: typeRaw, old_topics: oldTopics, new_topics: topics, confidence: answer.confidence, reason: answer.reason, model, via: VIA };
-          await sql`INSERT INTO public.consolidation_log (operation, survivor_id, details) VALUES (${OPERATION}, ${r.id}::uuid, ${details}::jsonb)`;
+          await sql`INSERT INTO public.consolidation_log (operation, survivor_id, details) VALUES (${OPERATION}, ${row.id}::uuid, ${details}::jsonb)`;
         } catch (e) {
           // Non-fatal, as the recipe's was: the change stands.
-          console.error(`  ${r.id}: consolidation_log not written: ${(e as Error).message.split("\n")[0]}`);
+          console.error(`  ${row.id}: consolidation_log not written: ${(e as Error).message.split("\n")[0]}`);
         }
       }
     }
@@ -452,7 +514,9 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     `${capped ? ` (the cap of ${args.maxCalls} rows reached)` : ""}${stopped ? " (stopped at a failed call)" : ""}${args.dryRun ? "; --dry-run: nothing written" : ""}`);
   if (batch.length === 0 && refused > 0) {
     console.error(`  ${refusalAdvice(cfg, keyName)}`);
-    return 1;
+    // A failure only where nothing can leave until someone sets a term: deny with no allow term at all. A policy that
+    // refuses the remaining rows, as it is set to, is no failure every run (review pass 2).
+    if (cfg.egress.mode === "deny" && cfg.egress.allow.length === 0) return 1;
   }
   if (batch.length === 0 && heldRows.length === 0) console.log("  nothing to classify");
   return errors > 0 ? 1 : 0;

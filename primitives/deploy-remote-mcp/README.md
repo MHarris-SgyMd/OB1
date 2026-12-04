@@ -94,9 +94,11 @@ From the checkout, with the environment on the command (or in a file your proces
 
 ```bash
 SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
-MCP_ACCESS_KEYS='cron:write:paste-the-hash-here' \
-PORT=8787 bun --no-install integrations/<name>/index.ts
+AUDITOR_ACCESS_KEYS='cron:write:paste-the-hash-here' \
+PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts
 ```
+
+The auditor, the one server left in the table above, reads its keys from `AUDITOR_ACCESS_KEYS`; a server that reads `MCP_ACCESS_KEYS` takes the same line there (no such server is left under `integrations/` since SMD-3319).
 
 `SUPABASE_URL` carries the Postgres connection string (the SQL shim, `compat/supabase-sql`, keeps supabase-js's variable names so the vendored code does not change), and `SUPABASE_SERVICE_ROLE_KEY` may be left unset. Bun prints its start line, `Started development server: http://localhost:8787` (`Started server:` under `NODE_ENV=production`). The server's README names its routes under that root, and what its callers send.
 
@@ -120,7 +122,7 @@ Pull the checkout, install again in case the pins moved, and restart the process
 ```bash
 git pull
 (cd integrations && bun install)
-PORT=8787 … bun --no-install integrations/<name>/index.ts
+PORT=8787 … bun --no-install recipes/editorial-policy/auditor/index.ts
 ```
 
 The URL and access key stay the same, so its callers need no change. If the server's tables changed, its README says what to re-run.

@@ -7439,7 +7439,7 @@ bun metadata-norm.ts --url postgres://… --dry-run          # what a run would 
 bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-typed
 bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on rows asked
 #   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 a batch done, or nothing to classify · 1 a model call failed (the run stops there), an answer was no JSON, a write failed, or the egress gate refused every candidate · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
+#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row's model call or answer failed (the row marked, or for an empty answer left), a call every row would fail (the run stops there), update_thought refused a write for a reason other than a stale stamp or a deleted row (the run stops there), or, under deny with no allow term at all, the gate refused every candidate · 2 usage, the URL, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list, or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
@@ -7451,12 +7451,14 @@ plan. One run re-types a batch:
   number below 0.7 (a JSON number, or a string that is one with plain spaces
   around it), that no pass wrote (`metadata.generated_by` unset), no run
   reviewed (`metadata.consolidation_reviewed` unset), and the extractor never
-  tagged (no tags row in `derivations`: a captured row's type and topics are
+  tagged or tried to (no tags row in `derivations`, no
+  `metadata_extraction_failed`): a captured row's type and topics are
   `db/retag.ts`'s to mend, and a captured row's own `confidence`, such as the
-  adaptive-capture plugin's 0–10 score, is no import's). The ChatGPT import
-  writes its confidence as a word (`firm`, `tentative`), which is no candidate;
-  a run counts such rows and says so. The recipe's other clause, importance at
-  its default, matched every row and went with importance (SMD-3661).
+  adaptive-capture plugin's 0–10 score, is no import's. A run counts the rows
+  whose confidence is no readable number (the ChatGPT import's words, `firm`
+  and `tentative`, among them) and says so. The recipe's other clause,
+  importance at its default, matched every row and went with importance
+  (SMD-3661).
 - **Held back:** a row tiered restricted, by `metadata.sensitivity_tier` or the
   `schemas/enhanced-thoughts` column where present, is not read. One the brain's
   sensitivity patterns rate restricted, over what its prompt carries (its type,
@@ -7466,27 +7468,35 @@ plan. One run re-types a batch:
   maintainer's call, 2026-12-03).
 - **Left out by the gate:** a row the egress gate refuses, on what its prompt
   carries or on its whole text (a writer's marker anywhere in a thought, or in
-  its type or topics, is the thought's). Held and refused rows are read past,
-  up to 500 candidates, so they never fill the batch; a run that stops reading
-  there says so. With every candidate refused, nothing is sent and the run exits
-  1: under deny it names `actor:<the worker key's name>` for `OB1_EGRESS_ALLOW`,
-  and the local knob only for an endpoint on this box; under allow, it says the
-  deny terms are working as set.
-- **Judged again at its turn:** each row is read and judged again just before
-  its call, so one restricted, edited, tagged or deleted since the batch was
-  read is not sent as it was.
-- **The model**, asked once a row through `providerCall` (kind `retag`, the
-  row's own metadata, the worker key as `actor`), at most `--max-calls` rows a
-  run: the row's type, its topics, a confidence and a reason, the row's text in
-  an envelope the model is told to treat as data. The prompt offers the core's
-  five types; the answer — JSON, fenced or in prose, its confidence a number or
-  a numeric string — goes through the core's `canonicalType`, so an alias
-  resolves (`todo` is `task`) and a word outside the five is recorded as
-  `observation`, the word kept as `type_raw`. Importance is no longer asked. A
-  call that fails after its retries (5, 15 and 45 s for a transient fault), or
-  one no retry mends (a 401), stops the run: the rest wait for the next.
+  its type or topics, is the thought's). It is not marked, since a policy can
+  change. Held and refused rows are read past — up to 500 candidates judged
+  held or sendable, and up to 5,000 read with the refused — so they never fill
+  the batch; a run that stops reading there says so. With every candidate
+  refused, nothing is sent and the run says so: under deny it names
+  `actor:<the worker key's name>` for `OB1_EGRESS_ALLOW` and offers the
+  endpoint's local knob, to be used only if the endpoint runs on this box;
+  under allow, it says the deny terms are working as set. It fails only under
+  deny with no allow term set at all.
+- **The model**, asked once a row through the core's `providerCallPrepared`
+  (kind `retag`, the row's own metadata, the worker key as `actor`), at most
+  `--max-calls` rows a run: the row's type, its topics, a confidence and a
+  reason. The prompt carries the row's type and each topic cut to 64 characters
+  and its text cut to 4,000, the text in an envelope the model is told to treat
+  as data, and offers the core's five types. Inside the model's slot, on every
+  attempt, retries included, the row is read and judged again, so one
+  restricted, edited, tagged or deleted since the batch was read is not sent as
+  it was. The answer — JSON, whole, fenced, after a reasoning block's
+  `</think>`, or in prose; its confidence a number or a numeric string — goes
+  through the core's `canonicalType`, so an alias resolves (`todo` is `task`)
+  and a word outside the five is recorded as `observation`, the word kept as
+  `type_raw`. Importance is no longer asked. A failure that is the row's own (a
+  timeout, a prompt the model's context cannot hold) marks it
+  `consolidation_reviewed: "failed"` and the run goes on; one every row would
+  meet (a fault still there after its retries, 5, 15 and 45 s, or one no retry
+  mends, such as a 401) stops the run, the rest waiting for the next.
 - **The write**, through `update_thought` with the row's stamp, so a row changed
-  while the model ran (an edit, or another run) is not written. An answer of
+  while the model ran (an edit, or another run) is not written; a refusal for
+  any other reason stops the run, since every write would meet it. An answer of
   confidence above 0.8 that changes something material (another type, or topics
   where the row had none) writes `metadata.type`, `type_raw` (the answer's word,
   else the row's own word outside the five, else none, clearing an older one),
@@ -7496,7 +7506,8 @@ plan. One run re-types a batch:
   `consolidation_reviewed: true` alone when nothing material changes;
   `"unsure"`, with the confidence and reason, for one of 0.8 or less (the recipe
   left it to be asked again, and a schedule asked the same rows every run);
-  `"unread"` for an answer that is no JSON object. The worker key (or
+  `"unread"` for an answer that is no JSON object. An empty answer is the
+  provider's: said, and the row left for the next run. The worker key (or
   `metadata-norm`) is the actor and this script the door; as for every `db/`
   script, the database URL is the authority, and a read-scoped worker key writes
   too, where the vendored worker took only a dry run from it. On a brain that

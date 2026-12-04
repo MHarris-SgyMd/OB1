@@ -78,7 +78,7 @@ Then, from a checkout:
 (cd integrations && bun install)   # once: the pinned hono and zod the servers import
 
 SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
-MCP_ACCESS_KEYS='laptop:write:<sha256-of-your-key>' \
+AUDITOR_ACCESS_KEYS='laptop:write:<sha256-of-your-key>' \
 PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts   # a recipe or integration
 ```
 

@@ -40087,6 +40087,8 @@ if (want("53")) {
       ["zqmnlesson", { type: "observation", topics: ["y"], confidence: 0.95, reason: "an observation" }],
       ["zqmnprose", 'Sure! Here is the JSON: ```json\n{"type": "idea", "topics": ["shed"], "confidence": "0.95", "reason": "a shed"}\n```'],
       ["zqmnjunk", "this is no JSON"],
+      ["zqmnthink", '<think>maybe {"type": "task"} or not</think>\n{"type": "idea", "topics": ["think"], "confidence": 0.95, "reason": "after thinking"}'],
+      ["zqmnempty", ""],
     ];
     /** Run once, before the stub's next chat answer: a write made while a run waits on its model. */
     let beforeAnswer: (() => Promise<void>) | null = null;
@@ -40103,6 +40105,8 @@ if (want("53")) {
         const prompt = String(body.messages?.at(-1)?.content ?? "");
         chatPrompts.push(prompt);
         if (refuseAll) return Response.json({ error: "bad key" }, { status: 401 });
+        // One row's own failure: a prompt the model's context cannot hold.
+        if (prompt.includes("zqmncontext")) return Response.json({ error: "This model's maximum context length is 8192 tokens" }, { status: 400 });
         const hook = beforeAnswer;
         beforeAnswer = null;
         if (hook) await hook();
@@ -40147,13 +40151,14 @@ if (want("53")) {
         tagged: await plant("zqmn tagged row zqmnalias — the extractor tagged it", { type: "idea", confidence: 0.5 }, 1),
         generated: await plant("zqmn generated row zqmnalias — a pass's summary", { type: "observation", confidence: 0.5, generated_by: "some-pass" }, 1),
         reviewed: await plant("zqmn reviewed row zqmnalias — done before", { type: "observation", confidence: 0.5, consolidation_reviewed: true }, 1),
+        fellBack: await plant("zqmn fell-back row zqmnalias — a capture whose extraction fell back", { type: "observation", confidence: 0, metadata_extraction_failed: "egress_denied" }, 1),
       };
       // The extractor's tags row: a captured row's type and topics are db/retag.ts's, never this script's (review pass 1).
       await sql`INSERT INTO derivations (artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe)
                 VALUES ('metadata', ${ids.tagged}::uuid, ARRAY[${ids.tagged}::uuid], ARRAY['fp'], 'metadata', '{"deterministic": false, "model": "stub-classifier", "prompt_version": 1}')`;
       const textOf = new Map((await sql`SELECT id::text AS id, content FROM thoughts WHERE id = ANY(${sql.array(Object.values(ids), "TEXT")}::uuid[])` as { id: string; content: string }[]).map((r) => [r.id, r.content]));
       const sentRows = [ids.alias, ids.word, ids.same, ids.unsure, ids.long];
-      const leftRows = [ids.strong, ids.worded, ids.wideSpace, ids.restricted, ids.patterned, ids.topicSecret, ids.tagged, ids.generated, ids.reviewed];
+      const leftRows = [ids.strong, ids.worded, ids.wideSpace, ids.restricted, ids.patterned, ids.topicSecret, ids.tagged, ids.generated, ids.reviewed, ids.fellBack];
       const inPrompts = (id: string) => chatPrompts.some((p) => p.includes(String(textOf.get(id)).slice(0, 40)));
       const name = (id: string) => Object.entries(ids).find(([, v]) => v === id)?.[0];
 
@@ -40164,8 +40169,8 @@ if (want("53")) {
         `under the default deny nothing leaves and the run fails, naming the term and the local knob only for an endpoint on this box (exit ${denied.code}, ${chatReqs} request(s): ${denied.stderr.trim().slice(-220)})`);
       chatReqs = 0;
       const allDenied = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmn" }, "--dry-run");
-      assert(allDenied.code === 1 && chatReqs === 0 && /deny terms \(OB1_EGRESS_DENY\) keep every candidate on the box, as they are set to/.test(allDenied.stderr) && !/declare it local/.test(allDenied.stderr),
-        `under allow, deny terms refusing every row are said to work as set, with no advice to go around them (review pass 1; exit ${allDenied.code}: ${allDenied.stderr.trim().slice(-200)})`);
+      assert(allDenied.code === 0 && chatReqs === 0 && /deny terms \(OB1_EGRESS_DENY\) keep every candidate on the box, as they are set to/.test(allDenied.stderr) && !/declare it local/.test(allDenied.stderr),
+        `under allow, deny terms refusing every row are said to work as set, with no advice to go around them, and the run does not fail: the policy is doing its job (review passes 1, 2; exit ${allDenied.code}: ${allDenied.stderr.trim().slice(-200)})`);
 
       // ── A dry run: the candidates the model sees, nothing written ──
       chatReqs = 0; chatPrompts = [];
@@ -40173,7 +40178,7 @@ if (want("53")) {
       assert(dry.code === 0 && chatReqs === sentRows.length && sentRows.every(inPrompts) && /2 held back/.test(dry.stdout) && /would change 2, would mark 1 reviewed and 2 unsure, would mark 2 held/.test(dry.stdout),
         `a dry run asks the model once for each weak row — a numeric confidence and one written as a string — holds back the patterned rows, and says what it would do (exit ${dry.code}, ${chatReqs} request(s), missing ${sentRows.filter((id) => !inPrompts(id)).map(name).join(", ") || "none"}: ${dry.stdout.trim().slice(-220)})`);
       assert(leftRows.every((id) => !inPrompts(id)) && chatPrompts.every((p) => !p.includes("hunter2")),
-        `…and not the confident row, a confidence in words or with a wide space, a restricted row, the patterned ones (one by its text, one by a topic the prompt would carry), an extractor-tagged one, a pass's own or one reviewed before (sent: ${leftRows.filter(inPrompts).map(name).join(", ") || "none"})`);
+        `…and not the confident row, a confidence in words or with a wide space, a restricted row, the patterned ones (one by its text, one by a topic the prompt would carry), an extractor-tagged one, a capture whose extraction fell back, a pass's own or one reviewed before (sent: ${leftRows.filter(inPrompts).map(name).join(", ") || "none"})`);
       assert(/2 row\(s\) carry a confidence that is no number/.test(dry.stdout), `…and says how many rows carry a confidence in words, which are no candidates (${dry.stdout.split("\n").find((l) => /no number/.test(l))})`);
       assert((await meta(ids.alias))?.consolidation_reviewed === undefined && (await meta(ids.patterned))?.consolidation_reviewed === undefined, "…and writes nothing");
       assert(chatPrompts.every((p) => !p.includes("zqmnstop")) && chatPrompts.some((p) => p.includes("the far rows again")),
@@ -40240,22 +40245,41 @@ if (want("53")) {
       const retype = await plant("zqmn retype row zqmnretype — sort the seed packets", { type: "observation", type_raw: "musing", confidence: 0.5 }, 0);
       const lesson = await plant("zqmn lesson row zqmnlesson — never plant mint in the bed", { type: "lesson", confidence: 0.5 }, 0);
       const prose = await plant("zqmn prose row zqmnprose — mend the shed door", { type: "observation", confidence: 0.5 }, 0);
+      const think = await plant("zqmn think row zqmnthink — a thought a reasoning model weighs", { type: "observation", confidence: 0.5 }, 0);
       const typed = await norm(local);
-      const [rt, ls, pr] = [await meta(retype), await meta(lesson), await meta(prose)];
-      assert(typed.code === 0 && rt?.type === "task" && rt.type_raw === null && ls?.type === "observation" && ls.type_raw === "lesson" && pr?.type === "idea" && pr.consolidation_confidence === 0.95,
-        `a re-type clears a type_raw left from the old type, keeps a row's own word outside the five, and reads a JSON answer wrapped in prose, its confidence a string (review pass 1; exit ${typed.code}: ${JSON.stringify({ rt: [rt?.type, rt?.type_raw], ls: [ls?.type, ls?.type_raw], pr: [pr?.type, pr?.consolidation_confidence] })})`);
+      const [rt, ls, pr, th] = [await meta(retype), await meta(lesson), await meta(prose), await meta(think)];
+      assert(typed.code === 0 && rt?.type === "task" && rt.type_raw === null && ls?.type === "observation" && ls.type_raw === "lesson" && pr?.type === "idea" && pr.consolidation_confidence === 0.95 && th?.type === "idea",
+        `a re-type clears a type_raw left from the old type, keeps a row's own word outside the five, reads a JSON answer wrapped in prose, its confidence a string, and one after a reasoning block's </think> (review passes 1, 2; exit ${typed.code}: ${JSON.stringify({ rt: [rt?.type, rt?.type_raw], ls: [ls?.type, ls?.type_raw], pr: [pr?.type, pr?.consolidation_confidence], th: th?.type })})`);
+
+      // ── One row's own failure is marked and the run goes on; an empty answer is not marked; a long type is cut ──
+      const context = await plant("zqmn context row zqmncontext — a row the model's context cannot hold", { type: "observation", confidence: 0.5 }, 0);
+      const empty = await plant("zqmn empty row zqmnempty — a row the model answers with nothing", { type: "observation", confidence: 0.5 }, 1);
+      const wide = await plant("zqmn wide-type row zqmnwide — an import's long type", { type: `zqmnwidetype${"w".repeat(300)}`, confidence: 0.5 }, 2);
+      chatReqs = 0; chatPrompts = [];
+      const failing = await norm(local, "--limit", "3");
+      const [cx, em] = [await meta(context), await meta(empty)];
+      assert(failing.code === 1 && chatReqs === 3 && cx?.consolidation_reviewed === "failed" && /marked failed, not asked again/.test(failing.stderr) && !/the run stops/.test(failing.stderr),
+        `a failure that is the row's own (a 400 for its length) marks it failed and the run goes on to the next, rather than stop every run at that row (review pass 2; exit ${failing.code}, ${chatReqs} request(s): ${failing.stderr.trim().slice(-200)})`);
+      assert(em?.consolidation_reviewed === undefined && /answer is empty: not marked/.test(failing.stderr),
+        `…an empty answer, the provider's, is said and not marked (review pass 2; ${JSON.stringify(em?.consolidation_reviewed)})`);
+      assert(chatPrompts.some((pr) => pr.includes("zqmnwidetype")) && chatPrompts.every((pr) => !pr.includes("w".repeat(100))),
+        "…and a long type is cut in the prompt to 64 characters (review pass 2: an import's long type or topic made a prompt no context held)");
+      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([context, empty, wide], "TEXT")}::uuid[])`;
 
       // ── Judged again at its turn: a row restricted while an earlier one waits on the model is not sent ──
       const first = await plant("zqmn first row zqmnfirst — the first of two", { type: "observation", confidence: 0.5 }, 0);
-      const second = await plant("zqmn second row zqmnsecond — the second of two", { type: "observation", confidence: 0.5 }, 1);
+      const second = await plant("zqmn second row zqmnsecond — the second of three", { type: "observation", confidence: 0.5 }, 1);
+      const third = await plant("zqmn third row zqmnthird — the third of three", { type: "observation", confidence: 0.5 }, 2);
       beforeAnswer = async () => {
         await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${second}::uuid`;
+        await sql`UPDATE thoughts SET content = content || ' — my password is hunter2hunter2' WHERE id = ${third}::uuid`;
       };
       chatReqs = 0; chatPrompts = [];
-      const turn = await norm(local, "--dry-run", "--limit", "2");
-      assert(turn.code === 0 && chatReqs === 1 && chatPrompts[0]?.includes("zqmnfirst") && /no longer a candidate/.test(turn.stdout) && !chatPrompts.some((p) => p.includes("zqmnsecond")),
-        `a row restricted after the batch was read, while an earlier row waited on the model, is read again at its turn and not sent (review pass 1; exit ${turn.code}, ${chatReqs} request(s): ${turn.stdout.trim().slice(-160)})`);
-      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([first, second], "TEXT")}::uuid[])`;
+      const turn = await norm(local, "--dry-run", "--limit", "3");
+      assert(turn.code === 0 && chatReqs === 1 && chatPrompts[0]?.includes("zqmnfirst") && /no longer a candidate/.test(turn.stdout) && /1 held or refused at their turn/.test(turn.stdout) &&
+             !chatPrompts.some((p) => p.includes("zqmnsecond") || p.includes("zqmnthird")),
+        `rows changed after the batch was read, while an earlier row waited on the model, are read and judged again at their turn: one restricted by its tier is no candidate, one whose text the patterns now rate restricted is held, and neither is sent (review passes 1, 2; exit ${turn.code}, ${chatReqs} request(s): ${turn.stdout.trim().slice(-200)})`);
+      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([first, second, third], "TEXT")}::uuid[])`;
 
       // ── A row changed while the run waits on its model: not written ──
       const stale = await plant("zqmn stale row zqmnstale — mend the gate", { type: "observation", confidence: 0.5 }, 0);
@@ -40278,9 +40302,19 @@ if (want("53")) {
         SELECT 'zqmn held filler ' || n || ' — my password is hunter2hunter2', '{"confidence": 0.5}'::jsonb, content_fingerprint_of('zqmn held filler ' || n || ' — my password is hunter2hunter2'), now() + interval '1 day'
           FROM generate_series(1, 500) n`);
       const flooded = await norm(local, "--dry-run");
-      assert(flooded.code === 0 && /the read stopped at 500 candidates: older candidates were not read this run/.test(flooded.stderr) && /500 held back/.test(flooded.stdout),
+      assert(flooded.code === 0 && /the read stopped at \d+ candidates \(500 judged, or 5000 read with the refused\): older candidates were not read this run/.test(flooded.stderr) && /500 held back/.test(flooded.stdout),
         `500 held rows newer than the rest: the run says its read stopped, not that there is nothing to classify (review pass 1; exit ${flooded.code}: ${flooded.stderr.trim().slice(-160)})`);
       await sql`DELETE FROM thoughts WHERE content LIKE 'zqmn held filler %'`;
+
+      // ── Refused rows do not fill the read: 500 newer ones, refused, and an older row is still reached ──
+      await sql.unsafe(`INSERT INTO thoughts (content, metadata, content_fingerprint, created_at)
+        SELECT 'zqmn refused filler ' || n || ' zqmnwall', '{"confidence": 0.5}'::jsonb, content_fingerprint_of('zqmn refused filler ' || n || ' zqmnwall'), now() + interval '1 day'
+          FROM generate_series(1, 500) n`);
+      chatReqs = 0; chatPrompts = [];
+      const walled = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmnwall" }, "--dry-run", "--limit", "1");
+      assert(walled.code === 0 && chatReqs === 1 && chatPrompts.every((pr) => !pr.includes("zqmnwall")) && /500 the egress policy keeps on the box/.test(walled.stdout),
+        `500 refused rows newer than the rest do not stop the read: refused rows are read past, and an older candidate is asked (review pass 2; exit ${walled.code}, ${chatReqs} request(s): ${walled.stdout.trim().slice(-160)})`);
+      await sql`DELETE FROM thoughts WHERE content LIKE 'zqmn refused filler %'`;
 
       // ── The answer's reader and the prompt, alone ──
       const fenced = readAnswer("```json\n{\"type\": \"Person Note\", \"topics\": [\" a \", \"a\", 3, \"\"], \"confidence\": 7}\n```");
@@ -40289,6 +40323,8 @@ if (want("53")) {
       const none = readAnswer("{\"topics\": []}");
       assert(none?.type === "observation" && none.typeRaw === null && none.confidence === 0.5 && readAnswer("[1]") === null,
         "readAnswer: no type is observation with nothing kept, no confidence is 0.5, and a JSON array is no answer");
+      const thought = readAnswer('<think>a draft {"type": "idea"} and more</think>\n{"type": "task", "confidence": 0.9}');
+      assert(thought?.type === "task" && thought.confidence === 0.9, `readAnswer: the answer after a reasoning block's </think> is read, not a guess across both (review pass 2; ${JSON.stringify(thought)})`);
       const prosed = readAnswer('Here you go: {"type": "task", "confidence": 0.9} hope that helps');
       assert(prosed?.type === "task" && prosed.confidence === 0.9, `readAnswer: a JSON object in prose with no fence is read (review pass 1; ${JSON.stringify(prosed)})`);
       const many = readAnswer(JSON.stringify({ type: "idea", topics: Array.from({ length: 20 }, (_, i) => `t${i}`), confidence: 0.9 }));
