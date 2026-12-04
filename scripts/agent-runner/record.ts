@@ -153,7 +153,11 @@ export type RunRecord = {
    * record without the field never began a publish, or began one before this cut.
    */
   publishInput?: { title: string; description: string; leftIn: "In Progress" | "unknown"; piece: string | null; leaseSeconds: number };
-  /** How many times the publish has been tried, the live run's own first (cut 3b-3c): step 0 counts each retry before it is made, and stops at its cap (reconcile.ts PUBLISH_TRIES). A record without the field tried once, if at all. */
+  /**
+   * How many of the publish's tries reached their push, the live run's own first (cut 3b-3c): step 0 counts each retry
+   * before it is made, uncounts one that stopped before its push (0 when the live run's own did), and stops at its cap
+   * (reconcile.ts PUBLISH_TRIES). A record without the field tried once, if at all.
+   */
   publishTries?: number;
   /**
    * The move to In Progress a published run needs, when the move at the claim may not have landed
@@ -162,10 +166,13 @@ export type RunRecord = {
   publishMoved?: true;
   /**
    * When the publish's tries first stopped before their push (the check before publishing, or its renewal, unreadable),
-   * uncounted (cut 3b-3c review pass 4): cleared by a try that reaches its push. Step 0 hands the run back once it is
-   * older than its bound (reconcile.ts PUBLISH_STALL_HOURS), so a lasting fault doesn't hold the ticket for good.
+   * uncounted (cut 3b-3c review pass 4), and when they last did (`publishStalledLast`, review pass 5): both cleared by a
+   * try that reaches its push. Step 0 hands the run back once the stops it saw span its bound (reconcile.ts
+   * PUBLISH_STALL_HOURS), so a lasting fault doesn't hold the ticket for good, and time with no tick (a weekend, the
+   * Mac asleep) never counts as a fault.
    */
   publishStalledSince?: string;
+  publishStalledLast?: string;
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */

@@ -14,7 +14,8 @@
  *     the runner pushed said once; a claim taken meanwhile stops the runner's part, the ticket labelled for a person;
  *   - a run that stopped during its publish has its PR looked for on GitHub, and is published once the App's PR from
  *     its branch is found; without one its owed publish is retried from its record (cut 3b-3c), up to
- *     PUBLISH_TRIES tries in all, then handed back as a stopped publish;
+ *     PUBLISH_TRIES tries that reach their push and PUBLISH_STALL_HOURS of tries stopping before it, then handed back
+ *     as a stopped publish;
  *   - a run whose record never named its claim is settled with nothing to hand back (its claim's token is then an
  *     orphan's, below), and a record whose claim was released but which never said how it ended is settled with
  *     nothing written to Linear;
@@ -833,6 +834,8 @@ async function adopt(d: ReconcileDeps, dir: string, r: RunRecord, did: string[])
     rec.owed = rec.owed.filter((o) => o.kind !== "publish");
     delete rec.stop;
     delete rec.pushed;
+    delete rec.publishStalledSince;
+    delete rec.publishStalledLast;
     // The ticket stays In Progress while its PR is open, so a move the claim's may have missed is owed (review pass 2).
     oweMove(rec);
     rec.notes.push(`step 0: the run stopped during its publish; GitHub had the App's PR #${pr.number} from its branch, opened since the run began, so the run is published`);
@@ -908,8 +911,11 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
   // Where the record stood before this tick's try. A record stopped during its publish with no stop at all is the live
   // run's own try, ended by the runner stopping mid-publish, so its push may have run (review pass 2).
   const prior: RunRecord["pushed"] = r.pushed ?? (r.stop === undefined ? "maybe" : undefined);
-  const stalledFor = r.publishStalledSince === undefined ? 0 : now().getTime() - Date.parse(r.publishStalledSince);
-  const stalled = !Number.isFinite(stalledFor) || stalledFor >= PUBLISH_STALL_HOURS * 3600_000;
+  // The stall spans the uncounted stops the runner saw, first to last, never the time since (review pass 5): a weekend
+  // or a sleeping Mac with no tick counts as no fault, and the run is tried again before it is handed back. Only a stop
+  // before the push counts: a counted try the runner stopped during leaves its push's stop, and is tried again.
+  const stalledFor = Date.parse(r.publishStalledLast ?? r.publishStalledSince ?? "") - Date.parse(r.publishStalledSince ?? "");
+  const stalled = Number.isFinite(stalledFor) && stalledFor >= PUBLISH_STALL_HOURS * 3600_000 && (r.stop?.step === "precheck" || r.stop?.step === "renew");
   const where = (pushed: RunRecord["pushed"]): string => pushed === "yes" ? `branch ${r.branch} pushed to GitHub, a draft PR from it unconfirmed` : pushed === "maybe" ? `branch ${r.branch} may have reached GitHub, no draft PR opened` : `branch ${r.branch} in the bare repository, not pushed`;
   type Stopped = Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent" | "closed">;
   // `lost`: the claim's token is gone, so nothing is released, and its record says how the claim ended (review pass 2).
@@ -973,7 +979,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
   const last = r.stop ?? { step: "push", final: false, acted: false, pushed: prior === "yes", unsent: false };
   if (tries >= PUBLISH_TRIES) return settleStop({ step: last.step as PublishResult["step"], handToPerson: false, acted: false, pushed: last.pushed, unsent: last.unsent === true, closed: false }, `its publish was tried ${tries} times, the runner's cap, without a PR`);
   // Stopped before its push for longer than the bound: handed back as at the cap (review pass 4).
-  if (stalled) return settleStop({ step: last.step as PublishResult["step"], handToPerson: false, acted: false, pushed: last.pushed, unsent: last.unsent === true, closed: false }, `its publish kept stopping before its push for ${PUBLISH_STALL_HOURS} hours or more, the runner's bound, without a PR`);
+  if (stalled) return settleStop({ step: last.step as PublishResult["step"], handToPerson: false, acted: false, pushed: last.pushed, unsent: last.unsent === true, closed: false }, `its publish's tries kept stopping before their push across ${PUBLISH_STALL_HOURS} hours or more, the runner's bound, without a PR`);
   if (body === null || !r.head || !r.claimId) return settleStop({ step: "error", handToPerson: true, acted: false, pushed: prior === "yes", unsent: false, closed: false }, `its publish can't be retried: ${bodyWhy}`);
   let token: string;
   try {
@@ -1015,6 +1021,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
       delete rec.stop;
       delete rec.pushed;
       delete rec.publishStalledSince;
+      delete rec.publishStalledLast;
       rec.notes.push(`step 0: its owed publish opened draft PR #${n} (${try_})`);
     });
     did.push(`its owed publish opened draft PR #${n} (${try_}): published`);
@@ -1031,8 +1038,15 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
     updateRecord(dir, (rec) => {
       if (!counted) {
         rec.publishTries = tries;
-        rec.publishStalledSince ??= now().toISOString();
-      } else delete rec.publishStalledSince;
+        // Its start kept from the first stop; one unreadable, or ahead of the clock (a clock stepped back), starts now.
+        const at = now();
+        const since = Date.parse(rec.publishStalledSince ?? "");
+        if (!Number.isFinite(since) || since > at.getTime()) rec.publishStalledSince = at.toISOString();
+        rec.publishStalledLast = at.toISOString();
+      } else {
+        delete rec.publishStalledSince;
+        delete rec.publishStalledLast;
+      }
       rec.owed = [...rec.owed.filter((o) => o.kind !== "publish"), ...res.owed.filter((o) => o.kind === "publish")];
       rec.stop = stop;
       if (pushed === undefined) delete rec.pushed;

@@ -373,7 +373,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
         // A try that stopped before its push is uncounted, as step 0's are, its stall's start kept (review pass 4).
         if (res.step === "precheck" || res.step === "renew") {
           r.publishTries = 0;
-          r.publishStalledSince = new Date().toISOString();
+          r.publishStalledSince = r.publishStalledLast = new Date().toISOString();
         }
       });
       if (kept) {

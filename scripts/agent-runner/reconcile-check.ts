@@ -1504,17 +1504,55 @@ export async function selfCheck(): Promise<number> {
       for (let k = 0; k < PUBLISH_TRIES + 2; k++) await reconcile(withPub(deps(outage, {}, {}, [], {}, { prs: [] }), stubPub(outage, OWED("precheck", { leaseRenewed: false })).pub).d);
       ok(readRecord(outage.dir).outcome === null && readRecord(outage.dir).publishTries === 1, "an outage of the check's reads over more ticks than the cap: no tries used, nothing handed back (review pass 3)");
       ok(readRecord(outage.dir).publishStalledSince === "2026-12-02T00:00:00.000Z", "its stall's start kept, from its first uncounted try (review pass 4)");
-      const counted = owedWorld((r) => { r.publishStalledSince = "2026-12-01T00:00:00.000Z"; });
+      const counted = owedWorld((r) => { r.publishStalledSince = "2026-12-01T00:00:00.000Z"; r.publishStalledLast = "2026-12-01T12:00:00.000Z"; });
       await reconcile(withPub(deps(counted, {}, {}, [], {}, { prs: [] }), stubPub(counted, OWED("pr", { pushed: true })).pub).d);
-      ok(readRecord(counted.dir).publishTries === 2 && readRecord(counted.dir).publishStalledSince === undefined, "a try that stopped at its draft PR: counted, its stall cleared (review pass 4)");
-      for (const [what, hours, settled] of [["47 hours", 47, false], [`${PUBLISH_STALL_HOURS} hours`, PUBLISH_STALL_HOURS, true]] as const) {
-        const st = owedWorld((r) => { r.publishStalledSince = new Date(Date.parse("2026-12-02T00:00:00Z") - hours * 3600_000).toISOString(); r.stop = { step: "precheck", final: false, acted: false, pushed: false, unsent: false }; });
+      ok(readRecord(counted.dir).publishTries === 2 && readRecord(counted.dir).publishStalledSince === undefined && readRecord(counted.dir).publishStalledLast === undefined, "a try that stopped at its draft PR: counted, its stall cleared (review pass 4)");
+      const NOW = Date.parse("2026-12-02T00:00:00Z");
+      const ago = (h: number): string => new Date(NOW - h * 3600_000).toISOString();
+      const stallWorld = (since: string, last: string | undefined, step = "precheck") => owedWorld((r) => { r.publishStalledSince = since; if (last !== undefined) r.publishStalledLast = last; r.stop = { step, final: false, acted: false, pushed: false, unsent: false }; });
+      for (const [what, since, last, step, settled] of [
+        ["stops spanning 47 hours", ago(47), ago(0), "precheck", false],
+        [`stops spanning ${PUBLISH_STALL_HOURS} hours`, ago(PUBLISH_STALL_HOURS + 2), ago(2), "precheck", true],
+        [`renewals spanning ${PUBLISH_STALL_HOURS} hours`, ago(PUBLISH_STALL_HOURS + 2), ago(2), "renew", true],
+        ["one stop 66 hours ago, then no tick (a weekend)", ago(66), ago(66), "precheck", false],
+        ["one stop with no last kept, long ago", ago(100), undefined, "precheck", false],
+        ["a span past the bound, but the runner stopped during a counted try since", ago(PUBLISH_STALL_HOURS + 2), ago(2), "push", false],
+        ["an unreadable start", "not a time", ago(2), "precheck", false],
+      ] as const) {
+        const st = stallWorld(since, last, step);
         const stp = stubPub(st, OWED("precheck", { leaseRenewed: false }));
         const stx = withPub(deps(st, {}, {}, [], {}, { prs: [] }), stp.pub);
         await reconcile(stx.d);
-        if (settled) ok(stp.calls.length === 0 && readRecord(st.dir).outcome === "work-failure" && readRecord(st.dir).notes.some((n) => n.includes(`${PUBLISH_STALL_HOURS} hours`)) && commentBody(stx.gqlCalls).includes("the runner's tries didn't get it done") && (stx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("the runner's tries didn't get it done"), `stopped before its push for ${what}: handed back without another try, said why (review pass 4)`);
-        else ok(stp.calls.length === 1 && readRecord(st.dir).outcome === null, `stopped before its push for ${what}: tried again`);
+        if (settled) ok(stp.calls.length === 0 && readRecord(st.dir).outcome === "work-failure" && readRecord(st.dir).notes.some((n) => n.includes(`${PUBLISH_STALL_HOURS} hours`)) && commentBody(stx.gqlCalls).includes("the runner's tries didn't get it done") && (stx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("the runner's tries didn't get it done"), `${what}: handed back without another try, said why (review passes 4, 5)`);
+        else ok(stp.calls.length === 1 && readRecord(st.dir).outcome === null, `${what}: tried again (review pass 5)`);
       }
+      const garbled = stallWorld("not a time", ago(2));
+      await reconcile(withPub(deps(garbled, {}, {}, [], {}, { prs: [] }), stubPub(garbled, OWED("precheck", { leaseRenewed: false })).pub).d);
+      ok(readRecord(garbled.dir).publishStalledSince === ago(0) && readRecord(garbled.dir).publishStalledLast === ago(0), "an unreadable start is started again at the next uncounted stop (review pass 5)");
+      const ahead = stallWorld(new Date(NOW + 240 * 3600_000).toISOString(), undefined);
+      await reconcile(withPub(deps(ahead, {}, {}, [], {}, { prs: [] }), stubPub(ahead, OWED("precheck", { leaseRenewed: false })).pub).d);
+      ok(readRecord(ahead.dir).publishStalledSince === ago(0), "a start ahead of the clock (a clock stepped back) is started again (review pass 5)");
+      const shutStall = stallWorld(ago(PUBLISH_STALL_HOURS + 2), ago(2));
+      const ssx = withPub(deps(shutStall, {}, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(shutStall, OWED()).pub);
+      await reconcile(ssx.d);
+      ok(readRecord(shutStall.dir).outcome === "no-op" && updates(ssx.seq).length === 0 && comments(ssx.gqlCalls) === 0, "stalled past the bound on a ticket closed since: released and left, no Linear write (review pass 5)");
+      // Ticks with a clock that moves: the start is kept from the first stop, the last moves, and the run is handed back
+      // only once the stops it saw span the bound (review pass 5).
+      const moving = owedWorld((r) => { r.stop = { step: "precheck", final: false, acted: false, pushed: false, unsent: false }; });
+      const tickAt = async (h: number) => {
+        const mp = stubPub(moving, OWED("precheck", { leaseRenewed: false }));
+        const mx = withPub(deps(moving, {}, {}, [], {}, { prs: [] }), mp.pub);
+        mx.d.now = () => new Date(NOW + h * 3600_000);
+        await reconcile(mx.d);
+        return mp.calls.length;
+      };
+      const t0 = await tickAt(0);
+      const t1 = await tickAt(24);
+      const t2 = await tickAt(49);
+      const mr = readRecord(moving.dir);
+      ok(t0 === 1 && t1 === 1 && t2 === 1 && mr.publishStalledSince === ago(0) && mr.publishStalledLast === new Date(NOW + 49 * 3600_000).toISOString() && mr.outcome === null, "three ticks stopping at the check: each tried, the start kept from the first, the last moved (review pass 5)");
+      const t3 = await tickAt(50);
+      ok(t3 === 0 && readRecord(moving.dir).outcome === "work-failure", "the next tick, the stops it saw spanning the bound: handed back without another try (review pass 5)");
       const goneClaim = owedWorld((r) => { r.claimLost = { at: "t", why: "The brain has no such claim any more" }; });
       const gcx = withPub(deps(goneClaim, { release: "notfound" }, {}, [], {}, { prs: [] }), stubPub(goneClaim, OWED()).pub);
       await reconcile(gcx.d);

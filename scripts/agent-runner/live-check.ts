@@ -721,7 +721,11 @@ export async function selfCheck(): Promise<number> {
       const pre = publishing("owed-precheck", { step: "precheck", owed: [{ kind: "publish", why: "the check threw", at: "t" }], reason: "the check threw" });
       pre.input.deps.stepZero = true;
       await liveRun(pre.input);
-      ok(readRecord(pre.run.dir).publishTries === 0 && typeof readRecord(pre.run.dir).publishStalledSince === "string", "a try stopped at its check: uncounted, its stall's start kept (review pass 4)");
+      ok(readRecord(pre.run.dir).publishTries === 0 && typeof readRecord(pre.run.dir).publishStalledSince === "string" && readRecord(pre.run.dir).publishStalledLast === readRecord(pre.run.dir).publishStalledSince, "a try stopped at its check: uncounted, its stall's start and last kept (review passes 4, 5)");
+      const ren = publishing("owed-renew", { step: "renew", owed: [{ kind: "publish", why: "renew before publishing: the registry can't attribute the key yet", at: "t" }], reason: "renew" });
+      ren.input.deps.stepZero = true;
+      await liveRun(ren.input);
+      ok(readRecord(ren.run.dir).publishTries === 0 && typeof readRecord(ren.run.dir).publishStalledSince === "string", "a try whose renewal didn't land: uncounted too (review pass 5)");
       const fo = publishing("final-owing", { ...OWED_PUSH, handToPerson: true });
       fo.input.deps.stepZero = true;
       const fr = await liveRun(fo.input);
