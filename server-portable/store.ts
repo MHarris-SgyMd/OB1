@@ -1543,8 +1543,9 @@ export function normaliseClaimWaiting(r: unknown): ClaimWaiting | null {
 export type WaitingRefusalCode = "CLAIM_NOT_FOUND" | "CLAIM_RELEASED" | "CLAIM_NOT_YOURS" | "NOT_OPERATOR";
 /**
  * set_work_claim_waiting's jsonb answer, read (158, SMD-4596): `stamped`, `unchanged` (nothing written), or `refused`
- * with its code. The claim carries its `waiting`. `kind` on NOT_OPERATOR: what the registry classifies the key
- * (null: unclassified, or named by its name alone). Never a token: the function answers none.
+ * with its code. The claim carries its `waiting`. `kind` on NOT_OPERATOR: what the registry classifies the key by its
+ * agent id, the answer's field since migration 161 (SMD-4716; null: unclassified, named by its name alone, or a brain
+ * whose writer is still 158's). Never a token: the function answers none.
  */
 export type WaitingAnswer = { outcome: "stamped" | "unchanged" | "refused"; code: WaitingRefusalCode | null; claim: WorkClaim | null; kind?: string | null };
 const WAITING_OUTCOMES = new Set(["stamped", "unchanged", "refused"]);
@@ -1557,8 +1558,9 @@ export function normaliseWaitingAnswer(r: unknown, what: string): WaitingAnswer 
     throw new Error(`${what} answered no envelope this server reads`);
   }
   const claim = o.claim === null || o.claim === undefined ? null : normaliseWorkClaim({ ...(o.claim as object), waiting: o.waiting ?? null }, what);
-  // 158 words NOT_OPERATOR `…; <name> is <kind>`: the kind is its last word, read off 158's own closed list.
-  const kind = o.code === "NOT_OPERATOR" ? (/ is (agent|ingested)$/.exec(String(o.message ?? ""))?.[1] ?? null) : undefined;
+  // NOT_OPERATOR's `kind` is the answer's own field (migration 161, SMD-4716), never read out of the message. Absent, it
+  // is null: a brain whose writer is still 158's, under a server newer than it (mid-upgrade), answers no such field.
+  const kind = o.code === "NOT_OPERATOR" ? (typeof o.kind === "string" ? o.kind : null) : undefined;
   return { outcome: o.outcome as WaitingAnswer["outcome"], code: (o.code ?? null) as WaitingRefusalCode | null, claim, ...(kind !== undefined ? { kind } : {}) };
 }
 
