@@ -1523,7 +1523,7 @@ export async function selfCheck(): Promise<number> {
         const stp = stubPub(st, OWED("precheck", { leaseRenewed: false }));
         const stx = withPub(deps(st, {}, {}, [], {}, { prs: [] }), stp.pub);
         await reconcile(stx.d);
-        if (settled) ok(stp.calls.length === 0 && readRecord(st.dir).outcome === "work-failure" && readRecord(st.dir).notes.some((n) => n.includes(`${PUBLISH_STALL_HOURS} hours`)) && commentBody(stx.gqlCalls).includes("the runner's tries didn't get it done") && (stx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("the runner's tries didn't get it done"), `${what}: handed back without another try, said why (review passes 4, 5)`);
+        if (settled) ok(stp.calls.length === 1 && readRecord(st.dir).outcome === "work-failure" && readRecord(st.dir).notes.some((n) => n.includes(`${PUBLISH_STALL_HOURS} hours`)) && commentBody(stx.gqlCalls).includes("the runner's tries didn't get it done") && (stx.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "").includes("the runner's tries didn't get it done"), `${what}: tried once more, then, that try failing too, handed back, said why (review passes 4, 5, 7)`);
         else ok(stp.calls.length === 1 && readRecord(st.dir).outcome === null, `${what}: tried again (review pass 5)`);
       }
       const garbled = stallWorld("not a time", ago(2));
@@ -1533,7 +1533,7 @@ export async function selfCheck(): Promise<number> {
       await reconcile(withPub(deps(ahead, {}, {}, [], {}, { prs: [] }), stubPub(ahead, OWED("precheck", { leaseRenewed: false })).pub).d);
       ok(readRecord(ahead.dir).publishStalledSince === ago(0), "a start ahead of the clock (a clock stepped back) is started again (review pass 5)");
       const shutStall = stallWorld(ago(PUBLISH_STALL_HOURS + 2), ago(2));
-      const ssx = withPub(deps(shutStall, {}, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(shutStall, OWED()).pub);
+      const ssx = withPub(deps(shutStall, {}, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(shutStall, OWED("precheck", { leaseRenewed: false })).pub);
       await reconcile(ssx.d);
       ok(readRecord(shutStall.dir).outcome === "no-op" && updates(ssx.seq).length === 0 && comments(ssx.gqlCalls) === 0, "stalled past the bound on a ticket closed since: released and left, no Linear write (review pass 5)");
       // Ticks with a clock that moves: the start is kept from the first stop, the last moves, a gap counts at most
@@ -1574,17 +1574,33 @@ export async function selfCheck(): Promise<number> {
       updateRecord(diedTry.w.dir, (r) => { r.stop = { step: "push", final: false, acted: false, pushed: false, unsent: false }; r.pushed = "maybe"; });
       await diedTry.at(1);
       ok(readRecord(diedTry.w.dir).publishStalledSince === new Date(NOW + 3600_000).toISOString(), "a stop after a counted try the runner stopped during starts the stall again (review pass 6)");
+      const shutOwed = stallWorld(ago(46), ago(2));
+      const sox = withPub(deps(shutOwed, { release: "unattributed" }, { state: { name: "Done", type: "completed" } }, [], {}, { prs: [] }), stubPub(shutOwed, OWED("precheck", { leaseRenewed: false })).pub);
+      sox.d.now = () => new Date(NOW + 2 * 3600_000);
+      await reconcile(sox.d);
+      ok(readRecord(shutOwed.dir).outcome === "no-op" && readRecord(shutOwed.dir).owed.some((o) => o.kind === "release") && !sox.seq.includes("renew"), "closed at the bound, its release owed: the claim it lets go of is not renewed after (review pass 7)");
+      const diedPr = ticking();
+      await diedPr.at(0);
+      updateRecord(diedPr.w.dir, (r) => { r.stop = { step: "pr", final: false, acted: false, pushed: true, unsent: false }; r.pushed = "yes"; });
+      await diedPr.at(1);
+      ok(readRecord(diedPr.w.dir).publishStalledSince === new Date(NOW + 3600_000).toISOString(), "so does one after a counted try stopped at its draft PR (review pass 7)");
+      // A record past its bound whose settle didn't land (its ticket unreadable at that tick) is tried again first, and
+      // handed back after that try only if it fails too (review pass 7).
+      const pastOk = stallWorld(ago(PUBLISH_STALL_HOURS + 2), ago(2));
+      const pop = stubPub(pastOk, RES({ published: true, pushed: true, prNumber: 41, prUrl: "u", step: "done" }), false);
+      await reconcile(withPub(deps(pastOk, {}, {}, [], {}, { prs: [] }), pop.pub).d);
+      ok(pop.calls.length === 1 && readRecord(pastOk.dir).pr === 41 && readRecord(pastOk.dir).outcome === null, "a record already past its bound, its next try publishing: published, not handed back untried (review pass 7)");
       const aheadLast = stallWorld(ago(10), new Date(NOW + 50 * 3600_000).toISOString());
       const alp = stubPub(aheadLast, OWED("precheck", { leaseRenewed: false }));
       await reconcile(withPub(deps(aheadLast, {}, {}, [], {}, { prs: [] }), alp.pub).d);
       ok(alp.calls.length === 1, "a last stop ahead of the clock: no stall, tried (review pass 6)");
-      for (const [what, g, outcome] of [["closed", { state: { name: "Done", type: "completed" } }, "no-op"], ["unreadable", { readFail: "down" as const }, null]] as const) {
+      for (const [what, g, outcome] of [["closed", { state: { name: "Done", type: "completed" } }, "no-op"], ["gone from Linear", { readFail: "gone" as const }, "no-op"], ["moved to another team", { readFail: "renamed" as const }, "no-op"], ["unreadable", { readFail: "down" as const }, null]] as const) {
         const nb = stallWorld(ago(46), ago(2));
         const nbp = stubPub(nb, OWED("precheck", { leaseRenewed: false }));
         const nbx = withPub(deps(nb, {}, g, [], {}, { prs: [] }), nbp.pub);
         nbx.d.now = () => new Date(NOW + 2 * 3600_000);
         await reconcile(nbx.d);
-        ok(nbp.calls.length === 1 && readRecord(nb.dir).outcome === outcome && updates(nbx.seq).length === 0 && comments(nbx.gqlCalls) === 0, `its own failed try brings the stall to its bound, its ticket ${what}: ${outcome === null ? "left owed, settled next tick" : "released and left"}, no Linear write (review pass 6)`);
+        ok(nbp.calls.length === 1 && readRecord(nb.dir).outcome === outcome && updates(nbx.seq).length === 0 && comments(nbx.gqlCalls) === 0 && nbx.seq.includes("renew") === (outcome === null), `its own failed try brings the stall to its bound, its ticket ${what}: ${outcome === null ? "left owed, settled next tick" : "released and left"}, no Linear write (review pass 6)`);
       }
       const goneClaim = owedWorld((r) => { r.claimLost = { at: "t", why: "The brain has no such claim any more" }; });
       const gcx = withPub(deps(goneClaim, { release: "notfound" }, {}, [], {}, { prs: [] }), stubPub(goneClaim, OWED()).pub);
