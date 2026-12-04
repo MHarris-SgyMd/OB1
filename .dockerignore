@@ -74,7 +74,7 @@ db/*.ts
 # flag scanner and connection module, worker-bootstrap.ts, reembed's egress
 # bootstrap, SMD-2303, and pass-stamp.ts, its follower's heartbeat, SMD-2679),
 # and the two files outside db/ it reaches.
-!db/ingest-contract.ts
+!db/ingest-*.ts
 !db/ingest-items.ts
 !db/ingest-linear.ts
 !db/ingest-markdown.ts

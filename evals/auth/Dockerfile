@@ -17,7 +17,6 @@ COPY --from=deps /app/evals/auth/node_modules ./node_modules
 # Each module by its name, not evals/auth/*.ts: a COPY of a wildcard takes what
 # the context holds, and one of a name fails for a file the root .dockerignore
 # keeps out, where each has its `!` line (SMD-2435 PR 3c-3).
-COPY evals/auth/better-auth.ts evals/auth/cimd.ts evals/auth/fetch-guard-probes.ts evals/auth/flows.ts evals/auth/policy.ts \
-     evals/auth/proxy.ts evals/auth/resources.ts evals/auth/sdk-client.ts evals/auth/stack.ts evals/auth/package.json ./
+COPY evals/auth/*.ts evals/auth/package.json ./
 COPY deploy/auth/layout.ts deploy/auth/pages.ts deploy/auth/fetch-guard.ts /app/deploy/auth/
 USER bun
