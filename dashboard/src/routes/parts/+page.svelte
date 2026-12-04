@@ -1,13 +1,16 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
-	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_INTRO, PARTS_LIMIT_MAX } from '$lib/parts';
+	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_INTRO, PARTS_LIMIT_MAX, reasonSaid } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import type { PageData } from './$types';
 
-	// The page is markup and its labels. Every text a thought, a judge or a reviewer wrote, every sentence about a
-	// part's state and the empty page's words are $lib/parts's (review pass 1), and test-parts-page.ts renders this file
-	// for each state and holds what it prints (review pass 2).
+	// The page is markup, its labels and three sentences of its own: a side's first line (its label, its time, that
+	// its text was edited since the part was judged, and whether it holds the statement or shows it), the thought that
+	// supersedes a side, and the sentence around a whole-thought proposal. Every text a thought, a judge or a reviewer
+	// wrote, the other sentences about a part's state and the empty page's words are $lib/parts's (review pass 1;
+	// review pass 7: this said every sentence about a part's state is). test-parts-page.ts renders this file for each
+	// state and holds what it prints (review pass 2).
 	let { data }: { data: PageData } = $props();
 	const apply = (e: Event) => (e.currentTarget as HTMLSelectElement).form?.requestSubmit();
 	const tidyForm = tidy(PARTS_FORM_DEFAULTS);
@@ -47,7 +50,10 @@
 						<div class="others-text [overflow-wrap:anywhere]">
 							<span class="font-semibold">{p.group}</span> — the writer’s word: {p.word}
 						</div>
-						{#if p.reason}<div class="others-text text-text-muted [overflow-wrap:anywhere]">Reason: {p.reason}</div>{/if}
+						<!-- Where a thought of the pair is outside text the reason's line says so before the reason, in the
+						     listing's words (review pass 7): the reason is printed above both sides and may repeat that
+						     thought's words, so it stood above the side's own notice, which stays where it is. -->
+						{#if p.reason}<div class="others-text text-text-muted [overflow-wrap:anywhere]" data-testid="reason">{reasonSaid(p.sides)}: {p.reason}</div>{/if}
 						{#each p.sides as s (s.label)}
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]" data-testid="side" data-holds={s.holds}>
 								<div class="text-text-muted">{s.label} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''} · {s.holds ? 'holds the statement' : 'shows it'}</div>
@@ -87,7 +93,7 @@
 							</div>
 						{/each}
 						<div class="others-text text-xs text-text-muted [overflow-wrap:anywhere]">
-							Part <span class="font-mono">{p.id}</span> — judged by {p.judgeKey} {when(p.judgedAt)} · {p.status}{p.reviewedAt ? ` ${when(p.reviewedAt)}` : ''}{p.reviewNote ? `: ${p.reviewNote}` : ''}
+							Part <span class="font-mono">{p.id}</span> — judged by {p.judgeKey} {when(p.judgedAt)} · {p.status}{p.reviewedAt ? ` ${when(p.reviewedAt)}` : ''}{p.reviewNote !== null ? `: ${p.reviewNote}` : ''}
 						</div>
 						{#if p.decidedBy !== null}<div class="others-text text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {p.decidedBy}</div>{/if}
 						{#if p.waits !== null}

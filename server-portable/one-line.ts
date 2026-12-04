@@ -6,8 +6,9 @@
  * dashboard-build stage, held by test-server [36h]) and the settled parts page cleans a text with the listing's own
  * code. Until SMD-4446 PR 3d-1's review pass 2 the page kept a copy, typed by hand, which nine texts held to this
  * one. consolidate.ts, where the cleaner lived, imports it from here and exports it again for the readers that still
- * take it there (consolidate-decide.ts, subject.ts and db/'s scripts); render.ts reads it here (review pass 6: this
- * said its readers are as they were).
+ * take it there: of the server's, consolidate-decide.ts, subject.ts and core/provider-refusal.ts; db/'s scripts; the
+ * evals; and the suites (review pass 7: this named the first two and db/'s scripts). render.ts reads it here (review
+ * pass 6: this said its readers are as they were).
  */
 
 /**
@@ -60,8 +61,10 @@ export function oneLine(text: string): string {
  * characters oneLine keeps, so a line of them alone is not empty, and it shows nothing. SMD-4446 PR 3d-1's review
  * pass 4: a thought that opens on one printed as a link of nothing on the settled parts page, and a decider's name
  * made of them as a name of nothing, there and in the listing's own line. Both read this, and so do the listing's
- * row (part-listing.ts) and the pass (db/consolidate.ts) since PR 3a-1's review pass 5, which made a file of this
- * name for it: the two are this one. oneLine drops and folds only characters this does not count, so a text shows
+ * row (part-listing.ts) and the store's reading of who decided (store-sql.ts) since PR 3a-1's review passes 5 and 6,
+ * the first of which made a file of this name for it: the two are this one. The pass (db/consolidate.ts) asks it
+ * through render.ts's nameShown (review pass 7: this said the pass reads it here, and did not name the store).
+ * oneLine drops and folds only characters this does not count, so a text shows
  * something exactly when its cleaned line does (held by a row over every code point of the Basic Multilingual
  * Plane, test-server [38]).
  */

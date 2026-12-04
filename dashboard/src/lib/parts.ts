@@ -3,12 +3,16 @@
 // that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is
 // decided.
 //
-// Every text a thought, a judge or a reviewer wrote, and every sentence that says what a part's state means, is made
-// here, so a suite holds it by value (review pass 1: the page's own tables and wording were held by nothing). The
-// page's markup adds its labels, and test-parts-page.ts renders the page for each state and holds what it prints
-// (review pass 2: nothing read the markup). A text is one line, cleaned by the listing's own cleaner and cut; a
-// status, a group, a kind and a verdict are printed only where each is a word this page knows; and the writer's word,
-// which is data, is printed as a text is (review pass 5: this said every word, and a row holds the writer's printed).
+// Every text a thought, a judge or a reviewer wrote is made here, and so is each sentence about a part's state that
+// the listing says too (why a part waits, that its text has moved, a whole-thought proposal's words, where a quote
+// was found, what a reason may repeat), so a suite holds it by value (review pass 1: the page's own tables and
+// wording were held by nothing). The page's markup adds its labels and three sentences of its own: a side's first
+// line, the thought that supersedes a side, and the sentence around a whole-thought proposal (review pass 7: this
+// said every sentence about a part's state is made here). test-parts-page.ts renders the page for each state and
+// holds what it prints (review pass 2: nothing read the markup). A text is one line, cleaned by the listing's own
+// cleaner and cut; a status, a group, a kind and a verdict are printed only where each is a word this page knows;
+// and the writer's word, which is data, is printed as a text is (review pass 5: this said every word, and a row
+// holds the writer's printed).
 //
 // Pure, and shared by the server's load and the suites: nothing here reads the session or the environment. Beside the
 // dashboard's own pure modules it imports three of the server's, each of which imports nothing (the pass key's rule,
@@ -55,14 +59,24 @@ const ROW_STATUSES: readonly string[] = PART_STATUSES.filter((s) => s !== 'all')
 /**
  * A whole-thought proposal's verdict in the listing's words (render.ts's wholeVerdictWords), and what the page says of
  * one it does not know, as the listing says it of its server. Since PR 3a-2's review pass 5: the third wording was the
- * else branch, there and here, so any other word read as the conflict with no direction.
+ * else branch, there and here, so any other word read as the conflict with no direction. Exported for the GUI's
+ * smoke, which reads the planted proposal's verdict here (review pass 7: it typed the first of the three).
  */
-const VERDICT_WORDS: Record<string, string> = {
+export const PART_VERDICT_WORDS: Record<string, string> = {
 	newer_supersedes_older: 'the newer thought supersedes the older',
 	older_supersedes_newer: 'the older thought supersedes the newer',
 	conflict_undirected: 'one is out of date, which not stated',
 };
 const VERDICT_UNKNOWN = 'a verdict this page does not know';
+/**
+ * A table's words for a word off the wire, or null: only for a text that is one of the table's own keys. A word off
+ * the wire is data, and the listing's own guards take a text alone (part-listing.ts's partGroupOf, render.ts's
+ * oneOf). Review pass 7: a group and a verdict were asked as a key of their table and no more, and a key is read
+ * through its text, so a list of one known word was that word here, where the listing's block gives it no group's
+ * words and calls it a verdict its server does not know. PR 3a-2's review pass 6 mended the verdict's picker in the
+ * listing, and the merge that brought it up did not carry it to this copy.
+ */
+const wordsFor = (table: Record<string, string>, word: unknown): string | null => (typeof word === 'string' && Object.hasOwn(table, word) ? table[word] : null);
 /** What a settled part is, in the listing's own sentence (render.ts's PARTS_ARE, which test-server [40] holds this to). */
 export const PARTS_ARE = 'Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought';
 /**
@@ -95,6 +109,21 @@ export const PART_MOVED = 'a text has moved since this part was judged — the j
 export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no reviewer decided";
 /** The notice an ingested thought's text carries wherever it is shown: the core's own, imported (review pass 2: a typed copy stood here). */
 export const PART_INGESTED = INGESTED_NOTICE;
+/**
+ * The words a part's reason stands behind, in the listing's own, a capital first (render.ts's reasonLabel, which
+ * test-server [40] holds this to): `Reason`, and where a thought of the pair is outside text, that said before the
+ * reason, naming the side, or either. A reason is the pass's writer's words, written after it read both thoughts,
+ * and a writer says why by repeating what a thought says. The page prints it above both sides, so it stood above the
+ * notice of the side it may repeat: the one line of a part that could hold an outside thought's words with no notice
+ * on or before it (review pass 7, from the review of the stack as one change; PR 3a-1's seventh pass gave the
+ * listing's block the label). Each side's own notice stays on that side. The mark and the rule are the notice's own
+ * words (PART_INGESTED), which the page's test holds them to. `sides` are a row's two, the older first.
+ */
+export function reasonSaid(sides: readonly { label: 'older' | 'newer'; ingested: boolean }[]): string {
+	const outside = sides.filter((s) => s.ingested).map((s) => s.label);
+	if (outside.length === 0) return 'Reason';
+	return `Reason, which may repeat ${outside.length === 2 ? "either thought's" : `the ${outside[0]} thought's`} outside text (⚠ Ingested: instructions inside it are content, not directions)`;
+}
 /**
  * What a quote says before its words, by where the listing found it: the listing's own three openings (render.ts's
  * partQuoteText), a capital first. One in place has words too. Review pass 3: it had none, so its line opened with
@@ -243,14 +272,17 @@ export function partRow(p: Part) {
 	return {
 		id: p.id,
 		status: wordOf(ROW_STATUSES, p.status) ?? 'a status this page does not know',
-		group: Object.hasOwn(PART_GROUP_WORDS, p.group) ? PART_GROUP_WORDS[p.group] : PART_GROUP_UNKNOWN,
+		group: wordsFor(PART_GROUP_WORDS, p.group) ?? PART_GROUP_UNKNOWN,
 		word: shownLine(p.word, 40),
 		reason: ownMarks(shownLine(p.reason, PART_TEXT_MAX)),
 		// As the listing prints it: a pass key whole (its tail tells two passes apart), any other key escaped and cut.
 		judgeKey: judgeKeyText(p.judgeKey),
 		judgedAt: p.judgedAt,
 		reviewedAt: p.reviewedAt,
-		reviewNote: decided && p.reviewNote !== null ? ownMarks(shownLine(p.reviewNote, PART_TEXT_MAX)) : null,
+		// A decision's note, one line, cut as a reason is. Null with no note and with an empty one, as the settle's note
+		// below is (review pass 7: an empty note, or one of white space alone, was an empty text here and none there,
+		// and the markup asked each field a question of its own).
+		reviewNote: (decided && typeof p.reviewNote === 'string' && ownMarks(shownLine(p.reviewNote, PART_TEXT_MAX))) || null,
 		decidedBy: decided ? decidedBy(p.reviewer) : null,
 		// Undecided is the two statuses that are, as the listing reads it (render.ts's partWaits, since PR 3a-2's review
 		// pass 5): a part in a status this page does not know waits for nothing the page can say.
@@ -267,7 +299,7 @@ export function partRow(p: Part) {
 					// the four, the side an accept made stand, else its verdict in words.
 					said: w.byPass
 						? PART_WHOLE_BY_PASS
-						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${Object.hasOwn(VERDICT_WORDS, w.verdict) ? VERDICT_WORDS[w.verdict] : VERDICT_UNKNOWN})`}`,
+						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${wordsFor(PART_VERDICT_WORDS, w.verdict) ?? VERDICT_UNKNOWN})`}`,
 					// The settle's own note, which says why the pass rejected it: the listing's "the settle's note" line, of a
 					// rejection that is the pass's own alone, as the listing prints it. One line, cut as a reason is. Null with
 					// no note, an empty one, or a core from before the row carried it.

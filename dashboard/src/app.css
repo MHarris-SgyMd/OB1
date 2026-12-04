@@ -18,10 +18,19 @@
 
 /* A focused link scrolls clear of the sticky header, which wraps to two or
    three lines on a phone (review pass 6: links hid behind it). 12rem since
-   the settled parts' entry (SMD-4446 PR 3d-1, review pass 4): with it the
-   header measured 149 to 173px at 375 and 768px in headless Chromium, the
-   fourth code review's own figures, over the 8rem (128px) this was, and that
-   page's link to a proposal's row is the GUI's first to a row inside a page. */
+   the settled parts' entry (SMD-4446 PR 3d-1, review pass 4), over the 8rem
+   (128px) this was: that page's link to a proposal's row is the GUI's first
+   to a row inside a page. The figures, and whose each is. The fourth code
+   review measured a build of the GUI in headless Chromium: with the entry
+   the header ended at 173px at 375px, for a read key and for a write key
+   (149px without the entry), and at 149px at 768px for a write key (125px
+   without it). The seventh laid a hand copy of this header out under the
+   build's stylesheet, in three engines alike, with stand-ins of its own for
+   the key's name and the views: 173px at 375px (149px without the entry),
+   and at 768px 125px for a read key's and a write key's views, 149px only
+   with Grants and a plugin's page beside them (review pass 7: this gave
+   "149 to 173px at 375 and 768px", and not which session each figure is
+   of). The offset does not follow the header's height (SMD-4786). */
 html {
 	scroll-padding-top: 12rem;
 	/* Native controls drawn dark: a <select>'s menu was light grey with near-white text in WebKit (review pass 1). */
