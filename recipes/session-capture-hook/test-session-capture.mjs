@@ -1175,12 +1175,16 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["S3_SECRET_PASSWORD: hunter22", `S3_SECRET_PASSWORD: ${PA4768}`], ["MYSQL8_ROOT_PASSWORD=hunter22", `MYSQL8_ROOT_PASSWORD=${PA4768}`],
     ["REDIS_PASSWORD_2=hunter22", `REDIS_PASSWORD_2=${PA4768}`], ["PASSWORD2=hunter22", `PASSWORD2=${PA4768}`], ["db2_password = 'hunter22'", `db2_password = '${PA4768}'`],
     ["PASSWORD_12=hunter22", `PASSWORD_12=${PA4768}`], ["passwd=hunter22", `passwd=${PA4768}`],
+    // Review pass 2: a digit glued before `password`, a number of two digits without `_` and of three with it, and a
+    // product's name of two digits.
+    ["PG2PASSWORD=hunter22", `PG2PASSWORD=${PA4768}`], ["x1password = 'hunter22'", `x1password = '${PA4768}'`],
+    ["PASSWORD12=hunter22", `PASSWORD12=${PA4768}`], ["PASSWORD_123=hunter22", `PASSWORD_123=${PA4768}`],
     ["password: REDIS_PASSWORD_2 = hunter22", `password: ${PA4768} = ${PA4768}`], ["password: OB1_DB_PASSWORD=hunter22", `password: ${PA4768}`],
     ["password=Password123: login failed", `password=${PA4768}: login failed`], ["DB_PASSWORD=Password1:admin", `DB_PASSWORD=${PA4768}`],
     ["password: 'PASSWORD2=Kp7m Wq2z R9x'", `password: '${PA4768}'`], ['password="OB1_DB_PASSWORD=correct horse 42"', `password="${PA4768}"`],
-    ["POSTGRES_PASSWORD_FILE=/run/secrets/db", null], ["PASSWORD_2_PROD=hunter22", null], ["passwordless=hunter22x", null], ["Unlock 1Password: biometrics enabled", null],
+    ["POSTGRES_PASSWORD_FILE=/run/secrets/db", null], ["PASSWORD_2_PROD=hunter22", null], ["passwordless=hunter22x", null], ["Unlock 1Password: biometrics enabled", null], ["12Password: biometrics enabled", null],
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => redactSecrets(t, { softWrap }).text === (want ?? t)) }));
-  assert(names4768.every((x) => x.ok), `a password's name with digits in it or a number after it is read, and its value blanked: \`OB1_DB_PASSWORD\`, \`PG2_PASSWORD\`, \`S3_SECRET_PASSWORD\`, \`MYSQL8_ROOT_PASSWORD\`, \`REDIS_PASSWORD_2\`, \`PASSWORD2\`, \`db2_password\`, \`PASSWORD_12\`, and two given as another's value; \`passwd\` still is; a weak password before \`:\` and a quoted value starting with a name are blanked whole, as on main; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\`, \`passwordless\` and \`1Password\` name none (SMD-4768) (${JSON.stringify(names4768.filter((x) => !x.ok).map((x) => x.t))})`);
+  assert(names4768.every((x) => x.ok), `a password's name with digits in it or a number after it is read, and its value blanked: \`OB1_DB_PASSWORD\`, \`PG2_PASSWORD\`, \`S3_SECRET_PASSWORD\`, \`MYSQL8_ROOT_PASSWORD\`, \`REDIS_PASSWORD_2\`, \`PASSWORD2\`, \`db2_password\`, \`PASSWORD_12\`, \`PG2PASSWORD\`, \`x1password\`, \`PASSWORD12\`, \`PASSWORD_123\`, and two given as another's value; \`passwd\` still is; a weak password before \`:\` and a quoted value starting with a name are blanked whole, as on main; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\`, \`passwordless\`, \`1Password\` and \`12Password\` name none (SMD-4768) (${JSON.stringify(names4768.filter((x) => !x.ok).map((x) => x.t))})`);
   // The name is found where `password` stands, and only digits are read back from there. 400 KB of words with digits
   // joined by `_` (`password` among them, then `_2` and a word), of `_1`, or of `PASSWORD_1_`, is read by the rule in
   // under 50 ms, and the password after it is found at its offset. A name read from each `_` to the run's end (as

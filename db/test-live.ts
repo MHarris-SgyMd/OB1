@@ -39341,16 +39341,18 @@ if (want("51")) {
         ["OB1_DB_PASSWORD=hunter22", "restricted"], ["PG2_PASSWORD=hunter22", "restricted"], ["S3_SECRET_PASSWORD: hunter22", "restricted"],
         ["MYSQL8_ROOT_PASSWORD=hunter22", "restricted"], ["REDIS_PASSWORD_2=hunter22", "restricted"], ["PASSWORD2=hunter22", "restricted"],
         ["PASSWORD_12=hunter22", "restricted"], ["PGPASSWORD=Spring2024password: ok", "restricted"],
+        // Review pass 2: a digit glued before `password`, which the brain's own pattern does not read either.
+        ["PG2PASSWORD=hunter22", "restricted"], ["MYSQL8PASSWORD=hunter22", "restricted"], ["PASSWORD12=hunter22", "restricted"],
         ["POSTGRES_PASSWORD_FILE=/run/secrets/db", "standard"], ["PASSWORD_2_PROD=hunter22", "standard"], ["passwordless=hunter22x", "standard"],
         ["Unlock 1Password: biometrics enabled", "standard"],
       ];
       const misread4768 = names4768.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
-      const own4768 = ["REDIS_PASSWORD_2=hunter22", "PASSWORD2=hunter22", "PASSWORD_12=hunter22"].every((t) => sensitivityOf(t).labels.join() === "password assignment");
-      assert(misread4768.length === 0 && own4768, `a password's name with digits in it or a number after it restricts its text, \`REDIS_PASSWORD_2\`, \`PASSWORD2\` and \`PASSWORD_12\` by the copied password rule, as does a weak password ending in \`password\` before \`:\`; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\`, \`passwordless\` and \`1Password\` name none (SMD-4768) (${JSON.stringify(misread4768)})`);
+      const own4768 = ["REDIS_PASSWORD_2=hunter22", "PASSWORD2=hunter22", "PASSWORD_12=hunter22", "PG2PASSWORD=hunter22", "MYSQL8PASSWORD=hunter22", "PASSWORD12=hunter22"].every((t) => sensitivityOf(t).labels.join() === "password assignment");
+      assert(misread4768.length === 0 && own4768, `a password's name with digits in it or a number after it restricts its text, \`REDIS_PASSWORD_2\`, \`PASSWORD2\`, \`PASSWORD_12\`, \`PG2PASSWORD\`, \`MYSQL8PASSWORD\` and \`PASSWORD12\` by the copied password rule, as does a weak password ending in \`password\` before \`:\`; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\`, \`passwordless\` and \`1Password\` name none (SMD-4768) (${JSON.stringify(misread4768)})`);
       // 400 KB of words with digits joined by `_`, of `_1`, or of `PASSWORD_1_`, then a password under a name main read
       // standard: the copied rule reads it in under 50 ms and finds the password at its offset, and sensitivityOf
-      // restricts it in under 0.5 s. A reading over its limit is taken once more and the faster kept, and the first slow
-      // shape ends the test.
+      // restricts it in under 0.5 s. The rule's reading over 50 ms is taken once more and the faster kept (sensitivityOf's
+      // is read once), and the first slow shape ends the test.
       const rule4768 = new RegExp(SECRET_SHAPES.find(([name]) => name === "password assignment")![1].source, "dig");
       const fill4768 = (unit: (i: number) => string) => { let t = ""; for (let i = 0; t.length < 409_600; i++) t += unit(i); return t; };
       const long4768: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
