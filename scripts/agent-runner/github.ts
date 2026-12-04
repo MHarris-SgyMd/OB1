@@ -1,7 +1,9 @@
 /**
  * github.ts — the runner's GitHub client, as a GitHub App (SMD-4087 cut 3b-1; docs/agent-runner.md decision 13, as the
  * maintainer amended it 2026-11-24). The App is installed on this repo alone. publish.ts's `GitHubClient` is the seam
- * this module fills: push the one branch, open the draft PR.
+ * this module fills: push the one branch, open the draft PR. Step 0's reconcile (reconcile.ts `PublishedGitHub`, cut
+ * 3b-3b) adds the branch's deletion once its PR has closed, and the reads of a published run's PR (`prReads`), which
+ * are a public repository's reads made as the dry run's are, never with the App's token.
  *
  * How it authenticates. The App's private key (`github-app.pem`, 0600, beside the runner's other secrets) signs a
  * nine-minute JWT, and the JWT buys an installation token that lasts an hour. Each token is asked for with the least
@@ -33,6 +35,7 @@
 import { createPrivateKey, createSign } from "node:crypto";
 import { GIT_SAFE, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, gitEnv, jsonOf, type Fetch } from "./facts.ts";
 import type { GitHubClient } from "./publish.ts";
+import type { PublishedGitHub } from "./reconcile.ts";
 import { shownText } from "./guard.ts";
 
 /** The App's private key, beside the runner's other secrets. Not in dry-run.ts's KEY_FILES: it is several lines, and only the publish and `setup.ts check-github-app` read it. */
@@ -344,15 +347,49 @@ export const realGitSpawn: GitSpawn = async (argv, env) => {
  */
 export function pushCommand(opts: { bareRepo: string; remote: string; branch: string; commit: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
   const ref = `refs/heads/${opts.branch}`;
-  return {
-    argv: [...GIT_SAFE, "-c", "core.hooksPath=/dev/null", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-C", opts.bareRepo, "push", "--porcelain", "--no-verify", "--no-follow-tags", opts.remote, `${opts.commit}:${ref}`],
-    env: {
-      ...gitEnv(opts.home),
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${opts.token}`).toString("base64")}`,
-    },
-  };
+  return { argv: [...PUSH_ARGS(opts.bareRepo), opts.remote, `${opts.commit}:${ref}`], env: tokenEnv(opts.home, opts.token) };
+}
+
+/** git push's fixed words: GIT_SAFE, hooks off, no tags, no signing, from the bare repository, porcelain output. */
+const PUSH_ARGS = (bareRepo: string): string[] => [...GIT_SAFE, "-c", "core.hooksPath=/dev/null", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-C", bareRepo, "push", "--porcelain", "--no-verify", "--no-follow-tags"];
+
+/** git's environment with the token as an `http.extraheader` scoped to `https://github.com/` (pushCommand, deleteCommand). */
+const tokenEnv = (home: string, token: string): Record<string, string> => ({
+  ...gitEnv(home),
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+});
+
+/**
+ * The branch's deletion (cut 3b-3b), as pushCommand's push: the token in the environment, hooks off, no tags. It deletes
+ * only while the branch is still at `expect`, the PR's head when it closed: git's lease (`--force-with-lease=<ref>:<sha>`)
+ * makes GitHub compare and delete as one, so a commit someone pushed to the branch since is never deleted with it. The
+ * lease is the delete's whole condition, never a force: a branch elsewhere is left.
+ */
+export function deleteCommand(opts: { bareRepo: string; remote: string; branch: string; expect: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
+  const ref = `refs/heads/${opts.branch}`;
+  return { argv: [...PUSH_ARGS(opts.bareRepo), `--force-with-lease=${ref}:${opts.expect}`, opts.remote, `:${ref}`], env: tokenEnv(opts.home, opts.token) };
+}
+
+/**
+ * Read `git push --porcelain`'s line for a deletion: deleted (`-`), or refused (`!`: the lease found the branch elsewhere
+ * or gone, or GitHub refused it), which the caller tells apart by reading where the branch is now. Anything else (git
+ * failing before any ref) is retried.
+ */
+export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | { deleted: false; refused: boolean; passing: boolean; detail: string } {
+  const ref = `refs/heads/${branch}`;
+  const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
+  const flag = line?.[0];
+  if (out.code === 0 && flag === "-") return { deleted: true };
+  if (flag === "!") {
+    const why = said(line?.split("\t")[2] ?? "rejected", 160);
+    // GitHub's passing errors, as pushOutcome reads them, and git's own lease check (`stale info`: the branch wasn't
+    // where it was expected when git looked): a retry may mend those.
+    const passing = /^\[rejected\] \(stale info\)/.test(why) || /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable|cannot lock ref/i.test(why);
+    return { deleted: false, refused: true, passing, detail: `the delete of ${branch} was refused: ${why}` };
+  }
+  return { deleted: false, refused: false, passing: true, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
 }
 
 /**
@@ -380,7 +417,7 @@ export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: f
 type PrRow = { number?: unknown; html_url?: unknown; user?: { login?: unknown } | null; head?: { ref?: unknown; repo?: { full_name?: unknown } | null } | null };
 
 /** A PR row as `{number, url}`, when it is a PR of this repo from `branch` in this repo, opened by the App. */
-function ourPr(row: PrRow, app: App & { botLogin: string }, branch: string): { number: number; url: string } | null {
+function ourPr(row: PrRow, app: { repo: string; botLogin: string }, branch: string): { number: number; url: string } | null {
   if (typeof row?.number !== "number" || !Number.isInteger(row.number) || row.number <= 0) return null;
   // The URL whole: this repo's PR page and nothing after its number, which must be the row's own. A URL with a path out,
   // a look-alike character, a line break or markdown in it is not taken (it goes into a Linear comment and a record).
@@ -420,29 +457,49 @@ export type AppClientDeps = {
   now?: () => number;
 };
 
+/** A full commit id, SHA-1 or SHA-256. */
+const COMMIT_ID = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** Where a branch is on GitHub now (GET git/ref, with the App's token): its commit, or null when there is no such branch. */
+async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: string): Promise<{ sha: string | null } | { error: string }> {
+  const res = await fetchImpl(`${API}/repos/${repo}/git/ref/heads/${branch}`, init("GET", token));
+  if (res.status === 404) return { sha: null };
+  if (!res.ok) return { error: await refusal(res, `where ${branch} is`, token) };
+  const body = (await jsonOf(res)) as { ref?: unknown; object?: { sha?: unknown } | null } | typeof NOT_JSON;
+  if (body === NOT_JSON || !body || typeof body !== "object" || body.ref !== `refs/heads/${branch}` || typeof body.object?.sha !== "string" || !COMMIT_ID.test(body.object.sha)) {
+    return { error: `GitHub answered where ${branch} is with something that isn't the branch's ref` };
+  }
+  return { sha: body.object.sha };
+}
+
 /**
- * publish.ts's GitHubClient over the App. Each call mints its own token and revokes it when the step is done, so no
- * token outlives its step. Neither call throws, and nothing either returns carries the token.
+ * publish.ts's GitHubClient over the App, and the branch's deletion step 0's reconcile makes once a published run's PR
+ * has closed (cut 3b-3b). Each call mints its own token and revokes it when the step is done, so no token outlives its
+ * step. No call throws, and nothing any returns carries the token.
  */
-export function appClient(d: AppClientDeps): GitHubClient {
+export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub, "deleteBranch"> {
   const now = d.now ?? Date.now;
   const remote = d.remote ?? `https://github.com/${d.app.repo}.git`;
   const mintToken = () => installationToken(d.fetch, d.app, d.pem, now());
+  /** The bare repository's own config is read by a push: one that could redirect the token is refused, before a token is minted. Null when it is safe. */
+  const configProblem = async (verb: string): Promise<{ detail: string; final?: true } | null> => {
+    let keys: GitOut;
+    try {
+      // Every scope git would read for the push (local, worktree, and any other), not the local file alone.
+      keys = await d.git(["-C", d.bareRepo, "config", "--show-scope", "--name-only", "--list"], gitEnv(d.home));
+    } catch (e) {
+      return { detail: `reading the bare repository's config threw: ${errSaid(e)}` };
+    }
+    if (keys.code !== 0) return { detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
+    const risky = repoConfigProblems(keys.stdout);
+    return risky.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` } : null;
+  };
   return {
     async pushBranch({ branch, commit }) {
-      if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return { ok: false, final: true, detail: "refusing to push: the commit to push isn't a full commit id" };
+      if (!COMMIT_ID.test(commit)) return { ok: false, final: true, detail: "refusing to push: the commit to push isn't a full commit id" };
       if (!PUSH_BRANCH.test(branch)) return { ok: false, final: true, detail: `refusing to push ${JSON.stringify(said(branch, 80))}: the runner pushes only agent/smd-<n>-<slug>` };
-      // The bare repository's own config is read by the push: refuse one that could redirect the token, before minting it.
-      let keys: GitOut;
-      try {
-        // Every scope git would read for the push (local, worktree, and any other), not the local file alone.
-        keys = await d.git(["-C", d.bareRepo, "config", "--show-scope", "--name-only", "--list"], gitEnv(d.home));
-      } catch (e) {
-        return { ok: false, unsent: true, detail: `reading the bare repository's config threw: ${errSaid(e)}` };
-      }
-      if (keys.code !== 0) return { ok: false, unsent: true, detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
-      const risky = repoConfigProblems(keys.stdout);
-      if (risky.length) return { ok: false, final: true, detail: `refusing to push from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` };
+      const problem = await configProblem("push");
+      if (problem) return problem.final ? { ok: false, final: true, detail: problem.detail } : { ok: false, unsent: true, detail: problem.detail };
       const t = await mintToken();
       // No token, no push: the push never ran, so nothing can have reached GitHub (live.ts says the branch wasn't pushed).
       if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
@@ -491,6 +548,152 @@ export function appClient(d: AppClientDeps): GitHubClient {
       } finally {
         await revokeToken(d.fetch, t.token);
       }
+    },
+    async deleteBranch(branch, expect) {
+      if (!COMMIT_ID.test(expect)) return { ok: false, detail: "refusing to delete: the commit the branch should be at isn't a full commit id" };
+      if (!PUSH_BRANCH.test(branch)) return { ok: false, left: true, detail: `refusing to delete ${JSON.stringify(said(branch, 80))}: the runner deletes only its own agent/smd-<n>-<slug> branches` };
+      const problem = await configProblem("delete a branch");
+      if (problem) return { ok: false, detail: problem.detail };
+      const t = await mintToken();
+      if (!t.ok) return { ok: false, detail: t.detail };
+      try {
+        const cmd = deleteCommand({ bareRepo: d.bareRepo, remote, branch, expect, token: t.token, home: d.home });
+        const raw = await d.git(cmd.argv, cmd.env);
+        const out = deleteOutcome({ code: raw.code, stdout: scrubToken(raw.stdout, t.token), stderr: scrubToken(raw.stderr, t.token) }, branch);
+        if (out.deleted) return { ok: true, was: "deleted" };
+        if (!out.refused) return { ok: false, detail: out.detail };
+        // The lease found the branch elsewhere, or gone: which, GitHub says.
+        const at = await branchAt(d.fetch, d.app.repo, t.token, branch);
+        if ("error" in at) return { ok: false, detail: `${out.detail}; then reading where it is failed: ${scrubToken(at.error, t.token)}` };
+        if (at.sha === null) return { ok: true, was: "gone" };
+        // Still where its PR left it: refused by GitHub itself (a ruleset, a hook), which no retry mends, unless its words
+        // say it was passing or it was git's lease check (the branch moved and came back between the two reads).
+        if (at.sha === expect) return out.passing ? { ok: false, detail: `${out.detail} (it is still at ${expect.slice(0, 12)})` } : { ok: false, left: true, detail: `GitHub refused to delete ${branch}, still at ${expect.slice(0, 12)}: ${out.detail}` };
+        return { ok: false, left: true, detail: `${branch} is at ${at.sha.slice(0, 12)} now, not ${expect.slice(0, 12)} where its PR closed: someone pushed to it` };
+      } catch (e) {
+        return { ok: false, detail: `deleting ${branch} failed: ${errSaid(e, t.token)}` };
+      } finally {
+        await revokeToken(d.fetch, t.token);
+      }
+    },
+  };
+}
+
+/** What `prReads` takes: the hermetic fetch, the repo and the App's bot login, and the runner's read token (`github.token`) or null. */
+export type ReadDeps = { fetch: Fetch; app: { repo: string; botLogin: string }; token: string | null };
+
+/** A GitHub login, shown only when it is shaped like one (a bot's with its `[bot]`). */
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
+/** A workflow run's conclusions that count as passing. */
+const PASSED = new Set(["success", "skipped", "neutral"]);
+/** How many pages of reviews or workflow runs a read takes before it says there are more than it reads. */
+const READ_PAGES = 5;
+
+/**
+ * The reads step 0's reconcile makes of a published run (cut 3b-3b, reconcile.ts `PublishedGitHub`): the run's PR, who
+ * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, and CI's runs on a commit. They read a public repository as the
+ * dry run does (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else
+ * unauthenticated; never with the App's token, which holds no read of CI (decision 13). Nothing they return is the
+ * agent's text: GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
+ */
+export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
+  const repo = d.app.repo;
+  const get = async (path: string, what: string): Promise<{ ok: true; body: unknown } | { ok: false; detail: string }> => {
+    try {
+      const res = await d.fetch(`${API}/repos/${repo}/${path}`, {
+        ...SAFE_REQUEST,
+        method: "GET",
+        headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-runner", ...(d.token ? { Authorization: `Bearer ${d.token}` } : {}) },
+        signal: AbortSignal.timeout(TIME_LIMITS.request),
+      });
+      if (!res.ok) return { ok: false, detail: scrubToken(await refusal(res, what, d.token), d.token) };
+      const body = await jsonOf(res);
+      return body === NOT_JSON ? { ok: false, detail: `GitHub answered ${what} with a body that isn't JSON` } : { ok: true, body };
+    } catch (e) {
+      return { ok: false, detail: `reading ${what} failed: ${errSaid(e, d.token)}` };
+    }
+  };
+  return {
+    async pr(n, branch) {
+      const r = await get(`pulls/${n}`, `PR #${n}`);
+      if (!r.ok) return r;
+      const row = (r.body && typeof r.body === "object" ? r.body : {}) as PrRow & { state?: unknown; merged?: unknown; head?: { sha?: unknown } | null };
+      if (ourPr(row, d.app, branch)?.number !== n) return { ok: false, detail: `PR #${n} isn't the App's PR from ${branch}` };
+      const sha = row.head?.sha;
+      if (typeof sha !== "string" || !COMMIT_ID.test(sha)) return { ok: false, detail: `GitHub answered PR #${n} without its head commit` };
+      if (row.state === "open") return { ok: true, state: "open", head: sha };
+      if (row.state === "closed" && typeof row.merged === "boolean") return { ok: true, state: row.merged ? "merged" : "closed", head: sha };
+      return { ok: false, detail: `GitHub answered PR #${n} in a state the runner doesn't read (${said(row.state, 40)}, merged ${said(row.merged, 20)})` };
+    },
+    async prsFrom(branch) {
+      const owner = repo.split("/")[0];
+      const r = await get(`pulls?state=all&per_page=30&head=${encodeURIComponent(`${owner}:${branch}`)}`, `the PRs from ${branch}`);
+      if (!r.ok) return r;
+      if (!Array.isArray(r.body)) return { ok: false, detail: "GitHub answered the PR lookup with something that isn't a list" };
+      const prs: { number: number; url: string; createdAt: string | null }[] = [];
+      for (const row of r.body as (PrRow & { created_at?: unknown })[]) {
+        const pr = ourPr(row, d.app, branch);
+        if (pr) prs.push({ ...pr, createdAt: typeof row.created_at === "string" && Number.isFinite(Date.parse(row.created_at)) ? row.created_at : null });
+      }
+      return { ok: true, prs: prs.sort((a, b) => b.number - a.number) };
+    },
+    async basedOn(branch) {
+      const r = await get(`pulls?state=open&per_page=10&base=${encodeURIComponent(branch)}`, `the open PRs based on ${branch}`);
+      if (!r.ok) return r;
+      if (!Array.isArray(r.body)) return { ok: false, detail: "GitHub answered the PR lookup with something that isn't a list" };
+      const nums = (r.body as { number?: unknown }[]).map((p) => p?.number).filter((x): x is number => typeof x === "number" && Number.isInteger(x) && x > 0);
+      return { ok: true, prs: nums };
+    },
+    async changesRequested(n) {
+      // Each reviewer's latest verdict, in GitHub's order (oldest first): a comment alone changes none.
+      const latest = new Map<string, { login: string; state: string }>();
+      for (let page = 1; ; page++) {
+        const r = await get(`pulls/${n}/reviews?per_page=100&page=${page}`, `PR #${n}'s reviews`);
+        if (!r.ok) return r;
+        if (!Array.isArray(r.body)) return { ok: false, detail: `GitHub answered PR #${n}'s reviews with something that isn't a list` };
+        // A full fifth page may be the end: the sixth read says whether anything follows.
+        if (page === READ_PAGES + 1 && r.body.length > 0) return { ok: false, detail: `PR #${n} has more reviews than the runner reads (${READ_PAGES * 100})` };
+        for (const rv of r.body as { user?: { login?: unknown } | null; state?: unknown }[]) {
+          const login = rv?.user?.login;
+          const state = rv?.state;
+          if (typeof login !== "string" || typeof state !== "string") continue;
+          if (state === "APPROVED" || state === "CHANGES_REQUESTED" || state === "DISMISSED") latest.set(login.toLowerCase(), { login, state });
+        }
+        if (r.body.length < 100) break;
+      }
+      const by = [...latest.values()].filter((v) => v.state === "CHANGES_REQUESTED" && v.login.toLowerCase() !== d.app.botLogin.toLowerCase()).map((v) => (LOGIN.test(v.login) ? v.login : "someone"));
+      return { ok: true, by };
+    },
+    async ci(sha) {
+      if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
+      const runs: { name: string; status: string; conclusion: string | null; workflow: string; order: number; attempt: number }[] = [];
+      for (let page = 1; ; page++) {
+        const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
+        if (!r.ok) return r;
+        const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
+        if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
+        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown }[]) {
+          if (w?.head_sha !== sha) continue;
+          const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
+          const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
+          runs.push({ name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1 });
+        }
+        if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
+        if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
+      }
+      // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
+      // concurrency) was superseded, not failed.
+      const latest = new Map<string, (typeof runs)[number]>();
+      for (const w of runs) if ((latest.get(w.workflow)?.order ?? -1) < w.order) latest.set(w.workflow, w);
+      const judged = [...latest.values()];
+      // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
+      const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
+      // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
+      // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
+      // is not (review passes 3, 4).
+      const parked = (w: (typeof runs)[number]): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
+      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
+      return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
     },
   };
 }

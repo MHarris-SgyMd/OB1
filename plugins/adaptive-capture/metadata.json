@@ -1,0 +1,20 @@
+{
+  "name": "Adaptive Capture Plugin",
+  "description": "Classification before capture, with a learning loop: the brain's own model proposes a type, a title, tags, a project and a due date with its confidence, a threshold each type learns gates whether to file it at once or ask the person, and each verdict moves that threshold. Ported from the Adaptive Capture Classification recipe (SMD-3320).",
+  "category": "plugins",
+  "author": {
+    "name": "Matthew Hardy",
+    "github": "mjh756"
+  },
+  "version": "2.0.0",
+  "requires": {
+    "open_brain": true,
+    "services": [],
+    "tools": []
+  },
+  "tags": ["plugin", "classification", "confidence", "learning", "capture", "thresholds", "feedback-loop"],
+  "difficulty": "intermediate",
+  "estimated_time": "15 minutes",
+  "created": "2026-12-01",
+  "updated": "2026-12-01"
+}

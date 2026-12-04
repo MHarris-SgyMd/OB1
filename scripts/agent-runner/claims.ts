@@ -211,6 +211,35 @@ export async function renewClaim(fetchImpl: Fetch, base: string, key: string, in
   return refusal(r.status, r.body);
 }
 
+/** How many pages of a ticket's claims `listClaims` reads before it says there are more than it reads. */
+const LIST_PAGES = 10;
+
+/**
+ * A ticket's claims, lapsed and released ones among them (GET /v1/claims, `include_ended`, paged to the end): CLAUDE.md
+ * step 4's check when a claim may have lapsed, for a claim made or renewed on its work after its lease ran out (cut 3b-3b
+ * review pass 1), and the read of a claim whose token is gone while its release is owed (review pass 5). A claim row
+ * that can't be read, or a page past the tenth, is a problem, never a shorter list.
+ */
+export async function listClaims(fetchImpl: Fetch, base: string, key: string, ticket: string): Promise<{ ok: true; claims: ClaimRow[] } | { ok: false; detail: string }> {
+  const claims: ClaimRow[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < LIST_PAGES; page++) {
+    const query = `ticket=${encodeURIComponent(ticket)}&include_ended=true&limit=100${after === null ? "" : `&after=${encodeURIComponent(after)}`}`;
+    const r = await call(fetchImpl, `${base}/v1/claims?${query}`, init(key, "GET"));
+    if ("error" in r) return { ok: false, detail: `list_claims failed: ${r.error}` };
+    if (r.status !== 200 || !isObject(r.body) || !Array.isArray(r.body.claims)) return { ok: false, detail: `list_claims answered ${r.status} in a shape the runner doesn't know` };
+    for (const c of r.body.claims) {
+      const row = rowOf(c);
+      if (!row || typeof row.claimedAt !== "string") return { ok: false, detail: "list_claims answered a claim the runner can't read" };
+      claims.push(row);
+    }
+    if (r.body.truncated !== true) return { ok: true, claims };
+    after = str(r.body.cursor);
+    if (after === null) return { ok: false, detail: "list_claims said more follow, with no cursor" };
+  }
+  return { ok: false, detail: `the ticket has more claims than the runner reads (${LIST_PAGES} pages)` };
+}
+
 /**
  * Release a claim at merge or hand-back (docs steps 9 and 12): the id, the token, and a reason. A claim board-sync
  * already ended answers `already_released`, which is the release done; the caller then deletes the token file.
