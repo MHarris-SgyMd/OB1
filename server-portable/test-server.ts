@@ -1159,7 +1159,6 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   lockParts = false;
   const { partUndecidedSql } = await import("./consolidate-decide.ts");
   const { KNOWN_TABLES } = await import("./brain-info.ts");
-  failRelease = null;
   catalogParts = false;
   // Review pass 3. The row's clauses by name, so a failing run says which: its message, over nineteen conditions,
   // was the passing run's character for character for most of them. And both counts' FILTERs are pinned beside the
@@ -11371,7 +11370,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && wholeLine(listed6("newer_supersedes_older")).includes("pending (the newer thought supersedes the older)") && verdictOf(listed6("newer_supersedes_older")) === "newer_supersedes_older",
     `a verdict's words and its value come from one picker: a list of a known word, a name every object has, a number and null are each no verdict in both, and a known one is itself in both (${wholeLine(listed6(["newer_supersedes_older"])).trim().slice(0, 90)})`);
   // Review pass 2. What WAITS means is said once a page that shows a waiting part, after what a part is, and each
-  // part's block carries its short line alone; a page with no waiting part says nothing of it (the row above).
+  // part's block carries its short line alone; a page with no waiting part says nothing of it.
   const waiting = normalisePart(row({ newer_edited: true })), staleOne = normalisePart(row({ id: W, status: "stale" }));
   const waitText = (parts: unknown[]) => renderSettledParts({ ok: true, value: { status: "all", parts, cursor: null, remaining: 0, pastCursor: false } } as never).content[0].text;
   assert(waitText([waiting, staleOne]) === `2 settled part(s), oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet. ${PARTS_WAIT_KEY}\n\n${partBlock(waiting, 1)}\n\n${partBlock(staleOne, 2)}`
@@ -11585,7 +11584,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const { settledOnFetch, settledOnPage, settledResult } = await import("./core/settled.ts");
   const { renderFetch } = await import("./render.ts");
   // Review pass 3: a label that throws, a reply that does not parse and a row that reads past what a value holds
-  // are each that row's failure, and not the suite's end with no tally (the third code review made settledOf drop a
+  // are each that row's failure, and not the suite's end with no tally (the third code review made the label drop a
   // part of unknown trust, and this suite stopped at a TypeError 1,852 rows in). The label is awaited through
   // `awaited`, the reply parsed inside `reply`, and a row that reads into a value goes through `reads` (PR 3a-2's).
   const awaited = async <T>(read: Promise<T>): Promise<T | null> => { try { return await read; } catch { return null; } };

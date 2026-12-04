@@ -25792,7 +25792,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
   try {
     // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
-    // comment, its four sentinels, and the index; and the helper it asks, beside it.
+    // comment, its four sentinels, and the index; and the two helpers it asks, beside it.
     const meta = await one<{ d: boolean; v: string; cols: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
@@ -25820,7 +25820,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
         // the page is folded. (That the places are asked once a row, and that the page keeps its order, were read
         // from the source too until review pass 2: rows below hold both by behaviour.)
         && /lower\(regexp_replace\(t\.content, '\\s\+', ' ', 'g'\)\) AS folded,[^;]*?\n\s+OFFSET 0\) y\n/.test(body)
-        // The pass's settle marker is one string here too, as in rebuild_derived and the settle ([74]).
+        // The pass's settle marker is one string here too, as in rebuild_derived and the settle ([61]).
         && body.split(`review_note LIKE '${PASS_SETTLED_PREFIX}%'`).length === 2
         && (await functionsNamed("ob1_quote_place")) === 1 && lastDefinerOf("ob1_quote_place") === file && place.d === false && place.v === "i" && place.par === "s" && place.lang === "plpgsql"
         && /ob1:a-quote-stands-as-whole-words/.test(place.src) && /ob1:an-end-the-pass-took-in-is-not-asked/.test(place.src) && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(placeComment)
@@ -26262,8 +26262,8 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
         && arms[0].words.join() === PART_WORDS.slice(0, 4).join() && arms[1].words.join() === PART_WORDS.slice(4).join(),
       `151's CHECK on a part's word names the pass's eight in its order, and its group column files the first four under the listing's first group and the last four under its second (${quoted(wordCheck).join()}; ${arms.map((a) => `${a.group}: ${a.words.join(" ")}`).join("; ")})`);
 
-    // The listing asks that rule of each text as it stands. A context that reaches its text's edge exactly is not
-    // cut; a statement the text says first inside a longer word is shown at its first place as whole words.
+    // The listing asks ob1_quote_place's rule of each text as it stands. A context that reaches its text's edge exactly
+    // is not cut; a statement the text says first inside a longer word is shown at its first place as whole words.
     const WO = await cap("[146] It is Compatible with PostgreSQL 16 on the fleet. The count is 5 today. Untested on staging; later tested on staging.", 96);
     const WN = await cap("[146] the fleet moved to PostgreSQL 17 and the count rose", 97);
     const pW1 = await part(WO, WN, "older", "Compatible with PostgreSQL 16", "moved to PostgreSQL 17", "updates", "[146] reason W1");
