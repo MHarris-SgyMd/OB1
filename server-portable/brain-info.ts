@@ -81,7 +81,9 @@ export interface Unread {
   /**
    * The SQLSTATE of the error that failed the read, where it carried one (SMD-4446 PR 3a-3, review pass 5): `timeout`
    * folds a lock's (55P03) and a statement's (57014), and a row that answers each differently reads which it was
-   * here, never in the message, whose words a server's lc_messages translates.
+   * here, never in the message, whose words a server's lc_messages translates. A read that was not tried, behind a
+   * lock refused to an earlier read of a table it reads, carries that lock's (55P03) and has no error of its own. A
+   * read still pending when the transaction failed carries none, whatever that error carried.
    */
   sqlstate?: string;
 }
@@ -1125,23 +1127,18 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).spl
 /**
  * The SQLSTATE an error carries: Bun's PostgresError gives it in `errno` as a string of five characters, as Postgres
  * does. A socket's error number is a number, and no state (SMD-4446 PR 3a-3, review pass 6: `errno` was made a string
- * first, so 10061 or 12345 read as a state; the three other readers of `errno` ask for a string, as this does).
+ * first, so 10061 or 12345 read as a state; spans.ts and core/mend.ts ask a string of the same shape).
  */
 const sqlstateOf = (e: unknown): string | undefined => {
   const n = (e as { errno?: unknown } | null | undefined)?.errno;
   return typeof n === "string" && /^[0-9A-Z]{5}$/.test(n) ? n : undefined;
 };
 
-/** A failed read's reason, from its SQLSTATE. */
-export function unreadReason(e: unknown): UnreadReason {
-  const state = sqlstateOf(e);
-  return state === "42501" ? "refused" : state === "57014" || state === "55P03" ? "timeout" : "error";
-}
-
-/** A failed read's entry: its reason, its message's first line, and the SQLSTATE where the error carries one. */
+/** A failed read's entry: its reason by its SQLSTATE, its message's first line, and the SQLSTATE where the error carries one. */
 export function unreadOf(e: unknown): Unread {
   const sqlstate = sqlstateOf(e);
-  return { reason: unreadReason(e), message: message(e), ...(sqlstate ? { sqlstate } : {}) };
+  const reason: UnreadReason = sqlstate === "42501" ? "refused" : sqlstate === "57014" || sqlstate === "55P03" ? "timeout" : "error";
+  return { reason, message: message(e), ...(sqlstate ? { sqlstate } : {}) };
 }
 
 /** pgvector's HNSW `reloptions` (`m=24,ef_construction=100`) — its defaults where unset. */
@@ -1264,11 +1261,19 @@ const PROPOSALS_SQL = (sql: SqlTag) => sql`
  * Review pass 5: the two states are not one heap. The first was read on 1,500 pages. The measurement made the second
  * by setting the 28,000 decided rows pending, each a new row version, and the heap was 2,834 pages by then: its two
  * figures are that grown heap's. The same 30,000 rows stood on the 1,500 pages before that update.
+ *
+ * The age is taken over the pending parts judged at a finite time (review pass 7). Nothing holds judged_at finite:
+ * record_settled_part takes no time, but a row written by hand can carry '-infinity' or 'infinity', and 151's
+ * trigger refuses the UPDATE that would mend it. Taken over every pending part, the age failed the whole statement
+ * for one such part: PostgreSQL 16 refuses to subtract an infinite time (22008), so both counts went unread with
+ * it; 17 answers an infinite age, which the value refuses as no number. Such a part is still counted, and where no
+ * pending part's time is finite the age is null, which the row says as "at an unknown time". The proposals' read
+ * above subtracts the same way and is not changed here.
  */
 const SETTLED_PARTS_SQL = (sql: SqlTag) => sql`
   SELECT count(*) FILTER (WHERE s.status = 'pending')::int AS pending,
          count(*) FILTER (WHERE s.status = 'stale')::int AS stale,
-         extract(epoch FROM now() - min(s.judged_at) FILTER (WHERE s.status = 'pending'))::float8 AS oldest_s
+         extract(epoch FROM now() - min(s.judged_at) FILTER (WHERE s.status = 'pending' AND isfinite(s.judged_at)))::float8 AS oldest_s
     FROM settled_parts s
    WHERE s.status IN ('pending', 'stale')`;
 
@@ -1617,7 +1622,7 @@ export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefin
  * which the sentence did not name: no table stands under another name then, so its reader took the re-run. Run on
  * PostgreSQL 16, index names being a schema's own, that re-run made a whole public.settled_parts with its key and its
  * three indexes, empty, and exited 0; this row and brain_info's then read "none pending"; the parts stayed in the
- * other schema; and the move back was refused (42P07, the new table's key holding the old one's name). The sentence
+ * other schema; and the move back was refused (42P07: the re-run's table holds the name in public). The sentence
  * names the schema and the move back beside the rename.
  *
  * SMD-4446 PR 3c-1's review pass 6: the sentence counts no index. It said "the three indexes 151 and the listing's

@@ -883,7 +883,9 @@ The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
 their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
 `consolidate.ts --parts`, one read (`part-listing.ts`, migration 161). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
-`«` and `»`; a side edited since the part was judged says so, an ingested side
+`«` and `»`; a side whose text has moved since the part was judged says so (an
+edit of capitals or spacing alone moves no text: the listing tells a move by
+the thought's fingerprint, which folds both), an ingested side
 carries the outside-text notice before its text, a side another thought
 supersedes names it, a quote that a text edited since no longer holds as whole
 words is said gone (a text that has not moved is not judged again), and the
@@ -980,7 +982,8 @@ read is one transaction whose statements are capped at 800 ms and whose lock
 waits at 300 ms (never above a stricter setting the role already has), a read
 that does not answer is named in `unread` with its reason (`refused`,
 `timeout`, `deadline`, `invisible`, `error`), its message's first line and,
-where its error carried one, its `sqlstate`, the facts read by the deadline
+where its own error carried one, its `sqlstate` (a read not tried behind a
+refused lock carries that lock's, 55P03), the facts read by the deadline
 are kept, and a database whose catalog has not answered by then is
 `database.error`. Concurrent probes share one read, and requests of one key share
 one agent-registry lookup (at /health and the MCP route alike), so a burst during
@@ -1212,13 +1215,15 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
     shows it is named by id. A label must not carry outside text into a read filtered to keep it out, as the
     relations label was decided.
   - **MCP prints one line a result:** `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result 3; «the
-    cap is 40 seats» is done or settled, shown by ID <id> (edited since judged) — fetch this thought for the words
+    cap is 40 seats» is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words
     that show each (its first 20 parts)`.
     - Another result on the page is named by its place, any other thought by `ID` and its id, as the relations line
       names one.
     - A statement is quoted up to 160 characters, on the one line, its own guillemets shown as single ones.
-    - A part's marks follow in brackets: its thought edited since it was judged, which the reply keys once; the
-      thought that shows it superseded; and that thought's text no longer holding the words that showed it.
+    - A part's marks stand in brackets, each beside the thought it is of. After the statement: its thought edited
+      since it was judged, which the reply keys once. After the thought that shows it: that thought superseded, and
+      its text no longer holding the words that showed it. (Review pass 7: the three stood in one bracket after the
+      thought that shows the part, where the first read as that thought's edit.)
     - A slot goes to a part, not to a statement: one that several thoughts each show settled is quoted once for each
       (SMD-4619).
     - The line stands after who wrote the text and after the ingested notice, on every page: it quotes the result's
@@ -1228,8 +1233,9 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   - **`settled: null`** on a result says its parts couldn't be read. The page says so once, and goes on. The log
     says why once a reason, until a read succeeds: every page read asks, so a line a read would be a line a search
     (review pass 2). A reason is the error's code and the head of its message, so a second cause under one code
-    is said too (review pass 3), and one cause can be said under two; the log keeps twenty reasons, and a
-    twenty-first is not written until a read succeeds (review pass 6: the note promised a line for each cause).
+    is said too (review pass 3), and one cause can be said under two; a read the catalog rules out is kept under
+    the catalog's word, `no_function` or `ungranted`; the log keeps twenty reasons, and a twenty-first is not
+    written until a read succeeds (review pass 6: the note promised a line for each cause).
     The page's note says the log has the cause, in the words fetch's note says it.
   - **A part of another core's shape is not read either.** Over MCP a result's parts are taken whole or not at all:
     each part's statement, both flags, its own id, the showing thought's id and its superseder, each an id in lower
@@ -1247,14 +1253,20 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
-remembers for a minute that it could read, so neither sends a statement to fail at every fetch and every page read
+remembers for a minute that it could read: a read the catalog rules out sends no statement to fail
 (PR 3c-1's review pass 4). It asks for the function by its name, so a brain whose later migration widened the read
 is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it asks the
 catalog again only where a statement's failure may say its answer has changed, a function not there or a privilege
 refused (PR 3c-1's review pass 5), and once for the same failure: where the catalog still says the read can be
 made, as with EXECUTE revoked on the function or a helper of it gone, that failure does not ask it again within
-the minute (PR 3c-1's review pass 6). The grant it asks after is the table's own `SELECT`; a role granted the
-read's columns alone, by hand, is answered as ungranted.
+the minute (PR 3c-1's review pass 6). So a statement can still go out to fail, each with an ERROR line in the
+Postgres log: once where the brain changed under a store that remembered it could read; at every fetch and every
+page read while the catalog cannot name the cause, with one question a minute; and until the remembered minute ends
+where the cause changed under the same failure and the catalog could name it by now, as when a namesake of other
+arguments is dropped after the function, or the table's grant is taken after EXECUTE (PR 3c-1's review pass 7: this
+paragraph said neither state sends a statement to fail at every fetch and every page read). Each read carries
+`settled: null` throughout. The grant it asks after is the table's own `SELECT`; a role granted the read's columns
+alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 
