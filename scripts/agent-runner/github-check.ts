@@ -456,7 +456,9 @@ export async function selfCheck(): Promise<number> {
       // What git says of these two is not "bad config": the repository's own file, its includes not followed, names the key (review pass 1).
       const closed = await push("include-unopenable", "[gc]\n\\tauto = 0\n", (file) => chmodSync(file, 0o000));
       chmodSync(closed.file, 0o600);
-      ok(!closed.r.ok && closed.r.final === true && closed.r.detail.includes("include.path (local)") && closed.r.detail.includes("unable to access") && closed.quiet, "an included file git cannot open: refused as final, the include named, no token minted, no push run");
+      // Root opens a file of mode 000: the listing passes there, and the refusal is the allowlist's own, without git's words (review pass 2).
+      const opens = process.getuid?.() === 0;
+      ok(!closed.r.ok && closed.r.final === true && closed.r.detail.includes("include.path (local)") && (opens || closed.r.detail.includes("unable to access")) && closed.quiet, "an included file git cannot open: refused as final, the include named, no token minted, no push run");
       const circular = await push("include-circular", "", (_file, repo) => sh(["-C", repo, "config", "include.path", "config"]));
       ok(!circular.r.ok && circular.r.final === true && circular.r.detail.includes("include.path (local)") && circular.r.detail.includes("include depth") && circular.quiet, "a config that includes itself: refused as final, the include named, no token minted, no push run");
     });
