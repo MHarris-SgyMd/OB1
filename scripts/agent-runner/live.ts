@@ -35,7 +35,7 @@ import type { Gql } from "../../db/linear-api.ts";
 import { existsSync } from "node:fs";
 import type { Briefed, LeftIn, OwnWork, PrecheckAnswer } from "./precheck.ts";
 import { buildPrBody, prTitle, publish, unreviewedLine, type GitHubClient, type PublishDeps, type PublishInput, type PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, listRuns, readRecord, runDir, updateRecord, type OwedStep, type Outcome } from "./record.ts";
+import { bundleFile, diffFile, listRuns, readRecord, runDir, updateRecord, type OwedStep, type Outcome, type RunRecord } from "./record.ts";
 import { BOUND_WORDS } from "./size.ts";
 import type { RunInput, RunResult } from "./run.ts";
 import { maskTokens } from "./text.ts";
@@ -310,8 +310,16 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
       }
       owed.push(...recordOwed.map((o) => `${o.kind}: ${o.why}`));
       // The outcome stays unset: the run isn't settled until step 0's reconcile reads its PR (a record with an outcome
-      // and nothing owed is finished, and a finished record is never reconciled).
-      settle(result.dir, (r) => { r.owed.push(...recordOwed); });
+      // and nothing owed is finished, and a finished record is never reconciled). The PR's number is written too, if
+      // publish.ts's own write of it failed (else step 0 would find the PR again and owe its link once more). publish.ts
+      // owes the link's comment in the record itself, so it isn't owed twice; once said, its owing comes off, though
+      // publish.ts's own removal didn't land (review pass 3).
+      const isLink = (o: OwedStep): boolean => o.kind === "comment" && o.about === "pr-link";
+      settle(result.dir, (r) => {
+        if (r.pr === null && res.prNumber !== null) r.pr = res.prNumber;
+        if (res.commented) r.owed = r.owed.filter((o) => !isLink(o));
+        r.owed.push(...recordOwed.filter((o) => !(isLink(o) && r.owed.some(isLink))));
+      });
       return { stage: "published", claimId, outcome: "published", ran: true, handedBack: false, commented: res.commented, released: "held", owed, notes, prUrl: res.prUrl, detail: `published: draft PR #${res.prNumber}` };
     }
     if (res.handToPerson && res.closed) {
@@ -402,35 +410,42 @@ function handBackAhead(claimId: string, ident: string, kind: "work" | "env" | "l
  * operator, a take-over: claims.ts releaseOf) takes the rest of the hand-back with it, the ticket left as it is.
  */
 async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, claimId: string, token: string, ident: string, kind: "work" | "env" | "label" | null, ahead: OwedStep[], body: ((relabelled: boolean, released: boolean) => string) | null, owed: string[]): Promise<{ released: "released" | "owed"; handedBack: boolean; commented: boolean }> {
-  const landed = (...ks: OwedStep["kind"][]): void => {
-    settle(dir, (r) => { r.owed = r.owed.filter((o) => !(ks.includes(o.kind) && ahead.some((a) => a.kind === o.kind && a.why === o.why && a.at === o.at))); });
-  };
+  const landed = (ks: OwedStep["kind"][], also: (r: RunRecord) => void = () => {}): boolean =>
+    settle(dir, (r) => {
+      r.owed = r.owed.filter((o) => !(ks.includes(o.kind) && ahead.some((a) => a.kind === o.kind && a.why === o.why && a.at === o.at)));
+      also(r);
+    });
   const step = ahead.find((a) => a.kind === "release");
   const reason = step?.reason ?? `agent-runner run on ${ident}`;
   const rel = await releaseClaim(d.fetch, base, d.brainKey, { id: claimId, token, reason });
   const whose = releaseOf(rel, reason);
-  if (whose !== null) deleteToken(claimsDir(d.runnerDir), claimId);
+  // The token is deleted only once the record says how the claim ended (cut 3b-3b review pass 4, as step 0's own
+  // releases): deleted first, a record write that failed would read in step 0 as the runner's release landing.
   if (whose === "ended") {
-    landed("release", "move", "label", "comment");
-    settle(dir, (r) => { r.notes.push(`the claim had already been ended (board-sync after ${ident} closed, an operator, or a take-over), so the hand-back was dropped: the ticket is left as it is`); });
+    const wrote = landed(["release", "move", "label", "comment"], (r) => {
+      r.claimEnd = "ended";
+      r.notes.push(`the claim had already been ended (board-sync after ${ident} closed, an operator, or a take-over), so the hand-back was dropped: the ticket is left as it is`);
+    });
+    if (wrote) deleteToken(claimsDir(d.runnerDir), claimId);
     owed.push(`the claim had already been ended, so ${ident} is left as it is`);
     return { released: "released", handedBack: false, commented: false };
   }
   const released: "released" | "owed" = whose === "released" ? "released" : "owed";
-  if (released === "released") landed("release");
-  else owed.push(`release claim ${claimId}: ${claimWhy(rel)}`);
+  if (released === "released") {
+    if (landed(["release"], (r) => { r.claimEnd = "released"; })) deleteToken(claimsDir(d.runnerDir), claimId);
+  } else owed.push(`release claim ${claimId}: ${claimWhy(rel)}`);
   let back: { ok: boolean } = { ok: true };
   if (kind !== null) {
     const b = await handBack(d.gql, cfg, { identifier: ident, kind, readyLabelId: d.readyLabelId, handedBackLabelId: d.handedBackLabelId });
     back = b;
-    if (b.ok) landed("move", "label");
+    if (b.ok) landed(["move", "label"]);
     else owed.push(`hand ${ident} back (${kind}): ${b.detail}`);
   }
   let commented = false;
   if (body !== null) {
     const cm = await comment(d.gql, ident, body(back.ok, released === "released"));
     commented = cm.ok;
-    if (cm.ok) landed("comment");
+    if (cm.ok) landed(["comment"]);
     else owed.push(`comment on ${ident}: ${cm.detail}`);
   }
   return { released, handedBack: kind !== null && back.ok, commented };
@@ -445,8 +460,8 @@ async function doHandBack(d: LiveDeps, base: string, cfg: Config, dir: string, c
  */
 export type Unpublished = { words: string; pushed: "yes" | "maybe" | "no"; over: boolean; released: boolean };
 
-/** An owed step for the run's record, its words masked of tokens and cut short; a move's target and a release's reason kept whole beside them. */
-export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason"> = {}): OwedStep {
+/** An owed step for the run's record, its words masked of tokens and cut short; a move's target, a release's reason and whether its hand-back stands, a branch's commit and a comment's kind kept whole beside them. */
+export function owedStep(kind: OwedStep["kind"], why: string, extra: Pick<OwedStep, "to" | "reason" | "stands" | "sha" | "about"> = {}): OwedStep {
   return { kind, why: maskTokens(why).slice(0, 300), at: new Date().toISOString(), ...extra };
 }
 
