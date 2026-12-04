@@ -1771,6 +1771,55 @@ try {
   await kept.close();
   assert(keptRead === "read 2" && underLock === "failed 55P03: canceling statement due to lock timeout" && /^failed 42883: .*settled_parts_on\(.*\) does not exist/.test(afterLock) && keptAgain === "read 2",
     `a lock's refusal leaves what a store remembered: its next read sends the statement and gets Postgres's refusal for a function taken away meanwhile, where a store that had forgotten would have been ruled out by the catalog; after that refusal it asks again, and reads (${keptRead} | ${underLock.slice(0, 22)} | ${afterLock.slice(0, 22)} | ${keptAgain})`);
+  // Review pass 7, two rows. What a kept failure costs, and its bound. Since pass 6 the same failure does not ask
+  // the catalog again, so where the cause changes under the same code and words the statement is still sent, though
+  // the catalog could name the cause by now. The review made that state with no race: the read's function taken
+  // away beside a function of its name with other arguments, where the catalog's question finds the name and
+  // answers "readable" and the statement fails 42883 as for no function at all; then the namesake dropped too.
+  // First, a failure is kept only until a read answers. Refused twice beside the namesake, the store keeps what it
+  // remembers; the read's function back, it reads; both gone, it is refused in the words it had kept, and that is a
+  // new failure now: its next read asks the catalog and is ruled out, with no minute to wait. (With the kept
+  // failure left standing through the read that answered, the read after that refusal sent the statement instead
+  // of asking, and the three sections asked passed: the review's mutant.)
+  // Then the bound. Refused twice beside the namesake again, the store goes on sending the statement once the
+  // namesake is dropped, where a store that asks first is ruled out. A minute after the catalog's last answer it
+  // asks, and is ruled out too: the clock is moved under the store, not waited on. (A memory that never ran out
+  // passed the sections asked of it, in round 6 and in this one.)
+  const minuteStore = new SqlStore(URL_, { max: 1 });
+  const minuteRead = await tried(minuteStore);
+  let readAway = false;
+  const takeAway = async () => { await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`); readAway = true; };
+  const putBack = async () => { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); readAway = false; };
+  const makeNamesake = () => admin6.unsafe(`CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int, p_after uuid) RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+  const dropNamesake = () => admin6.unsafe(`DROP FUNCTION IF EXISTS settled_parts_on(uuid[], int, uuid)`);
+  let beside: string[] = [], mended = "", returned: string[] = [], besideAgain: string[] = [], within = "", asksFirstThere = "", minuteOn = "";
+  const realNow = Date.now;
+  try {
+    await takeAway(); await makeNamesake();
+    beside = [await tried(minuteStore), await tried(minuteStore)];
+    await putBack();
+    mended = await tried(minuteStore);
+    await takeAway(); await dropNamesake();
+    returned = [await tried(minuteStore), await tried(minuteStore)];
+    await makeNamesake();
+    besideAgain = [await tried(minuteStore), await tried(minuteStore)];
+    await dropNamesake();
+    const asker = new SqlStore(URL_, { max: 1 });
+    try { within = await tried(minuteStore); asksFirstThere = await tried(asker); } finally { await asker.close(); }
+    Date.now = () => realNow() + 61_000;
+    try { minuteOn = await tried(minuteStore); } finally { Date.now = realNow; }
+  } finally {
+    Date.now = realNow;
+    await dropNamesake();
+    if (readAway) await putBack();
+  }
+  const minuteBack = await tried(minuteStore);
+  await minuteStore.close();
+  const NOT_THERE = /^failed 42883: .*settled_parts_on\(.*\) does not exist/, RULED_OUT = "ruled out no_function: ";
+  assert(minuteRead === "read 2" && NOT_THERE.test(beside[0] ?? "") && beside[1] === beside[0] && mended === "read 2" && returned[0] === beside[0] && (returned[1] ?? "").startsWith(RULED_OUT),
+    `a failure is kept only until a read answers: beside a function of the read's name with other arguments a store that had read is refused twice in the same words and keeps what it remembers; the read's own function back, it reads; that and the namesake both gone, it is refused in those words once more, a new failure now, so its next read asks the catalog and is ruled out (${minuteRead} | ${beside.map((g) => g.slice(0, 22)).join(" | ")} | ${mended} | ${returned.map((g) => g.slice(0, 22)).join(" | ")})`);
+  assert(NOT_THERE.test(besideAgain[0] ?? "") && besideAgain[1] === besideAgain[0] && within === besideAgain[0] && asksFirstThere.startsWith(RULED_OUT) && minuteOn.startsWith(RULED_OUT) && minuteBack === "read 2",
+    `the minute bounds what a kept failure costs: refused twice beside the namesake, a store goes on sending the statement once the namesake is dropped too, where a store that asks first is ruled out by the catalog; a minute on by the clock it reads it asks, and is ruled out; the function back, it reads (${besideAgain.map((g) => g.slice(0, 22)).join(" | ")} | ${within.slice(0, 22)} | ${asksFirstThere.slice(0, 22)} | ${minuteOn.slice(0, 22)} | ${minuteBack})`);
   // Review pass 2: the other thought's first words are cut at the length the reads title a thought from, the store's
   // THREAD_HEAD_CHARS. The function's cut is its own literal, which nothing tied to the constant: this row holds the
   // two together, on a thought longer than the cut.

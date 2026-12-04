@@ -883,7 +883,9 @@ The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
 their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
 `consolidate.ts --parts`, one read (`part-listing.ts`, migration 161). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
-`«` and `»`; a side edited since the part was judged says so, an ingested side
+`«` and `»`; a side whose text has moved since the part was judged says so (an
+edit of capitals or spacing alone moves no text: the listing tells a move by
+the thought's fingerprint, which folds both), an ingested side
 carries the outside-text notice before its text, a side another thought
 supersedes names it, a quote that a text edited since no longer holds as whole
 words is said gone (a text that has not moved is not judged again), and the
@@ -980,7 +982,8 @@ read is one transaction whose statements are capped at 800 ms and whose lock
 waits at 300 ms (never above a stricter setting the role already has), a read
 that does not answer is named in `unread` with its reason (`refused`,
 `timeout`, `deadline`, `invisible`, `error`), its message's first line and,
-where its error carried one, its `sqlstate`, the facts read by the deadline
+where its own error carried one, its `sqlstate` (a read not tried behind a
+refused lock carries that lock's, 55P03), the facts read by the deadline
 are kept, and a database whose catalog has not answered by then is
 `database.error`. Concurrent probes share one read, and requests of one key share
 one agent-registry lookup (at /health and the MCP route alike), so a burst during
@@ -1240,14 +1243,20 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
 the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
-remembers for a minute that it could read, so neither sends a statement to fail at every fetch and every page read
+remembers for a minute that it could read: a read the catalog rules out sends no statement to fail
 (PR 3c-1's review pass 4). It asks for the function by its name, so a brain whose later migration widened the read
 is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it asks the
 catalog again only where a statement's failure may say its answer has changed, a function not there or a privilege
 refused (PR 3c-1's review pass 5), and once for the same failure: where the catalog still says the read can be
 made, as with EXECUTE revoked on the function or a helper of it gone, that failure does not ask it again within
-the minute (PR 3c-1's review pass 6). The grant it asks after is the table's own `SELECT`; a role granted the
-read's columns alone, by hand, is answered as ungranted.
+the minute (PR 3c-1's review pass 6). So a statement can still go out to fail, each with an ERROR line in the
+Postgres log: once where the brain changed under a store that remembered it could read; at every fetch and every
+page read while the catalog cannot name the cause, with one question a minute; and until the remembered minute ends
+where the cause changed under the same failure and the catalog could name it by now, as when a namesake of other
+arguments is dropped after the function, or the table's grant is taken after EXECUTE (PR 3c-1's review pass 7: this
+paragraph said neither state sends a statement to fail at every fetch and every page read). Each read carries
+`settled: null` throughout. The grant it asks after is the table's own `SELECT`; a role granted the read's columns
+alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 

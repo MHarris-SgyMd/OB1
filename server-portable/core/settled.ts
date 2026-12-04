@@ -94,9 +94,11 @@ const SETTLED_LABEL = "settled";
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
  * Best-effort, as the relations label is: a brain before 162, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
- * thought with none is absent. SqlStore tells the first two from the catalog and answers them `unread`, so no
- * statement is sent to fail at each read (PR 3c-1's review pass 4) and no operation of the store ends as a fault
- * for them (PR 3c-1's review pass 5); a lock not granted in the function's 200 ms is one of the reads that fail.
+ * thought with none is absent. SqlStore tells the first two from the catalog and answers them `unread`: a read it
+ * rules out sends no statement to fail (PR 3c-1's review pass 4) and ends no operation of the store as a fault
+ * (PR 3c-1's review pass 5). Where it still remembers that it could read, it sends the statement, which fails: a
+ * minute at most (PR 3c-1's review pass 7: this said no statement is sent to fail at each read; store-sql.ts's
+ * settledUnreadNow says when). That, and a lock not granted in the function's 200 ms, are among the reads that fail.
  * The superseding read is the store's own best-effort one: SqlStore's answers none where it fails, so there
  * `supersededBy` reads null and nothing is said (PR 3c-1's review pass 2: this said every failed read gives null;
  * SMD-4639). A store whose read throws is taken as not read, as the parts' is, and so is a part the shape refuses.

@@ -8393,17 +8393,21 @@ console.log("\n[20cx] Migration 161: onto a populated brain at the file before i
   await sql.unsafe(`CREATE ROLE ${READER} NOLOGIN; CREATE ROLE ${NARROW} NOLOGIN; CREATE ROLE ${WORKER} NOLOGIN; CREATE ROLE ${ALONE} NOLOGIN;
                     GRANT SELECT ON settled_parts, thoughts, supersession_proposals TO ${READER}; GRANT SELECT ON settled_parts, thoughts TO ${NARROW};
                     GRANT SELECT ON settled_parts, supersession_proposals TO ${WORKER}; GRANT SELECT ON settled_parts TO ${ALONE}`);
-  const as = async (role: string) => {
+  const as = async (role: string, selection = "") => {
     try {
-      return await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${role}`); return `listed ${((await tx.unsafe(`SELECT id FROM list_settled_parts()`)) as unknown[]).length}`; });
+      return await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${role}`); return `listed ${((await tx.unsafe(`SELECT id FROM list_settled_parts(${selection})`)) as unknown[]).length}`; });
     } catch (e) { return `${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
   };
   const asReader = await as(READER), asNarrow = await as(NARROW), asWorker = await as(WORKER), asAlone = await as(ALONE);
+  // Review pass 7. The reader holds no SELECT on ob1_agents, and lists the accepted part too, whose decision named
+  // nobody: the registry is asked only for a row that names an agent. The pending part alone was listed under a
+  // role here, so the registry asked for every decided row, one that names no agent among them, passed this leg.
+  const asReaderAccepted = await as(READER, "'accepted'");
   for (const role of [READER, NARROW, WORKER, ALONE]) await sql.unsafe(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
-  assert(asReader === "listed 1" && asNarrow === "42501: permission denied for table supersession_proposals" && asWorker === "42501: permission denied for table thoughts"
+  assert(asReader === "listed 1" && asReaderAccepted === "listed 1" && asNarrow === "42501: permission denied for table supersession_proposals" && asWorker === "42501: permission denied for table thoughts"
          && asAlone === "42501: permission denied for table supersession_proposals"
          && holds("worker") === "settled_parts,supersession_proposals" && holds("server") === "settled_parts,supersession_proposals" && holds("capture") === "thoughts",
-    `a role that reads the parts, the thoughts and the proposals lists the pending part; one without the proposals is refused by that table, as is one granted the parts alone, and one with the parts and the proposals alone, which is all of the three that the worker group or the server group grants, by thoughts, the capture group's (${asReader}; ${asNarrow}; ${asAlone}; ${asWorker}; worker: ${holds("worker")}; server: ${holds("server")}; capture: ${holds("capture")})`);
+    `a role that reads the parts, the thoughts and the proposals lists the pending part, and the accepted one, whose decision named no agent, though it may not read ob1_agents; one without the proposals is refused by that table, as is one granted the parts alone, and one with the parts and the proposals alone, which is all of the three that the worker group or the server group grants, by thoughts, the capture group's (${asReader}; accepted: ${asReaderAccepted}; ${asNarrow}; ${asAlone}; ${asWorker}; worker: ${holds("worker")}; server: ${holds("server")}; capture: ${holds("capture")})`);
 
   // A re-apply is a no-op: the parts, the index and the listing as they were.
   const again = await apply161();
@@ -8489,6 +8493,21 @@ console.log("\n[20cy] Migration 162: onto a populated brain at the file before i
          && madeWithout === "false/false" && withoutPlace === `${NEEDS}; this schema lacks ob1_quote_place(text, text)` && madeWithoutPlace === "false/false"
          && withoutPartPlace === `${NEEDS}; this schema lacks ob1_part_quote_place(text, text, boolean)` && madeWithoutPartPlace === "false/false",
     `without 151's settled_parts the file is refused by name, the table and its seven columns, and without either of 161's two helpers by that one's name; none makes the read or its index (${without}; ${withoutPlace}; ${withoutPartPlace}; ${madeWithout}, ${madeWithoutPlace}, ${madeWithoutPartPlace})`);
+  // Review pass 7. …and without 016's content_fingerprint_of, by which the read says a text has moved, and without
+  // thoughts.metadata, where it reads the other thought's trust: the guard's first name and its last. No leg took
+  // either away, though [7]'s comment cites this section for 016, and a guard that asked for neither passed the four
+  // sections that hold the cut (the review's two mutants). Both are taken at once, so the refusal names the two in
+  // the guard's order.
+  // A rename moves no row, and what the catalog ties to either (an index, a view, a default) follows it by id;
+  // nothing that names one in a body is called meanwhile.
+  await sql`ALTER FUNCTION content_fingerprint_of(text) RENAME TO content_fingerprint_of_away`;
+  await sql`ALTER TABLE thoughts RENAME COLUMN metadata TO metadata_away`;
+  const withoutRule = await apply162();
+  const madeWithoutRule = await made();
+  await sql`ALTER TABLE thoughts RENAME COLUMN metadata_away TO metadata`;
+  await sql`ALTER FUNCTION content_fingerprint_of_away(text) RENAME TO content_fingerprint_of`;
+  assert(withoutRule === `${NEEDS}; this schema lacks content_fingerprint_of(text), thoughts.metadata` && madeWithoutRule === "false/false" && (await parts()) === before,
+    `without 016's content_fingerprint_of and without thoughts.metadata the file is refused naming both, the function first; the read and its index are not made, and the parts are as they were (${withoutRule}; ${madeWithoutRule})`);
 
   const applied = await apply162();
   type On = { holder_id: string; id: string; statement: string; other_is: string; other_id: string; other_head: string; holder_edited: boolean; shown_by_in_text: boolean; place: number; total: number };

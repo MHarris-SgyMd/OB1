@@ -3722,8 +3722,9 @@ export interface ThoughtStore {
    * left in the database, as a page marks one. Its `parts` are empty when nothing is given or none holds a part. On
    * a schema before 162, or for a role that may not read the parts, it answers `unread` with the reason and no parts
    * (SqlStore: the catalog asked and no statement sent to fail, PR 3c-1's review pass 4; a value and not an error
-   * since its review pass 5, PartsRead). It throws for any other fault. The label's reader (core/settled.ts) takes
-   * each as not read, and the read it labels goes on.
+   * since its review pass 5, PartsRead). It throws for any other fault, and for one of those two while a SqlStore
+   * still remembers that it could read: a minute at most (its review pass 7; store-sql.ts's settledUnreadNow says
+   * when). The label's reader (core/settled.ts) takes each as not read, and the read it labels goes on.
    */
   settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead>;
 

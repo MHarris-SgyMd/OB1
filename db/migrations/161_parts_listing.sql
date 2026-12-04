@@ -192,9 +192,17 @@
 --      judged_at sorts at or before that page's last row, and is listed by
 --      the next walk from the top; one whose write began later is listed
 --      further on in the same walk (review pass 2 of PR 3a-2: this said every
---      row committed after a page was read was passed over). A row decided,
---      set stale or replaced during a walk leaves the selection and is not
---      listed after; a pending queue drains as it is decided.
+--      row committed after a page was read was passed over). Under pending,
+--      a row decided, set stale or replaced during a walk leaves the
+--      selection and is not listed after: a pending queue drains as it is
+--      decided. Under another status, a row that joins the selection behind
+--      the cursor is not listed by that walk, and one that joins it past the
+--      cursor is. In a walk of every status a row decided or set stale stays
+--      in the selection, and one the walk has yet to reach is listed as it
+--      then stands; only a replaced row, which is deleted, leaves every
+--      selection (review pass 7: this said of every walk that such a row
+--      leaves the selection and is not listed after, which PR 3a-2's first
+--      review had ruled true of the pending selection alone).
 --
 -- WHO READS
 --   No grant changes. The listing is SECURITY INVOKER: it reads settled_parts,
@@ -365,7 +373,14 @@ COMMENT ON FUNCTION ob1_quote_place(text, text) IS
 -- most its capitals and white space differ), and this file has nothing to
 -- decide about it: ob1_quote_place's place where it finds one, and where it
 -- finds none, the first place the text holds the quote's characters. Either
--- is the pass's place where the text holds them once. Where it holds them
+-- is the pass's place where the text holds them once, as the pass read it.
+-- It need not be after an edit of capitals alone, which the fingerprint's
+-- fold does not see: with the pass's place set in other capitals the text
+-- still reads as the one judged, and where it holds the row's characters at
+-- one other place, inside a longer word, that place is shown, which the pass
+-- never read (review pass 7: this said either is the pass's place wherever
+-- the text holds them once; the fallback stays as it is, and what ends the
+-- case is SMD-4529's). Where it holds them
 -- more than once the row cannot say which the pass read (it keeps the words,
 -- not where they stood): ob1_quote_place's is the first the database reads
 -- as whole words, which is a later place than the pass took where the two
