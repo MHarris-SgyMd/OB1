@@ -1159,7 +1159,6 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   lockParts = false;
   const { partUndecidedSql } = await import("./consolidate-decide.ts");
   const { KNOWN_TABLES } = await import("./brain-info.ts");
-  failRelease = null;
   catalogParts = false;
   // Review pass 3. The row's clauses by name, so a failing run says which: its message, over nineteen conditions,
   // was the passing run's character for character for most of them. And both counts' FILTERs are pinned beside the
