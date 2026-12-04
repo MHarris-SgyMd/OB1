@@ -8335,7 +8335,7 @@ console.log("\n[20cx] Migration 161: onto a populated brain at the file before i
   await sql`SELECT review_settled_part(${decided}::uuid, 'accept')`;
   const before = await parts();
 
-  // Without 151's settled_parts the file is refused by name, the table and each of its columns the listing reads;
+  // Without 151's settled_parts the file is refused by name, the table and the six of its columns the guard names;
   // without 046's ob1_registry_kind, by that name alone. Neither makes the listing or its index.
   await sql`ALTER TABLE settled_parts RENAME TO settled_parts_away`;
   const without = await apply161();

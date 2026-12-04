@@ -2,8 +2,9 @@
 -- Migration 161: the settled parts' listing — list_settled_parts, each part
 --                with its two quotes as its thoughts hold them now, the
 --                whole-thought proposal on its pair and a keyset cursor; the
---                index the listing reads; and ob1_quote_place, where a text
---                says a quote as whole words (SMD-4446 PR 3a)
+--                index the listing reads; ob1_quote_place, where a text says
+--                a quote as whole words; and ob1_part_quote_place, where a
+--                part's quote stands in its thought's text (SMD-4446 PR 3a)
 -- =============================================================================
 --
 -- WHY

@@ -694,11 +694,11 @@ const PART_QUOTE_MAX = 2000;
  * listing gave it and the quote between « and », each cleaned as every quoted thought text is, the text's own
  * guillemets shown as single ones (ownMarks). A context the listing says was cut from a longer text (`moreBefore`,
  * `moreAfter`) is marked so; one that reached the text's edge is not. The space between a context and its quote is
- * the cleaned text's own. The quote is whole (PART_QUOTE_MAX). Each context is cleaned with a letter standing where the quote does, so what the cleaner
- * reads as a break or drops beside the quote (NEL, the separators, a direction mark) leaves the one space a reader
- * of the text sees there, and no other (review pass 1: the space was told from the uncleaned context). Where the
- * text holds the quote only as a part's identity reads it (in other capitals or spacing), or no longer holds it as
- * whole words, that is said and the row's own words follow alone.
+ * the cleaned text's own. The quote is whole (PART_QUOTE_MAX). Each context is cleaned with a letter standing where
+ * the quote does, so what the cleaner reads as a break or drops beside the quote (NEL, the separators, a direction
+ * mark) leaves the one space a reader of the text sees there, and no other (review pass 1: the space was told from
+ * the uncleaned context). Where the text holds the quote only as a part's identity reads it (in other capitals or
+ * spacing), or no longer holds it as whole words, that is said and the row's own words follow alone.
  *
  * Each of the three states opens with words of its own, a held quote's with "in its text: " (PR 3a-2 review pass
  * 1). The first words after the caller's label are then always this function's: a held quote's context is the
