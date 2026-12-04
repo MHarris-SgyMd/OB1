@@ -929,13 +929,17 @@ async function policy(c: Ctx, cimd: SdkRun | undefined, canary: SdkRun | undefin
   const [g1, g2] = pair.map(grantOf);
   const other = grantOf(subject);
   // R2's token, for the canary tier's MCP server: the hook is held on a tier other than stable.
-  const tier = grantOf(canary?.accessToken);
+  if (!canary) {
+    row(P4, false, "no canary /mcp token: R2 failed");
+    return;
+  }
+  const tier = grantOf(canary.accessToken);
   const traded = await tokenRequest(meta.token_endpoint, { grant_type: TOKEN_EXCHANGE, subject_token: subject, subject_token_type: ACCESS_TOKEN_TYPE, resource: L.api("") }, { id: "mcp", secret: env.OB1_AUTH_SECRET_MCP });
   const digest = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
   // Never the value: a wrong build's claim could hold the grant's id.
-  const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `a ${typeof v}`);
+  const said = (v: unknown) => (v === undefined ? "none" : digest(v) ? "a digest" : typeof v === "string" ? `a string of ${v.length} characters, not a digest's shape` : `no string (${typeof v})`);
   const p4 = digest(g1) && g2 === g1 && digest(other) && other !== g1 && digest(tier) && tier !== g1 && tier !== other && traded.status === 200 && oneAud(claimsOf(traded.body.access_token), L.api("")) && grantOf(traded.body.access_token) === undefined;
-  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other === g1 ? "the same as theirs" : said(other)}; the canary tier's ${tier !== undefined && (tier === g1 || tier === other) ? "the same as another grant's" : said(tier)}; exchanged (${errOf(traded)}) ${said(grantOf(traded.body.access_token))}`);
+  row(P4, p4, `first ${said(g1)}, refreshed ${g2 === g1 ? "the same" : said(g2)}; the SDK client's ${other !== undefined && other === g1 ? "the same as theirs" : said(other)}; the canary tier's ${tier !== undefined && (tier === g1 || tier === other) ? "the same as another grant's" : said(tier)}; exchanged (${errOf(traded)}) ${said(grantOf(traded.body.access_token))}`);
 }
 
 async function exchange(c: Ctx, cimd: SdkRun | undefined, guiToken: string | undefined) {
@@ -1105,10 +1109,14 @@ async function selfCheck(): Promise<number> {
   // What an access token says of its grant (SMD-4493): one for an MCP server names it by a digest, and no other token does.
   // An id as the library makes one, 43 characters of base64url's alphabet in both cases, and its digest by openssl:
   // a digest of the id lower-cased or cut short is another value (review pass 1's mutants passed the vector `abc`).
+  // A second id, asked after the first: each grant has its own value (review pass 2's mutant gave every grant the
+  // first one's), and this digest has both of base64url's own characters, `-` and `_`.
   const ID = "Ab-_0123456789abcdefghijklmnopqrstuvwxyzABC";
   const DIGEST = "2-KXFD3sUBInsds18WoZZKt7vBxtNM7g87HWkuuPZ2Y";
-  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (a vector of an id's shape), under the claim ob1_grant", ID.length === 43 && grantDigest(ID) === DIGEST && GRANT_CLAIM === "ob1_grant");
-  expect("a token for an MCP server, issued under a grant, names it by that digest, on each tier", [`${O}/mcp`, `${O}/working/mcp`].every((aud) => JSON.stringify(W?.grantClaim(aud, ID)) === JSON.stringify({ ob1_grant: DIGEST })));
+  const ID2 = "zZ_-0a1B2c3D4e5F6g7H8i9JkLmNoPqRsTuVwXyZ-_Q";
+  const DIGEST2 = "Wut_SKQvG2YZuXLWVEkMyQ0972wtCwmekjIjH-BmO6A";
+  expect("a grant's digest is the SHA-256 of its id, base64url with no padding (two vectors of an id's shape, each its own value), under the claim ob1_grant", ID.length === 43 && ID2.length === 43 && grantDigest(ID) === DIGEST && grantDigest(ID2) === DIGEST2 && grantDigest(ID) === DIGEST && GRANT_CLAIM === "ob1_grant");
+  expect("a token for an MCP server, issued under a grant, names it by that digest, on each tier", [`${O}/mcp`, `${O}/working/mcp`].every((aud) => JSON.stringify(W?.grantClaim(aud, ID)) === JSON.stringify({ ob1_grant: DIGEST }) && JSON.stringify(W?.grantClaim(aud, ID2)) === JSON.stringify({ ob1_grant: DIGEST2 })));
   expect("a token for a REST core names no grant, nor one for a tier the layout lacks, nor one whose audience is not one string", [`${O}/api`, `${O}/working/api`, `${O}/canary/mcp`, `${O}/mcp/`, [`${O}/mcp`], undefined].every((aud) => !!W && W.grantClaim(aud, ID) === undefined));
   expect("a token with no grant names none", [undefined, "", null, 7].every((id) => !!W && W.grantClaim(`${O}/mcp`, id) === undefined));
   const id64 = `r${"0-9".repeat(20)}abz`;

@@ -65,16 +65,18 @@
  * container's environment) and holds both access tokens to it: each names
  * the grant by the SHA-256 of that id, as base64url, and neither carries the
  * id (SMD-4493); it says so on stderr. That read is from 127.0.0.1, the
- * address `--admin` dials: each `--admin` run counts five failures toward
- * that address's 20 in 15 minutes, so a fourth run on a server not
- * restarted since has `--hold-grant` turned away (429) with it. `--admin` holds the
- * admin listener (admin.ts, on 3001) to its rules: no credential, another
+ * address `--admin` dials, and each `--admin` run counts five failures
+ * toward that address's 20 in 15 minutes. So four `--admin` runs on one
+ * server with no restart between reach the limit: the fourth is turned away
+ * (429), and so is a `--hold-grant` after it. `--admin` holds the admin
+ * listener (admin.ts, on 3001) to its rules: no credential, another
  * client's own and a wrong secret are 401, the GUI's lists the grants, and the
  * routes refuse other methods and shapes. `--refused` refreshes with the held
  * token and passes only on 400 `invalid_grant`, which the grant's revocation
  * makes. `--admin-lockout` dials the container's own address (its first
  * non-loopback interface, on the mesh or on auth-egress: the listener is on
- * both), not 127.0.0.1, so the listener sees an address --admin never used: 20
+ * both), not 127.0.0.1, so the listener sees an address that neither --admin
+ * nor --hold-grant's read has used: 20
  * wrong secrets each 401, the 21st 429 with a Retry-After, and the GUI's own
  * credentials from that address 429 too — the failure limit, 20 in the window
  * (review passes 1 and 2). It leaves that address locked out for the window;

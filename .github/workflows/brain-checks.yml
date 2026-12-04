@@ -4880,8 +4880,8 @@ jobs:
       # (the digest's shape: --hold-grant, below, holds the value), and the
       # exchanged one carries none (SMD-4493). The REST core, recreated to
       # read the configured .env and asked on its own port inside its
-      # container (it is
-      # published only by an overlay), names the caller by the operator and
+      # container (it is published only by an overlay), names the caller by
+      # the operator and
       # its connector, oauth:operator+<client> (SMD-3064: the exchange nests
       # the connector in act), with the MCP service as act, refuses the /mcp
       # token (Verify: the MCP-audience token sent straight to it) and a read

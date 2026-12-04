@@ -5392,16 +5392,19 @@ the confidential `gui` client, code and PKCE with a refresh token, with
 `OB1_AUTH_SECRET_GUI` (SMD-3307, `dashboard/README.md`), and lists and
 revokes grants on its page of grants through the server's admin listener:
 port 3001 on the mesh, which no proxy rule routes to, taking the `gui`
-client's credentials alone (`auth/admin.ts`). Each access token it issues
-for `/mcp` under a grant names that grant in a claim, `ob1_grant`: a digest
-of the grant's id, the same in a first token and in each refreshed one
-(SMD-4493, `auth/layout.ts`). A token for the REST core carries none.
-Nothing reads the claim yet. It is for the MCP server to end the listen streams of a
-grant that has ended, which is not built (`../docs/mcp-listen-streams.md`,
-decision 5). The
+client's credentials alone (`auth/admin.ts`). The
 MCP server sends clients to it (SMD-2382): at the public origin, while
 this server answers its probe on the mesh, it serves the protected-resource
 document and answers a keyless `/mcp` with the 401 challenge naming it.
+
+Each access token the authorization server issues for an MCP server under a
+grant names that grant in a claim, `ob1_grant`: a digest of the grant's id,
+the same in a first token and in each refreshed one (SMD-4493,
+`auth/layout.ts`). A token for a REST core carries none. No setting governs
+the claim. It is there once `auth` is rebuilt ("Upgrades", below), and a
+token issued before that names no grant for its ten minutes. Nothing reads
+the claim yet: the MCP server is to end the listen streams of an ended grant
+by it, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
