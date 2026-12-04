@@ -326,6 +326,9 @@ export function repoConfigProblems(listing: string): string[] {
     .map(({ scope, key }) => `${key} (${scope})`);
 }
 
+/** git's own words for a config file it cannot parse, the repository's or one it includes: `fatal: bad config line 3 in file /x`, `bad config file line 3 in /x` in older gits, `bad config variable`. */
+export const BAD_CONFIG = /\bbad config (file )?(line|variable)\b/i;
+
 /** One git invocation's result. */
 export type GitOut = { code: number; stdout: string; stderr: string };
 /** Run git with argv and env, from no repository's working directory; injected so the self-check can push to a local bare repository. */
@@ -490,6 +493,10 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     } catch (e) {
       return { detail: `reading the bare repository's config threw: ${errSaid(e)}` };
     }
+    // A config git cannot parse ("fatal: bad config line 1 in file …") is the repository's own, or a file it includes
+    // (include.path): the runner writes neither so, and no retry mends it. Final, as tampering (SMD-4750). Any other
+    // failure of the listing stays a retry.
+    if (keys.code !== 0 && BAD_CONFIG.test(keys.stderr)) return { final: true, detail: `refusing to ${verb} from a bare repository whose config git cannot read (${said(keys.stderr, 160)}): the runner writes no such config, so it was tampered with` };
     if (keys.code !== 0) return { detail: `reading the bare repository's config exited ${keys.code}: ${said(keys.stderr, 160)}` };
     const risky = repoConfigProblems(keys.stdout);
     return risky.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` } : null;

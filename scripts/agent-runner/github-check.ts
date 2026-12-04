@@ -33,7 +33,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { branchFor } from "./record.ts";
 import { gitRunner, LOCAL_GIT } from "./live-run.ts";
 import { checkGithubApp } from "./setup.ts";
-import { INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
+import { BAD_CONFIG, INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
 
 const NOW = Date.parse("2026-11-24T12:00:00Z");
 /** A token in GitHub's stateless form (`ghs_<app id>_<JWT>`, about 520 characters, with `_`, `.` and `-`), which GitHub has minted since 2026. */
@@ -423,7 +423,9 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("pushBranch: a bare repository whose config could redirect the token is refused before a token is minted", async () => {
-      for (const [key, value] of [["http.proxy", "http://127.0.0.1:9"], ["http.https://github.com/.sslVerify", "false"], ["url.https://evil.example/.insteadOf", "https://github.com/"], ["include.path", "/tmp/x"], ["core.sshCommand", "touch /tmp/pwn"], [`remote.${target}.url`, "https://evil.example/x.git"], ["extensions.worktreeConfig", "true"]] as const) {
+      // Every path a value names is inside the scratch root, where no file stands: a file at a fixed path of the machine's
+      // (/tmp/x) was read by git as an included config, and failed the include.path row (SMD-4750).
+      for (const [key, value] of [["http.proxy", "http://127.0.0.1:9"], ["http.https://github.com/.sslVerify", "false"], ["url.https://evil.example/.insteadOf", "https://github.com/"], ["include.path", join(root, "no-such-include")], ["core.sshCommand", `touch ${join(root, "ssh-command-ran")}`], [`remote.${target}.url`, "https://evil.example/x.git"], ["extensions.worktreeConfig", "true"]] as const) {
         const tampered = join(root, `tampered-${key.replace(/[^a-z]/gi, "")}.git`);
         sh(["clone", "-q", "--bare", source, tampered]);
         sh(["-C", tampered, "config", key, value]);
@@ -432,6 +434,24 @@ export async function selfCheck(): Promise<number> {
         const r = await c.pushBranch({ branch: BRANCH, commit: tip });
         ok(!r.ok && r.final === true && r.detail.toLowerCase().includes(key.toLowerCase().split(".")[0]) && mints(mintRoute.sent) === before, `${key}: refused as final, no token minted`);
       }
+    });
+
+    await section("pushBranch: a config that includes a real file is refused before a token is minted — a file setting a proxy by the key it sets, a file git cannot parse as final too (SMD-4750)", async () => {
+      ok(!existsSync(join(root, "no-such-include")) && !existsSync(join(root, "ssh-command-ran")), "the section before left nothing at the paths its values name: no sshCommand ran");
+      const push = async (name: string, included: string) => {
+        const tampered = join(root, `tampered-${name}.git`);
+        const file = join(root, `${name}.inc`);
+        sh(["clone", "-q", "--bare", source, tampered]);
+        writeFileSync(file, included);
+        sh(["-C", tampered, "config", "include.path", file]);
+        const before = mints(mintRoute.sent), pushes = seen.filter((x) => x.argv.includes("push")).length;
+        const r = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: localGit, bareRepo: tampered, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+        return { r, quiet: mints(mintRoute.sent) === before && seen.filter((x) => x.argv.includes("push")).length === pushes, file };
+      };
+      const proxy = await push("include-proxy", "[http]\n\tproxy = http://127.0.0.1:9\n");
+      ok(!proxy.r.ok && proxy.r.final === true && proxy.r.detail.includes("include.path (local)") && proxy.r.detail.includes("http.proxy (local)") && proxy.quiet, "an included file that sets a proxy: refused as final, the include and the key it sets both named, no token minted, no push run");
+      const bad = await push("include-unparseable", "these are section timings, not git config\n");
+      ok(!bad.r.ok && bad.r.final === true && bad.r.detail.includes("git cannot read") && bad.r.detail.includes("bad config") && bad.r.detail.includes("tampered") && bad.quiet, "an included file git cannot parse: refused as final, in git's words, no token minted, no push run");
     });
 
     await section("pushBranch: a proxy in config.worktree, which --local alone doesn't list, is refused", async () => {
@@ -449,12 +469,21 @@ export async function selfCheck(): Promise<number> {
       ok(!r.ok && r.final === true && r.detail.includes("http.proxy (worktree)") && r.detail.includes("extensions.worktreeconfig (local)") && mints(mintRoute.sent) === before + 1, "with the extension on, the worktree file's proxy is named by its scope, and the push refused unminted");
     });
 
-    await section("pushBranch: a config that can't be read is a retry, with no token minted and no push", async () => {
+    await section("pushBranch: a config git cannot parse is refused as final, any other failure of the listing is a retry — neither mints a token or pushes", async () => {
       const before = mints(mintRoute.sent);
-      const c = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => (argv.includes("config") ? { code: 1, stdout: "", stderr: "fatal: bad config line 3" } : { code: 0, stdout: "", stderr: "" }), bareRepo: source, home, remote: target, now: () => NOW });
-      const r = await c.pushBranch({ branch: BRANCH, commit: tip });
-      ok(!r.ok && !r.final && r.detail.includes("bad config line 3") && mints(mintRoute.sent) === before, "not pushed, not final, no token");
-    });
+      const listing = (stderr: string, code = 128) => appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => (argv.includes("config") ? { code, stdout: "", stderr } : { code: 0, stdout: "", stderr: "" }), bareRepo: source, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+      for (const words of ["fatal: bad config line 3 in file /x/config", "fatal: bad config file line 3 in /x/config", "error: bad config variable 'http.proxy' in file '/x/config' at line 3"]) {
+        const r = await listing(words);
+        ok(!r.ok && r.final === true && r.detail.includes(words.slice(0, 30)) && r.detail.includes("tampered"), `${words.slice(0, 34)}…: final, in git's words`);
+      }
+      for (const words of ["fatal: not a git repository: '/x'", "fatal: unable to read config file '/x/config': Input/output error", "error: could not lock config file", ""]) {
+        const r = await listing(words);
+        ok(!r.ok && !r.final && r.detail.includes("config exited 128"), `${words.slice(0, 34) || "no words"}…: a retry, not final`);
+      }
+      ok(mints(mintRoute.sent) === before, "no token minted by any of the seven");
+      const r0 = await listing("warning: bad config line 3 was skipped", 0);
+      ok((r0.ok || !r0.final) && mints(mintRoute.sent) === before + 1, "the same words on a listing that exited 0 refuse nothing: the push goes on to its token");
+      ok(BAD_CONFIG.test("fatal: bad config line 1 in file /tmp/x") && !BAD_CONFIG.test("a bad configuration") && !BAD_CONFIG.test("bad config"), "BAD_CONFIG is git's phrase with its line or variable, not the two words alone");    });
 
     await section("pushBranch: a config listing whose git throws is a result, never a throw", async () => {
       const c = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => { if (argv.includes("config")) throw new Error(`spawn EAGAIN ${TOKEN}`); return { code: 0, stdout: "", stderr: "" }; }, bareRepo: source, home, remote: target, now: () => NOW });
