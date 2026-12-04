@@ -10,6 +10,7 @@ import type { ToolName } from "../tools.ts";
 import { SAID_BY, TRUST } from "./filter.ts";
 import { EVIDENCE_LIMITS, META_KEYS_MAX, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
+import { PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
 import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kinds.ts";
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP } from "../validity.ts";
@@ -89,6 +90,14 @@ const saidByInput = z.enum(SAID_BY).optional()
   .describe("Only thoughts whose current text was written through a key of this kind: operator (typed by the operator), agent (an agent's own output — a summary, a conclusion), or ingested (an importer copying outside text). Decided by the key that made the write, never by the thought's text. Omit for every writer.");
 const actorInput = z.string().trim().min(1).max(200).optional()
   .describe("Only thoughts whose current text was written through the access key with this name — the name on a hit's `By:` line. Omit for every key.");
+/**
+ * The inputs the two listings take alike, list_supersession_proposals and list_settled_parts, each named once (SMD-4446
+ * PR 3a-2, review pass 2: the second spec typed the first's again). A judge key by pass-key.ts's one rule; a page's
+ * size; and the keyset cursor. (Review pass 3: these stood between minTrustInput's comment and minTrustInput.)
+ */
+const PASS_KEY_INPUT = z.string().regex(PASS_KEY_CHARS, "judge_key is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)");
+const LISTING_LIMIT = z.number().int().min(1).max(200).optional().default(10);
+const LISTING_AFTER = z.string().max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same filters (a cursor carries the ones it was made under, and is refused with others); omit for the first page");
 // SMD-1724: what the content is — the trust migration 073 stamps, ranked by 074.
 // Its own argument, not a filter key: "operator or agent" is no one containment,
 // so the database takes it as a parameter on 014's route (074, 075).
@@ -360,16 +369,36 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      status: z.enum(["pending", "accepted", "rejected", "stale", "all"]).optional().default("pending"),
-      limit: z.number().int().min(1).max(200).optional().default(10),
+      // The words a proposals selection takes, from their one list (review pass 3 of SMD-4446 PR 3a-2).
+      status: z.enum(PROPOSAL_SELECTION_WORDS).optional().default("pending"),
+      limit: LISTING_LIMIT,
       lineage: z.boolean().optional().describe("true: only proposals standing on a lineage pair (one side's derived_from names the other); false: only the rest; absent: every pair (migration 070)"),
       // SMD-3248: one pass's proposals — its judge_key exactly, selected before the cap (migration 109).
       // pass-key.ts's one rule (review passes 1, 3 and 4): no space — a `+` a query string decoded to one selected nothing
       // without a word — no newline, which reached the headline, none a shell reads, no leading `-`.
-      judge_key: z.string().regex(PASS_KEY_CHARS, "judge_key is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
+      judge_key: PASS_KEY_INPUT.optional()
         .describe("Only the proposals of the pass with exactly this judge key (`consolidate:<model>@p<prompt>`, or under decide mode `consolidate:<decider>+<writer>@p<prompt>d<decide version>`; each proposal names its own, and `consolidate.ts --status` counts the pending by pass); 1–200 letters, digits and `. _ : / @ + -`, starting with a letter or digit — in a URL's query string, encode `+` as `%2B`; absent: every pass (migration 109)"),
       // SMD-3249: keyset paging on the listing's order (migration 110), list_thoughts' shape (SMD-2995).
-      after: z.string().max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same filters (a cursor carries the ones it was made under, and is refused with others); omit for the first page"),
+      after: LISTING_AFTER,
+    },
+  },
+  // SMD-4446 PR 3a: the settled parts' listing (migration 161), in the proposals' listing's shape.
+  list_settled_parts: {
+    title: "List Settled Parts",
+    description:
+      "List the SETTLED PARTS a decide-mode consolidation pass (db/consolidate.ts) recorded: a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Each part names which thought holds the statement, quotes it, quotes the words of the other thought that show it, and gives the reason, the writer's word and the group the word falls in — no longer holds (corrects, reverses, revises, withdraws) or done or settled (implements, resolves, updates, prioritizes) — and the pass that judged it. Each quote is shown in its thought's text as the text stands now, between « and », with the text either side, behind words that say how the text holds it: in its text; in other capitals or spacing than the part recorded; or no longer in its text, with the part's words alone. A text that has not moved since the part was judged is not judged again; one that has moved is asked whether it still says the quote as whole words. An edit of capitals or spacing alone moves no text. A side whose text has moved since the part was judged says so, a side whose thought is ingested carries the outside-text notice before its text, and a side another thought has superseded names that thought. A part is a proposal for review, and nothing decides one through this server yet; accepted, it writes no thought, sets no `supersedes` and demotes nothing. Pending by default; `status` lists accepted, rejected or stale ones (stale: a rebuild marked it), or all. An undecided part that is stale, or whose text has moved, is marked WAITS: it is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part (the reply says so once a page; consolidate.ts --status says how many a run takes up as things stand and what each of the others waits for). A part names the whole-thought proposal on the same pair, if one stands, and says when its rejection is the pass's own and no reviewer's, with the note the pass wrote for it (list_supersession_proposals lists those). `judge_key` lists one pass's parts alone. Oldest judged first; the reply says how many follow (`remaining`) and, while more do, carries a cursor: pass it as `after`, with the same filters (one made under others is refused, naming its own), for the next page, until no cursor is given (null). A part recorded during a walk lands past the cursor when its write began after that of the last part the walk has listed. The order is by when the write began, so a part that commits after a page was read is passed over by that walk only where it sorts at or before that page's last part, and is then listed by the next walk from the top. Under `pending`, a part decided, set stale or replaced during a walk leaves the selection; under another status, one that joins the selection behind the cursor is not listed by that walk (migration 161).",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      // The words a parts selection takes are read from their one list, list-cursor.ts's (review pass 2: the statuses were
+      // typed again here, and a status added there could not be selected; review pass 3 of PR 3a-1: `all` was added to
+      // them here, a second place for the selection's words beside the cursor's and the CLI's).
+      status: z.enum(PART_SELECTION_WORDS).optional().default("pending"),
+      limit: LISTING_LIMIT,
+      judge_key: PASS_KEY_INPUT.optional()
+        .describe("Only the parts of the pass with exactly this judge key (`consolidate:<decider>+<writer>@p<prompt>d<decide version>`; each part names its own); 1–200 letters, digits and `. _ : / @ + -`, starting with a letter or digit — in a URL's query string, encode `+` as `%2B`; absent: every pass"),
+      after: LISTING_AFTER,
     },
   },
   thought_stats: {

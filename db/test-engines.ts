@@ -459,8 +459,16 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
      "consolidate's reviewProblem admits a decision beside --list or --stale, and --status or --dry-run alone");
   ok(reviewProblem({ accept: ID, status: true, dryRun: true })?.startsWith("--dry-run writes nothing, and --accept writes a decision") === true && reviewProblem({ reject: ID, list: "all", status: true })?.startsWith("--status writes nothing, and --reject") === true,
      "…refuses the pass's report beside a decision first — before a listing beside it");
+  // SMD-4446 PR 3a-2, review pass 4: --list takes each of a proposal's statuses, from the store's one list of them,
+  // and its own three; its refusal names every word it takes. (The words were typed in the flag's hint, its list and
+  // its refusal: a status added to the store's list was taken by the tool and refused here.)
+  const { PROPOSAL_STATUS_WORDS: A_PROPOSALS_STATUSES } = await import("../server-portable/store.ts");
+  const LIST_REFUSAL = reviewProblem({ list: "no such word" }) ?? "";
+  ok(A_PROPOSALS_STATUSES.length === 4 && [...A_PROPOSALS_STATUSES, "lineage", "all", "relations"].every((w) => reviewProblem({ list: w }) === null && new RegExp(`[ ,]${w}[ ,]`).test(LIST_REFUSAL))
+      && LIST_REFUSAL === "--list takes pending, accepted, rejected, stale, lineage, all or relations (or nothing, for pending).",
+     "consolidate's reviewProblem admits --list with each status of the store's one list and with lineage, all and relations, and its refusal names each of them");
   // SMD-4446 PR 3a: --parts is a listing of its own, with --key and a cursor of its own.
-  const { partsCursor, PART_SELECTION_WORDS, proposalCursor: aProposalsCursor } = await import("../server-portable/core/list-cursor.ts");
+  const { partsCursor, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, proposalCursor: aProposalsCursor } = await import("../server-portable/core/list-cursor.ts");
   const PCUR = partsCursor({ list: "parts", status: "pending", judgeKey: null }, "2026-11-27 00:00:00.5+00", ID);
   ok(PART_SELECTION_WORDS.every((w) => reviewProblem({ parts: w }) === null) && reviewProblem({ parts: "pending" }) === null && reviewProblem({ parts: "all", key: "consolidate:a+b@p4d6" }) === null && reviewProblem({ parts: "pending", after: PCUR }) === null && reviewProblem({ parts: "stale", accept: ID }) === null,
      "consolidate's reviewProblem admits --parts alone, with each word of the one list a parts selection takes, with --key, with a --parts page's own cursor, and beside a decision");
@@ -472,7 +480,7 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
       && reviewProblem({ list: "pending", after: PCUR })?.startsWith("--after takes the cursor a --list page printed") === true
       && reviewProblem({ parts: "accepted", after: PCUR })?.startsWith("--after's cursor was made for --parts pending:") === true
       && reviewProblem({ parts: "pending", key: "consolidate:a@p4", after: PCUR })?.startsWith("--after's cursor was made for --parts pending:") === true
-      && reviewProblem({ after: PCUR })?.startsWith("--after goes with --list <pending|accepted|rejected|stale|all> or --parts") === true,
+      && reviewProblem({ after: PCUR })?.startsWith(`--after goes with --list <${PROPOSAL_SELECTION_WORDS.join("|")}> or --parts`) === true && PROPOSAL_SELECTION_WORDS.join("|") === "pending|accepted|rejected|stale|all",
      "…refuses a --list page's cursor beside --parts and a --parts page's beside --list, a cursor made under another status or key by the flags it was made for, and --after with no listing");
   ok(reviewProblem({ parts: "pending", status: true })?.startsWith("--status reports on the pass, and --parts takes the pass's place") === true
       && reviewProblem({ parts: "pending", limit: 3 })?.startsWith("--limit is the pass's thought cap and goes with a run; --parts prints") === true,
