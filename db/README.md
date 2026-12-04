@@ -7430,6 +7430,66 @@ step 4) is still the plan. One run writes one subject's profile:
 
 test-live [52] drives it against a stub chat and embedding endpoint.
 
+## Imported metadata re-typed (SMD-3319)
+
+### `metadata-norm.ts`
+
+```bash
+bun metadata-norm.ts --url postgres://… --dry-run          # what a run would change, nothing written
+bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-typed
+bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on model calls
+#   --limit N (1–100, 20)   --max-calls N (model calls a run, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --dry-run
+#   exits 0 a batch done, or nothing to classify · 1 a row's model call or answer failed, or the egress gate refused every candidate · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
+```
+
+`integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
+decided 2026-12-03), for imported rows that carry `metadata.confidence`. Moving
+it to a plugin task once the coordinator has them (SMD-3215 step 4) is still the
+plan. One run re-types a batch:
+
+- **Candidates**, the newest first: a thought whose `metadata.confidence` is a
+  number below 0.7 (a JSON number, or a string that is one), that no pass wrote
+  (`metadata.generated_by` unset) and no run reviewed
+  (`metadata.consolidation_reviewed` unset). The core's extractor writes no
+  `confidence`, so these are imported rows; the ChatGPT import writes its
+  confidence as a word (`firm`, `tentative`), which is no candidate. The
+  recipe's other clause, importance at its default, matched every row and went
+  with importance (SMD-3661).
+- **Held back:** a row tiered restricted, by `metadata.sensitivity_tier` or the
+  `schemas/enhanced-thoughts` column where present, is not read; one the brain's
+  sensitivity patterns rate restricted over its whole text is left as it is.
+  Restricted alone, as for `bio-profile.ts` (the maintainer's call, 2026-12-03).
+- **Left out by the gate:** a row the egress gate refuses, on what the prompt
+  carries of it (its first 4,000 characters) or on its whole text (a writer's
+  marker anywhere in a thought is the thought's). Rows held back or refused are
+  read past, up to 500 candidates, so they never fill the batch; with every
+  candidate refused, nothing is sent and the run exits 1. `actor:<the worker
+  key's name>` in `OB1_EGRESS_ALLOW` lets every row out.
+- **The model**, asked once a row through `providerCall` (kind `retag`, the
+  row's own metadata, the worker key as `actor`), at most `--max-calls` a run:
+  the row's type, its topics, a confidence and a reason, the row's text in an
+  envelope the model is told to treat as data. The prompt offers the core's
+  five types; the answer goes through the core's `canonicalType`, so an alias
+  resolves (`todo` is `task`) and a word outside the five is recorded as
+  `observation`, the word kept as `type_raw`. Importance is no longer asked.
+- **The write**, for an answer of confidence above 0.8: through `update_thought`,
+  with the row's stamp, so a row changed while the model ran is left for the
+  next run. An answer that changes something material (another type, or topics
+  where the row had none) writes `metadata.type`, `type_raw` when the answer
+  had one, the topics merged, and `consolidation_reviewed`,
+  `consolidation_model`, `consolidation_reason` and `consolidation_confidence`;
+  one that changes nothing material marks the row reviewed alone; one of lower
+  confidence leaves it as it is, for a later run. The worker key (or
+  `metadata-norm`) is the actor and this script the door. On a brain that has
+  `schemas/entity-extraction`'s `consolidation_log`, each change also writes a
+  row there, as the recipe's did.
+
+A brain that runs `db/retag.ts` re-tags these rows too: an imported row with a
+type or topics and no tags lineage is in its backlog, and its extractor's
+answer replaces the type and topics this script wrote.
+
+test-live [53] drives it against a stub chat endpoint.
+
 ## Extensions
 
 The core schema needs **`vector`** and, since migration 011, **`pg_trgm`**.

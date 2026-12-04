@@ -26,14 +26,13 @@ These servers run this way, and `integrations/test-auth.ts` starts each one so i
 
 | Server | Kind | Called by |
 |--------|------|-----------|
-| [`integrations/consolidation-workers`](../../integrations/consolidation-workers/) (`metadata-norm`; `bio` is `db/bio-profile.ts` since SMD-3319) | worker | a schedule |
 | [`recipes/editorial-policy`](../../recipes/editorial-policy/) (`auditor/index.ts`) | worker | a weekly schedule |
 
 ---
 
 ## Step 1: Apply the Server's Tables
 
-Each server's README names the schemas it needs, under its prerequisites or in its first step: `schemas/entity-extraction` (its `consolidation_log`) for the consolidation workers, `schemas/enhanced-thoughts` for most of them, and the auditor its recipe's own `recipes/editorial-policy/schema.sql`. Run each against your brain's database, as the README says: `psql "$DATABASE_URL" -f schemas/<name>/schema.sql`, nothing first (no `auth.*` stub, no Supabase role: SMD-1810). With the compose stack, run it inside the database's container, `podman compose -f deploy/compose.yaml exec -T postgres psql -U postgres openbrain < schemas/<name>/schema.sql`, which needs neither a published port nor psql on the host.
+Each server's README names the schemas it needs, under its prerequisites or in its first step: the auditor its recipe's own `recipes/editorial-policy/schema.sql` (the consolidation workers, which needed `schemas/entity-extraction`'s `consolidation_log` and `schemas/enhanced-thoughts`, are `db/` scripts since SMD-3319). Run each against your brain's database, as the README says: `psql "$DATABASE_URL" -f schemas/<name>/schema.sql`, nothing first (no `auth.*` stub, no Supabase role: SMD-1810). With the compose stack, run it inside the database's container, `podman compose -f deploy/compose.yaml exec -T postgres psql -U postgres openbrain < schemas/<name>/schema.sql`, which needs neither a published port nor psql on the host.
 
 The server in Step 4 does need to reach the database from the host, so the stack must have come up with `-f deploy/compose.host-ports.yaml` (`deploy/README.md`, "What is reachable from where"); `SUPABASE_URL` is then `postgres://postgres:<POSTGRES_PASSWORD>@127.0.0.1:5432/openbrain`.
 

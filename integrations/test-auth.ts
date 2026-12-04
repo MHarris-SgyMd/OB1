@@ -4,9 +4,10 @@
  * auth path: the extension servers did (SMD-1252, FORK.md change 64) until
  * SMD-2311 made the six plugins and retired meal-planning's shared server, and
  * the recipes and integrations that compared a key the same way (SMD-1455,
- * change 67) do — two workers now: the HTTP API and the webhook receiver
- * became plugins with SMD-2690, the entity-extraction worker retired and the bio
- * worker became db/bio-profile.ts (SMD-3319). No vendored
+ * change 67) do — one worker now, editorial-policy's auditor: the HTTP API and
+ * the webhook receiver became plugins with SMD-2690, and the consolidation
+ * workers left with SMD-3319 (the entity-extraction worker retired; bio and
+ * metadata-norm became db/bio-profile.ts and db/metadata-norm.ts). No vendored
  * MCP server is left, so the MCP kind and the keepalive copy every MCP server's
  * reply went through (_shared/sse.ts, SMD-2001) retired with SMD-3747, and this
  * suite moved here from extensions/ with the install it runs on.
@@ -147,7 +148,6 @@ const SERVERS: Server[] = [
   // package or builds a transport).
   vendored("recipes/editorial-policy/auditor/index.ts", "worker",
     { keys: "AUDITOR_ACCESS_KEYS", legacy: "AUDITOR_ACCESS_KEY", url: PG_REFUSED, dryRun: "body", unconfigured: 401 }),
-  vendored("integrations/consolidation-workers/metadata-norm/index.ts", "worker", { dryRun: "query", unconfigured: 503 }),
 ];
 
 // The webhook receiver, readwise-capture, is the readwise plugin's hook since SMD-2690: the brain serves it behind its
@@ -159,7 +159,7 @@ const SERVERS: Server[] = [
 // (the one command that rewrites them all) must agree. (sse.ts's copy, the
 // keepalive every vendored MCP server's reply went through, retired with the
 // last of them: SMD-3747.)
-const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_shared/auth.ts", "integrations/consolidation-workers/_shared/auth.ts"];
+const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_shared/auth.ts"];
 {
   const core = readFileSync(join(ROOT, "server-portable", "auth.ts"), "utf8");
   for (const copy of COPIES) {
@@ -510,9 +510,7 @@ console.log("\n[a Host the URL parser refuses, none, userinfo or a path: each se
   const read = [`x-brain-key: ${READ_KEY}`];
   /** A request, the status it gets at localhost and a word its body holds at every Host: each row names the route it reached. */
   type Row = [method: string, target: string, headers: string[], status: number, says: string];
-  const worker: Row[] = [["POST", "/", [], 401, "Unauthorized"], ["POST", "/", read, 403, "dry_run=true"], ["POST", `/?dry_run=true&key=${READ_KEY}`, [], 503, "API key"]];
   const ROWS: [string, Row[]][] = [
-    ["integrations/consolidation-workers/metadata-norm/index.ts", worker],
     ["recipes/editorial-policy/auditor/index.ts", [["POST", "/", [], 401, "unauthorized"]]],
   ];
   for (const [file] of ROWS) if (!handlerOf(file)) assert(false, `${file}: has a handler to serve — it is not in SERVERS`);

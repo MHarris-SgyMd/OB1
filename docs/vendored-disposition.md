@@ -48,14 +48,14 @@ keep reason (those are the project's features, not upstream parity).
 **87 artifacts** (17 integrations + 51 recipes + 16 schemas + 3 docs/drafts), each with
 exactly one disposition.
 
-- **keep + audited: 65** (66 until SMD-3319 retired `entity-extraction-worker`; 70 until SMD-2920 retired `ob-graph`, `work-operating-model-activation` and `bring-your-own-context` and SMD-2923 retired `repo-learning-coach`; 71 until SMD-2288 retired `kubernetes-deployment`; 78 until `brain-smoke-test` retired, SMD-2103; 77 until SMD-1931 retired `open-brain-rest` and `rest-api`, 75 until it retired `enhanced-mcp`, `delete-thought-mcp`, `update-thought-mcp` and `discord-capture`). Two of them — `edge-function-cost-optimization` and
+- **keep + audited: 64** (65 until SMD-3319 ported `consolidation-workers` to `db/`, 66 until it retired `entity-extraction-worker`; 70 until SMD-2920 retired `ob-graph`, `work-operating-model-activation` and `bring-your-own-context` and SMD-2923 retired `repo-learning-coach`; 71 until SMD-2288 retired `kubernetes-deployment`; 78 until `brain-smoke-test` retired, SMD-2103; 77 until SMD-1931 retired `open-brain-rest` and `rest-api`, 75 until it retired `enhanced-mcp`, `delete-thought-mcp`, `update-thought-mcp` and `discord-capture`). Two of them — `edge-function-cost-optimization` and
   `local-brain-no-mcp` — are struck through as retired by SMD-1800 and stay in this count as
   they did before SMD-2126. The vendored tree is overwhelmingly legitimate community
   content with live in-tree references (CI parity tests, recipes, Daemonic Brain's
   ROLE_GRANTS, cross-schema deps). The seed "remove" list did not survive the gate —
   every seed-remove integration/schema is load-bearing today (the SMD-1228/1524/1544/1798
   audit wired them into CI + the shim after the seed was written).
-- **remove: 22.**
+- **remove: 23.**
   - `schemas/text-search-trgm` — index verbatim in migration 011; nothing here
     depends on it.
   - `schemas/recency-boosted-match-thoughts` — `match_thoughts_recency` has zero callers; 020 folded recency into core `match_thoughts`.
@@ -79,6 +79,7 @@ exactly one disposition.
   - `recipes/bring-your-own-context` — with work-operating-model-activation, above (SMD-2920).
   - `recipes/repo-learning-coach` — a study app for a person, unused on stable, its brain bridge embedding with a foreign model; its quiz idea is SMD-3006's codebase Q&A eval (SMD-2923).
   - `integrations/entity-extraction-worker` — `db/extract-entities.ts` (016's `ob1_entities`) is the brain's own extractor, run by sleep; the worker's tables clash with 016's `thought_entities`, and wiki-compiler's phase that triggered it went with it (SMD-3319).
+  - `integrations/consolidation-workers` — ported to `db/` as stopgaps (SMD-3319, decided 2026-12-03): bio is `db/bio-profile.ts`, metadata-norm `db/metadata-norm.ts`, both off the SQL shim; plugin tasks remain the plan (SMD-3215 step 4).
 - **sub-file removal: 2.** `recipes/email-history-import/rollback-chunking-columns.sql`
   — undoes abandoned upstream PR #27 column-chunking; no-op in Daemonic Brain;
   and `recipes/fingerprint-dedup-backfill/backfill-fingerprints.mjs` — migration
@@ -295,8 +296,8 @@ retired: their directories and their rows in those suites went with SMD-1931's P
 | `extensions/meal-planning/shared-server.ts` | **retired** (SMD-2920; removed in SMD-2311 PR 3, the meal-planning plugin's `get_shopping_list` and `mark_item_purchased` reading and ticking the list behind the brain's own keys) | Plugin operations declare `read`, `capture` or `write`; a household key limited to "read plus mark purchased" can't be expressed, and `write` would open every write in the brain. |
 | `chrome-capture-extension` | **client of `/api`** (SMD-1931, done in its PR 3) | A browser client, not a server: `POST /v1/thoughts` with a capture key, `GET /v1/whoami` as its key check. |
 
-`consolidation-workers` are workers, not surface; they keep their row below
-(`entity-extraction-worker`'s row there records its retirement, SMD-3319).
+`consolidation-workers` were workers, not surface; their row below records their
+port to `db/`, as `entity-extraction-worker`'s records its retirement (SMD-3319).
 
 ### `open-brain-rest` routes
 
@@ -353,7 +354,7 @@ the *audit record*, not a live dependency, and do not block a removal.
 > the SQL shim. `entity-extraction-worker`, `consolidation-workers`, and
 > `delete-thought-mcp` were all load-bearing then (CI drove them; recipes and a skill
 > wired to them), so they failed the "verified no references" gate. (`delete-thought-mcp`
-> retired with SMD-1931, its skill repointed at the core's `delete_thought`, and `entity-extraction-worker` with SMD-3319.) Daemonic Brain's *own-runtime*
+> retired with SMD-1931, its skill repointed at the core's `delete_thought`, `entity-extraction-worker` with SMD-3319, and `consolidation-workers` went to `db/` with it.) Daemonic Brain's *own-runtime*
 > rebuilds (`db/` migrations 009 / 016 / 029) run **beside** the vendored community
 > Edge Functions; they do not make them dead. Details in each row below.
 
@@ -369,7 +370,7 @@ excluding `_shared/` / `_template/` scaffolding and `README.md` indexes. 87 arti
 |---|---|---|
 | `agent-memory-api` | ~~keep + audited~~ → **plugin (SMD-1931; removed by SMD-2690 PR 2a)** | Was the live runtime API, a server of its own, on the SQL-shim KEEP list (portability follow-up SMD-1798). Now [`plugins/agent-memory`](../plugins/agent-memory/), driven by `server-portable/test-plugin-ports.ts`. |
 | `chrome-capture-extension` | keep + audited → fold-in **SMD-1867** | Client-side capture source (Claude / ChatGPT / Gemini → the REST core's `POST /v1/thoughts` at `/api`). A capture adapter under the SMD-1867 contract, not an ad-hoc integration. **SMD-1931 (2026-10-08): a client of `/api` — `POST /v1/thoughts` with a capture key.** |
-| `consolidation-workers` | keep + audited *(revises seed "remove")* | Does bio-synthesis + metadata-normalization (LLM enrichment) — migration 029 / SMD-1294 is *supersession proposals*, a different capability, and does not supersede this. (Bio-synthesis is `db/bio-profile.ts` since SMD-3319's stopgap port, 2026-12-03, its CI test-live [52]; metadata-normalization follows.) Load-bearing: CI `test-auth.ts`'s metadata-norm rows (`SERVERS`, `ROWS`) + `test-writes.ts` bio (SMD-1544, until SMD-3319), `test-auth.ts` imports and starts `metadata-norm` (the deno-check job went with SMD-1800), `package.json` `sync-auth`, on the shim. Fails "verified no references." |
+| `consolidation-workers` | ~~keep + audited *(revises seed "remove")*~~ → **ported to `db/` (SMD-3319)** | Ported: bio-synthesis is `db/bio-profile.ts` (test-live [52]) and metadata-normalization `db/metadata-norm.ts` (test-live [53]), stopgaps decided 2026-12-03, off the SQL shim; the directory, its `_shared/` and its suite rows went with them. Was: does bio-synthesis + metadata-normalization (LLM enrichment) — migration 029 / SMD-1294 is *supersession proposals*, a different capability, and does not supersede this. Load-bearing: CI `test-auth.ts`'s metadata-norm rows (`SERVERS`, `ROWS`) + `test-writes.ts` bio (SMD-1544, until SMD-3319), `test-auth.ts` imports and starts `metadata-norm` (the deno-check job went with SMD-1800), `package.json` `sync-auth`, on the shim. Fails "verified no references." |
 | `delete-thought-mcp` | ~~keep + audited *(revises seed "remove")*~~ → **retired (SMD-1931)** | Was a standalone single-tool server around a raw delete. The core's `delete_thought` (MCP tool and `DELETE /v1/thoughts/{id}`) records the key as the audit actor and answers a cited source with `REFUSED_CITED` and a detach option. `skills/deleting-thoughts` now names the core connector, and its `extensions/test-auth.ts` row went with it. |
 | `discord-capture` | ~~keep + audited~~ → **retired (SMD-1931)** | Was a capture-source README with no code. A Discord source, if one is built, is a REST-core plugin at `/hooks/discord` (SMD-2310). |
 | `enhanced-mcp` | ~~keep + audited + rebuild-tickets~~ → **retired (SMD-1931)** | Was a thirteen-tool MCP server on its own single key. Its search, list, get, update, capture and stats tools are core tools; its graph tools are the entity-graph read the GUI files (SMD-2280); `ops_capture_status` goes with smart-ingest's plugin (SMD-2690); `count_thoughts` and `ops_source_monitor` are dropped ("The brain's outward surface" above). Its `extensions/test-auth.ts` and `extensions/test-writes.ts` rows went with it. |
