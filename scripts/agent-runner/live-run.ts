@@ -44,14 +44,14 @@ import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, pr
 import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
-import { TICKET_ID, type Ticket } from "./select.ts";
-import { branchFor, listRuns, readRecord, runDir } from "./record.ts";
+import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
+import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps } from "./reconcile.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
-import { IN_PROGRESS } from "./board.ts";
+import { IN_PROGRESS, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
@@ -209,14 +209,15 @@ export function liveDepsFor(d: Omit<LiveDeps, "stepZero">): LiveDeps {
  */
 export function openRunLines(state: string, runnerDir: string): string[] {
   const listed = listRuns(state);
-  if (!listed.exists) return ["  step 0:   no run records yet"];
-  // What can't be read first (it also holds back the release of an orphan token), then each open record, then the
-  // claim tokens no record names, which step 0 releases (review pass 1).
-  const open: string[] = listed.unreadable.map((u) => `${shownText(u, 120)} (can't be read)`);
+  const tokens = listTokens(claimsDir(runnerDir));
+  // What can't be read first: a record (by reconcile's own test of its shape) or a token file. Step 0 releases no claim
+  // token no record names while one can't be read, nor while there is no runs directory (review passes 1, 2).
+  const open: string[] = [...listed.unreadable.map((u) => `${shownText(u, 120)} (can't be read)`), ...tokens.unreadable.map((u) => `${shownText(u, 120)} (a claim token that can't be read)`)];
   const named = new Set<string>();
   for (const run of listed.runs) {
     try {
       const r = readRecord(runDir(state, run));
+      if (!Array.isArray(r.owed) || !Array.isArray(r.sessions) || typeof r.ticket !== "string" || !(STEPS as readonly string[]).includes(r.step)) throw new Error("not a record the runner writes");
       if (r.claimId !== null) named.add(r.claimId);
       const kind = classify(r, r.claimId === null ? "none" : tokenState(claimsDir(runnerDir), r.claimId));
       if (kind !== "finished") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, ${kind})`);
@@ -224,9 +225,11 @@ export function openRunLines(state: string, runnerDir: string): string[] {
       open.unshift(`${shownText(run, 60)} (its record can't be read)`);
     }
   }
-  const orphans = listTokens(claimsDir(runnerDir)).tokens.filter((t) => !named.has(t.id));
-  for (const t of orphans) open.push(`a claim token no record names (${shownText(String(t.ticket), 20)}, claim ${shownText(t.id, 40)})`);
-  if (open.length === 0) return ["  step 0:   no open run records"];
+  const held = !listed.exists || open.some((l) => l.endsWith("can't be read)"));
+  for (const t of tokens.tokens.filter((t) => !named.has(t.id))) {
+    open.push(`a claim token no record names (${shownText(String(t.ticket), 20)}, claim ${shownText(t.id, 40)}${held ? `; held: step 0 releases none while ${listed.exists ? "a record can't be read" : "there is no runs directory"}` : ""})`);
+  }
+  if (open.length === 0) return [listed.exists ? "  step 0:   no open run records" : "  step 0:   no run records yet"];
   return [`  step 0:   ${open.length} open run record(s) or token(s), which --execute reconciles before its run: ${open.slice(0, 10).join(", ")}${open.length > 10 ? ", …" : ""}`];
 }
 
@@ -979,7 +982,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
 
     // Step 0 (cut 3b-3d; docs, "A run, step by step"): under the lock, after the brain check, the runner's own open runs
     // reconciled before this run's own checks (the Anthropic key, the stamp) and its claim. A brain that isn't ready
-    // starts neither. Each run step 0 settles or leaves owed is said; this run then goes on, whatever step 0 left.
+    // starts neither. Each run step 0 settles or leaves owed is said.
     const ready = await brainReady(safeFetch, cfg, brainKey);
     if (!ready.ok) { io.err(`live-run: the brain isn't ready, so neither step 0 nor a run starts: ${mask(ready.detail)}`); return 1; }
     const zeroPublish: StepZeroPublish | undefined = publish && setup?.ok && gitHome !== null ? { setup: setup.setup, live: publish, githubToken, bareRepo, home: gitHome } : undefined;
@@ -991,11 +994,23 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     const zeroLines = reconcileLines(zero);
     // Shown printable: a run's directory, a record's ticket and Linear's state names reach these lines (review pass 1).
     io.out(mask(zeroLines.length ? zeroLines.map((l) => `step 0: ${shownText(l, 2000)}`).join("\n") : "step 0: no open run records"));
-    // An earlier run of this very ticket that step 0 just settled, handed back or left owed: the ticket's board read is
-    // from before it, so this run doesn't go on it. It is left for a person, or for a later --execute once step 0 has
-    // nothing open on it (review pass 1).
-    const mine = zero.reports.filter((p) => p.ticket === built.ticket.identifier);
-    if (mine.length) return refuse(`step 0 found an earlier run of ${built.ticket.identifier} open (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and settled what it could: this run doesn't go on it. Run it again once step 0 has nothing open on it, if it is still labelled ${READY_LABEL}`);
+    // This run goes on only if nothing of an earlier run holds its ticket after step 0 (review passes 1, 2):
+    //   - a claim token the runner still keeps on it (a release that didn't land, a published run's open PR, a record
+    //     step 0 can't read): the claim is still the runner's, so step 0 settles it at a tick that can, or a person
+    //     releases it;
+    //   - an earlier run step 0 reported: the ticket's board read is from before step 0, which may have handed it back,
+    //     so it is read again, and must still be open, labelled agent-ready and not for a person.
+    // An owed comment or branch deletion alone holds nothing, once a person has put the ticket back.
+    const id = built.ticket.identifier;
+    const held = listTokens(claimsDir(io.runnerDir)).tokens.filter((t) => t.ticket === id);
+    if (held.length) return refuse(`the runner still holds a claim on ${id} from an earlier run (${held.map((t) => `claim ${shownText(t.id, 40)}`).join(", ")}): this run doesn't go on it. Step 0 settles that claim at a tick that can (one with --publish, for a run that published), or a person releases it`);
+    const mine = zero.reports.filter((p) => p.ticket === id && p.kind !== "finished");
+    if (mine.length) {
+      const again = await ticketNow(gql, id);
+      if (!again.ok) { io.err(`live-run: step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`); return 1; }
+      const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : !again.labelIds.includes(board.readyLabelId) ? `it is no longer labelled ${READY_LABEL}` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : null;
+      if (why) return refuse(`step 0 settled an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`);
+    }
 
     const keyFile = join(io.runnerDir, "anthropic.key");
     let keyMode: number;

@@ -484,6 +484,10 @@ export async function selfCheck(): Promise<number> {
       const pt = deps(pw, {}, { state: { name: "Backlog", type: "backlog" }, labels: [READY] });
       const pres = await reconcile(pt.d);
       ok(pt.seq.join() === "brain,renew" && comments(pt.gqlCalls) === 0 && readRecord(pw.dir).owed.length === 2 && pres.reports[0].kind === "published", "a published run without GitHub: its PR unread, so nothing is written to the ticket (not its move, not its link), its claim renewed meanwhile (cut 3b-3d review pass 1)");
+      ok(readToken(claimsDir(pw.runnerDir), "claim-1").lease_seconds === 604800 && (JSON.parse(pt.fetchCalls.find((c) => c.url.includes("/renew"))?.body ?? "{}") as { lease_seconds?: number }).lease_seconds === 604800, "and its token's day lease raised to a week, its PR being open, the renewal made with it (cut 3b-3d review pass 2)");
+      const pc = world((r) => { r.step = "publish"; r.pr = 77; });
+      await reconcile(deps(pc, { renew: "closed" }).d);
+      ok(readRecord(pc.dir).claimLost?.why === "The ticket closed while its PR was open" && readRecord(pc.dir).claimLost?.closed === true, "a published run's claim lost to the ticket's closing, held without GitHub: said as closed while its PR was open (cut 3b-3d review pass 2)");
     });
 
     await section("a run settled before its hand-back began (its claim held, nothing owed): handed back as its outcome says", async () => {
