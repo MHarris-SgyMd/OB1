@@ -13,7 +13,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -649,14 +649,14 @@ export async function selfCheck(): Promise<number> {
     };
     const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     const stream = (text: string): ReadableStream<Uint8Array> => new Response(text).body as ReadableStream<Uint8Array>;
-    const liveDrive = async (o: { rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[]; brain?: unknown }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
+    const liveDrive = async (o: { rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[]; brain?: unknown; procs?: ProcessDeps }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
       const sent: string[] = [];
       const spawned: string[][] = [];
       const errs: string[] = [];
       let made = false;
       let home = "";
       const io: Io = {
-        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: [...START_FLAGS], cwd: pubRoot, processes: NO_PROCS,
+        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: [...START_FLAGS], cwd: pubRoot, processes: o.procs ?? NO_PROCS,
         fetch: async (u, init) => {
           sent.push(u);
           if (u.endsWith("/v1/brain") && o.brain !== undefined) return json(o.brain);
@@ -745,7 +745,12 @@ export async function selfCheck(): Promise<number> {
     const down = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: downOut, brain: { tier: "canary" } });
     await ok(() => down.code === 1 && down.err.includes("the brain isn't ready, so neither step 0 nor a run starts") && down.err.includes("not stable") && !downOut.join("\n").includes("step 0:") && readRecord(runDir(zeroState, leftover.run)).outcome === null, "a brain that isn't stable's: exit 1, step 0 not run, the leftover record untouched");
     const zeroOut: string[] = [];
-    const zeroRun = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: zeroOut, brain: { tier: "stable" } });
+    // The table step 0 reads is this one, and while it reads it the bare repository's lock is held: another taker is refused.
+    let listed = 0;
+    let lockedOut: boolean | null = null;
+    const watching: ProcessDeps = { ...NO_PROCS, list: () => { listed++; const l = lockBareRepo(join(zeroState, "repo.git")); lockedOut = !l.ok; if (l.ok) l.release(); return []; } };
+    const zeroRun = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: zeroOut, brain: { tier: "stable" }, procs: watching });
+    await ok(() => listed >= 1 && lockedOut === true, "step 0 reads the process table it is given, and holds the bare repository's lock while it does (review pass 1)");
     const zeroText = zeroOut.join("\n");
     await ok(() => zeroRun.sent.some((u) => u.endsWith("/v1/brain")) && zeroText.includes("step 0: run-zero (SMD-7, unclaimed)") && readRecord(runDir(zeroState, leftover.run)).outcome === "no-op", "a stable brain: step 0 runs, settling the leftover record (no-op) and saying it");
     await ok(() => zeroRun.code === 2 && zeroRun.err.includes("no Anthropic key") && existsSync(join(zeroState, "repo.git.lock")), "under the bare repository's lock, and before the run's own checks: the missing Anthropic key refuses only after step 0");
@@ -754,6 +759,41 @@ export async function selfCheck(): Promise<number> {
     const againOut: string[] = [];
     const again = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: againOut, brain: { tier: "stable" } });
     await ok(() => again.code === 2 && again.err.includes("no Anthropic key") && againOut.join("\n").includes("step 0: no open run records"), "a second run: step 0 finds nothing open, and says so");
+    // An earlier run of this very ticket that step 0 settles: the run doesn't go on it, its board read being from before.
+    const same = startRecord(zeroState, { run: "run-same", ticket: "SMD-9", base: "base0", branch: "agent/smd-9-fix-it" });
+    const sameRun = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
+    await ok(() => sameRun.code === 2 && sameRun.err.includes("found an earlier run of SMD-9 open") && sameRun.err.includes("run-same") && readRecord(runDir(zeroState, same.run)).outcome === "no-op" && !sameRun.sent.some((u) => u.endsWith("/v1/claims")) && !sameRun.err.includes("Anthropic key"), "an earlier run of the same ticket, settled by step 0: refused before the run's own checks, nothing claimed (review pass 1)");
+    const sameAgain = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
+    await ok(() => sameAgain.code === 2 && sameAgain.err.includes("no Anthropic key"), "the next --execute, with nothing open on it, goes on to the run's own checks");
+    // A session left by a run that died under an earlier pin is found by that pin's path, and ended.
+    const oldPin = join(zeroState, "claude", "2.1.300");
+    mkdirSync(join(zeroState, "claude"), { recursive: true, mode: 0o700 });
+    writeFileSync(oldPin, "#!/bin/sh\n", { mode: 0o500 });
+    startRecord(zeroState, { run: "run-old-pin", ticket: "SMD-8", base: "base0", branch: "agent/smd-8-x" });
+    const signalled: [number, string | number][] = [];
+    const termed = new Set<number>();
+    const oldSession: ProcessDeps = {
+      list: () => [{ pid: 700, ppid: 1, pgid: 700, command: `${oldPin} -p --settings ${join(zeroState, "runs")}/run-old-pin/record/settings.json` }],
+      kill: (pid, sig) => { signalled.push([pid, sig]); if (sig === 0 && termed.has(pid)) throw new Error("ESRCH"); if (sig === "SIGTERM") termed.add(pid); },
+      sleep: async () => {}, self: { pid: 1, pgid: 1 },
+    };
+    const pinOut: string[] = [];
+    await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: pinOut, brain: { tier: "stable" }, procs: oldSession });
+    await ok(() => signalled.some(([pid, sig]) => pid === -700 && sig === "SIGTERM") && pinOut.join("\n").includes("leftover session"), "a session started under an earlier pinned copy is found and ended (review pass 1)");
+    mkdirSync(join(zeroState, "claude", "not-a-copy"), { mode: 0o700 });
+    await ok(() => { const c = stepZeroClaudes(zeroState, "/given/claude"); return c[0] === "/given/claude" && c.includes(oldPin) && c.length === 2 && stepZeroClaudes(join(pubRoot, "no-such-state"), "/g").join() === "/g" && stepZeroClaudes(zeroState, oldPin).filter((x) => x === oldPin).length === 1; }, "the paths step 0 looks for: this run's and every pinned copy, each once, a directory there none (review pass 1)");
+    startRecord(zeroState, { run: "run-esc", ticket: "SMD-2\u001b]0;x\u0007\u202e", base: "base0", branch: "agent/smd-2-x" });
+    const escOut: string[] = [];
+    await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: escOut, brain: { tier: "stable" } });
+    await ok(() => escOut.join("\n").includes("run-esc") && !escOut.join("\n").includes("\u001b") && !escOut.join("\n").includes("\u0007") && !escOut.join("\n").includes("\u202e"), "step 0's lines are shown printable: a record's ticket can't reach the terminal raw (review pass 1)");
+    // With --publish, step 0 reads a published run's PR on GitHub; without it, it doesn't.
+    const pubRec = startRecord(zeroState, { run: "run-pub", ticket: "SMD-6", base: "base0", branch: "agent/smd-6-x" });
+    updateRecord(runDir(zeroState, pubRec.run), (r) => { r.step = "publish"; r.pr = 31; r.claimId = "claim-pub"; });
+    writeToken(claimsDir(runnerDir), { id: "claim-pub", token: `wc_${"p".repeat(64)}`, ticket: "SMD-6", piece: null, lease_seconds: 604800 });
+    const noPub = await liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
+    const withPub = await liveDrive({ argv: [...EXEC, "--publish"], stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" } });
+    rmSync(join(claimsDir(runnerDir), "claim-pub.json"), { force: true });
+    await ok(() => !noPub.sent.some((u) => u.includes("api.github.com")) && withPub.sent.some((u) => u.includes("api.github.com/repos/MHarris-SgyMd/OB1/pulls/31")), "with --publish, step 0 reads a published run's PR on GitHub; without it, not (review pass 1)");
 
     console.log("what step 0 is handed (stepZeroDeps)");
     const zeroBase = { state: "/s", runnerDir: "/r", claude: "/c", fetch: (async () => json({}, 500)) as unknown as typeof fetch, brainKey: "ab".repeat(32), cfg: full, gql: readsGql, readyLabelId: "L-ready", handedBackLabelId: "L-back", processes: NO_PROCS };
@@ -781,9 +821,11 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(viewState, done.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; });
     mkdirSync(join(viewState, "runs", "run-odd"), { recursive: true });
     writeFileSync(join(viewState, "runs", "run-odd", "record.json"), "not json");
+    writeToken(claimsDir(viewRunner), { id: "claim-o", token: `wc_${"o".repeat(64)}`, ticket: "SMD-5", piece: null, lease_seconds: 86400 });
     const view = openRunLines(viewState, viewRunner).join("\n");
     const before = readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8");
-    await ok(() => view.includes("2 open run record(s)") && view.includes("run-held (SMD-3, died)") && view.includes("run-odd (can't be read)") && !view.includes("run-done"), "the open records, each by run, ticket and kind; a finished one left out; one that can't be read said so");
+    await ok(() => view.includes("3 open run record(s) or token(s)") && view.includes("run-held (SMD-3, died)") && view.includes("run-odd (can't be read)") && !view.includes("run-done"), "the open records, each by run, ticket and kind; a finished one left out; one that can't be read said so");
+    await ok(() => view.indexOf("run-odd") < view.indexOf("run-held") && view.includes("a claim token no record names (SMD-5, claim claim-o)") && !view.includes("claim-v)"), "what can't be read first, and a claim token no record names, which step 0 releases (review pass 1)");
     await ok(() => readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8") === before && readRecord(runDir(viewState, held.run)).outcome === null, "and nothing written");
   } finally {
     rmSync(pubRoot, { recursive: true, force: true });

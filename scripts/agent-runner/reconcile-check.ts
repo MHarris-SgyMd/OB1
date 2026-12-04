@@ -479,7 +479,11 @@ export async function selfCheck(): Promise<number> {
       const w = world((r) => { r.step = "publish"; });
       const t = deps(w);
       const res = await reconcile(t.d);
-      ok(readRecord(w.dir).outcome === null && hasToken(claimsDir(w.runnerDir), "claim-1") && t.seq.length === 0 && res.reports[0].kind === "publishing", "nothing released, moved or said: its branch or PR may be on GitHub");
+      ok(readRecord(w.dir).outcome === null && hasToken(claimsDir(w.runnerDir), "claim-1") && t.seq.join() === "brain,renew" && res.reports[0].kind === "publishing", "without GitHub: nothing released, moved or said, its branch or PR may be on GitHub; its claim renewed meanwhile (cut 3b-3d review pass 1)");
+      const pw = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "move", why: "x", at: "t", to: "In Progress" }, { kind: "comment", why: "x", at: "t", about: "pr-link" }]; });
+      const pt = deps(pw, {}, { state: { name: "Backlog", type: "backlog" }, labels: [READY] });
+      const pres = await reconcile(pt.d);
+      ok(pt.seq.join() === "brain,renew" && comments(pt.gqlCalls) === 0 && readRecord(pw.dir).owed.length === 2 && pres.reports[0].kind === "published", "a published run without GitHub: its PR unread, so nothing is written to the ticket (not its move, not its link), its claim renewed meanwhile (cut 3b-3d review pass 1)");
     });
 
     await section("a run settled before its hand-back began (its claim held, nothing owed): handed back as its outcome says", async () => {
@@ -586,7 +590,7 @@ export async function selfCheck(): Promise<number> {
     await section("a published run's owed move to In Progress, guarded", async () => {
       const pub = (labels: string[], state: { name: string; type: string }) => {
         const w = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "move", why: "x", at: "t", to: "In Progress" }]; });
-        return { w, t: deps(w, {}, { state, labels }) };
+        return { w, t: deps(w, {}, { state, labels }, [], {}, { pr: "open" }) };
       };
       const a = pub([READY], { name: "Backlog", type: "backlog" });
       await reconcile(a.t.d);
@@ -626,7 +630,7 @@ export async function selfCheck(): Promise<number> {
       await reconcile(tmo.d);
       ok(commentBody(tmo.gqlCalls).includes("couldn't yet move the ticket to Backlog"), "an owed move alone says so too");
       const published = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "comment", why: "x", at: "t" }]; });
-      const t3 = deps(published);
+      const t3 = deps(published, {}, {}, [], {}, { pr: "open" });
       const res3 = await reconcile(t3.d);
       ok(commentBody(t3.gqlCalls).includes("[#77](https://github.com/owner/name/pull/77)") && readRecord(published.dir).outcome === null && res3.reports[0].kind === "published", "a published run's PR-link comment is retried; it stays open for its PR to be read");
       const pass = world(settled("passed", [{ kind: "comment", why: "x", at: "t" }]), false);

@@ -84,8 +84,12 @@ export type ReconcileDeps = {
   state: string;
   /** The runner's own directory: the claim tokens are under `claims/`. */
   runnerDir: string;
-  /** The pinned Claude Code's path, as the sessions were started with it: a leftover session's command line starts with it. */
-  claude: string;
+  /**
+   * The pinned Claude Code's paths, as sessions were started with them: a leftover session's command line starts with
+   * one. Every pinned copy, not only this tick's, so a run that died under an earlier pin has its sessions found
+   * (cut 3b-3d review pass 1).
+   */
+  claude: string | string[];
   fetch: Fetch;
   brainKey: string;
   cfg: Config;
@@ -417,7 +421,8 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       return p;
     }
   };
-  const stray = await endStrays(d.processes, [runs, real(runs)], [d.claude, real(d.claude)]);
+  const claudes = (Array.isArray(d.claude) ? d.claude : [d.claude]).flatMap((c) => [c, real(c)]);
+  const stray = await endStrays(d.processes, [runs, real(runs)], claudes);
   const ended = stray.problem ? [`the process table couldn't be read (${stray.problem}): no dead run is handed back this tick`] : [...stray.ended, ...stray.refused.map((t) => `${t} refused every signal`)];
   // A dead run's clone is deleted and its claim released only once its leftovers are known to be ended.
   const clear = stray.problem === null && stray.refused.length === 0;
@@ -480,9 +485,13 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       const unsettled = kind === "died" || kind === "unclaimed" || kind === "released";
       if (unsettled && !clear) {
         did.push("left for the next tick: its leftover processes couldn't be ended");
+      } else if ((kind === "publishing" || kind === "published") && !d.github) {
+        // Without GitHub's reads, what became of its publish or its PR can't be read: held, its claim renewed, nothing
+        // written to the ticket, until a tick that reads GitHub (cut 3b-3d review pass 1).
+        did.push(kind === "publishing" ? "it stopped during its publish, so its branch or PR may be on GitHub: left until GitHub can be read, its claim held meanwhile" : "its PR can't be read without GitHub: left until it can be, its claim held meanwhile");
+        await keepHeld(d, dir, r, brain, now, did);
       } else if (kind === "publishing") {
-        if (!d.github) did.push("it stopped during its publish, so its branch or PR may be on GitHub: left until GitHub can be read");
-        else {
+        {
           const found = await adopt(d, dir, r, did);
           if (found === "adopted") {
             kind = "published";
