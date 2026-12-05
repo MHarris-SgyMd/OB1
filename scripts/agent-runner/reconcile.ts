@@ -84,8 +84,12 @@ export type ReconcileDeps = {
   state: string;
   /** The runner's own directory: the claim tokens are under `claims/`. */
   runnerDir: string;
-  /** The pinned Claude Code's path, as the sessions were started with it: a leftover session's command line starts with it. */
-  claude: string;
+  /**
+   * The pinned Claude Code's paths, as sessions were started with them: a leftover session's command line starts with
+   * one. Every pinned copy, not only this tick's, so a run that died under an earlier pin has its sessions found
+   * (cut 3b-3d review pass 1).
+   */
+  claude: string | string[];
   fetch: Fetch;
   brainKey: string;
   cfg: Config;
@@ -94,8 +98,8 @@ export type ReconcileDeps = {
   handedBackLabelId: string;
   processes: ProcessDeps;
   /**
-   * GitHub, for published runs (cut 3b-3b). Without it a published run has only its owed steps retried, and a run that
-   * stopped during its publish is left as it is.
+   * GitHub, for published runs (cut 3b-3b). Without it a published run, and one that stopped during its publish, is
+   * held: its claim renewed, nothing written to its ticket, until a tick that reads GitHub (cut 3b-3d review pass 1).
    */
   github?: PublishedGitHub;
   /** Delete a run's clone and review checkout, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
@@ -417,7 +421,8 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       return p;
     }
   };
-  const stray = await endStrays(d.processes, [runs, real(runs)], [d.claude, real(d.claude)]);
+  const claudes = [d.claude].flat().flatMap((c) => [c, real(c)]);
+  const stray = await endStrays(d.processes, [runs, real(runs)], claudes);
   const ended = stray.problem ? [`the process table couldn't be read (${stray.problem}): no dead run is handed back this tick`] : [...stray.ended, ...stray.refused.map((t) => `${t} refused every signal`)];
   // A dead run's clone is deleted and its claim released only once its leftovers are known to be ended.
   const clear = stray.problem === null && stray.refused.length === 0;
@@ -480,9 +485,13 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       const unsettled = kind === "died" || kind === "unclaimed" || kind === "released";
       if (unsettled && !clear) {
         did.push("left for the next tick: its leftover processes couldn't be ended");
+      } else if ((kind === "publishing" || kind === "published") && !d.github) {
+        // Without GitHub's reads, what became of its publish or its PR can't be read: held, its claim renewed, nothing
+        // written to the ticket, until a tick that reads GitHub (cut 3b-3d review pass 1).
+        did.push(kind === "publishing" ? "it stopped during its publish, so its branch or PR may be on GitHub: left until GitHub can be read, its claim held meanwhile" : "its PR can't be read without GitHub: left until it can be, its claim held meanwhile");
+        await keepHeld(d, dir, r, brain, now, did);
       } else if (kind === "publishing") {
-        if (!d.github) did.push("it stopped during its publish, so its branch or PR may be on GitHub: left until GitHub can be read");
-        else {
+        {
           const found = await adopt(d, dir, r, did);
           if (found === "adopted") {
             kind = "published";
@@ -1098,7 +1107,7 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
 async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<void> {
   if (r.claimId === null) return;
   if (r.claimLost) {
-    did.push(`its claim is no longer the runner's to hold (${r.claimLost.why}): not renewed, left until its publish is retried or its PR found`);
+    did.push(`its claim is no longer the runner's to hold (${r.claimLost.why}): not renewed, left until ${r.pr !== null ? "its PR is read" : "its publish is retried or its PR found"}`);
     return;
   }
   let stored;
@@ -1108,6 +1117,16 @@ async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brai
   } catch (e) {
     did.push(`its claim couldn't be renewed: its token can't be read (${errLine(e, 120)})`);
     return;
+  }
+  // A published run's PR is open, so its lease is a week, as the published-run read raises it (cut 3b-3d review pass
+  // 2): a token left at a day would lapse over a weekend with no tick (the schedule runs on weekdays).
+  if (r.pr !== null && stored.lease_seconds < LEASE_WEEK) {
+    try {
+      writeToken(claimsDir(d.runnerDir), { ...stored, lease_seconds: LEASE_WEEK });
+      stored = { ...stored, lease_seconds: LEASE_WEEK };
+    } catch {
+      // Renewed with the day's, and raised again next tick.
+    }
   }
   const b = await brain();
   if (!b.ok) {
@@ -1119,7 +1138,7 @@ async function keepHeld(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brai
     // Its answer is said once (a revival names the claims made meanwhile only in that reply): kept in the record, and
     // the claim renewed no more, so the owed publish's retry (cut 3b-3c), or its PR if one turns up, reads it (review
     // pass 3).
-    const why = v.closed ? "The ticket closed before its PR was found" : v.taken;
+    const why = v.closed ? (r.pr !== null ? "The ticket closed while its PR was open" : "The ticket closed before its PR was found") : v.taken;
     // Lost to the ticket's closing is kept so (`closed`): the retry then leaves the ticket as the person left it (review
     // pass 1).
     updateRecord(dir, (rec) => { rec.claimLost = { at: now().toISOString(), why, ...(v.closed ? { closed: true as const } : {}) }; rec.notes.push(`step 0: ${why}; its claim is renewed no more`); });
