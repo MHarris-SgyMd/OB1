@@ -81,8 +81,34 @@
  * credentials from that address 429 too — the failure limit, 20 in the window
  * (review passes 1 and 2). It leaves that address locked out for the window;
  * nothing else dials it.
+ *
+ *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --end-grants > ended.json
+ *   compose restart auth
+ *   compose exec -T auth bun restart-check.ts --ended < ended.json
+ *
+ * The list of ended grants (SMD-4493; store.ts). `--end-grants` registers a
+ * public client and signs the operator in for it four times, each in a
+ * browser of its own and so on a grant of its own, and ends each grant one of
+ * the four ways: the operator's revocation on the admin listener (the GUI's
+ * secret from the container's environment), the client's revocation of its
+ * refresh token, the sign-in's code redeemed a second time, and a refresh
+ * token presented again once its 10 s of grace are past (so the mode takes 11
+ * s and more). It then opens the store's file beside the server, which WAL
+ * mode allows, and holds the list to each: a row under the digest the grant's
+ * access token named it by (`ob1_grant`), with that way; listed from its end,
+ * or for the sign-out from 600 s after it and so not listed yet; until 30
+ * days after that. No grant has a row before it is ended, and each ended
+ * grant's refresh token is refused. It prints the four rows as JSON, each
+ * with the end of the line the server's log must have for it, for CI to look
+ * for: they hold no token. `--ended` reads them back after a restart: each
+ * row is as it was, and the list answers as each one's times say, the
+ * sign-out's still not listed inside its 600 s. The four ways' words, the 600
+ * s and the 30 days are written out here, not imported, as the claim's name
+ * is.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { DEFAULT_DB } from "./config.ts";
+import { sqliteAdapter } from "./store.ts";
 
 const BASE = "http://127.0.0.1:3000/auth";
 
@@ -505,7 +531,177 @@ if (process.argv.includes("--register")) {
     process.exit(1);
   }
   console.log(`the admin listener: 20 wrong secrets 401, the 21st turned away (429, Retry-After ${past.retry} s), the GUI's own credentials from that address too`);
+} else if (process.argv.includes("--end-grants")) {
+  const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
+  const origin = process.env.OB1_PUBLIC_ORIGIN ?? "";
+  const guiSecret = process.env.OB1_AUTH_SECRET_GUI ?? "";
+  if (!password || !origin || !guiSecret) {
+    console.error("--end-grants needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_GUI in its environment");
+    process.exit(2);
+  }
+  const fail = (why: string): never => {
+    console.error(why);
+    process.exit(1);
+  };
+  const redirect = "https://client.example/callback";
+  const resource = `${origin}/mcp`;
+  const reg = await fetch(`${BASE}/reg`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "ended-check", redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
+  });
+  const { client_id } = (await reg.json()) as { client_id?: string };
+  if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
+  const local = (href: string) => new URL(href.startsWith(origin) ? `http://127.0.0.1:3000${href.slice(origin.length)}` : href, BASE);
+  const form = (path: string, body: Record<string, string>) =>
+    fetch(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...body, client_id: client_id! }) }).then(async (r) => ({ status: r.status, body: ((await r.json().catch(() => ({}))) ?? {}) as Record<string, string> }));
+  /** One sign-in in a browser of its own (no cookie of another's), so on a grant of its own: its tokens, the code they came by, and the digest its access token names its grant by. */
+  const signIn = async (what: string) => {
+    const verifier = randomBytes(32).toString("base64url");
+    // offline_access is honoured only with a consent asked for (OpenID Connect Core §11).
+    const query = new URLSearchParams({
+      client_id: client_id!,
+      response_type: "code",
+      redirect_uri: redirect,
+      scope: "openid offline_access brain:read",
+      prompt: "consent",
+      state: "ended-check",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      resource,
+    });
+    const jar = new Map<string, string>();
+    let url = new URL(`${BASE}/authorize?${query}`);
+    let init: RequestInit = {};
+    let code = "";
+    for (let step = 0; step < 16 && !code; step++) {
+      const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
+      for (const line of r.headers.getSetCookie()) {
+        const pair = line.split(";")[0].trim();
+        jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+      }
+      if (r.status >= 300 && r.status < 400) {
+        const location = r.headers.get("location") ?? "";
+        if (location.startsWith(redirect)) {
+          const back = new URL(location).searchParams;
+          code = back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`);
+          break;
+        }
+        url = local(location);
+        init = {};
+        continue;
+      }
+      const page = await r.text();
+      const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
+      const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
+      if (r.status !== 200 || (prompt !== "login" && prompt !== "consent") || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
+      url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
+      init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password } : {}), headers: { origin, "content-type": "application/x-www-form-urlencoded" } };
+    }
+    if (!code) fail("the sign-in and consent gave no code in 16 steps");
+    const redeem = () => form("/token", { grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, resource });
+    const t = await redeem();
+    if (t.status !== 200 || !t.body.access_token || !t.body.refresh_token) fail(`the code of the sign-in to end by ${what} answered ${t.status} ${t.body.error ?? ""}, ${t.body.refresh_token ? "with" : "without"} a refresh token`);
+    const digest = claimsOf(t.body.access_token)?.ob1_grant;
+    if (typeof digest !== "string" || !digest) fail(`the access token of the sign-in to end by ${what} names no grant`);
+    return { redeem, refresh: t.body.refresh_token, digest: digest as string };
+  };
+  const refreshed = (token: string) => form("/token", { grant_type: "refresh_token", refresh_token: token, resource });
+  /** A refresh that must be refused as a grant's end refuses it. */
+  const refused = async (token: string, what: string) => {
+    const r = await refreshed(token);
+    if (r.status !== 400 || r.body.error !== "invalid_grant") fail(`${what} answered ${r.status} ${r.body.error ?? ""}, not 400 invalid_grant`);
+  };
+  const byOperator = await signIn("the operator's revocation");
+  const bySignOut = await signIn("its client's sign-out");
+  const byCode = await signIn("its code used twice");
+  const byRefresh = await signIn("a refresh token used twice");
+  const all = [byOperator, bySignOut, byCode, byRefresh].map((g) => g.digest);
+  if (new Set(all).size !== 4) fail("four sign-ins, each in a browser of its own, did not make four grants");
+  // The token to present again, spent now: its 10 s of grace run while the other three are ended.
+  const rotated = await refreshed(byRefresh.refresh);
+  if (rotated.status !== 200 || !rotated.body.refresh_token) fail(`the first refresh of the grant to end by reuse answered ${rotated.status} ${rotated.body.error ?? ""}`);
+  const spentAt = Date.now();
+
+  const store = sqliteAdapter(process.env.OB1_AUTH_DB?.trim() || DEFAULT_DB);
+  try {
+    const early = all.filter((d) => store.ended(d) !== null);
+    if (early.length || store.listed(all).length) fail(`${early.length} of four live grants had a row on the list of ended grants before any was ended, and ${store.listed(all).length} were listed`);
+
+    // The operator's revocation: the grant's id is the page of grants', found by the digest its token named it by.
+    const basic = `Basic ${btoa(`gui:${encodeURIComponent(guiSecret)}`)}`;
+    const page = await fetch("http://127.0.0.1:3001/grants", { headers: { authorization: basic } });
+    const listing = (await page.json().catch(() => null)) as { grants?: { id?: string }[]; more?: boolean } | null;
+    const id = listing?.grants?.find((g) => typeof g.id === "string" && createHash("sha256").update(g.id).digest("base64url") === byOperator.digest)?.id;
+    if (page.status !== 200 || !id) fail(`the page of grants answered ${page.status} and listed no grant whose id's digest a token just issued names${page.status === 429 ? " (the admin listener has turned this address away: too many failed authentications in its window, --admin's refused probes among them)" : listing?.more ? " (the listing was cut at its bound: the store holds more grants than one listing gives)" : ""}`);
+    const revoke = await fetch(`http://127.0.0.1:3001/grants/${id}/revoke`, { method: "POST", headers: { authorization: basic } });
+    await revoke.body?.cancel();
+    if (revoke.status !== 204) fail(`the operator's revocation answered ${revoke.status}, not 204`);
+    // The client's sign-out: its refresh token revoked, as a public client revokes it.
+    const out = await form("/token/revocation", { token: bySignOut.refresh, token_type_hint: "refresh_token" });
+    if (out.status !== 200) fail(`the sign-out's revocation answered ${out.status}, not 200`);
+    // The code used twice: redeemed once at the sign-in, and again here inside its minute.
+    const twice = await byCode.redeem();
+    if (twice.status !== 400 || twice.body.error !== "invalid_grant") fail(`a code redeemed a second time answered ${twice.status} ${twice.body.error ?? ""}, not 400 invalid_grant`);
+    // The refresh token used twice: presented again past its grace (10 s; store.ts), which ends the grant.
+    await Bun.sleep(Math.max(0, spentAt + 11_000 - Date.now()));
+    await refused(byRefresh.refresh, "a refresh token presented again past its grace");
+
+    // Each end is real: the grant's newest refresh token is refused.
+    await refused(byOperator.refresh, "a refresh on the grant the operator revoked");
+    await refused(bySignOut.refresh, "a refresh on the signed-out grant");
+    await refused(byCode.refresh, "a refresh on the grant whose code was used twice");
+    await refused(rotated.body.refresh_token, "the newer refresh token of the grant ended for reuse");
+
+    const now = Math.floor(Date.now() / 1000);
+    const SAID: Record<string, string> = {
+      operator: "revoked on the operator's page of grants",
+      "sign-out": "ended by its client's sign-out",
+      "code-reuse": "ended by the server: an authorization code of it was used twice",
+      "refresh-reuse": "ended by the server: a refresh token of it was used twice",
+    };
+    const ended = ([["operator", byOperator], ["sign-out", bySignOut], ["code-reuse", byCode], ["refresh-reuse", byRefresh]] as const).map(([way, g]) => {
+      const row = store.ended(g.digest);
+      if (!row) return fail(`the grant ended by ${way} has no row on the list of ended grants under the digest its token named it by`);
+      if (row.way !== way) fail(`the grant ended by ${way} is on the list as ended by ${row.way}`);
+      // A sign-out is listed once the last token issued under it has lapsed, 600 s on; every other end at once.
+      const wait = way === "sign-out" ? 600 : 0;
+      if (row.listedFrom !== row.endedAt + wait) fail(`the grant ended by ${way} is listed from ${row.listedFrom - row.endedAt} s after its end, not ${wait}`);
+      if (row.listedUntil !== row.listedFrom + 30 * 86_400) fail(`the grant ended by ${way} is listed for ${row.listedUntil - row.listedFrom} s, not 30 days`);
+      if (Math.abs(now - row.endedAt) > 120) fail(`the grant ended by ${way} is said to have ended ${now - row.endedAt} s ago, not just now`);
+      const from = wait ? ` from ${new Date(row.listedFrom * 1000).toISOString()}` : "";
+      return { ...row, logged: `${SAID[way]}; listed as ended${from} (digest ${row.digest})` };
+    });
+    const listed = store.listed(all).sort().join();
+    const want = [byOperator, byCode, byRefresh].map((g) => g.digest).sort().join();
+    if (listed !== want) fail(`of the four ended grants the list answers ${listed.split(",").filter(Boolean).length} as listed${store.listed([bySignOut.digest]).length ? ", the signed-out one among them inside its 600 s" : ""}, not the three ended otherwise than by a sign-out`);
+    console.log(JSON.stringify({ client_id, ended }));
+  } finally {
+    store.close();
+  }
+} else if (process.argv.includes("--ended")) {
+  const { ended } = JSON.parse(await Bun.stdin.text()) as { ended: { digest: string; way: string; endedAt: number; listedFrom: number; listedUntil: number; logged: string }[] };
+  const store = sqliteAdapter(process.env.OB1_AUTH_DB?.trim() || DEFAULT_DB);
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const listed = new Set(store.listed(ended.map((e) => e.digest)));
+    const wrong: string[] = [];
+    for (const { logged: _, ...was } of ended) {
+      const row = store.ended(was.digest);
+      if (JSON.stringify(row) !== JSON.stringify(was)) wrong.push(`the row of the grant ended by ${was.way} is ${row ? "changed" : "gone"}`);
+      const due = now >= was.listedFrom && now < was.listedUntil;
+      if (listed.has(was.digest) !== due) wrong.push(`the grant ended by ${was.way} is ${due ? "not listed, though its time has come" : `listed ${was.listedFrom - now} s before its time`}`);
+    }
+    if (ended.length !== 4 || wrong.length) {
+      console.error(`the list of ended grants after the restart: ${wrong.join("; ") || `${ended.length} rows were handed in, not 4`}`);
+      process.exit(1);
+    }
+    const pending = ended.filter((e) => now < e.listedFrom);
+    console.log(`the list of ended grants: 4 rows as they were before the restart, ${listed.size} listed${pending.map((e) => `, the one ended by ${e.way} due in ${e.listedFrom - now} s`).join("")}`);
+  } finally {
+    store.close();
+  }
 } else {
-  console.error("usage: bun restart-check.ts --register | --read | --session-cookie | --tokens <scope> | --gui-refresh | --hold-grant | --refused | --admin | --admin-lockout");
+  console.error("usage: bun restart-check.ts --register | --read | --session-cookie | --tokens <scope> | --gui-refresh | --hold-grant | --refused | --admin | --admin-lockout | --end-grants | --ended");
   process.exit(2);
 }

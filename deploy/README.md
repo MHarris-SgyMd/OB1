@@ -5406,6 +5406,30 @@ token issued before that names no grant for its ten minutes. Nothing reads
 the claim yet: the MCP server is to end the listen streams of an ended grant
 by it, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
+The server keeps a list of ended grants in its store, each under that digest
+(SMD-4493, `auth/store.ts`). Four things put a grant on it:
+- you revoke it on the GUI's page of grants;
+- its client signs out of it, which is the client revoking its refresh token;
+- the server ends it for a refresh token used twice;
+- the server ends it for an authorization code used twice.
+
+A grant stays listed 30 days. A signed-out grant is listed 600 s after its
+sign-out, when the last access token issued under it has lapsed, and the
+others at once. Each is one line in the server's log, naming the grant's id,
+its client and the digest:
+
+```text
+grant <id> of client "<client>" revoked on the operator's page of grants; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by its client's sign-out; listed as ended from <time> (digest <digest>)
+grant <id> of client "<client>" ended by the server: a refresh token of it was used twice; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
+```
+
+The operator GUI's own sign-outs are listed as any client's are. A grant
+that lapses at its 30 days is not listed, and neither is one ended before
+`auth` was rebuilt with the list. No setting governs the list, and nothing
+asks it yet: the route the MCP server is to ask is not built.
+
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
 started with. It assumes the stack of step 1: compose reads the whole of
@@ -5560,8 +5584,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   it, so a connector signs in again at least monthly. A replaced token used
   again within 10 s is honoured, as often as it comes, since MCP clients
   refresh several times at once; each use gets a new token. Used again
-  later, it is taken as stolen: the grant is revoked, and the client signs in
-  again. The price of the 10 s: a stolen token replayed inside them forks the
+  later, it is taken as stolen: the grant is revoked, with a line in the
+  server's log, and the client signs in again. The price of the 10 s: a stolen token replayed inside them forks the
   chain undetected.
 
 **Its state** — sessions, grants, refresh tokens and dynamically registered
@@ -5684,7 +5708,9 @@ compose up -d --wait --no-deps auth
 ```
 
 A restored store brings back every grant and refresh token as it was when
-the copy was taken, including any revoked since. After a compromise, remove
+the copy was taken, including any revoked since. The list of ended grants is
+in the same file and comes back as it was then too: a grant ended since the
+copy is live again, and not listed. After a compromise, remove
 every `OB1_AUTH_*` line from `deploy/.env` but `OB1_AUTH_TIERS` and
 `OB1_AUTH_SERVICES` (the signing key, the cookie keys, the password, its hash
 and the client secrets; a kept password would be hashed again as it was),

@@ -22,6 +22,13 @@
  *   naming the grant by a digest of its id (layout.ts GRANT_CLAIM, SMD-4493):
  *   the same in a first token and in each refreshed one. A token for a REST
  *   core carries none;
+ * - the list of ended grants (store.ts, SMD-4493): a grant the operator
+ *   revokes, that its client signs out of, or that the library ends for a
+ *   refresh token or an authorization code used twice, is put on it as its
+ *   row is deleted, by that digest, and logged. The library's three ends are
+ *   told apart by the request each comes in, read where the library deletes
+ *   the row. A sign-out is listed 600 s on, an access token's lifetime, and
+ *   the others at once. Nothing asks the list yet;
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
@@ -112,11 +119,11 @@ import { createLocalJWKSet, jwtVerify, type JWK } from "jose";
 import { guardedFetch } from "./fetch-guard.ts";
 import { consentPage, esc, loginPage, PAGE_HEADERS, pageHtml, type Asking } from "./pages.ts";
 import { configFromEnv, type Config } from "./config.ts";
-import { ACCESS_TOKEN_TYPE, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
+import { ACCESS_TOKEN_TYPE, ACCESS_TTL_S, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
 import { Bucket, clientAddress, clientIdOf, clientKey, countsAgainstClient, retryAfter, SIGN_IN_RATE, SignInBackoff, TOKEN_FAILURES, TOKEN_PATH, Tries, TRIES_PER_SIGN_IN, trustedProxy, WindowLimit } from "./limits.ts";
 import { REGISTRATION_PATH, REGISTRATION_TIMEOUT_MS, RegistrationGate } from "./registration.ts";
 import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient } from "./admin.ts";
-import { CLOCK_TOLERANCE, sqliteAdapter } from "./store.ts";
+import { CLOCK_TOLERANCE, libraryEndWay, sqliteAdapter, type EndedGrant, type EndWay } from "./store.ts";
 import { guard, say, serve, targetOf, whyOf } from "./target.ts";
 
 /**
@@ -142,13 +149,45 @@ try {
   await refuseStart((e as Error).message);
 }
 const L = C.layout;
+
+/**
+ * A client's id as a log line carries it, by what the server checked (review
+ * pass 2 of SMD-3307). A metadata document's id is the client's own URL,
+ * which the library takes with a NEL, a C1 control or a bidirectional one in
+ * it: everything outside printable ASCII is written as an escape (its review
+ * pass 3).
+ */
+const printable = (id: string) => JSON.stringify(id).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+/** How each way a grant ends is said in the log (store.ts EndWay). */
+const ENDED_BY: Record<EndWay, string> = {
+  operator: "revoked on the operator's page of grants",
+  "sign-out": "ended by its client's sign-out",
+  "refresh-reuse": "ended by the server: a refresh token of it was used twice",
+  "code-reuse": "ended by the server: an authorization code of it was used twice",
+  other: "ended by the server",
+};
+/**
+ * One line for a grant put on the list of ended grants (SMD-4493): its id,
+ * which the page of grants showed, its client, how it ended, and the digest
+ * its tokens name it by, which is what the list holds and all the MCP server
+ * is to know of it. A sign-out's says from when it is listed.
+ */
+function sayEnded(grantId: string, clientId: string, ended: EndedGrant) {
+  const from = ended.listedFrom > ended.endedAt ? ` from ${new Date(ended.listedFrom * 1000).toISOString()}` : "";
+  console.log(`grant ${grantId} of client ${printable(clientId)} ${ENDED_BY[ended.way]}; listed as ended${from} (digest ${ended.digest})`);
+}
+
 let store!: ReturnType<typeof sqliteAdapter>;
 try {
-  store = sqliteAdapter(C.dbPath);
+  // The library's own ends of a grant come through the store's `destroy`, inside the request that ends it
+  // (Provider.ctx): its route and grant type say which end it is. The line is guarded: the end is committed by then.
+  store = sqliteAdapter(C.dbPath, undefined, {
+    way: () => libraryEndWay(Provider.ctx?.oidc?.route, Provider.ctx?.oidc?.params?.grant_type),
+    listed: guard("logging a grant's end", sayEnded),
+  });
 } catch (e) {
   await refuseStart((e as Error).message);
 }
-const ACCESS_TTL = 600;
 /** The public half of the signing keys, to verify a subject token without a network hop. */
 const ownKeys = createLocalJWKSet({ keys: C.jwks.keys.map(({ d, ...pub }) => pub as JWK) });
 
@@ -204,7 +243,7 @@ function detailOf(error: unknown): { error_detail?: string } {
 const exchangedFor = new WeakMap<object, string>();
 
 function resourceInfo(resource: string): ResourceServer {
-  return { scope: SCOPES.join(" "), audience: resource, accessTokenTTL: ACCESS_TTL, accessTokenFormat: "jwt", jwt: { sign: { alg: "ES256" } } };
+  return { scope: SCOPES.join(" "), audience: resource, accessTokenTTL: ACCESS_TTL_S, accessTokenFormat: "jwt", jwt: { sign: { alg: "ES256" } } };
 }
 
 const provider = new Provider(L.issuer, {
@@ -405,7 +444,7 @@ provider.registerGrantType(TOKEN_EXCHANGE, async (ctx: KoaContextWithOIDC) => {
   // library stamps `token.exp || now + expiration`, and a TTL alone lands a
   // second late when the save crosses a second boundary.
   const now = Math.floor(Date.now() / 1000);
-  const exp = Math.min(now + ACCESS_TTL, claims.exp ?? 0);
+  const exp = Math.min(now + ACCESS_TTL_S, claims.exp ?? 0);
   if (exp - now < 1) throw new errors.InvalidGrant("subject_token has expired");
   // No grantId: the token stands on its subject token, not on a grant of its
   // own. The library takes none here; its published types insist on one.
@@ -728,13 +767,10 @@ const admin = serve((req, res) => {
   const route = adminRoute(req.method ?? "", target.path);
   if (route.kind === "list") return answer(res, 200, store.grants());
   if (route.kind === "revoke") {
-    const client = store.dropGrant(route.id);
-    if (client === null) return answer(res, 404, { error: "not_found", error_description: "no live grant has that id" });
-    // The client it was for, by what the AS checked (its id); the GUI's log names the session (review pass 2). A
-    // metadata document's id is the client's own URL, which the library takes with a NEL, a C1 control or a
-    // bidirectional one in it: everything outside printable ASCII is written as an escape (review pass 3).
-    const said = JSON.stringify(client).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
-    console.log(`grant ${route.id} of client ${said} revoked on the operator's page of grants`);
+    const dropped = store.dropGrant(route.id);
+    if (dropped === null) return answer(res, 404, { error: "not_found", error_description: "no live grant has that id" });
+    // The client it was for (the GUI's log names the session), and its listing as ended (SMD-4493).
+    sayEnded(route.id, dropped.clientId, dropped.ended);
     res.writeHead(204, { "cache-control": "no-store" });
     return res.end();
   }
@@ -789,8 +825,8 @@ process.on("SIGINT", guard("the stop on SIGINT", () => stop("SIGINT")));
 /** The store's purge (store.ts): once listening, then hourly. It logs only when it removed something, and a failure is logged and retried next hour. */
 function purge() {
   try {
-    const { clients, expired } = store.purge();
-    if (clients || expired) console.log(`purged ${clients} idle registered client(s) and ${expired} row(s) expired over a day ago`);
+    const { clients, expired, ended } = store.purge();
+    if (clients || expired || ended) console.log(`purged ${clients} idle registered client(s), ${expired} row(s) expired over a day ago and ${ended} ended grant(s) listed their 30 days`);
   } catch (e) {
     console.error(`purge failed: ${(e as Error).stack ?? (e as Error).message}`);
   }
