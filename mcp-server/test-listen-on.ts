@@ -16,6 +16,11 @@ const passMs = process.env.OB1_TEST_LISTEN_PASS_MS;
 // …and its deadline, ten seconds as it comes, so that a row can leave the entry's own request unanswered past it.
 const TEN_SECONDS = "export const LISTEN_PASS_DEADLINE_MS = 10_000;";
 const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
+// …and the metric reader's shortest interval (otel-setup.ts), a second as it comes, so that a row waiting on the
+// exports waits a few of the suite's intervals and not a few seconds (SMD-4715). The entry's OTEL_METRIC_EXPORT_INTERVAL
+// still names the interval, held to this floor.
+const FLOOR = "export const MIN_METRIC_EXPORT_INTERVAL_MS = 1_000;";
+const floorMs = process.env.OB1_TEST_METRIC_FLOOR_MS;
 /** A suite's time in whole milliseconds that a timer takes, or a throw that names the variable. */
 const whole = (name: string, value: string) => {
   // Past a timer's most, Bun makes the interval a millisecond (review pass 1: 156 requests in 600 ms).
@@ -42,6 +47,14 @@ plugin({
           source = source.replace(line, `export const ${name} = ${value};`);
         }
         return { contents: source, loader: "ts" };
+      });
+    }
+    if (floorMs !== undefined) {
+      const floor = whole("OB1_TEST_METRIC_FLOOR_MS", floorMs);
+      build.onLoad({ filter: /[\\/]server-portable[\\/]otel-setup\.ts$/ }, async (args) => {
+        const source = await Bun.file(args.path).text();
+        if (!source.includes(FLOOR)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${FLOOR}\` to lower`);
+        return { contents: source.replace(FLOOR, `export const MIN_METRIC_EXPORT_INTERVAL_MS = ${floor};`), loader: "ts" };
       });
     }
   },

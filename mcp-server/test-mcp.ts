@@ -945,7 +945,19 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     .flatMap((r) => r.scopeMetrics).flatMap((x) => x.metrics).filter((m) => m.name === name).flatMap((m) => m.gauge?.dataPoints ?? m.sum?.dataPoints ?? []).map((pt) => Number(pt.asDouble ?? pt.asInt));
   /** The spans the collector has been sent for listen requests, by count. */
   const listenSpans = () => exported.flatMap((t) => (JSON.parse(t) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }).resourceSpans).flatMap((r) => r.scopeSpans).flatMap((x) => x.spans).filter((x) => /subscriptions\/listen/.test(x.name)).length;
-  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_"))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_METRIC_FLOOR_MS")), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  /**
+   * A holding entry's metrics every 250 ms, under the floor the preload lowers for the suite where a second is the
+   * server's shortest (SMD-4715): a row that waits on an export waits a quarter of a second.
+   */
+  const EXPORT_MS = 250;
+  const exportsOften = { OB1_TEST_METRIC_FLOOR_MS: String(EXPORT_MS), OTEL_METRIC_EXPORT_INTERVAL: String(EXPORT_MS) };
+  /**
+   * A grace of 2 s, for a row whose stop runs its bounds out (SMD-4715). Its drain is then half a second, the
+   * shortest (MIN_DRAIN_MS), where the suite's grace of 3 gives a second. A silent collector's flush is 0.8 s after a
+   * finished drain with a stream held (1.8 s at 3), a second with none (2 s), and half a second after a cut (1 s).
+   */
+  const shortGrace = { OB1_STOP_GRACE: "2" };
   /** The entry in a process of its own: as it is, or as it will be once it holds listen streams (test-listen-on.ts). */
   const start = async (holding: boolean, collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
     const entry = Bun.spawn(holding ? ["bun", "--preload", "./test-listen-on.ts", "index.ts"] : ["bun", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
@@ -991,7 +1003,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
   const capabilityOf = async (e: Awaited<ReturnType<typeof start>>) =>
     ((firstMessage(await (await e.send("server/discover", {}, "read-raw")).text())?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
 
-  // A collector that never answers: a stop's flush then holds the process for its whole bound: 1.8 s of a grace of 3 after a finished drain, a second after a cut.
+  // A collector that never answers: a stop's flush then holds the process for its whole bound (shortGrace says how long).
   const silent = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
   try {
     // The entry as it is: it says it holds no stream, and its stop says nothing of one.
@@ -1012,9 +1024,10 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
       && !plainStopped.lines.some((l) => "event" in l) && recordsOf(0).length >= 1 && recordsOf(0).every((r) => r.name === "ob1.request") && histogramOf("ob1.mcp.listen_stream.duration", 0).length === 0 && histogramOf("http.server.request.duration", 0).length >= 1,
       `…and of a listen it answers and ends at once it says no end: one request's line, no \`listen_end\` line, its log records all requests', and no histogram of time held beside the requests' own (${plainStopped.lines.filter((l) => l.rpc === "subscriptions/listen").length} listen line(s), ${plainStopped.lines.filter((l) => "event" in l).length} end line(s); ${JSON.stringify([...new Set(recordsOf(0).map((r) => r.name))])}; ${histogramOf("ob1.mcp.listen_stream.duration", 0).length} point(s) of time held, ${histogramOf("http.server.request.duration", 0).length} of requests; ${plainListenSpans} listen span(s))`);
     // …and its cut is the one it had: the connections go at the bound. A call of each revision whose work ends 300 ms
-    // after it is not answered then, though a silent collector holds the process a second longer.
-    answer = (n) => (n === "thoughtStats" ? Bun.sleep(1_500).then(() => ok(counted)) : ok({}));
-    const plainCutting = await start(false, silent.port!);
+    // after it is not answered then, though a silent collector holds the process half a second longer, at the short
+    // grace: sent 200 ms before the signal, its work 1 s, against a drain of half a second.
+    answer = (n) => (n === "thoughtStats" ? Bun.sleep(1_000).then(() => ok(counted)) : ok({}));
+    const plainCutting = await start(false, silent.port!, true, shortGrace);
     const plainAnswers = [true, false].map((modern) => fetch(plainCutting.url, { method: "POST", headers: requestFor("tools/call", { name: "thought_stats", arguments: {} }, "write-raw", { modern }).headers, body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "thought_stats", arguments: {}, ...(modern ? { _meta: ENVELOPE } : {}) } }) })
       .then((r) => r.text().then((t) => (/Total thoughts/.test(t) ? "answered in full" : `ended with ${t.length} bytes`), () => "dropped"), () => "dropped"));
     await Bun.sleep(200);
@@ -1022,7 +1035,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const plainGot = await Promise.all(plainAnswers);
     answer = () => ok({});
     assert(plainCutting.up && plainCut.code === 1 && plainGot.every((x) => x === "dropped") && plainCut.lines.filter((l) => l.outcome === "cut").length === 2 && /2 requests still in flight.*closed unfinished/.test(plainCut.out) && !/held open/.test(plainCut.out),
-      `…and it cuts as before: two calls whose work ends after the bound are dropped at it, not answered in the second its flush then takes (${plainGot.join(", ")}; exit ${plainCut.code} in ${Math.round(plainCut.ms)} ms; ${plainCut.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
+      `…and it cuts as before: two calls whose work ends after the bound are dropped at it, not answered in the half second its flush then takes (${plainGot.join(", ")}; exit ${plainCut.code} in ${Math.round(plainCut.ms)} ms; ${plainCut.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
 
     // The entry holding streams, with one open and nothing else in flight: no wait, the stream's closing frame, exit 0. No collector here; the next two stops have one.
     const alone = await start(true, null);
@@ -1051,8 +1064,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // A stream open and a call that ends inside the bound: the call is waited on and answered in full, and the stream closed after it.
     answer = (n) => (n === "thoughtStats" ? Bun.sleep(600).then(() => ok(counted)) : ok({}));
     const meteredBefore = metered.length;
-    // Its metrics every second, the shortest the server allows, so that one export reads the stream while it is open.
-    const both = await start(true, collector.port!, true, { OTEL_METRIC_EXPORT_INTERVAL: "1000" });
+    // Its metrics often, so that one export reads the stream while it is open.
+    const both = await start(true, collector.port!, true, exportsOften);
     const heldStream = toEnd(await both.send("subscriptions/listen", listenParams));
     for (let waited = 0; !pointsOf("ob1.mcp.listen_streams", meteredBefore).includes(1) && waited < 5_000; waited += 50) await Bun.sleep(50);
     let callEndedAt = 0;
@@ -1082,8 +1095,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // Twenty-four of them, under the one name's bound of 32: the frames of many must all have left before the connections are cut.
     answer = (n) => (n === "thoughtStats" ? new Promise(() => {}) : ok({}));
     const meteredAtCut = metered.length;
-    // Its metrics every second, and a grace of 4 s, so a drain of 2: at least one export is read during the drain.
-    const cutting = await start(true, collector.port!, true, { OTEL_METRIC_EXPORT_INTERVAL: "1000", OB1_STOP_GRACE: "4" });
+    // Its metrics every 250 ms, and the suite's grace of 3 s, so a drain of 1: some exports are read during the drain.
+    const cutting = await start(true, collector.port!, true, exportsOften);
     const cutStreams = await Promise.all(Array.from({ length: 24 }, async () => toEnd(await cutting.send("subscriptions/listen", listenParams))));
     for (let waited = 0; !pointsOf("ob1.mcp.listen_streams", meteredAtCut).includes(24) && waited < 5_000; waited += 50) await Bun.sleep(50);
     const hungCall = cutting.send("tools/call", { name: "thought_stats", arguments: {} }).then(async (r) => (r.status === 599 ? "no answer: dropped" : `${r.status} ` + (await r.text().then((t) => `ended whole (${t.length} bytes)`, () => "dropped"))));
@@ -1112,9 +1125,9 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // The count of open streams was 24 while they were open, the entry's own count and not a 1 for any; at this stop's flush it is 0 too.
     const openSeenAtCut = pointsOf("ob1.mcp.listen_streams", meteredAtCut);
     assert(openSeenAtCut.includes(24) && openSeenAtCut.at(-1) === 0, `…and the count of open streams its metrics hold: 24 while they were open, and 0 at this stop's flush (${JSON.stringify(openSeenAtCut)})`);
-    // During the drain it is still the count: the stop serves its streams until the drain ends, 2 s on here, and only then does the count read 0.
-    const openSeenInDrain = pointsOf("ob1.mcp.listen_streams", meteredAtCut, cutAt, cutAt + 1_800);
-    assert(openSeenInDrain.length >= 1 && openSeenInDrain.every((n) => n === 24), `…and through the drain the count is the streams still open, 24 in each export the collector had between the signal and 1.8 s on, not the 0 the drain's end brings (${JSON.stringify(openSeenInDrain)})`);
+    // During the drain it is still the count: the stop serves its streams until the drain ends, 1 s on here, and only then does the count read 0.
+    const openSeenInDrain = pointsOf("ob1.mcp.listen_streams", meteredAtCut, cutAt, cutAt + 900);
+    assert(openSeenInDrain.length >= 1 && openSeenInDrain.every((n) => n === 24), `…and through the drain the count is the streams still open, 24 in each export the collector had between the signal and 0.9 s on, not the 0 the drain's end brings (${JSON.stringify(openSeenInDrain)})`);
     assert(hung.every((x) => x.endsWith("dropped")) && cutStopped.err.split("\n").filter((l) => /cut off by the server's stop/.test(l)).length === 2,
       `…and each cut call's own answer is dropped with its connection, not ended as a whole answer of nothing; one warning for each (${hung.join(", ")}; ${cutStopped.err.split("\n").filter((l) => /cut off/.test(l)).length} warning(s))`);
 
@@ -1174,12 +1187,24 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // the other caller's is kept to the stop, and nothing the entry says has either caller's digest.
     const meteredAtPass = metered.length;
     const loggedAtPass = logged.length;
-    const passing = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OB1_TEST_LISTEN_PASS_DEADLINE_MS: "300", OTEL_METRIC_EXPORT_INTERVAL: "1000" });
+    const passing = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OB1_TEST_LISTEN_PASS_DEADLINE_MS: "300", ...exportsOften });
+    /**
+     * Waits, to a bound of 5 s, for an export the collector had after `after` to read the pass unanswered (`more`:
+     * above 0) or not (0): an outage's reading, or the first after it ends (SMD-4715, where each phase was a fixed
+     * sleep of a few exports at a second each). True once one has.
+     */
+    const passReads = async (more: boolean, after: number) => {
+      for (let waited = 0; waited < 5_000; waited += 25) {
+        if (pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtPass, after).some((seconds) => (seconds > 0) === more)) return true;
+        await Bun.sleep(25);
+      }
+      return false;
+    };
     const revokedStream = toEnd(await passing.send("subscriptions/listen", listenParams));
-    // Held to the stop, some nine seconds on.
+    // Held to the stop, some four seconds on.
     const standingStream = toEnd(await passing.send("subscriptions/listen", listenParams, "read-raw"), 15_000);
     await Bun.sleep(400);
-    // The first export of its metrics, a second in: the pass's reading at rest.
+    // The first export of its metrics: the pass's reading at rest.
     for (let waited = 0; pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtPass).length === 0 && waited < 5_000; waited += 50) await Bun.sleep(50);
     const bothOpen = revokedStream.endedAt() === 0 && standingStream.endedAt() === 0;
     const passHealth = await fetch(`http://127.0.0.1:${passing.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) })
@@ -1218,16 +1243,17 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const keptThroughTheOrder = standingStream.endedAt() === 0;
     const keptAfterTheOrder = afterTheOrder.endedAt() === 0;
     ordersNow.clear();
-    // The registry away for two exports of the entry's metrics, then back: the entry's own two lines, and its reading.
+    // The registry away until an export of the entry's metrics reads the outage, then back: the entry's own two lines, and its reading.
     registryAway = true;
-    await Bun.sleep(2_300);
+    const awaySeen = await passReads(true, performance.now());
     registryAway = false;
     // Answered again, and a reading of 0 sent. Then the route left unanswered past the pass's deadline, 300 ms here
-    // where it is ten seconds, and the entry stopped while it is (review pass 2: an entry that passed its request on
-    // without the deadline's signal, and a gauge that kept its last reading through the stop, passed every row).
-    await Bun.sleep(1_300);
+    // where it is ten seconds, until an export reads that, and the entry stopped while it is (review pass 2: an entry
+    // that passed its request on without the deadline's signal, and a gauge that kept its last reading through the
+    // stop, passed every row).
+    const backSeen = await passReads(false, performance.now());
     registryHangs = true;
-    await Bun.sleep(1_900);
+    const hangSeen = await passReads(true, performance.now());
     const passingStopped = await passing.stop();
     registryHangs = false;
     const standingText = await standingStream.text;
@@ -1240,7 +1266,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const passRecords = recordsOf(loggedAtPass).filter((record) => record.name === "ob1.listen_pass");
     /** The readings as runs of nought and of more: at rest, in the first outage, answered again, in the second, and at the stop. */
     const unansweredShape = unansweredRead.map((seconds) => (seconds > 0 ? "+" : "0")).join("").replace(/(.)\1+/g, "$1");
-    assert(passing.up && bothOpen && passHealth.listen?.open === 2 && typeof passHealth.listen?.pass?.answered === "string" && passHealth.listen.pass.unanswered_since === null
+    assert(passing.up && bothOpen && awaySeen && backSeen && hangSeen && passHealth.listen?.open === 2 && typeof passHealth.listen?.pass?.answered === "string" && passHealth.listen.pass.unanswered_since === null
       && revokedText.includes('"resultType":"complete"') && revokedText.endsWith("\n\n") && endedAfterMs > 0 && endedAfterMs < 2_000 && standingKept && standingText.includes('"resultType":"complete"')
       && passingEnds.length === 4 && passingEnds.some((l) => l.end === "revoked" && l.agent === "laptop") && passingEnds.some((l) => l.end === "stop" && l.agent === "chatgpt")
       && heldBeforeTheEnd && keptAfterTheOrder && afterTheOrderText.includes('"resultType":"complete"') && passingEnds.some((l) => l.end === "stop" && l.agent === "laptop")
@@ -1252,14 +1278,15 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
       && same(passRecords.map((record) => record.body.message), passLinesOf) && passRecords[0]?.body.cause === "503: the agent registry not read" && passRecords[0].body.requests === 1 && passRecords[0].body.unanswered === 1
       && typeof passRecords[1]?.body.after_s === "number" && passRecords[2]?.body.cause === "no answer within 0.3 s"
       && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => passingSaid.includes(run))),
-      `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within two seconds, recorded \`revoked\`; that caller, standing again, has the stream it then holds ended by an operator's order on its name, with its frame within two seconds, recorded \`ordered\`, and the stream it opens once the order is made, held before the order has ended the other, is kept by it; that one and the other caller's are kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends; the route then left unanswered is a third, at the pass's own deadline; each line is at the collector as a log record too, ob1.listen_pass, at WARN and the one that says a pass was answered again at INFO, its body the line and what it says, under no span; ob1.mcp.listen_pass.unanswered at the collector reads 0, more in the first outage, 0 once answered, more in the second, and 0 from the stop made during it; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation, and ${Math.round(orderedAfterMs)} ms after the order, held ${passingEnds.find((l) => l.end === "ordered")?.held_ms} ms, ${orderedHeld ? "held until it" : "NOT held until it"}, the other ${keptThroughTheOrder ? "kept" : "NOT kept"}, the one opened after it ${heldBeforeTheEnd ? "held before that end" : "NOT held before that end"} and ${keptAfterTheOrder ? "kept" : "NOT kept"}; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))}; unanswered, as read: ${JSON.stringify(unansweredRead)})`);
+      `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within two seconds, recorded \`revoked\`; that caller, standing again, has the stream it then holds ended by an operator's order on its name, with its frame within two seconds, recorded \`ordered\`, and the stream it opens once the order is made, held before the order has ended the other, is kept by it; that one and the other caller's are kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends; the route then left unanswered is a third, at the pass's own deadline; each line is at the collector as a log record too, ob1.listen_pass, at WARN and the one that says a pass was answered again at INFO, its body the line and what it says, under no span; ob1.mcp.listen_pass.unanswered at the collector reads 0, more in the first outage, 0 once answered, more in the second, and 0 from the stop made during it; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation, and ${Math.round(orderedAfterMs)} ms after the order, held ${passingEnds.find((l) => l.end === "ordered")?.held_ms} ms, ${orderedHeld ? "held until it" : "NOT held until it"}, the other ${keptThroughTheOrder ? "kept" : "NOT kept"}, the one opened after it ${heldBeforeTheEnd ? "held before that end" : "NOT held before that end"} and ${keptAfterTheOrder ? "kept" : "NOT kept"}; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))}; unanswered, as read: ${JSON.stringify(unansweredRead)}; the outage, the answer and the hang each read in an export: ${JSON.stringify([awaySeen, backSeen, hangSeen])})`);
 
     // The holding entry cut with a collector that never answers. Its streams are closed at the bound, each with its
     // frame, and its connections after them, as a server that holds none closes its own: a call's work and a job
-    // poll's that come back 300 ms later are answered to no one. The flush then runs out its bound, a second.
+    // poll's that come back 300 ms later are answered to no one. The flush then runs out its bound, half a second at
+    // the short grace, and the work is seen to end inside it.
     let windowEnded = 0;
-    answer = (n) => (n === "thoughtStats" || n === "jobStatus" ? Bun.sleep(1_500).then(() => { windowEnded++; return ok(n === "jobStatus" ? { jobId: "job-7", kind: "scan", status: "succeeded" } : counted); }) : ok({}));
-    const windowed = await start(true, silent.port!);
+    answer = (n) => (n === "thoughtStats" || n === "jobStatus" ? Bun.sleep(1_000).then(() => { windowEnded++; return ok(n === "jobStatus" ? { jobId: "job-7", kind: "scan", status: "succeeded" } : counted); }) : ok({}));
+    const windowed = await start(true, silent.port!, true, shortGrace);
     const windowStreams = await Promise.all([1, 2, 3].map(async () => toEnd(await windowed.send("subscriptions/listen", listenParams))));
     const dropped = (asking: Promise<Response>) => asking.then((r) => (r.status === 599 ? "dropped" : r.text().then((t) => `${r.status} answered with ${t.length} bytes`, () => "dropped")), () => "dropped");
     const windowCall = dropped(windowed.send("tools/call", { name: "thought_stats", arguments: {} }));
@@ -1269,7 +1296,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const windowStopped = await windowed.stop();
     const windowGot = [await windowCall, await windowPoll];
     const windowFramed = (await Promise.all(windowStreams.map((x) => x.text))).filter((t) => t.includes('"resultType":"complete"')).length;
-    assert(windowed.up && windowStopped.code === 1 && windowStopped.ms > 1_500 && windowGot.every((x) => x === "dropped") && windowEnded === 2 && windowFramed === 3 && windowStreams.every((x) => x.endedAt() - windowAt < 1_400) && windowStopped.lines.filter((l) => l.outcome === "cut").length === 2
+    assert(windowed.up && windowStopped.code === 1 && windowStopped.ms > 900 && windowGot.every((x) => x === "dropped") && windowEnded === 2 && windowFramed === 3 && windowStreams.every((x) => x.endedAt() - windowAt < 900) && windowStopped.lines.filter((l) => l.outcome === "cut").length === 2
       && /2 requests still in flight.*closed unfinished/.test(windowStopped.out) && /3 held streams closed; exit 1/.test(windowStopped.out),
       `a holding entry cut, its collector silent: the three streams are closed at the bound, their frames read before the flush runs out its bound (${Math.round(Math.max(...windowStreams.map((x) => x.endedAt())) - windowAt)} ms), and the connections after them, so a call and a job poll whose work ends 300 ms on (both seen to end) are not answered, each line \`cut\`; exit 1 (${windowGot.join(", ")}; ${windowFramed} of 3 frames; exit ${windowStopped.code} in ${Math.round(windowStopped.ms)} ms; ${windowStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
 
@@ -1279,7 +1306,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // 200 and empty, and a client asking again 500: found in review.)
     let coldAsked = 0;
     answer = (n) => { if (n === "thoughtStats") coldAsked++; return ok(counted); };
-    const cold = await start(true, silent.port!, false);
+    // At the short grace, the flush holds it a second: the requests are sent 300 ms in.
+    const cold = await start(true, silent.port!, false, shortGrace);
     const coldStopping = cold.stop();
     await Bun.sleep(300);
     const coldGot = await Promise.all([cold.send("subscriptions/listen", listenParams), cold.send("tools/call", { name: "thought_stats", arguments: {} }), cold.send("tools/list", {})].map((asking) => asking.then((r) => (r.status === 599 ? "dropped" : `answered ${r.status}`))));
@@ -1292,13 +1320,14 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // A request whose headers are half sent at the signal, the rest of it sent after the drain has ended. Bun keeps
     // such a connection through its stop and serves the request once it is whole, without counting it meanwhile
     // (measured on macOS and on Linux; a connection opened and never used it keeps on macOS alone). The
-    // collector here never answers, so the flush holds the process for more than a second: time for the rest to arrive.
+    // collector here never answers, so the flush holds the process for its bound, 0.8 s at the short grace: time for
+    // the rest to arrive, 250 ms in.
     // It is not served, by the transport of either revision: no answer, the core not asked, a line `cut`, nothing
     // from a handler already closed; and the stream beside it still gets its closing frame, the exit still 0.
     const net = await import("node:net");
     let lateAsked = 0;
     answer = (n) => { if (n === "thoughtStats") lateAsked++; return ok(counted); };
-    const lateEntry = await start(true, silent.port!);
+    const lateEntry = await start(true, silent.port!, true, shortGrace);
     const lateStream = toEnd(await lateEntry.send("subscriptions/listen", listenParams));
     /** A bare connection, opened now, its request line and first header written; the rest written when told, and what came back by its close. */
     const early = (port: number, modern: boolean, method = "tools/call", params: unknown = { name: "thought_stats", arguments: {} }) => new Promise<{ send: () => void; got: Promise<string> }>((opened) => {
@@ -1332,8 +1361,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const lateGot = [await earlyModern.got, await earlyLegacy.got];
     const lateText = await lateStream.text;
     const lateCut = lateStopped.lines.filter((l) => l.outcome === "cut");
-    assert(lateEntry.up && lateStopped.code === 0 && lateStopped.ms > 1_500 && lateStream.endedAt() - lateAt > 1_500 && Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]) > 1_700 && Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]) <= 1_800 && /telemetry not all sent within \d+ ms; 1 held stream closed; exit 0/.test(lateStopped.out) && lateText.includes('"resultType":"complete"'),
-      `a stop whose flush a silent collector holds for its whole bound of 1.8 s: the stream is closed after the flush has run it out, not before, its frame read, exit 0 (exit ${lateStopped.code} in ${Math.round(lateStopped.ms)} ms, the stream ended at ${Math.round(lateStream.endedAt() - lateAt)} ms; ${lateStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM: stopped")).join(" | ")})`);
+    assert(lateEntry.up && lateStopped.code === 0 && lateStopped.ms > 700 && lateStream.endedAt() - lateAt > 700 && Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]) > 700 && Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]) <= 800 && /telemetry not all sent within \d+ ms; 1 held stream closed; exit 0/.test(lateStopped.out) && lateText.includes('"resultType":"complete"'),
+      `a stop whose flush a silent collector holds for its whole bound of 0.8 s at the short grace: the stream is closed after the flush has run it out, not before, its frame read, exit 0 (exit ${lateStopped.code} in ${Math.round(lateStopped.ms)} ms, the stream ended at ${Math.round(lateStream.endedAt() - lateAt)} ms; ${lateStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM: stopped")).join(" | ")})`);
     assert(lateGot.every((x) => x === "") && lateAsked === 0 && lateCut.length === 2 && lateCut.every((l) => l.status === 0) && !lateStopped.lines.some((l) => l.status === 500 || l.outcome === "error" || l.outcome === "unrun") && !/has been closed|route failed/.test(lateStopped.err),
       `…and a request that is whole only then, its headers half sent at the signal, in either revision: not served and not answered, the core not asked, its line \`cut\`, and no 500 from a handler already closed (${JSON.stringify(lateGot.map((x) => x.slice(0, 40)))}; asked ${lateAsked}; ${JSON.stringify(lateStopped.lines.filter((l) => l.rpc !== "subscriptions/listen").map((l) => [l.outcome, l.status]))}; ${lateStopped.err.split("\n").filter((l) => /closed|failed/.test(l)).join(" | ").slice(0, 200)})`);
     // A listen made whole during the drain, on an entry that held no stream at its signal: its headers half sent
