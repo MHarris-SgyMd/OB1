@@ -4,7 +4,8 @@
  * every session, grant, refresh token and registered client. The library's
  * own memory adapter forgets them all, and keeps at most 1,000 entries.
  *
- * One table, one row per stored object, keyed by its model and id. Beside
+ * One table for the library's objects, one row per stored object, keyed by
+ * its model and id (the list of ended grants, below, has a table of its own). Beside
  * the payload, the three columns the library looks things up by (a grant's
  * id, a session's uid, a device flow's user code) and the expiry the library
  * gives on every save. An expired row is never returned, and `purge()` deletes
@@ -294,6 +295,13 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
     q.end.run({ digest, way, at, from, until: from + ENDED_LISTED_S });
     return { clientId, ended: endedOf(q.ended.get({ digest }))! };
   };
+  /**
+   * An end that failed, said with the grant's id: the library's own report of
+   * a fault names none. Nothing of the transaction is kept, so the grant's row
+   * stays, and is not listed. (The library has by then deleted the grant's
+   * tokens, each in a statement of its own, before it asks for the row's delete.)
+   */
+  const notEnded = (id: string, e: unknown) => new Error(`grant ${id} was not ended: the delete of its row and its listing as ended go together, and failed (${e instanceof Error ? e.message : String(e)})`, { cause: e });
   /** The library's end of a grant: its row and its listing, together. The library deletes the grant's other rows itself, in the same turn. */
   const endByLibrary = db.transaction((id: string, way: LibraryEndWay) => end(id, way));
 
@@ -336,7 +344,12 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
         return;
       }
       // The library deletes a Grant's row where it ends a grant, and nowhere else (helpers/revoke.js, 9.12.2).
-      const done = endByLibrary(id, ends.way?.() ?? "other");
+      let done: ReturnType<typeof endByLibrary>;
+      try {
+        done = endByLibrary(id, ends.way?.() ?? "other");
+      } catch (e) {
+        throw notEnded(id, e);
+      }
       if (done) ends.listed?.(id, done.clientId, done.ended);
     },
     async revokeByGrantId(grantId: string) {
@@ -396,7 +409,13 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
       return { grants, more: rows.length > limit };
     },
     /** One grant revoked whole: its codes and tokens and the Grant itself, with its listing as ended, in one transaction. The client it was for and its row on the list, or null when no live grant had that id. */
-    dropGrant: (id: string): { clientId: string; ended: EndedGrant } | null => dropGrant(id),
+    dropGrant: (id: string): { clientId: string; ended: EndedGrant } | null => {
+      try {
+        return dropGrant(id);
+      } catch (e) {
+        throw notEnded(id, e);
+      }
+    },
     /** Which of these digests are on the list of ended grants now: from each one's listing until its 30 days are up. */
     listed: (digests: string[]): string[] => q.listed.all({ digests: JSON.stringify(digests), now: clock() }).map((r) => r.digest),
     /** One digest's row on the list, whatever its times: a sign-out's is there before it is listed. Null when the list has none. */
@@ -523,6 +542,7 @@ async function selfCheck(): Promise<number> {
     await grant.destroy("gb");
     await grant.destroy("gc");
     await grant.destroy("gd");
+    expect("with no word from the server of the way, the library's end of a grant is listed as other, at once", open.ended(grantDigest("gc"))?.way === "other" && open.listed([grantDigest("gc")]).length === 1, JSON.stringify(open.ended(grantDigest("gc"))));
 
     await device.upsert("d1", { userCode: "ABCD-EFGH", grantId: "g3" }, 600);
     expect("a device code is found by its user code", (await device.findByUserCode("ABCD-EFGH")) !== undefined);
@@ -680,10 +700,17 @@ async function selfCheck(): Promise<number> {
     expect("the library's request says how it ends a grant: its revocation endpoint a sign-out, a token request by its grant type, anything else other", ways === "sign-out,sign-out,refresh-reuse,code-reuse,other,other,other,other,other", ways);
     let v = 4_000_000;
     let how: LibraryEndWay | undefined;
-    const said: { id: string; clientId: string; ended: EndedGrant }[] = [];
+    const said: { id: string; clientId: string; ended: EndedGrant; committed: boolean }[] = [];
     const endedFile = join(dir, "ended.sqlite");
-    const openEnded = () => sqliteAdapter(endedFile, () => v, { way: () => how ?? "other", listed: (id, clientId, ended) => said.push({ id, clientId, ended }) });
+    // What another connection sees as the server is told: the row on the list, and the grant's own row gone.
+    const committed = (id: string, digest: string) => {
+      const sees = seen.query<{ listed: number; grant: number }, [string, string]>("SELECT (SELECT count(*) FROM ended_grant WHERE digest = ?) AS listed, (SELECT count(*) FROM oidc WHERE model = 'Grant' AND id = ?) AS grant").get(digest, id);
+      return sees?.listed === 1 && sees.grant === 0;
+    };
+    const openEnded = () => sqliteAdapter(endedFile, () => v, { way: () => how ?? "other", listed: (id, clientId, ended) => said.push({ id, clientId, ended, committed: committed(id, ended.digest) }) });
     let es = openEnded();
+    const seen = new Database(endedFile, { readonly: true });
+    handles.push(seen);
     const inEnded = counter(endedFile);
     const saveGrant = (id: string, clientId = "c-ended") => es("Grant").upsert(id, { accountId: "operator", clientId, iat: v }, 30 * day);
     const row = (way: EndWay, at: number, wait = 0) => JSON.stringify({ digest: "", way, endedAt: at, listedFrom: at + wait, listedUntil: at + wait + 30 * 86_400 });
@@ -692,14 +719,19 @@ async function selfCheck(): Promise<number> {
     await saveGrant("g-out");
     await es("RefreshToken").upsert("rt-out", { grantId: "g-out", clientId: "c-ended" }, 14 * day);
     expect("a live grant is not on the list, and has no row there", es.ended(grantDigest("g-out")) === null && es.listed([grantDigest("g-out")]).length === 0);
+    // Each grant is ended some time after it was made: an end's time is the delete's, not the grant's own.
+    v += 700;
     how = "sign-out";
     const outAt = v;
     await es("Grant").destroy("g-out");
     expect("a sign-out deletes the grant's row and writes its row on the list: the digest its tokens name it by, listed from 600 s on, until 30 days after that", inEnded("Grant", "g-out") === 0 && es.ended(grantDigest("g-out"))?.digest === grantDigest("g-out") && rowOf("g-out") === row("sign-out", outAt, 600), rowOf("g-out"));
     expect("the server is told the end once it is listed: the grant's id, its client and its row", said.length === 1 && said[0].id === "g-out" && said[0].clientId === "c-ended" && JSON.stringify(said[0].ended) === JSON.stringify(es.ended(grantDigest("g-out"))), JSON.stringify(said));
+    expect("it is told after the end is committed: another connection sees the row by then, and the grant's own gone", said[0]?.committed === true);
     expect("a signed-out grant is not listed at its sign-out", es.listed([grantDigest("g-out")]).length === 0);
     v = outAt + 599;
     expect("nor 599 s on", es.listed([grantDigest("g-out")]).length === 0);
+    const early = es.purge();
+    expect("the purge leaves a row not yet due", early.ended === 0 && rowOf("g-out") === row("sign-out", outAt, 600), JSON.stringify(early));
     es.close();
     es = openEnded();
     expect("a restart inside the 600 s keeps its row, still not listed", rowOf("g-out") === row("sign-out", outAt, 600) && es.listed([grantDigest("g-out")]).length === 0, rowOf("g-out"));
@@ -713,6 +745,7 @@ async function selfCheck(): Promise<number> {
     const atOnce: [LibraryEndWay, string][] = [["refresh-reuse", "g-refresh"], ["code-reuse", "g-code"], ["other", "g-other"]];
     for (const [way, id] of atOnce) {
       await saveGrant(id);
+      v += 7;
       how = way;
       await es("Grant").destroy(id);
       expect(`a grant the library ends as ${way} is listed at once, with that way`, rowOf(id) === row(way, v) && es.listed([grantDigest(id)]).join() === grantDigest(id), rowOf(id));
@@ -720,6 +753,7 @@ async function selfCheck(): Promise<number> {
     how = undefined;
     await saveGrant("g-op", "c-op");
     await es("RefreshToken").upsert("rt-op", { grantId: "g-op", clientId: "c-op" }, 14 * day);
+    v += 7;
     const toldBefore = said.length;
     const dropped = es.dropGrant("g-op");
     expect("the operator's revocation is listed at once, as the operator's, and answers with the client and the row", dropped?.clientId === "c-op" && JSON.stringify(dropped.ended) === JSON.stringify(es.ended(grantDigest("g-op"))) && rowOf("g-op") === row("operator", v) && es.listed([grantDigest("g-op")]).length === 1 && inEnded("RefreshToken", "rt-op") === 0, JSON.stringify(dropped));
@@ -728,9 +762,7 @@ async function selfCheck(): Promise<number> {
     expect("a question of several digests is answered with the listed ones alone, and one of none with none", asked === [grantDigest("g-op"), grantDigest("g-refresh")].sort().join() && es.listed([]).length === 0, asked);
 
     // What is not an end: no row deleted, a lapsed row deleted, another model's row of the id.
-    const rowsBefore = new Database(endedFile, { readonly: true });
-    const listRows = () => rowsBefore.query<{ n: number }, []>("SELECT count(*) AS n FROM ended_grant").get()?.n;
-    handles.push(rowsBefore);
+    const listRows = () => seen.query<{ n: number }, []>("SELECT count(*) AS n FROM ended_grant").get()?.n;
     const had = listRows();
     const toldSoFar = said.length;
     how = "sign-out";
@@ -794,7 +826,7 @@ async function selfCheck(): Promise<number> {
     } catch (e) {
       operatorThrew = (e as Error).message;
     }
-    expect("with the list unwritable, the library's delete of the grant's row fails and the row stays, and the operator's revocation fails whole, the grant's refresh token kept too", libraryThrew !== "" && operatorThrew !== "" && inEnded("Grant", "g-both") === 1 && inEnded("RefreshToken", "rt-both") === 1, `${libraryThrew || "no throw"} / ${operatorThrew || "no throw"}`);
+    expect("with the list unwritable, the library's delete of the grant's row fails and the row stays, and the operator's revocation fails whole, the grant's refresh token kept too, each failure naming the grant", libraryThrew.includes("grant g-both was not ended") && operatorThrew.includes("grant g-both was not ended") && inEnded("Grant", "g-both") === 1 && inEnded("RefreshToken", "rt-both") === 1, `${libraryThrew || "no throw"} / ${operatorThrew || "no throw"}`);
     es.close();
     // A store from before the list has no such table: the open makes it, empty, and the grant ends as any.
     es = openEnded();

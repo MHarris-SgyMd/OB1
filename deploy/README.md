@@ -5407,7 +5407,8 @@ the claim yet: the MCP server is to end the listen streams of an ended grant
 by it, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest
-(SMD-4493, `auth/store.ts`). Four things put a grant on it:
+(SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
+each:
 - you revoke it on the GUI's page of grants;
 - its client signs out of it, which is the client revoking its refresh token;
 - the server ends it for a refresh token used twice;
@@ -5415,8 +5416,8 @@ The server keeps a list of ended grants in its store, each under that digest
 
 A grant stays listed 30 days. A signed-out grant is listed 600 s after its
 sign-out, when the last access token issued under it has lapsed, and the
-others at once. Each is one line in the server's log, naming the grant's id,
-its client and the digest:
+others at once. Each is one line in the server's log, written as the grant
+ends, naming the grant's id, its client and the digest:
 
 ```text
 grant <id> of client "<client>" revoked on the operator's page of grants; listed as ended (digest <digest>)
@@ -5425,10 +5426,12 @@ grant <id> of client "<client>" ended by the server: a refresh token of it was u
 grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
 ```
 
-The operator GUI's own sign-outs are listed as any client's are. A grant
-that lapses at its 30 days is not listed, and neither is one ended before
-`auth` was rebuilt with the list. No setting governs the list, and nothing
-asks it yet: the route the MCP server is to ask is not built.
+An end the server cannot place would say `ended by the server` and no more,
+and be listed at once: nothing makes one today. The operator GUI's own
+sign-outs are listed as any client's are. A grant that lapses at its 30 days
+is not listed, and neither is one ended before `auth` was rebuilt with the
+list, or while an older `auth` ran after that. No setting governs the list,
+and nothing asks it yet: the route the MCP server is to ask is not built.
 
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
@@ -5558,7 +5561,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   the GUI's sign-out does its own. The operator revokes any client's on the
   GUI's page of grants (`/dashboard/grants`, SMD-3307 PR 3): its refresh
   tokens are refused at once, and the access token it holds lapses within
-  ten minutes (the maintainer's choice of 2026-10-26: no revocation list).
+  ten minutes (the maintainer's choice of 2026-10-26: no revocation list for
+  calls).
   The compromise steps under "Custody and backups" below end every grant.
 - **Upgrading past SMD-3064:** the one name `oauth:operator` is gone, and
   nothing that named it binds a client now. A ban on it in the registry no
@@ -5588,8 +5592,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   server's log, and the client signs in again. The price of the 10 s: a stolen token replayed inside them forks the
   chain undetected.
 
-**Its state** — sessions, grants, refresh tokens and dynamically registered
-clients — is one SQLite file in the `auth-data` volume, so a restart keeps
+**Its state** — sessions, grants, the list of ended grants, refresh tokens and
+dynamically registered clients — is one SQLite file in the `auth-data` volume, so a restart keeps
 it, and so does an upgrade, which rebuilds and recreates the container. The server holds
 no Postgres credential and shares no network with Postgres (SMD-2583). On a stop it finishes
 what is in flight, closes the store and exits. The library's in-memory store,

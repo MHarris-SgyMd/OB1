@@ -90,17 +90,21 @@
  * public client and signs the operator in for it four times, each in a
  * browser of its own and so on a grant of its own, and ends each grant one of
  * the four ways: the operator's revocation on the admin listener (the GUI's
- * secret from the container's environment), the client's revocation of its
- * refresh token, the sign-in's code redeemed a second time, and a refresh
- * token presented again once its 10 s of grace are past (so the mode takes 11
- * s and more). It then opens the store's file beside the server, which WAL
- * mode allows, and holds the list to each: a row under the digest the grant's
- * access token named it by (`ob1_grant`), with that way; listed from its end,
- * or for the sign-out from 600 s after it and so not listed yet; until 30
- * days after that. No grant has a row before it is ended, and each ended
+ * secret from the container's environment), the sign-in's code redeemed a
+ * second time, a refresh token presented again once its 10 s of grace are
+ * past (so the mode takes 11 s and more), and last, so that its grant is 11 s
+ * old by then, the client's revocation of its refresh token. It opens the
+ * store's file beside the server, which WAL mode allows, and holds the list
+ * to each: a row under the digest the grant's access token named it by
+ * (`ob1_grant`), with that way; ended in the seconds its ending request took,
+ * not when the grant was made; listed from its end, or for the sign-out from
+ * 600 s after it and so not listed yet; until 30 days after that. Each access
+ * token lasts those 600 s, and the sign-out's grant is listed no sooner than
+ * its token lapses. No grant has a row before it is ended, and each ended
  * grant's refresh token is refused. It prints the four rows as JSON, each
- * with the end of the line the server's log must have for it, for CI to look
- * for: they hold no token. `--ended` reads them back after a restart: each
+ * with the part of the server's line its log must have for it, for CI to
+ * look for: the client and the words after it, and for the operator's the
+ * whole line, with the grant's id. They hold no token. `--ended` reads them back after a restart: each
  * row is as it was, and the list answers as each one's times say, the
  * sign-out's still not listed inside its 600 s. The four ways' words, the 600
  * s and the 30 days are written out here, not imported, as the claim's name
@@ -602,9 +606,13 @@ if (process.argv.includes("--register")) {
     const redeem = () => form("/token", { grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, resource });
     const t = await redeem();
     if (t.status !== 200 || !t.body.access_token || !t.body.refresh_token) fail(`the code of the sign-in to end by ${what} answered ${t.status} ${t.body.error ?? ""}, ${t.body.refresh_token ? "with" : "without"} a refresh token`);
-    const digest = claimsOf(t.body.access_token)?.ob1_grant;
+    const says = claimsOf(t.body.access_token);
+    const digest = says?.ob1_grant;
     if (typeof digest !== "string" || !digest) fail(`the access token of the sign-in to end by ${what} names no grant`);
-    return { redeem, refresh: t.body.refresh_token, digest: digest as string };
+    // An access token lasts 600 s: what a sign-out's listing waits out.
+    const { iat, exp } = says as { iat?: unknown; exp?: unknown };
+    if (typeof iat !== "number" || typeof exp !== "number" || exp - iat !== 600) fail(`the access token of the sign-in to end by ${what} lasts ${typeof iat === "number" && typeof exp === "number" ? `${exp - iat} s` : "no time it says"}, not 600 s`);
+    return { redeem, refresh: t.body.refresh_token, digest: digest as string, exp: exp as number };
   };
   const refreshed = (token: string) => form("/token", { grant_type: "refresh_token", refresh_token: token, resource });
   /** A refresh that must be refused as a grant's end refuses it. */
@@ -618,7 +626,7 @@ if (process.argv.includes("--register")) {
   const byRefresh = await signIn("a refresh token used twice");
   const all = [byOperator, bySignOut, byCode, byRefresh].map((g) => g.digest);
   if (new Set(all).size !== 4) fail("four sign-ins, each in a browser of its own, did not make four grants");
-  // The token to present again, spent now: its 10 s of grace run while the other three are ended.
+  // The token to present again, spent now: its 10 s of grace run while the operator's and the code's are ended.
   const rotated = await refreshed(byRefresh.refresh);
   if (rotated.status !== 200 || !rotated.body.refresh_token) fail(`the first refresh of the grant to end by reuse answered ${rotated.status} ${rotated.body.error ?? ""}`);
   const spentAt = Date.now();
@@ -634,18 +642,32 @@ if (process.argv.includes("--register")) {
     const listing = (await page.json().catch(() => null)) as { grants?: { id?: string }[]; more?: boolean } | null;
     const id = listing?.grants?.find((g) => typeof g.id === "string" && createHash("sha256").update(g.id).digest("base64url") === byOperator.digest)?.id;
     if (page.status !== 200 || !id) fail(`the page of grants answered ${page.status} and listed no grant whose id's digest a token just issued names${page.status === 429 ? " (the admin listener has turned this address away: too many failed authentications in its window, --admin's refused probes among them)" : listing?.more ? " (the listing was cut at its bound: the store holds more grants than one listing gives)" : ""}`);
-    const revoke = await fetch(`http://127.0.0.1:3001/grants/${id}/revoke`, { method: "POST", headers: { authorization: basic } });
-    await revoke.body?.cancel();
-    if (revoke.status !== 204) fail(`the operator's revocation answered ${revoke.status}, not 204`);
-    // The client's sign-out: its refresh token revoked, as a public client revokes it.
-    const out = await form("/token/revocation", { token: bySignOut.refresh, token_type_hint: "refresh_token" });
-    if (out.status !== 200) fail(`the sign-out's revocation answered ${out.status}, not 200`);
+    /** The whole seconds a request took, on this container's clock, which is the server's: its grant's end is one of them. */
+    const during = async <T>(request: () => Promise<T>) => {
+      const before = Math.floor(Date.now() / 1000);
+      await request();
+      return { before, after: Math.floor(Date.now() / 1000) };
+    };
+    const ends: Record<string, { before: number; after: number }> = {};
+    ends.operator = await during(async () => {
+      const revoke = await fetch(`http://127.0.0.1:3001/grants/${id}/revoke`, { method: "POST", headers: { authorization: basic } });
+      await revoke.body?.cancel();
+      if (revoke.status !== 204) fail(`the operator's revocation answered ${revoke.status}, not 204`);
+    });
     // The code used twice: redeemed once at the sign-in, and again here inside its minute.
-    const twice = await byCode.redeem();
-    if (twice.status !== 400 || twice.body.error !== "invalid_grant") fail(`a code redeemed a second time answered ${twice.status} ${twice.body.error ?? ""}, not 400 invalid_grant`);
+    ends["code-reuse"] = await during(async () => {
+      const twice = await byCode.redeem();
+      if (twice.status !== 400 || twice.body.error !== "invalid_grant") fail(`a code redeemed a second time answered ${twice.status} ${twice.body.error ?? ""}, not 400 invalid_grant`);
+    });
     // The refresh token used twice: presented again past its grace (10 s; store.ts), which ends the grant.
     await Bun.sleep(Math.max(0, spentAt + 11_000 - Date.now()));
-    await refused(byRefresh.refresh, "a refresh token presented again past its grace");
+    ends["refresh-reuse"] = await during(() => refused(byRefresh.refresh, "a refresh token presented again past its grace"));
+    // The client's sign-out, last: its refresh token revoked, as a public client revokes it. Its grant is 11 s old by
+    // now, so a row timed from the grant's making, not from this request, is out by as much.
+    ends["sign-out"] = await during(async () => {
+      const out = await form("/token/revocation", { token: bySignOut.refresh, token_type_hint: "refresh_token" });
+      if (out.status !== 200) fail(`the sign-out's revocation answered ${out.status}, not 200`);
+    });
 
     // Each end is real: the grant's newest refresh token is refused.
     await refused(byOperator.refresh, "a refresh on the grant the operator revoked");
@@ -653,7 +675,6 @@ if (process.argv.includes("--register")) {
     await refused(byCode.refresh, "a refresh on the grant whose code was used twice");
     await refused(rotated.body.refresh_token, "the newer refresh token of the grant ended for reuse");
 
-    const now = Math.floor(Date.now() / 1000);
     const SAID: Record<string, string> = {
       operator: "revoked on the operator's page of grants",
       "sign-out": "ended by its client's sign-out",
@@ -668,9 +689,13 @@ if (process.argv.includes("--register")) {
       const wait = way === "sign-out" ? 600 : 0;
       if (row.listedFrom !== row.endedAt + wait) fail(`the grant ended by ${way} is listed from ${row.listedFrom - row.endedAt} s after its end, not ${wait}`);
       if (row.listedUntil !== row.listedFrom + 30 * 86_400) fail(`the grant ended by ${way} is listed for ${row.listedUntil - row.listedFrom} s, not 30 days`);
-      if (Math.abs(now - row.endedAt) > 120) fail(`the grant ended by ${way} is said to have ended ${now - row.endedAt} s ago, not just now`);
+      const { before, after } = ends[way];
+      if (row.endedAt < before || row.endedAt > after) fail(`the grant ended by ${way} is said to have ended ${row.endedAt < before ? `${before - row.endedAt} s before` : `${row.endedAt - after} s after`} the request that ended it`);
+      // No token of a signed-out grant is good once it is listed: the one this sign-in was given lapses no later.
+      if (wait && row.listedFrom < g.exp) fail(`the signed-out grant is listed ${g.exp - row.listedFrom} s before its access token lapses`);
       const from = wait ? ` from ${new Date(row.listedFrom * 1000).toISOString()}` : "";
-      return { ...row, logged: `${SAID[way]}; listed as ended${from} (digest ${row.digest})` };
+      // The server's line: `grant <id> of client "<client>" <the way's words>; …`. The id is known here for the operator's alone.
+      return { ...row, logged: `${way === "operator" ? `grant ${id} ` : ""}of client ${JSON.stringify(client_id)} ${SAID[way]}; listed as ended${from} (digest ${row.digest})` };
     });
     const listed = store.listed(all).sort().join();
     const want = [byOperator, byCode, byRefresh].map((g) => g.digest).sort().join();
@@ -683,14 +708,16 @@ if (process.argv.includes("--register")) {
   const { ended } = JSON.parse(await Bun.stdin.text()) as { ended: { digest: string; way: string; endedAt: number; listedFrom: number; listedUntil: number; logged: string }[] };
   const store = sqliteAdapter(process.env.OB1_AUTH_DB?.trim() || DEFAULT_DB);
   try {
-    const now = Math.floor(Date.now() / 1000);
+    // The list reads the clock itself: this side reads it before and after, and takes either second's answer.
+    const asked = Math.floor(Date.now() / 1000);
     const listed = new Set(store.listed(ended.map((e) => e.digest)));
+    const now = Math.floor(Date.now() / 1000);
     const wrong: string[] = [];
     for (const { logged: _, ...was } of ended) {
       const row = store.ended(was.digest);
       if (JSON.stringify(row) !== JSON.stringify(was)) wrong.push(`the row of the grant ended by ${was.way} is ${row ? "changed" : "gone"}`);
-      const due = now >= was.listedFrom && now < was.listedUntil;
-      if (listed.has(was.digest) !== due) wrong.push(`the grant ended by ${was.way} is ${due ? "not listed, though its time has come" : `listed ${was.listedFrom - now} s before its time`}`);
+      const dueAt = (t: number) => t >= was.listedFrom && t < was.listedUntil;
+      if (listed.has(was.digest) !== dueAt(asked) && listed.has(was.digest) !== dueAt(now)) wrong.push(`the grant ended by ${was.way} is ${dueAt(now) ? "not listed, though its time has come" : `listed ${was.listedFrom - now} s before its time`}`);
     }
     if (ended.length !== 4 || wrong.length) {
       console.error(`the list of ended grants after the restart: ${wrong.join("; ") || `${ended.length} rows were handed in, not 4`}`);

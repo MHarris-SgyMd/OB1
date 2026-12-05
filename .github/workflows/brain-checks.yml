@@ -4993,11 +4993,14 @@ jobs:
       # deploy/auth/store.ts): four more sign-ins, each on a grant of its own,
       # ended the four ways (the operator's revocation, the client's sign-out,
       # a code used twice, a refresh token used twice), and the store's list
-      # held to a row for each under the digest its token named it by, the
-      # sign-out's listed from 600 s on and the others at once
+      # held to a row for each under the digest its token named it by, ended
+      # in the seconds its ending request took, the sign-out's listed from
+      # 600 s on, an access token's lifetime, and the others at once
       # (restart-check.ts --end-grants, which prints the rows and no token).
-      # The server's log has a line for each. Then the server is restarted,
-      # and each row is as it was, the sign-out's still not listed (--ended).
+      # The server's log has a line for each, naming its client, and the
+      # operator's the grant's id. Then the server is restarted, which its
+      # log shows as a second start, and each row is as it was, the
+      # sign-out's still not listed (--ended).
       - name: The operator GUI signs in through the authorization server
         working-directory: deploy
         run: |
@@ -5027,6 +5030,8 @@ jobs:
           # A restart, not a recreation: the same cap as this step's start, so compose changes nothing and waits.
           auth restart auth
           OB1_AUTH_MAX_CLIENTS=10 auth up -d --wait --wait-timeout 60 --no-deps auth
+          starts=$(grep -cF "issuer https://brain.example.test/auth" <<<"$(auth logs --no-color auth)" || true)
+          [ "$starts" = 2 ] || { echo "the log shows $starts start(s) of the authorization server in this step, not 2: the restart did not restart it" >&2; exit 1; }
           auth exec -T auth bun restart-check.ts --ended < "$ended"
           rm -f "$ended"
           auth exec -T auth bun restart-check.ts --admin-lockout
