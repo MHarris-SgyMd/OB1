@@ -132,7 +132,8 @@ function buildModel(texts: string[]) {
 }
 
 function generate(model: ReturnType<typeof buildModel>, n: number, seed = 42): string[] {
-  const rand = seededRandom(seed).rnd; // seeded, so two runs of this script are comparable to each other
+  // Seeded, so two runs of this script are comparable to each other.
+  const rand = seededRandom(seed).rnd;
   const pick = <T,>(a: T[]): T => a[Math.floor(rand() * a.length)];
   const out: string[] = [];
   for (let i = 0; i < n; i++) {

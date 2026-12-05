@@ -2056,7 +2056,9 @@ export function buffersOf(plan: string, node?: RegExp): number {
  * A seeded PRNG for suites and benches that need reproducible random vectors or
  * text, so the same seed produces the same rows on every machine and in CI.
  * bench-hnsw.ts, test-live.ts and evals/eval-filtered.ts each carried a copy;
- * this is the one.
+ * this is the one. bench-keyword.ts's and bench-trgm.ts's filler and
+ * bench-brains.ts's notes are drawn from it too, where each had a generator of
+ * its own (SMD-4748).
  *
  * mulberry32, in 32-bit integer arithmetic via Math.imul. The copy this
  * replaced was an LCG written as `s * 1103515245` in doubles: the product
@@ -2066,9 +2068,6 @@ export function buffersOf(plan: string, node?: RegExp): number {
  * to a stored row — exactly the query-is-its-own-nearest-neighbour confound the
  * bench's header says its design avoids. Found by the second review pass; the
  * numbers published before it were re-measured.
- *
- * bench-keyword.ts's and bench-trgm.ts's filler and bench-brains.ts's notes are
- * drawn from it too (SMD-4748), in place of a generator of their own each.
  */
 export function seededRandom(seed: number): {
   rnd: () => number;

@@ -317,7 +317,7 @@ const FOLLOWUPS = [
 export function notesFor(arm: string, i: number): string {
   let h = 2166136261;
   for (const ch of `${arm}#${i}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  const r = seededRandom(h).rnd; // seeded, so an arm's notes are the same text on every run and in every brain
+  const r = seededRandom(h).rnd;
   const pick = <T>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)];
   const [a, b, c] = [pick(PEOPLE), pick(PEOPLE), pick(PEOPLE)];
   const project = pick(PROJECTS);
