@@ -205,23 +205,36 @@ export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
 }
 
 /**
+ * A test-only clock (SMD-4715), when given, is a whole number of
+ * milliseconds from 1 to 2^31 - 1, anything else throws: Bun runs a
+ * setTimeout of 0, or past 2^31 - 1, after about 1 ms, so the interval's
+ * limits are the loop's; the probe's bounds keep the same limits for one
+ * rule, a bound past them having no use in a test.
+ */
+function testClock(name: string, ms: number | undefined): void {
+  if (ms !== undefined && !(Number.isInteger(ms) && ms >= 1 && ms <= 2_147_483_647)) throw new RangeError(`${name} must be a whole number of milliseconds from 1 to 2147483647, not ${ms}`);
+}
+
+/**
  * One probe, as preflight's: GET /models, no credential, no redirect followed,
- * PROVIDER_PROBE_TIMEOUT_MS. An HTTP answer is the provider answering (null),
+ * PROVIDER_PROBE_TIMEOUT_MS (`timeoutMs`, test-only, sets another bound for
+ * the suite, SMD-4715). An HTTP answer is the provider answering (null),
  * but for the statuses providerDown reads as an outage — 5xx, 408, 429, a
  * proxy in front of a backend that is down (review pass 1); otherwise the
  * outage in providerDown's terms, a timeout and a failure it does not
  * classify included — the error's code or name, never its message, which may
  * carry the URL.
  */
-export async function probeProvider(at: Pick<ProviderEndpoint, "base">): Promise<{ reason: string; detail: string } | null> {
+export async function probeProvider(at: Pick<ProviderEndpoint, "base">, timeoutMs = PROVIDER_PROBE_TIMEOUT_MS): Promise<{ reason: string; detail: string } | null> {
+  testClock("timeoutMs", timeoutMs);
   try {
-    const r = await fetch(`${at.base}/models`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(PROVIDER_PROBE_TIMEOUT_MS) });
+    const r = await fetch(`${at.base}/models`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
     await r.body?.cancel();
     if (r.status >= 500 || r.status === 408 || r.status === 429) return { reason: `provider_${r.status}`, detail: `GET /models answered ${r.status}` };
     return null;
   } catch (e) {
     const err = e as Error & { code?: unknown };
-    if (err?.name === "TimeoutError") return { reason: "provider_timeout", detail: `no HTTP answer in ${PROVIDER_PROBE_TIMEOUT_MS / 1000} s` };
+    if (err?.name === "TimeoutError") return { reason: "provider_timeout", detail: `no HTTP answer in ${timeoutMs / 1000} s` };
     return providerDown(e) ?? { reason: "provider_unreachable", detail: `the call failed (${typeof err?.code === "string" && err.code ? err.code : err?.name ?? "error"})` };
   }
 }
@@ -255,8 +268,19 @@ export function probeClears(s: ProviderState): boolean {
  * only a call that is answered ends such an outage. While answering, nothing
  * is probed. Timers are unref'd, never overlap, and stop() starts no further
  * probe and writes nothing a probe in flight finds.
+ *
+ * Test-only, for the suite (SMD-4715): `intervalMs` paces the timer in place
+ * of `intervalS` whole seconds, and `probeTimeoutMs` bounds each GET /models
+ * in place of PROVIDER_PROBE_TIMEOUT_MS. `intervalS` still says whether the
+ * loop runs (0 is off, whatever `intervalMs` says) and is what `reprobeS`
+ * reports. Nothing else passes them. Each, when given, must be a whole
+ * number of milliseconds a timer can hold: a 0 would re-probe at once, and
+ * a bad bound would read as an outage, so either throws at the start
+ * (probeProvider, given a bad `timeoutMs`, returns a rejected promise).
  */
-export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown> }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
+export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown>; intervalMs?: number; probeTimeoutMs?: number }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
+  testClock("intervalMs", opts.intervalMs);
+  testClock("probeTimeoutMs", opts.probeTimeoutMs);
   const at = opts.endpoint();
   if (!probeable(at)) return { stop: () => {}, reprobeS: null, byCall: false };
   let stopped = false;
@@ -266,7 +290,7 @@ export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: (
     const s = health.state();
     if (s.status !== "answering") {
       const startedAt = performance.now();
-      const down = await probeProvider(opts.endpoint());
+      const down = await probeProvider(opts.endpoint(), opts.probeTimeoutMs);
       if (stopped) return;
       if (down) health.noteDown(down, { by: "probe", startedAt });
       else if (probeClears(health.state())) health.noteUp({ by: "probe" });
@@ -279,7 +303,7 @@ export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: (
       }
     }
     if (stopped || opts.intervalS === 0) return;
-    timer = setTimeout(() => void tick(), opts.intervalS * 1000);
+    timer = setTimeout(() => void tick(), opts.intervalMs ?? opts.intervalS * 1000);
     (timer as { unref?: () => void }).unref?.();
   };
   void tick();

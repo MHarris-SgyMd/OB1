@@ -20,7 +20,7 @@ import { canonicalType, displayDate, normaliseType, thoughtTitle, thoughtUrl, TH
 import { createEmbedder, DEFAULT_LLM_TIMEOUT_S, providerCall, providerDown, providerFault, ProviderError, refuseRedirect, resolveEmbedConfig } from "./embed.ts";
 import { createContext } from "./core/context.ts";
 import { capture, updateThought } from "./core/writes.ts";
-import { createProviderHealth, DEFAULT_REPROBE_INTERVAL_S, heardFrom, inContainer, isLoopback, probeable, probeClears, probeProvider, reprobeIntervalFrom, startProviderReprobe, startsDegraded } from "./provider-health.ts";
+import { createProviderHealth, DEFAULT_REPROBE_INTERVAL_S, heardFrom, inContainer, isLoopback, probeable, probeClears, probeProvider, PROVIDER_PROBE_TIMEOUT_MS, reprobeIntervalFrom, startProviderReprobe, startsDegraded } from "./provider-health.ts";
 import { MEND_BATCH, MEND_SCAN, MENDER_ACTOR, mendIntervalFrom, mendOnce, newMendState, OUTAGE_TICKS, SERVER_DOORS, SPENT_FAILURES, startVectorMender, type MendState } from "./core/mend.ts";
 import { API_DOOR } from "./api.ts";
 import { DEFAULT_PG_POOL, poolSizeFrom } from "./store-sql.ts";
@@ -3056,6 +3056,16 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(25); return ok(); };
+  // The loop's clocks at a test's length (SMD-4715). Production re-probes
+  // every whole second at the least and bounds a probe at 2.5 s; the loop's
+  // rows pace its timer at INTERVAL_MS (`intervalMs`, test-only) and bound a
+  // silent probe at their own (`probeTimeoutMs`). Timers never fire early, so
+  // a count that must be reached is waited for (`until`), and one that must
+  // not be passed is read against the time elapsed: n intervals since the
+  // loop started, or since an outage was set on a loop idle while answering,
+  // allow n + 1 probes.
+  const INTERVAL_MS = 250;
+  const allowed = (since: number) => Math.floor((performance.now() - since) / INTERVAL_MS) + 1;
 
   // The tracker: one line per change, never per call; an outage's `since`
   // stays its first, `at` and the words its latest.
@@ -3106,10 +3116,27 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     } finally { answers.stop(true); }
     const hung = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
     try {
+      // Production's bound is 2.5 s; the row's is 0.5 s (SMD-4715). Its limits
+      // allow 1.9 s late, and stay below production's, which a bound left
+      // unread would take.
+      assert(PROVIDER_PROBE_TIMEOUT_MS === 2500, "a probe is bounded at 2.5 s");
       const t0 = performance.now();
-      const silent = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
+      const silent = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` }, 500);
       const waited = performance.now() - t0;
-      assert(silent?.reason === "provider_timeout" && /2\.5 s/.test(silent.detail) && waited >= 2400 && waited < 6000, `a silent endpoint: a timeout at the probe's bound (${JSON.stringify(silent)}, ${Math.round(waited)} ms)`);
+      assert(silent?.reason === "provider_timeout" && silent.detail === "no HTTP answer in 0.5 s" && waited >= 480 && waited < 2400, `a silent endpoint: a timeout at the probe's bound, said in its words (${JSON.stringify(silent)}, ${Math.round(waited)} ms)`);
+      // The bound given none, read without waiting it out (SMD-4715 review
+      // pass 1): AbortSignal.timeout is watched for the bound it is asked for,
+      // and the signal it hands back ends at once.
+      const realTimeout = AbortSignal.timeout;
+      const asked: number[] = [];
+      let byDefault: Awaited<ReturnType<typeof probeProvider>> = null;
+      try {
+        // Only production's 2.5 s is cut short: any other caller keeps its own (review pass 5).
+        AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms === 2500 ? 1 : ms); };
+        byDefault = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
+      } finally { AbortSignal.timeout = realTimeout; }
+      assert(asked.length === 1 && asked[0] === 2500 && byDefault?.reason === "provider_timeout" && byDefault.detail === "no HTTP answer in 2.5 s",
+        `given no bound, a probe asks for production's 2.5 s and says so (${JSON.stringify(asked)}, ${JSON.stringify(byDefault)})`);
     } finally { hung.stop(true); }
   }
 
@@ -3120,26 +3147,29 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     let hits = 0;
     const lines: string[] = [];
     const h = createProviderHealth({ base: () => `http://127.0.0.1:${port}/v1`, log: (l) => lines.push(l) });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1 });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
     let up: ReturnType<typeof Bun.serve> | undefined;
     try {
       assert(loop.reprobeS === 1, "a local endpoint is re-probed, at the interval given");
       assert(await until(() => h.state().status === "unreachable", 1500), `the first probe, at start, finds it down (${JSON.stringify(h.state())})`);
       up = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => { hits++; return Response.json({ object: "list", data: [] }); } });
-      assert(await until(() => h.state().status === "answering", 2500), `the provider comes up: a re-probe within the interval sees it (${JSON.stringify(h.state())})`);
+      // Within 6 intervals of its coming up (review pass 1: 2.5 s was 10 at this pace; main's was 2.5 at 1 s).
+      const upAt = performance.now();
+      const cameUp = await until(() => h.state().status === "answering", 2500), upTook = performance.now() - upAt;
+      assert(cameUp && upTook <= 6 * INTERVAL_MS, `the provider comes up: a re-probe within 6 intervals sees it (${JSON.stringify(h.state())}, ${Math.round(upTook)} ms)`);
       const reached = h.state();
       assert(reached.status === "answering" && reached.by === "probe", "…answering by the probe: reachable, nothing said of the calls (review pass 4)");
       assert(lines.length === 2 && /answers again/.test(lines[1]), `…one line down, one line back (${JSON.stringify(lines)})`);
       const seen = hits;
-      await sleep(2300);
-      assert(hits === seen, `answering, it is not probed again (${hits - seen} probe(s) in 2.3 s)`);
+      await sleep(3 * INTERVAL_MS);
+      assert(hits === seen, `answering, it is not probed again (${hits - seen} probe(s) in three intervals)`);
       h.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
       assert(await until(() => h.state().status === "answering", 2500) && hits > seen, "a real call's refused connection turns it back on, and the next probe clears it");
       loop.stop();
       const stopped = hits;
       h.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
-      await sleep(1500);
-      assert(hits === stopped && h.state().status === "unreachable", `stop(): no probe after (${hits - stopped})`);
+      await sleep(3 * INTERVAL_MS);
+      assert(hits === stopped && h.state().status === "unreachable", `stop(): no probe after, in three intervals (${hits - stopped})`);
     } finally {
       loop.stop();
       up?.stop(true);
@@ -3151,10 +3181,13 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     let opens = 0;
     const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { opens++; sk.end(); }, data() {} } });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
-    const off = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 0 });
-    await sleep(1500);
+    // Off holds whatever pace `intervalMs` sets (SMD-4715): with the 0 not
+    // read, the loop would probe each INTERVAL_MS.
+    const off = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 0, intervalMs: INTERVAL_MS });
+    await until(() => h.state().status === "unreachable", 1500);
+    await sleep(3 * INTERVAL_MS);
     off.stop(); closer.stop(true);
-    assert(off.reprobeS === null && opens === 1 && h.state().status === "unreachable", `off: one probe at start, the state unreachable, none after (${opens} probe(s) in 1.5 s; ${h.state().status})`);
+    assert(off.reprobeS === null && opens === 1 && h.state().status === "unreachable", `off: one probe at start, the state unreachable, none after (${opens} probe(s) in three intervals; ${h.state().status})`);
     const h2 = createProviderHealth({ base: () => "x", log: () => {} });
     const hosted = startProviderReprobe(h2, { endpoint: () => ({ base: "https://provider.invalid/v1" }) as never, intervalS: 1 });
     await sleep(300);
@@ -3270,15 +3303,18 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { proxyHits++; return Response.json({ object: "list", data: [] }); } });
     const lines: string[] = [];
     const h = createProviderHealth({ base: () => "x", log: (l) => lines.push(l) });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${proxy.port}/v1` }) as never, intervalS: 1 });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${proxy.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
     try {
       await until(() => h.state().status === "answering", 1500);
       const before = proxyHits;
+      const since = performance.now();
       heardFrom(h, performance.now(), new ProviderError("x failed: 503", "http", 503));
-      await sleep(2300);
+      // Two probes answered, waited for; no more than the intervals since allow (main: 2–3 in 2.3 s).
+      await until(() => proxyHits - before >= 2, 20 * INTERVAL_MS);
+      const probes = proxyHits - before, limit = allowed(since);
       const st = h.state();
       // With no call to probe by, the GET /models probes that answer each interval do not end it (review pass 4: GET first, the call only after).
-      assert(st.status === "unreachable" && st.reason === "provider_503" && lines.length === 1 && proxyHits - before >= 2 && proxyHits - before <= 3, `a call's 503 stands through the GET /models probes that answer, one line (${JSON.stringify(st)}; ${lines.length} line(s), ${proxyHits - before} probe(s))`);
+      assert(st.status === "unreachable" && st.reason === "provider_503" && lines.length === 1 && probes >= 2 && probes <= limit, `a call's 503 stands through the GET /models probes that answer, one line (${JSON.stringify(st)}; ${lines.length} line(s), ${probes} probe(s), at most ${limit})`);
       heardFrom(h, performance.now());
       assert(h.state().status === "answering" && lines.length === 2, "…and a call that is answered ends it");
     } finally { loop.stop(); proxy.stop(true); }
@@ -3293,24 +3329,34 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const answersModels = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { modelsHits++; return Response.json({ object: "list", data: [] }); } });
     let calls = 0;
     let failing = true;
+    // The GETs seen as each call is made: the nth call comes after the nth GET (review pass 2).
+    const getsAtCall: number[] = [];
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const loop = startProviderReprobe(h, {
       endpoint: () => ({ base: `http://127.0.0.1:${answersModels.port}/v1` }) as never,
       intervalS: 1,
-      call: async () => { calls++; if (failing) throw new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"); return [0.1]; },
+      intervalMs: INTERVAL_MS,
+      call: async () => { calls++; getsAtCall.push(modelsHits); if (failing) throw new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"); return [0.1]; },
     });
     try {
       await until(() => h.state().status === "answering", 1500);
       const seenModels = modelsHits;
+      const since = performance.now();
       heardFrom(h, performance.now(), new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"));
-      await sleep(2300);
+      // Two calls, waited for; no more than the intervals since allow (main: 2–3 in 2.3 s).
+      await until(() => calls >= 2, 20 * INTERVAL_MS);
+      // A next round's GET may have landed before its call: one GET over the calls is that round's.
+      // Each round's call follows its own GET: a round that skipped its call would leave the next call two GETs on.
+      const spent = calls, gets = modelsHits - seenModels, limit = allowed(since);
+      const rounds = getsAtCall.slice(0, spent).map((m) => m - seenModels);
       const st = h.state();
-      assert(st.status === "unreachable" && st.clears === "call" && calls >= 2 && calls <= 3 && modelsHits - seenModels === calls, `a call's timeout stands while the call-shaped probe fails, one a second, each after a GET /models that answered (${JSON.stringify(st)}; ${calls} call(s), ${modelsHits - seenModels} GET)`);
+      assert(st.status === "unreachable" && st.clears === "call" && spent >= 2 && spent <= limit && (gets === spent || gets === spent + 1) && rounds.every((g, i) => g === i + 1),
+        `a call's timeout stands while the call-shaped probe fails, one an interval, each after a GET /models that answered (${JSON.stringify(st)}; ${spent} call(s), at most ${limit}, ${gets} GET, the calls after GETs ${JSON.stringify(rounds)})`);
       failing = false;
       assert(await until(() => h.state().status === "answering", 1500), "…and the provider back, the next call-shaped probe ends it");
       const after = calls;
-      await sleep(1300);
-      assert(calls === after, `answering, no call is spent (${calls - after})`);
+      await sleep(3 * INTERVAL_MS);
+      assert(calls === after, `answering, no call is spent in three intervals (${calls - after})`);
     } finally { loop.stop(); answersModels.stop(true); }
   }
 
@@ -3324,9 +3370,11 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     let calls = 0;
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     heardFrom(h, performance.now(), new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"));
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, call: async () => { calls++; return [0.1]; } });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, call: async () => { calls++; return [0.1]; } });
     try {
-      await sleep(1500);
+      // The probe at start, waited for, then two intervals more (main: 1.5 s at 1 s).
+      await until(() => { const s = h.state(); return s.status === "unreachable" && s.reason === "provider_unreachable"; }, 1500);
+      await sleep(2 * INTERVAL_MS);
       const st = h.state();
       assert(st.status === "unreachable" && st.clears === "call" && st.reason === "provider_unreachable" && calls === 0, `GET /models refused: its outage recorded, still the call's to end, no call spent (${JSON.stringify(st)}; ${calls})`);
       up = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => Response.json({ object: "list", data: [] }) });
@@ -3348,49 +3396,118 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     assert(declared.byCall === true && refused.byCall === false && refused.reprobeS === 1, `declared local: probed by a call; refused by the gate: not (${declared.byCall}, ${refused.byCall})`);
   }
 
-  // stop() with a call-shaped probe in flight: its answer, come after, is not written.
+  // stop() with a call-shaped probe in flight: its answer, come after, is not
+  // written. GET /models answers, so the call is made (SMD-4715 review pass 1:
+  // a refused GET made none, and the row could not fail).
   {
-    let release: () => void = () => {};
+    let release: (() => void) | undefined;
+    const models = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ object: "list", data: [] }) });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     h.noteDown({ reason: "provider_503", detail: "it answered 503" });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: "http://127.0.0.1:9/v1" }) as never, intervalS: 1, call: () => new Promise((r) => { release = () => r([0.1]); }) });
-    await sleep(100);
-    loop.stop();
-    release();
-    await sleep(50);
-    assert(h.state().status === "unreachable", `stop() with a call-shaped probe in flight: its answer not written (${h.state().status})`);
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${models.port}/v1` }) as never, intervalS: 1, call: () => new Promise((r) => { release = () => r([0.1]); }) });
+    try {
+      const called = await until(() => release !== undefined, 1500);
+      loop.stop();
+      release?.();
+      await sleep(50);
+      assert(called && h.state().status === "unreachable", `stop() with a call-shaped probe in flight: its answer not written (${called ? "called" : "no call made"}, ${h.state().status})`);
+    } finally { loop.stop(); models.stop(true); }
   }
 
   // The loop's pace, counted at the socket: a listener that closes each
-  // connection at once (an outage every probe) sees one probe a second — not
-  // a hot loop, not timers multiplying; one that never answers holds one
+  // connection at once (an outage every probe) sees one probe an interval —
+  // not a hot loop, not timers multiplying; one that never answers holds one
   // probe open at a time; a stop with a probe in flight writes nothing after.
   {
-    let resets = 0;
-    const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { resets++; sk.end(); }, data() {} } });
+    const resetAt: number[] = [];
+    const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { resetAt.push(performance.now()); sk.end(); }, data() {} } });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
-    await sleep(2500);
+    const since = performance.now();
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
+    // 2.5 intervals, as main's 2.5 s at 1 s; two probes waited for, and no
+    // more than the intervals allow. The second within 3 intervals of the
+    // first (review passes 1 and 3): a loop four times slow fails it by an
+    // interval, whatever the probe's own time.
+    await sleep(2.5 * INTERVAL_MS);
+    await until(() => resetAt.length >= 2, 20 * INTERVAL_MS);
+    const paced = resetAt.length, limit = allowed(since), gap = resetAt[1] - resetAt[0];
     loop.stop();
     closer.stop(true);
-    assert(resets >= 2 && resets <= 4 && h.state().status === "unreachable", `an outage every probe at 1 s: 2–4 probes in 2.5 s (${resets})`);
+    assert(paced >= 2 && paced <= limit && gap <= 3 * INTERVAL_MS && h.state().status === "unreachable", `an outage every probe: one probe an interval (${paced} probe(s), at most ${limit}; the first two ${Math.round(gap)} ms apart)`);
 
+    // The silent provider's probe is bounded at 6 intervals (`probeTimeoutMs`),
+    // well past the window of 3 from its socket's open, waited for first
+    // (review pass 5; main: a 2.5 s bound, a 2.2 s window).
+    // Each socket's life is kept, by the order it opened (review pass 3).
     let open = 0, most = 0, opened = 0;
-    const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { open++; opened++; most = Math.max(most, open); }, close() { open--; }, data() {} } });
+    const openedAt = new Map<object, number>(), lives: { at: number; ms: number }[] = [];
+    const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { open++; opened++; most = Math.max(most, open); openedAt.set(sk, performance.now()); }, close(sk) { open--; const at = openedAt.get(sk) ?? 0; lives.push({ at, ms: performance.now() - at }); }, data() {} } });
     const h2 = createProviderHealth({ base: () => "x", log: () => {} });
-    const loop2 = startProviderReprobe(h2, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1 });
-    await sleep(2200);
-    assert(most === 1 && opened === 1, `a silent provider: one probe open at a time, none started beside it (${most} at most, ${opened} opened in 2.2 s)`);
+    const loop2 = startProviderReprobe(h2, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 6 * INTERVAL_MS });
+    await until(() => opened === 1, 1500);
+    await sleep(3 * INTERVAL_MS);
+    assert(most === 1 && opened === 1, `a silent provider: one probe open at a time, none started beside it (${most} at most, ${opened} opened in three intervals)`);
     loop2.stop();
 
+    // The probe in flight bounded at 4 intervals: stopped once its socket is
+    // open, then waited past its bound and 3 intervals more (main: 3 s past
+    // 0.3 s, at a 2.5 s bound). The stop must land before the bound: 4
+    // intervals leave a stalled connect about 0.9 s (review pass 5; 2 left 0.4).
     const h3 = createProviderHealth({ base: () => "x", log: () => {} });
     const before = opened;
-    const loop3 = startProviderReprobe(h3, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1 });
-    await sleep(300);
+    const loop3 = startProviderReprobe(h3, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 4 * INTERVAL_MS });
+    await until(() => opened - before === 1, 1500);
     loop3.stop();
-    await sleep(3000);
+    await sleep(7 * INTERVAL_MS);
+    // Both silent probes ended at their own bounds, 1.5 s and 1 s, not at
+    // production's 2.5 s (review passes 2 to 5): each socket's life against
+    // its own, 0.7 s and 1 s late allowed. A life runs from the listener's
+    // open, after the probe's clock started, so it reads short by the connect
+    // (up to 103 ms seen); one left at 2.5 s fails unless its connect takes
+    // 0.3 s or 0.5 s. Waited for once both have closed (review pass 4).
+    await until(() => open === 0, 12 * INTERVAL_MS);
+    const [life2, life3] = [...lives].sort((a, b) => a.at - b.at).map((l) => Math.round(l.ms));
     hung.stop(true);
     assert(h3.state().status === "unknown" && opened - before === 1, `stop() with a probe in flight: its outcome not written, no probe after (${JSON.stringify(h3.state())}, ${opened - before} opened)`);
+    assert(lives.length === 2 && life2 < 2200 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 1 s)`);
+  }
+
+  // Production's own clocks, no test setting (SMD-4715 review pass 1: each
+  // timed loop row above sets its own): a closing listener's first probe at
+  // start, the next a whole second after the first ends (990–1450 ms: 0.45 s
+  // late allowed), each asking for a 2.5 s bound.
+  // A pace in the wrong unit, one 1.5 times slow (review pass 3: main's rows
+  // caught that), or a first probe an interval late, fails it.
+  {
+    const openAt: number[] = [];
+    const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { openAt.push(performance.now()); sk.end(); }, data() {} } });
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const realTimeout = AbortSignal.timeout;
+    const asked: number[] = [];
+    const since = performance.now();
+    let loop: { stop: () => void } | undefined;
+    // Watched inside the try, so a throw restores it (review pass 2). It
+    // counts every caller: nothing else in the suite asks for one meanwhile.
+    try {
+      AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms); };
+      loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
+      await until(() => openAt.length >= 2, 4000);
+    } finally { loop?.stop(); closer.stop(true); AbortSignal.timeout = realTimeout; }
+    const first = openAt[0] - since, gap = openAt[1] - openAt[0];
+    assert(openAt.length >= 2 && first < 500 && gap >= 990 && gap <= 1450 && asked.length >= 2 && asked.every((ms) => ms === 2500),
+      `production's pace: a probe at start, the next a second on, each bounded at 2.5 s (the first at ${Math.round(first)} ms, the next ${Math.round(gap)} ms after; bounds ${JSON.stringify(asked)})`);
+  }
+
+  // A test clock that is no whole number of milliseconds a timer can hold
+  // throws (review pass 3): a 0 would re-probe at once, a bad bound read as an
+  // outage.
+  {
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const ep = () => ({ base: "http://127.0.0.1:9/v1" }) as never;
+    const refuses = (f: () => { stop: () => void }) => { try { f().stop(); return false; } catch (e) { return e instanceof RangeError; } };
+    const probeRefuses = await probeProvider({ base: "http://127.0.0.1:9/v1" }, -1).then(() => false, (e) => e instanceof RangeError);
+    assert(refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 0 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 2 ** 31 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, probeTimeoutMs: Number.NaN })) && probeRefuses,
+      `an interval of 0 or of 2^31 (which Bun runs after 1 ms; review pass 4), a bound of NaN, and a probe's bound of -1 each throw`);
   }
 
   // update_thought's re-embed feeds the state too (review pass 1): an outage
