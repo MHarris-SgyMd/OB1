@@ -46,7 +46,8 @@
  */
 
 import { SQL } from "bun";
-import { requireDatabaseUrl, resetSchema } from "./test-support.ts";
+import { requireDatabaseUrl, resetSchema, seededRandom } from "./test-support.ts";
+import { describePlan, fmtMs, indexScans, median } from "./bench-common.ts";
 import { commandLine } from "./cli.ts";
 import { openSql } from "./connect.ts";
 
@@ -105,20 +106,12 @@ const WORDS = (
   "postgres cluster deploy runtime provider chunk audit agent identity keyword"
 ).split(" ");
 
-function rng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
 /**
  * Filler of roughly the length of a real captured thought, with the markers
  * planted at controlled frequencies rather than left to chance.
  */
 function generate(n: number, seed = 42): string[] {
-  const r = rng(seed);
+  const r = seededRandom(seed).rnd;
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
     const words: string[] = [];
@@ -155,51 +148,17 @@ async function time(fn: () => Promise<unknown[]>): Promise<Timing> {
     runs.push(dt);
     rows = r.length;
   }
-  runs.sort((a, b) => a - b);
-  return { ms: runs[Math.floor(runs.length / 2)], rows };
+  return { ms: median(runs), rows };
 }
 
-/**
- * idx_scan for the trigram index.
- *
- * Two calls, and both are load-bearing. A backend accumulates statistics locally
- * and flushes them to the shared collector at most once a second, so reading
- * immediately after a query returns the value from BEFORE it — the first version
- * of this function reported "index not used" at every scale while the timings
- * said 0.59 ms for a query a sequential scan does in 267 ms. The measurement was
- * wrong, not the function. `pg_stat_force_next_flush()` (PG15+) pushes the
- * pending counters out; `pg_stat_clear_snapshot()` then discards this
- * transaction's cached view of them, which is separately necessary because
- * within one transaction the stats snapshot is stable by design.
- */
-async function indexScans(sql: SQL): Promise<number> {
-  await sql`SELECT pg_stat_force_next_flush()`;
-  await sql`SELECT pg_stat_clear_snapshot()`;
-  const r = await sql`
-    SELECT coalesce(sum(idx_scan), 0)::bigint AS n
-    FROM pg_stat_user_indexes WHERE indexrelname = 'idx_thoughts_content_trgm'`;
-  return Number(r[0].n);
-}
-
-function describePlan(node: Record<string, unknown>): string {
-  const t = String(node["Node Type"] ?? "?");
-  if (t === "Bitmap Heap Scan" || t === "Index Scan" || t === "Seq Scan") return t;
-  for (const k of ((node.Plans ?? []) as Array<Record<string, unknown>>)) {
-    const d = describePlan(k);
-    if (d !== "?") return d;
-  }
-  return t;
-}
+/** The trigram index whose idx_scan tells whether a probe used it (bench-common.ts's indexScans). */
+const TRGM_INDEX = "idx_thoughts_content_trgm";
 
 async function planOf(sql: SQL, pattern: string): Promise<string> {
   const res = await sql`EXPLAIN (FORMAT JSON)
     SELECT id FROM thoughts WHERE content ILIKE ${pattern}`;
   const json = (res[0] as Record<string, unknown>)["QUERY PLAN"] as Array<Record<string, unknown>>;
   return describePlan(json[0].Plan as Record<string, unknown>);
-}
-
-function fmt(ms: number): string {
-  return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(0)} ms`;
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────
@@ -257,9 +216,9 @@ for (const scale of SCALES) {
   }
 
   // ── Did the function use the index? ───────────────────────────────────────
-  const before = await indexScans(sql);
+  const before = await indexScans(sql, TRGM_INDEX);
   await sql`SELECT id FROM search_thoughts_keyword(${IDENT}, 25, 0, '{}'::jsonb)`;
-  const usedIndex = (await indexScans(sql)) > before;
+  const usedIndex = (await indexScans(sql, TRGM_INDEX)) > before;
 
   // ── Timings ───────────────────────────────────────────────────────────────
   const fn = await time(() =>
@@ -315,9 +274,9 @@ for (const scale of SCALES) {
   // what happened and lets the reader judge it.
   let usedInLoop = 0;
   for (let i = 0; i < PLAN_CALLS; i++) {
-    const b4 = await indexScans(sql);
+    const b4 = await indexScans(sql, TRGM_INDEX);
     await sql`SELECT id FROM search_thoughts_keyword(${IDENT}, 25, 0, '{}'::jsonb)`;
-    if ((await indexScans(sql)) > b4) usedInLoop++;
+    if ((await indexScans(sql, TRGM_INDEX)) > b4) usedInLoop++;
   }
 
   // ~10% of rows: where the index helps least and the per-row work most.
@@ -390,8 +349,8 @@ console.log("     ─────────   ──────────  
 for (const r of results) {
   console.log(
     `     ${String(r.scale.toLocaleString()).padEnd(9)}   ` +
-      `${fmt(r.ilikeMs).padEnd(10)}   ${fmt(r.noWindowMs).padEnd(13)}   ` +
-      `${fmt(r.noOccMs).padEnd(13)}   ${fmt(r.fnMs)}`
+      `${fmtMs(r.ilikeMs).padEnd(10)}   ${fmtMs(r.noWindowMs).padEnd(13)}   ` +
+      `${fmtMs(r.noOccMs).padEnd(13)}   ${fmtMs(r.fnMs)}`
   );
 }
 console.log(
@@ -408,8 +367,8 @@ console.log("     rows        ~10% of rows   plan               every row");
 console.log("     ─────────   ────────────   ────────────────   ─────────");
 for (const r of results) {
   console.log(
-    `     ${String(r.scale.toLocaleString()).padEnd(9)}   ${fmt(r.midMs).padEnd(12)}   ` +
-      `${r.midPlan.padEnd(16)}   ${fmt(r.allMs)}`
+    `     ${String(r.scale.toLocaleString()).padEnd(9)}   ${fmtMs(r.midMs).padEnd(12)}   ` +
+      `${r.midPlan.padEnd(16)}   ${fmtMs(r.allMs)}`
   );
 }
 console.log(
