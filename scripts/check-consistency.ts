@@ -13044,7 +13044,8 @@ checkIgnoreExceptions();
 // words, and review pass 1 built files it read otherwise than Docker or Bun
 // does: an ENV line in a heredoc's body, one a continued RUN swallows past a
 // blank line, a `FROM 0`, a quoted word Bun glues to the flag before it.
-//  - A tracked Dockerfile with a line that names oven/bun and is no comment:
+//  - A tracked Dockerfile (a file named as one that begins with ARG or FROM)
+//    with a line that names oven/bun and is no comment:
 //    the first line under its last FROM that is neither blank nor a comment
 //    is `ENV BUN_OPTIONS=--no-install`, as written, and no other line but a
 //    comment names the variable. So no instruction between the FROM and the
@@ -13080,38 +13081,43 @@ const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
 const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
 /** A line or an image reference that names oven/bun, and no longer name that begins so. */
 const NAMES_BUN = /oven\/bun(?![\w-])/;
-/** Whether check 60 reads a tracked path as a Dockerfile: a name with Dockerfile or Containerfile as one of its dot-parted words, in any case (Dockerfile, x.Dockerfile, Dockerfile.dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has; a script named for Dockerfiles (lint-dockerfiles.ts) is none. */
-const isBunDockerfileName = (rel: string): boolean => posix.basename(rel).split(".").some((w) => /^(?:dockerfile|containerfile)$/i.test(w)) && !/\.(?:md|dockerignore)$/i.test(rel);
-/** A file's lines, the space, tab and CR at each end taken off (a CRLF file's too) and nothing else: JavaScript's trim takes a U+FEFF as well, which Docker keeps in a value. And whether such a line is other than a comment. */
-const trimmedLines = (text: string): string[] => text.split("\n").map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, ""));
+/** Whether check 60 takes a tracked path for a Dockerfile by its name: one that holds Dockerfile or Containerfile, anywhere and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
+const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
+/** A Dockerfile's lines as the builder trims them (measured on podman's, review pass 3): a U+FEFF at the file's start goes, and each line loses at its ends the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. */
+const dockerfileLines = (text: string): string[] => text.replace(/^\uFEFF/, "").split("\n").map((l) => l.replace(/^(?:(?!\uFEFF)[\s\u0085])+|(?:(?!\uFEFF)[\s\u0085])+$/g, ""));
+/** A compose file's lines, the space, tab and CR at each end taken off, which is all YAML takes: any other character stays in a value. */
+const composeLines = (text: string): string[] => text.split("\n").map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, ""));
+/** A line as a message shows it: each character outside printable ASCII by its number, so one the eye cannot see is seen. */
+const shownLine = (l: string): string => l.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const isNoComment = (line: string): boolean => !line.startsWith("#");
 /** What the setting keeps from happening, for the messages that ask for it. */
 const BUN_FETCHES = "without it Bun fetches from npm, as a container starts, a package that a module with no node_modules directory above it imports and no install holds, at whatever version npm serves";
-/** Whether a Dockerfile names oven/bun outside a comment, and what is wrong with its BUN_OPTIONS line if so (null: nothing). */
+/** Whether a file named as a Dockerfile is one that names oven/bun outside a comment, and what is wrong with its BUN_OPTIONS line if so (null: nothing). One that does not begin with ARG or FROM, past its comments, is no Dockerfile. */
 function bunDockerfileProblem(text: string): { namesBun: boolean; problem: string | null } {
-  const lines = trimmedLines(text);
-  if (!lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
+  const lines = dockerfileLines(text);
+  const begins = lines.find((l) => l !== "" && isNoComment(l));
+  if (begins === undefined || !/^(?:ARG|FROM)\s/i.test(begins) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
   const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
   const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
   if (from < 0 || under !== NO_INSTALL_ENV)
-    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is ${from < 0 ? "none" : `line ${from + 1} (\`${lines[from]}\`)`}, under which the first line is ${under === undefined || from < 0 ? "none" : `\`${under}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise` };
+    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is ${from < 0 ? "none" : `line ${from + 1} (\`${shownLine(lines[from])}\`)`}, under which the first line is ${under === undefined || from < 0 ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise` };
   const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
-  if (named !== 1) return { namesBun: true, problem: `names BUN_OPTIONS on ${named} lines that are not comments, where the one under its last FROM is all that is read and a later one could replace it — leave that one line; a second flag for an image goes on its command, or into NO_INSTALL_ENV here` };
+  if (named !== 1) return { namesBun: true, problem: `names BUN_OPTIONS on ${named} lines that are not comments, where the one under its last FROM is all that is read and a later one could replace it — leave that one line; a second flag for one image goes on its command, and one for every image into NO_INSTALL_ENV in ${SELF}` };
   return { namesBun: true, problem: null };
 }
 /** Each service of a compose file whose image names oven/bun, and what is wrong with the file's BUN_OPTIONS, given its text and what it parses to. */
 function bunComposeProblems(text: string, doc: unknown): { stock: string[]; problems: string[] } {
-  const lines = trimmedLines(text);
+  const lines = composeLines(text);
   const stock: string[] = [];
   const problems = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS") && l !== NO_INSTALL_ENTRY)
-    .map((l) => `has the line \`${l}\`, which names BUN_OPTIONS otherwise than \`${NO_INSTALL_ENTRY}\`, the one form read: an entry of a service's environment mapping, as written — another value, a list entry, a tag or a comment after it is not read, and an entry replaces what the service's image sets`);
+    .map((l) => `has the line \`${shownLine(l)}\`, which names BUN_OPTIONS otherwise than \`${NO_INSTALL_ENTRY}\`, the one form read: an entry of a service's environment mapping, as written — another value, a list entry, a tag or a comment after it is not read, and an entry replaces what the service's image sets; a second flag goes on the service's command`);
   if (!isMapping(doc)) return { stock, problems: [...problems, "does not parse to one mapping (two documents in the file, or none), so its services cannot be read"] };
   for (const [name, s] of Object.entries(isMapping(doc.services) ? doc.services : {})) {
     if (!isMapping(s) || typeof s.image !== "string" || !NAMES_BUN.test(s.image)) continue;
     stock.push(name);
     if (!isMapping(s.environment) || s.environment.BUN_OPTIONS !== "--no-install") problems.push(`services.${name} runs the oven/bun image, which sets no BUN_OPTIONS, and its environment has no \`${NO_INSTALL_ENTRY}\` — add it, as deploy/compose.yaml's forwarder has it: ${BUN_FETCHES}`);
   }
-  if (stock.length && lines.some((l) => isNoComment(l) && /^environment:\s*!/.test(l))) problems.push("has a line `environment: !…`, a YAML tag, beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
+  if (stock.length && lines.some((l) => /^environment:\s*!/.test(l))) problems.push("has a line `environment: !…`, a YAML tag, beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
   return { stock, problems };
 }
 function checkContainerBunInstall() {
@@ -13123,10 +13129,10 @@ function checkContainerBunInstall() {
   // [why, the Dockerfile, whether it names oven/bun, what its problem says (null: none)]
   const images: [string, string, boolean, string | null][] = [
     ["the line, first under the one FROM", `FROM oven/bun:1-alpine\n${NO_INSTALL_ENV}\nWORKDIR /app\nCMD ["bun", "x.ts"]\n`, true, null],
-    ["under the last of two FROMs, past comments and a blank line, in a file with CRLF ends and a lower-case from", `FROM oven/bun:1 AS deps\r\nRUN bun install\r\nfrom docker.io/oven/bun:1@sha256:${"a".repeat(64)}\r\n# why\r\n\r\n  # more\r\n${NO_INSTALL_ENV}\r\nCMD ["bun", "x.ts"]\r\n`, true, null],
+    ["under the last of two FROMs, past comments and a blank line, in a file with a BOM and CRLF ends, the from in lower case behind a no-break space and the line behind a tab", `\uFEFFFROM oven/bun:1 AS deps\r\nRUN bun install\r\n\u00A0from docker.io/oven/bun:1@sha256:${"a".repeat(64)}\r\n# why\r\n\r\n  # more\r\n\t${NO_INSTALL_ENV}\r\nCMD ["bun", "x.ts"]\r\n`, true, null],
     ["no line", `FROM oven/bun:1-alpine\nCMD ["bun", "x.ts"]\n`, true, `${FIRST} \`CMD ["bun", "x.ts"]\``],
     ["a file that ends at its FROM", "FROM oven/bun:1\n", true, `${FIRST} none`],
-    ["the line under an install stage's FROM alone", `FROM oven/bun:1 AS deps\n${NO_INSTALL_ENV}\nRUN bun install\nFROM oven/bun:1\nCOPY --from=deps /app/node_modules ./node_modules\n`, true, `${FIRST} \`COPY`],
+    ["the line under an install stage's FROM alone", `FROM oven/bun:1 AS deps\n${NO_INSTALL_ENV}\nRUN bun install\nFROM oven/bun:1\nCOPY --from=deps /app/node_modules ./node_modules\n`, true, `line 4 (\`FROM oven/bun:1\`), ${FIRST} \`COPY`],
     ["the line second under the FROM", `FROM oven/bun:1\nWORKDIR /app\n${NO_INSTALL_ENV}\n`, true, `${FIRST} \`WORKDIR /app\``],
     ["…where a continued RUN swallows it past a blank line, as Docker reads one", `FROM oven/bun:1\nRUN true \\\n\n${NO_INSTALL_ENV}\n`, true, `${FIRST} \`RUN true \\\``],
     ["…and in a heredoc's body", `FROM oven/bun:1\nCOPY <<EOF /note\n${NO_INSTALL_ENV}\nEOF\n`, true, `${FIRST} \`COPY <<EOF /note\``],
@@ -13135,16 +13141,17 @@ function checkContainerBunInstall() {
     ["the line commented out", `FROM oven/bun:1\n# ${NO_INSTALL_ENV}\nCMD ["bun"]\n`, true, `${FIRST} \`CMD ["bun"]\``],
     ["Bun's in an earlier stage, the last built on it by its number: asked too", "FROM oven/bun:1\nRUN true\nFROM 0\nCMD [\"bun\"]\n", true, `${FIRST} \`CMD ["bun"]\``],
     ["Bun's named by an ARG's default alone", `ARG BASE=oven/bun:1\nFROM \${BASE}\nCMD ["bun"]\n`, true, FIRST],
-    ["…and by a COPY's source, with no FROM at all", "COPY --from=oven/bun:1 /usr/local/bin/bun /bin/\n", true, `${FIRST} none`],
+    ["…in a file with no FROM at all", "ARG BASE=oven/bun:1\n", true, `${FIRST} none`],
+    ["a script named for Dockerfiles that quotes an image begins as none, and is none", `#!/usr/bin/env bun\n// reads each FROM\nconst image = "oven/bun:1";\nFROM x\n`, false, null],
     ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
   ];
-  // Each is the line otherwise than as written: quoted, with another word, in the older form, beside another variable, as a longer word that begins as the flag, with a comment's mark after it.
-  for (const said of ['ENV BUN_OPTIONS="--no-install"', "ENV BUN_OPTIONS=--no-install --smol", "ENV BUN_OPTIONS --no-install", "ENV NODE_ENV=production BUN_OPTIONS=--no-install", "ENV BUN_OPTIONS=--no-install-x", "ENV BUN_OPTIONS=--no-install # off"]) images.push([`the line written \`${said}\``, `FROM oven/bun:1\n${said}\n`, true, `${FIRST} \`${said}\``]);
+  // Each is the line otherwise than as written: quoted, with another word, in the older form, beside another variable, as a longer word that begins as the flag, with a comment's mark after it, with a U+FEFF after it (which Docker keeps in the value).
+  for (const said of ['ENV BUN_OPTIONS="--no-install"', "ENV BUN_OPTIONS=--no-install --smol", "ENV BUN_OPTIONS --no-install", "ENV NODE_ENV=production BUN_OPTIONS=--no-install", "ENV BUN_OPTIONS=--no-install-x", "ENV BUN_OPTIONS=--no-install # off", "ENV BUN_OPTIONS=--no-install\uFEFF"]) images.push([`the line written \`${shownLine(said)}\``, `FROM oven/bun:1\n${said}\n`, true, `${FIRST} \`${shownLine(said)}\``]);
   const wrongImages = images.map(([why, df, namesBun, says]) => ({ why, namesBun, says, got: bunDockerfileProblem(df) }))
     .filter((c) => c.got.namesBun !== c.namesBun || (c.says === null ? c.got.problem !== null : !c.got.problem?.includes(c.says))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongImages.length) fail(SELF, `check 60 no longer reads its Dockerfile probes as written: ${JSON.stringify(wrongImages)} — each case's why says what it holds (SMD-4872)`);
-  const misnamed = [...["Dockerfile", "a/Dockerfile", "a/x.Dockerfile", "a/Dockerfile.dev", "a/Containerfile", "a/x.dockerfile"].filter((f) => !isBunDockerfileName(f)), ...["a/Dockerfile.md", "changes/1-a-dockerfile-note.md", "a/Dockerfile.dockerignore", ".dockerignore", "a/Dockerfile/x.ts", "scripts/lint-dockerfiles.ts", "a/xDockerfile"].filter(isBunDockerfileName)];
-  if (misnamed.length) fail(SELF, `check 60 no longer reads these names as written: ${misnamed.join(", ")} — a name with Dockerfile or Containerfile as one of its dot-parted words is one, but an ignore file's or a doc's (SMD-4872)`);
+  const misnamed = [...["Dockerfile", "a/Dockerfile", "a/x.Dockerfile", "a/Dockerfile.dev", "a/Dockerfile-dev", "a/Containerfile", "a/x.dockerfile", "scripts/lint-dockerfiles.ts"].filter((f) => !isBunDockerfileName(f)), ...["a/Dockerfile.md", "changes/1-a-dockerfile-note.md", "a/Dockerfile.dockerignore", ".dockerignore", "a/Dockerfile/x.ts", "a/docker-file"].filter(isBunDockerfileName)];
+  if (misnamed.length) fail(SELF, `check 60 no longer reads these names as written: ${misnamed.join(", ")} — a name that holds Dockerfile or Containerfile is taken for one, but an ignore file's or a doc's (SMD-4872)`);
   const STOCK = "image: docker.io/oven/bun:1-alpine", ENTRY = `environment:\n      ${NO_INSTALL_ENTRY}\n`;
   const runs = (name: string) => `services.${name} runs the oven/bun image`, line = (said: string) => `has the line \`${said}\``;
   // [why, the compose file, the services read as on the oven/bun image, what each problem says, in order]
@@ -13157,7 +13164,7 @@ function checkContainerBunInstall() {
     ["a service that replaces the variable: another value (the first on the stock image, whose entry is then not the one asked), none, the host's, a second word, a tag, a comment after it", `services:\n  api:\n    ${STOCK}\n    environment:\n      BUN_OPTIONS: --smol\n  mcp:\n    image: x-server\n    environment:\n      BUN_OPTIONS: ""\n  app:\n    image: x-server\n    environment:\n      BUN_OPTIONS:\n  c:\n    image: x-server\n    environment:\n      BUN_OPTIONS: \${BUN_OPTIONS:-}\n  d:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install --smol\n  e:\n    image: x-server\n    environment:\n      BUN_OPTIONS: !reset --no-install\n  f:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install # off\n`, ["api"], [line("BUN_OPTIONS: --smol"), line('BUN_OPTIONS: ""'), line("BUN_OPTIONS:"), line("BUN_OPTIONS: ${BUN_OPTIONS:-}"), line("BUN_OPTIONS: --no-install --smol"), line("BUN_OPTIONS: !reset --no-install"), line("BUN_OPTIONS: --no-install # off"), runs("api")]],
     ["a tagged environment over the entry, which compose empties", `services:\n  a:\n    ${STOCK}\n    environment: !reset\n      ${NO_INSTALL_ENTRY}\n`, ["a"], ["has a line `environment: !…`, a YAML tag"]],
     ["two documents in one file, which compose merges", `services:\n  a:\n    image: x\n---\nservices:\n  b:\n    ${STOCK}\n`, [], ["does not parse to one mapping"]],
-    ["services of other images, one with the entry, tags on another key and on an environment no Bun service is beside, and a longer name that begins as Bun's", `services:\n  db:\n    image: pgvector/pgvector:1\n    ports: !reset []\n    environment: !override\n      X: "1"\n  own:\n    build: .\n    ${ENTRY}  near:\n    image: example/oven/bunny\n`, [], []],
+    ["services of other images, one with the entry, a comment that names the variable, tags on another key and on an environment no Bun service is beside, and a longer name that begins as Bun's", `# BUN_OPTIONS: --smol, once\nservices:\n  db:\n    image: pgvector/pgvector:1\n    ports: !reset []\n    environment: !override\n      X: "1"\n  own:\n    build: .\n    ${ENTRY}  near:\n    image: example/oven/bunny\n`, [], []],
     ["no services", "name: x\n", [], []],
   ];
   const wrongComposes = composes.map(([why, yaml, stock, says]) => { let doc: unknown; try { doc = Bun.YAML.parse(yaml); } catch (e) { doc = `unparsed: ${(e as Error).message}`; } return { why, stock, says, got: bunComposeProblems(yaml, doc) }; })
@@ -13183,7 +13190,7 @@ function checkContainerBunInstall() {
     stock.push(...read.stock.map((s) => `${rel}: ${s}`));
     for (const p of read.problems) fail(rel, `${p} (check 60, SMD-4872)`);
   }
-  // The server's image and the stack's forwarder: were either not read as Bun's, the reading is broken, not the tree clean.
+  // The server's and the migrator's images and the stack's forwarder: were one not read as Bun's, the reading is broken, not the tree clean.
   for (const known of ["server-portable/Dockerfile", "db/Dockerfile"]) if (!onBun.includes(known)) fail(SELF, `check 60 does not read ${known} as naming oven/bun — the reading is broken, not the tree clean`);
   if (!stock.includes("deploy/compose.yaml: forwarder")) fail(SELF, "check 60 does not read deploy/compose.yaml's forwarder as running the oven/bun image — the reading is broken, not the tree clean");
 }

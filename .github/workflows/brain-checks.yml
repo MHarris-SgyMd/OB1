@@ -4653,7 +4653,7 @@ jobs:
             const run = async (over) => {
               asked.length = 0;
               const child = Bun.spawn([process.execPath, "/tmp/probe.ts"], { env: { ...process.env, BUN_CONFIG_REGISTRY: "http://127.0.0.1:" + registry.port + "/", ...over }, stdout: "ignore", stderr: "pipe" });
-              const said = (await new Response(child.stderr).text()).trim().split("\n")[0];
+              const said = (await new Response(child.stderr).text()).trim();
               return { code: await child.exited, asked: [...asked], said };
             };
             const control = await run({ BUN_OPTIONS: "" });
