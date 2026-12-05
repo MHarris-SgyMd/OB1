@@ -39366,6 +39366,40 @@ if (want("51")) {
         if (ms >= 50 || wholeMs >= 500) break;
       }
       assert(long4768.length === 3 && long4768.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the copied password rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4768) (${JSON.stringify(long4768)})`);
+      // SMD-4718, as the hook's suite reads it: a URL's password with no user before it (`redis://:<password>@host`), and
+      // one with a scheme after `_`, restricts its text. The brain's own password pattern reads such a text only when its
+      // password holds the word `password`, so each of these was standard. A scheme glued after a digit, a bare `://`, a
+      // password under four characters and a placeholder are none.
+      const urls4718: [string, string][] = [
+        ["redis://:zq8pw1234@cache:6379/0", "restricted"], ["rediss://:zq8pw1234@host:6380/0", "restricted"], ["postgres://:zq8pw1234@db/x", "restricted"],
+        ["REDIS_URL=redis://:Kp7mWq2z9@cache:6379", "restricted"], ["ab_postgres://admin:zq8pw1234@db/app", "restricted"],
+        // Review pass 1: no user and a scheme after `_`, and a password with a `:` in it.
+        ["x_redis://:zq8pw1234@h", "restricted"], ["redis://:ab:cd1234@h", "restricted"],
+        // Review pass 2: a scheme in capitals, and a path's `name:digits@` after a host, which is no password.
+        ["REDIS://:zq8pw1234@CACHE:6379", "restricted"], ["see https://host/path/a.ts:1234@v2 ok", "standard"],
+        ["1https://user:zqpw1234@h", "standard"], ["://:zqpw1234@h", "standard"], ["redis://:abc@h", "standard"], ["redis://:[YOUR_PASSWORD]@h", "standard"],
+      ];
+      const misread4718 = urls4718.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
+      // …and the copied rule takes a password with a `:` in it whole: a user that may hold a `:` takes `cd1234` alone.
+      const source4718 = SECRET_SHAPES.find(([name]) => name === "url with a password")![1].source;
+      const colon4718 = new RegExp(source4718, "di").exec("redis://:ab:cd1234@h")?.indices?.groups?.v;
+      const own4718 = urls4718.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password") && colon4718?.join() === "9,18";
+      assert(misread4718.length === 0 && own4718, `a URL's password with no user before it, or with a scheme after \`_\`, restricts its text by the copied URL rule, one with a \`:\` in it read whole and one with a scheme in capitals; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder and a path's \`name:digits@\` name none (SMD-4718) (${JSON.stringify(misread4718)})`);
+      // 400 KB of `x_y://:p`, of `redis://:`, or of schemes glued after a digit, then a URL's password with no user: the
+      // copied rule reads it in under 50 ms and finds the password at its offset, and sensitivityOf restricts it in under
+      // 0.5 s. Read as before, each shape is timed and the first slow one ends the test.
+      const rule4718 = new RegExp(source4718, "dig");
+      const long4718: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
+      for (const unit of ["x_y://:p", "redis://:", "1aaaaaaaaaaaaaaaaaaa://:zzzz@h/"]) {
+        const text = fill4768(() => unit) + " redis://:zq8pw1234@cache:6379 end";
+        const read = () => { rule4718.lastIndex = 0; const t0 = performance.now(), all: [number, number][] = []; for (let m; (m = rule4718.exec(text));) all.push(m.indices!.groups!.v); return { all, ms: Math.round(performance.now() - t0) }; };
+        let { all, ms } = read();
+        if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+        const t0 = performance.now(), tier = sensitivityOf(text).tier, wholeMs = Math.round(performance.now() - t0);
+        long4718.push({ shape: unit, ms, wholeMs, ok: all.length === 1 && all[0][0] === text.length - 24 && all[0][1] === text.length - 15 && tier === "restricted" });
+        if (ms >= 50 || wholeMs >= 500) break;
+      }
+      assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the copied URL rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4718) (${JSON.stringify(long4718)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;
