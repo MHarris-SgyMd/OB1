@@ -18,6 +18,10 @@
  *   { sub: <the subject token's client> } }` (RFC 8693 §4.1): the MCP service
  *   that carried it, and the connector that signed in, which the REST core
  *   makes a principal of its own (SMD-3064);
+ * - a claim in every access token for an MCP server issued under a grant,
+ *   naming the grant by a digest of its id (layout.ts GRANT_CLAIM, SMD-4493):
+ *   the same in a first token and in each refreshed one. A token for a REST
+ *   core carries none;
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
@@ -304,8 +308,12 @@ const provider = new Provider(L.issuer, {
   fetch: guardedFetch(),
   // The actor of an exchange is the client that authenticated to make it, and
   // the actor before it the client the subject token was issued to (SMD-3064).
+  // Any other token says what layout.ts grantClaim gives it: one for an MCP
+  // server names its grant by a digest, a first token and a refreshed one
+  // alike (SMD-4493), and one for a REST core, or with no grant, nothing.
   async extraTokenClaims(ctx, token) {
-    if ((token as { gty?: string }).gty !== "token_exchange" || ctx?.oidc.params?.grant_type !== TOKEN_EXCHANGE) return undefined;
+    const t = token as { gty?: string; aud?: unknown; grantId?: unknown };
+    if (t.gty !== "token_exchange" || ctx?.oidc.params?.grant_type !== TOKEN_EXCHANGE) return L.grantClaim(t.aud, t.grantId);
     const connector = exchangedFor.get(ctx);
     if (!connector) throw new Error("an exchanged token was saved with no subject token's client recorded");
     return { act: { sub: ctx.oidc.client!.clientId, act: { sub: connector } } };
