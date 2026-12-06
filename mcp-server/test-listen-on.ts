@@ -7,6 +7,8 @@
 // module with the one word changed. If the line is not there to change, this throws and the entry does not start:
 // a suite that ran with the streams off would hold nothing.
 import { plugin } from "bun";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const OFF = "export const HOLD_LISTEN_STREAMS = false;";
 // …and, where the suite names one, the pass's interval (listen-pass.ts, SMD-4493): a minute as it comes, which no row
@@ -51,6 +53,11 @@ plugin({
     }
     if (floorMs !== undefined) {
       const floor = whole("OB1_TEST_METRIC_FLOOR_MS", floorMs);
+      // Looked for here, as the preload runs, and not only as the module loads: the telemetry's start loads it, and
+      // says a throw there as `telemetry: not started` and serves on, so a line not found would only have turned the
+      // telemetry off (review pass 1). Here it stops the entry, as a line not found in the other two modules does.
+      const otelSetup = fileURLToPath(new URL("../server-portable/otel-setup.ts", import.meta.url));
+      if (!readFileSync(otelSetup, "utf8").includes(FLOOR)) throw new Error(`test-listen-on.ts: ${otelSetup} has no line \`${FLOOR}\` to lower`);
       build.onLoad({ filter: /[\\/]server-portable[\\/]otel-setup\.ts$/ }, async (args) => {
         const source = await Bun.file(args.path).text();
         if (!source.includes(FLOOR)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${FLOOR}\` to lower`);
