@@ -2019,7 +2019,14 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `REFUSED_METADATA_SHAPE` with its `problem`, and the `key` unless the key itself
   is malformed; a capture-only key is refused the keys a ticket's lifecycle is read
   from, `issue`, `ticket`, `status`, `status_type` and `linear_updated_at`,
-  SMD-2617, SMD-2657), SMD-1978's pointer
+  SMD-2617, SMD-2657; since SMD-4769 a caller's metadata is at most 32 keys,
+  each any JSON value nested at most four arrays or objects deep, the whole at
+  most 32 KiB as JSON (`too_many_keys`, `too_deep`, `too_large`), no string
+  holding a NUL or a lone surrogate (`bad_value`); the keys the brain reads —
+  `kind`, `sensitivity_tier`, `project`, `priority`, `due_date`, `confidence`,
+  `summary_model` and the ticket keys — each one string, number or boolean of at
+  most 200 characters (`bad_value`, `value_too_long`), `kind` a lower-case word
+  (`bad_kind`); `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync

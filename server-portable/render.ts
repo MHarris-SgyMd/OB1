@@ -29,7 +29,7 @@ import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.t
 import { parseListCursor, parseProposalCursor, parseRelationsCursor, parseThreadCursor, type FindingSelection, type ProposalSelection } from "./core/list-cursor.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
-import { EVIDENCE_LIMITS, failure, META_KEYS_MAX, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
+import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
 import type { ClearPriorityCode, ClearPriorityResult, PriorityHistoryCode, PriorityHistoryResult, SetPriorityCode, SetPriorityResult } from "./core/priority.ts";
 import type { AgendaAnswer, AgendaCode } from "./core/agenda.ts";
 import type { ReviewListAnswer, ReviewListCode } from "./core/review.ts";
@@ -1596,8 +1596,13 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>):
       ? "Refused: `client_key` is set once, by capture_thought's own `client_key` argument — not through `metadata`, and no patch moves it."
       : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
     case "ticket_key": return `Refused: \`metadata.${k}\` is one of the keys a ticket's lifecycle is read from, which a capture-only key may not set (${TICKET_META_KEYS_TEXT}) — drop it, or capture with a key that can write.`;
-    case "bad_value": return `Refused: \`metadata.${k}\` must be a string, number or boolean.`;
-    case "value_too_long": return `Refused: \`metadata.${k}\` is ${r.length} characters — at most ${META_VALUE_MAX}.`;
+    case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
+      ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
+      : `Refused: \`metadata.${k}\` holds a NUL character or a lone surrogate, which the brain cannot store.`;
+    case "value_too_long": return `Refused: \`metadata.${k}\` is ${r.length} characters — at most ${META_VALUE_MAX}, as a key the brain reads.`;
+    case "bad_kind": return "Refused: `metadata.kind` names what kind of thought this is: a lower-case word of letters, digits and underscores, 2–40 characters, such as `audit_report`.";
+    case "too_deep": return `Refused: \`metadata.${k}\` nests arrays or objects more than ${META_DEPTH_MAX} deep.`;
+    case "too_large": return `Refused: \`metadata\` is ${r.length} bytes as JSON — at most ${META_BYTES_MAX}.`;
   }
 }
 

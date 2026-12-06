@@ -177,7 +177,7 @@ export type EvidenceProblem = "full" | "not_list" | "metadata_not_object" | "uns
 export const EVIDENCE_LIMITS = { label: 200, excerpt: 2_000, source: 200, entries: 100, tries: 10 } as const;
 
 /** What is wrong with a caller's `metadata` argument (SMD-2014). */
-export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "bad_value" | "value_too_long";
+export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "bad_value" | "value_too_long" | "bad_kind" | "too_deep" | "too_large";
 /**
  * The keys a ticket's lifecycle is read from (068's head and node_lifecycle,
  * 071's dependencies, 079's pairing, board-sync's plan), which a key that cannot
@@ -187,9 +187,23 @@ export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ti
 export const TICKET_META_KEYS = ["issue", "ticket", "status", "status_type", "linear_updated_at"] as const;
 /** The keys as the tool description and the refusal name them, one rendering for both. */
 export const TICKET_META_KEYS_TEXT = TICKET_META_KEYS.map((k) => `\`${k}\``).join(", ");
-/** The bounds a caller's `metadata` is held to (SMD-2014): here, beside the refusal that names them, so its words need not load the write path. */
+/**
+ * The bounds a caller's `metadata` is held to (SMD-2014, widened by SMD-4769): here, beside the refusal that names them,
+ * so its words need not load the write path. At most META_KEYS_MAX keys; a key the brain reads (META_SCALAR_KEYS) a
+ * string, number or boolean of at most META_VALUE_MAX characters; any other key any JSON value, nested at most
+ * META_DEPTH_MAX arrays or objects deep; the whole at most META_BYTES_MAX bytes as JSON.
+ */
 export const META_VALUE_MAX = 200;
-export const META_KEYS_MAX = 8;
+export const META_KEYS_MAX = 32;
+export const META_DEPTH_MAX = 4;
+export const META_BYTES_MAX = 32_768;
+/**
+ * The caller keys the brain reads (SMD-4769's survey): the ticket keys; `sensitivity_tier`, which a nested value would
+ * hold back from no pass; the board's `project`, `priority` and `due_date`; `confidence`, which db/metadata-norm.ts reads;
+ * `summary_model`, the session hook's; and `kind`, a caller's name for what kind of thought it wrote, since `type` is the
+ * extractor's. Each stays one value on one line.
+ */
+export const META_SCALAR_KEYS = [...TICKET_META_KEYS, "sensitivity_tier", "project", "priority", "due_date", "confidence", "summary_model", "kind"] as const;
 
 export type RefusalCode = Refusal["code"];
 

@@ -8,7 +8,7 @@
 import { z } from "zod";
 import type { ToolName } from "../tools.ts";
 import { SAID_BY, TRUST } from "./filter.ts";
-import { EVIDENCE_LIMITS, META_KEYS_MAX, TICKET_META_KEYS_TEXT } from "./refusal.ts";
+import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kinds.ts";
 import { VERIFY_STATUSES } from "../deliverables.ts";
@@ -496,8 +496,10 @@ export const SPECS = {
       // sets `summary_model` when a local model wrote the summary, so a reader
       // and a per-source weight (SMD-1297) can tell a model summary from the
       // derived one.
-      metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional()
-        .describe(`Extra metadata keys to store on the thought (e.g. \`{"summary_model": "llama3.1:8b"}\`). Lower-case keys, string/number/boolean values; at most ${META_KEYS_MAX} keys. Keys the server owns — \`source\` (use the \`source\` argument), \`type\`, \`topics\`, \`people\`, \`client_key\` (use the \`client_key\` argument) and the like — are refused, and so, for a capture-only key, are the keys a ticket's lifecycle is read from (${TICKET_META_KEYS_TEXT}). Returned to readers alongside the server's own metadata.`),
+      // SMD-4769: any JSON value under a key the brain does not read, so a REST client records a structured report in
+      // one write; the bounds and the keys held to one value are core/writes.ts's metadataProblem.
+      metadata: z.record(z.string(), z.unknown()).optional()
+        .describe(`Extra metadata keys to store on the thought (e.g. \`{"kind": "audit_report", "finding_count": 2, "findings": [{"severity": "minor", "thought_ids": ["…"]}]}\`). At most ${META_KEYS_MAX} lower-case keys, each value any JSON — a string, number, boolean, null, array or object — nested at most ${META_DEPTH_MAX} arrays or objects deep, the whole at most ${META_BYTES_MAX} bytes as JSON, no string holding a NUL. Name what kind of thought you wrote with \`kind\`, a lower-case word such as \`audit_report\` (\`type\` is the extractor's); a search's \`filter\` finds it. \`kind\`, \`sensitivity_tier\`, \`project\`, \`priority\`, \`due_date\`, \`confidence\`, \`summary_model\` and the ticket keys are read by the brain, and each takes one string, number or boolean of at most ${META_VALUE_MAX} characters. Keys the server owns — \`source\` (use the \`source\` argument), \`type\`, \`topics\`, \`people\`, \`evidence\` (use append_thought_evidence), \`client_key\` (use the \`client_key\` argument) and the like — are refused, and so, for a capture-only key, are the keys a ticket's lifecycle is read from (${TICKET_META_KEYS_TEXT}). Returned to readers alongside the server's own metadata.`),
       // SMD-3314: the client's idempotency key — the thought's id on the
       // brain the write was first made on, kept as metadata.client_key so
       // every brain names the thought by that one id (migration 112).

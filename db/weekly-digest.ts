@@ -276,6 +276,15 @@ export function digestSubject(content: string, keyName: string | undefined): Egr
 
 // ── The synthesis prompt (pure) ─────────────────────────────────────────────
 
+/**
+ * A row's topics or tags as the prompt carries them: its first five, the strings among them, each cut to 60 characters.
+ * A caller's capture may hold any JSON under `tags` (SMD-4769), and an element went into the prompt whole.
+ */
+export const promptWords = (metadata: Record<string, unknown> | null | undefined, key: "topics" | "tags"): string[] => {
+  const v = metadata?.[key];
+  return Array.isArray(v) ? v.slice(0, 5).filter((x): x is string => typeof x === "string").map((x) => x.slice(0, 60)) : [];
+};
+
 export function buildUserPrompt(thoughts: DigestThought[], startDate: Date, endDate: Date): string {
   const fmt = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   const rows = thoughts.slice(0, SYNTHESIZE_INPUT_CAP).map((t) => {
@@ -285,8 +294,8 @@ export function buildUserPrompt(thoughts: DigestThought[], startDate: Date, endD
       date: String(t.created_at instanceof Date ? t.created_at.toISOString() : t.created_at).slice(0, 10),
       type: t.metadata?.type ?? null,
       content: String(t.content ?? "").slice(0, 280),
-      topics: (Array.isArray(t.metadata?.topics) ? (t.metadata!.topics as unknown[]) : []).slice(0, 5),
-      tags: (Array.isArray(t.metadata?.tags) ? (t.metadata!.tags as unknown[]) : []).slice(0, 5),
+      topics: promptWords(t.metadata, "topics"),
+      tags: promptWords(t.metadata, "tags"),
       // Only where the brain knows a priority (SMD-4112): a prompt with none stated is the one before it.
       ...(why ? { priority: why } : {}),
     };
@@ -380,8 +389,7 @@ export async function readThoughts(
   // The patterns over what the prompt would send (the 280 characters read above, the type, topics and tags) and over the
   // row's whole text, read again (a secret can sit past 280 characters); a row that second read does not return is held.
   const sent = (r: DigestThought) => {
-    const list = (k: string) => (Array.isArray(r.metadata?.[k]) ? (r.metadata![k] as unknown[]).slice(0, 5) : []);
-    return [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(list("topics")), JSON.stringify(list("tags"))].join("\n");
+    return [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(promptWords(r.metadata, "topics")), JSON.stringify(promptWords(r.metadata, "tags"))].join("\n");
   };
   const held = await heldByPatterns(sql, kept.map((r) => ({ id: String(r.id), sent: sent(r) })), heldTiers(opts.includePersonal));
   return { rows: kept.filter((r) => !held.has(String(r.id))), more, patternExcluded: held.size };
