@@ -4593,7 +4593,8 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
     ["metadata over 32 KiB as JSON", { long_notes: "x".repeat(32_800) }, "too_large", undefined],
     ["five arrays or objects deep", { nested: deep }, "too_deep", "nested"],
     ["a list under sensitivity_tier", { sensitivity_tier: ["restricted"] }, "bad_value", "sensitivity_tier"],
-    ["an object under kind", { kind: { name: "audit_report" } }, "bad_value", "kind"],
+    ["an object under kind", { kind: { name: "audit_report" } }, "bad_kind", "kind"],
+    ["a number under kind", { kind: 3 }, "bad_kind", "kind"],
     ["a kind that is no word", { kind: "Audit Report" }, "bad_kind", "kind"],
     ["a kind of 201 characters", { kind: "a".repeat(201) }, "bad_kind", "kind"],
     ["a project over 200 characters", { project: "p".repeat(201) }, "value_too_long", "project"],
@@ -4623,7 +4624,8 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   // The keys named here, not read from the code's list, so a key dropped from it fails this row (review pass 2's mutant).
   const readKeys = ["issue", "ticket", "status", "status_type", "linear_updated_at", "sensitivity_tier", "project", "priority", "due_date", "confidence", "summary_model", "kind"];
   const listed = await Promise.all(readKeys.map((k) => refused({ [k]: ["x"] }, KEYS.writer)));
-  const loose = readKeys.filter((k, i) => listed[i].problem !== "bad_value" || listed[i].key !== k);
+  // `kind`'s own rule comes first: a list there is no word (review pass 3).
+  const loose = readKeys.filter((k, i) => listed[i].problem !== (k === "kind" ? "bad_kind" : "bad_value") || listed[i].key !== k);
   assert(loose.length === 0 && same([...readKeys].sort(), [...META_SCALAR_KEYS].sort()), `every key the brain reads refuses a list, from a write key too, and the code's list is these twelve (${loose.join(", ") || `${readKeys.length} keys`})`);
   // A number JSON cannot carry: 1e400 parses to Infinity, which would be stored as null (a raw body: JSON.stringify writes null).
   const huge = await fetch(`${API}/v1/thoughts`, { method: "POST", headers: { "x-brain-key": KEYS.hook, "content-type": "application/json" }, body: '{"content": "[33] a refused capture", "metadata": {"score": 1e400}}' });
@@ -4633,6 +4635,10 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   const big = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { long_notes: "x".repeat(32_800) } }, KEYS.hook);
   const nul = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { project: `a${String.fromCharCode(0)}b` } }, KEYS.hook);
   const ev = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { evidence: [] } }, KEYS.hook);
+  const tr = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { trust: "agent" } }, KEYS.hook);
+  const units = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { project: String.fromCodePoint(0x1f600).repeat(101) } }, KEYS.hook);
+  assert(tr.isError && /use capture_thought's own `trust` argument/.test(tr.text) && units.isError && /`metadata\.project` is 202 UTF-16 units — at most 200/.test(units.text),
+    `\`trust\` is pointed at its own argument, and a long value under a key the brain reads is counted in UTF-16 units (review pass 3; ${tr.text.slice(0, 100)} | ${units.text.slice(0, 100)})`);
   assert(words.isError && /`metadata\.kind` names what kind of thought this is/.test(words.text) && big.isError && /`metadata` is 3\d{4} bytes as JSON — at most 32768/.test(big.text)
       && nul.isError && /`metadata\.project` holds a string or key with a NUL character or a lone surrogate/.test(nul.text) && ev.isError && /append_thought_evidence's list/.test(ev.text),
     `…and the MCP text says why, a NUL under a key the brain reads and \`evidence\` in words of their own (review pass 1; ${[words, big, nul, ev].map((r) => r.text.slice(0, 90)).join(" | ")})`);

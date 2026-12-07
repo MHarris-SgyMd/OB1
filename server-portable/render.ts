@@ -1591,19 +1591,21 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>):
   const k = r.key ?? "";
   switch (r.problem) {
     case "too_many_keys": return `Refused: \`metadata\` carries ${r.count} keys — at most ${META_KEYS_MAX}.`;
-    case "bad_key": return `Refused: the \`metadata\` key "${k.slice(0, 40)}" must be lower-case letters, digits and underscores, 2–40 characters, starting with a letter.`;
+    case "bad_key": return `Refused: the \`metadata\` key "${k.slice(0, 40)}${k.length > 40 ? "…" : ""}" must be lower-case letters, digits and underscores, 2–40 characters, starting with a letter.`;
     case "reserved_key": return k === "client_key"
       ? "Refused: `client_key` is set once, by capture_thought's own `client_key` argument — not through `metadata`, and no patch moves it."
       : k === "evidence"
         ? "Refused: `metadata.evidence` is append_thought_evidence's list — capture the thought, then append its evidence with that tool."
-        : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
+        : k === "trust"
+          ? "Refused: `metadata.trust` is set by the server — use capture_thought's own `trust` argument to declare it lower than your key's."
+          : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
     case "ticket_key": return `Refused: \`metadata.${k}\` is one of the keys a ticket's lifecycle is read from, which a capture-only key may not set (${TICKET_META_KEYS_TEXT}) — drop it, or capture with a key that can write.`;
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
       : `Refused: \`metadata.${k}\` is not a JSON value.`;
     case "bad_text": return `Refused: \`metadata.${k}\` holds a string or key with a NUL character or a lone surrogate, which the brain cannot store.`;
     case "bad_number": return `Refused: \`metadata.${k}\` holds a number JSON cannot carry (out of range).`;
-    case "value_too_long": return `Refused: \`metadata.${k}\` is ${r.length} characters — at most ${META_VALUE_MAX}, as a key the brain reads.`;
+    case "value_too_long": return `Refused: \`metadata.${k}\` is ${r.length} UTF-16 units — at most ${META_VALUE_MAX}, as a key the brain reads.`;
     case "bad_kind": return "Refused: `metadata.kind` names what kind of thought this is: a lower-case word of letters, digits and underscores, 2–40 characters, such as `audit_report`.";
     case "too_deep": return `Refused: \`metadata.${k}\` nests arrays or objects more than ${META_DEPTH_MAX} deep.`;
     case "too_large": return `Refused: \`metadata\` is ${r.length} bytes as JSON — at most ${META_BYTES_MAX}.`;

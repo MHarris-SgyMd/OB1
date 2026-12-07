@@ -101,9 +101,10 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
     const v = metadata[k];
     if (SCALAR_META.has(k)) {
-      if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return at("bad_value", { key: k });
-      // `kind`'s own rule first: a kind of 41 to 200 characters is no word, and one past 200 was told the wrong bound (review pass 2).
+      // `kind`'s own rule first, over the type and the length: a kind is a word, so a number, a list or one of 41 to 200
+      // characters was told another key's rule and then refused by this one (review passes 2, 3).
       if (k === "kind" && (typeof v !== "string" || !META_KEY_RE.test(v))) return at("bad_kind", { key: k });
+      if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return at("bad_value", { key: k });
       if (typeof v === "string" && v.length > META_VALUE_MAX) return at("value_too_long", { key: k, length: v.length });
     }
     const problem = valueProblem(v, 1);

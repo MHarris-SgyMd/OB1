@@ -83,12 +83,15 @@ own later re-capture is still weighed) or `unweighed` (your key has no kind).
 `label.stamp` is the label after: `actorKind`, `actorName`, `trust`.
 The operator's `POST /v1/thoughts/{id}/reset-capture-stamp` reopens a settled
 row. Optional fields: `metadata`
-(at most 32 keys of 2-40 lower-case letters, digits and underscores, each any
-JSON value nested at most four deep, at most 32 KiB in all as compact UTF-8
-JSON; name the kind of thought with `kind`, a word of the same rule such as
-`audit_report`; `kind`, `sensitivity_tier`, `project`, `priority`,
-`due_date`, `confidence`, `summary_model` and the ticket keys each take one
-string, number or boolean of at most 200 UTF-16 units; the brain's own keys such
+(at most 32 keys of 2-40 lower-case letters, digits and underscores starting
+with a letter, each any JSON value nested at most four arrays or objects deep
+(the key's own value is the first level), at most 32 KiB in all as compact
+UTF-8 JSON; name the kind of thought with `kind`, a word of the same rule such
+as `audit_report`; `sensitivity_tier`, `project`, `priority`, `due_date`,
+`confidence`, `summary_model` and the ticket keys (`issue`, `ticket`,
+`status`, `status_type`, `linear_updated_at`, which a capture-scoped key is
+refused) each take one string, number or boolean of at most 200 UTF-16 units;
+the brain's own keys such
 as `type`, `topics` and `evidence` are refused -- its extractor and
 `append_thought_evidence` set them), `trust` (`ingested` for text copied in from elsewhere), `supersedes`
 (the id of a thought this one replaces).

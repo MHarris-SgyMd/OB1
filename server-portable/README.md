@@ -2026,11 +2026,12 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   a write key's re-capture merges its keys onto the thought's, as before), no
   string or object key holding a NUL or a lone surrogate (`bad_text`) and no
   number past JSON's range (`bad_number`); the keys the brain reads —
-  `kind`, `sensitivity_tier`, `project`, `priority`, `due_date`, `confidence`,
+  `sensitivity_tier`, `project`, `priority`, `due_date`, `confidence`,
   `summary_model` and the ticket keys — each one string, number or boolean of at
-  most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`),
-  `kind` a word as a key is, 2–40 lower-case letters, digits and underscores
-  starting with a letter (`bad_kind`); `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
+  most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
+  `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
+  underscores starting with a letter (`bad_kind`); a key's own value is the
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
