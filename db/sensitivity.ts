@@ -111,7 +111,12 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // SMD-4718: the user may be empty. `redis://:<password>@cache:6379/0` is Redis's own form; read with a user of one
   // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
   // credential's name may, but not a letter or a digit: `1https://` is still none.
-  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
+  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before, at the same span. One
+  // with a `/` ends at the first `@` that a host follows, after at most eight `/`, and none of its parts holds a `:` or
+  // an `@`: so a start never reads on into the next URL. Before its first `/` it is not digits alone, as a port is
+  // (`http://host:8080/path@x`), and holds no `:`, as an IPv6 host does (`http://[::1]:80/a@b`).
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d*\/)(?=[^\s@]{4})[^\s/:@]+(?:\/[^\s/:@]*){1,8}(?=@[A-Za-z0-9_[$%{-])))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked

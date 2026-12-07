@@ -88,7 +88,12 @@ export const SECRET_PATTERNS = [
   // SMD-4718: the user may be empty. `redis://:<password>@cache:6379/0` is Redis's own form; read with a user of one
   // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
   // credential's name may, but not a letter or a digit: `1https://` is still none.
-  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
+  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before, at the same span. One
+  // with a `/` ends at the first `@` that a host follows, after at most eight `/`, and none of its parts holds a `:` or
+  // an `@`: so a start never reads on into the next URL. Before its first `/` it is not digits alone, as a port is
+  // (`http://host:8080/path@x`), and holds no `:`, as an IPv6 host does (`http://[::1]:80/a@b`).
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d*\/)(?=[^\s@]{4})[^\s/:@]+(?:\/[^\s/:@]*){1,8}(?=@[A-Za-z0-9_[$%{-])))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
@@ -279,11 +284,13 @@ export function scanForSecrets(text, { every = false, skip = [], softWrap = fals
         // `I`). A view's finding that fails is dropped; the text's own reading of that value stands.
         if (view && !(closes && ownClose(text, at, close))) continue;
         if (closes) end = close;
-      } else if (m.indices?.groups?.v) {
+      } else if (m.indices?.groups?.v && end === m.index + m[0].length) {
         // A value class of `[^\s"']` runs to the next space: a closing bracket,
         // backtick or full stop after the value is the sentence's, not the
         // secret's, and stays in the text — two characters at most, `x).`; a
         // longer run is the value's own (first and second review passes).
+        // SMD-4864: only a value that ends its match ran to a space. One the match goes on past ends where the rule says,
+        // as a URL's password ends at its `@`, so what it ends in is its own: `redis://u:zq8pw;:@cache` sent the `;:`.
         for (let n = 0; n < 2 && end > at + 1 && /[.,;:)\]}`>]/.test(m.input[end - 1]); n++) end--;
       }
       // A hit wholly inside a span another scan judged is that scan's (SMD-4502): passed over, so the rule's next
