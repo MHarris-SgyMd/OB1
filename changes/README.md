@@ -131,9 +131,10 @@ Bold-led paragraphs, in this order, each only if it applies:
   prose is in the pass's commit body, where `(caught: …)` tags live and
   `scripts/mechanism-yield.ts` reads them. A finding worth more than a row is
   worth a follow-up ticket. The table's shape is held by review alone. A table
-  begun before SMD-4874 may say `cold read` or `CI`, as this page did until
-  then, or head its columns otherwise: it keeps its own words, in a row added
-  later too. In a table begun since, the last two columns:
+  begun before SMD-4874, of December 2026, may say `cold read` or `CI`, as
+  this page did until then, or head its columns otherwise: it keeps its own
+  words, in a row added later too. In a table begun since, the last two
+  columns:
   - **Caught** is what caught the finding, in the word a commit's
     `(caught: …)` tag takes for it: `cold-read`, `run-it`, `mutant`,
     `walkthrough` or `automated`. MAINTAINING.md's "Review passes: what caught
