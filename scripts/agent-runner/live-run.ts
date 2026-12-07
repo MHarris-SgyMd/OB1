@@ -41,7 +41,7 @@ import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
 import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
-import { linearClient, strict, type Gql } from "../../db/linear-api.ts";
+import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
 import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
@@ -50,7 +50,7 @@ import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./liv
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
-import { IN_PROGRESS, ticketNow } from "./board.ts";
+import { IN_PROGRESS, linearRefused, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
@@ -276,14 +276,20 @@ export function openRunLines(state: string, runnerDir: string): string[] {
  * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's.
  * `failed` when a read fails.
  */
-export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[] } | { failed: string }> {
+export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[]; wide: boolean } | { failed: string; limited: boolean; answered: boolean }> {
   let onGitHub: { name: string; sha: string } | null;
   let rules: AutomationRule[];
   try {
     onGitHub = await remoteBranch(run, cfg.repo, branch);
+  } catch (e) {
+    return { failed: String((e as Error)?.message ?? e), limited: false, answered: false };
+  }
+  try {
     rules = await readAutomation(gql, cfg.team);
   } catch (e) {
-    return { failed: String((e as Error)?.message ?? e) };
+    // Linear's rate limit, or Linear answering though not as asked (board.ts `linearRefused`), is no outage to the
+    // schedule's tick (cut 3c-2b review passes 3, 4).
+    return { failed: String((e as Error)?.message ?? e), limited: isRateLimited(e), answered: linearRefused(e) };
   }
   // Not "open a PR from it": that would leave the branch there, and every later run refused alike.
   const branchSaid = onGitHub === null ? null : onGitHub.name === branch
@@ -293,6 +299,9 @@ export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branc
   const movesSaid = linear.moves.length ? `the ${cfg.team} team's Linear git automation moves a ticket when its PR opens (${linear.moves.join(", ")}), so the runner's own draft PR would move its ticket, and a retried publish's check would take that for a person's act. Set those rules to In Progress, or to no state for ${PUBLISH_BASE} (the team's settings, Workflows & automations)` : null;
   const linearSaid = [movesSaid, linear.problem].filter((x): x is string => x !== null).join("; and ") || null;
   return {
+    // A refusal every run would meet: the team's rules, or a branch whose name is a path above every run branch
+    // (`agent`), not one of this ticket's own (the schedule's tick ends on these, cut 3c-2b review pass 2).
+    wide: linearSaid !== null || (onGitHub !== null && branch.startsWith(`${onGitHub.name}/`)),
     refused: [branchSaid, linearSaid].filter((x): x is string => x !== null),
     lines: [
       `  publish:  a draft PR into ${PUBLISH_BASE} as ${app.botLogin} (App ${app.appId}, installation ${app.installationId}), once the gate passes`,
@@ -448,16 +457,16 @@ const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
  * outlives its holder and none is taken over on a pid's word. The file holds the holder's pid for the refusal's words
  * alone. Refused at once when held; `release` is safe to call twice.
  */
-export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string } {
+export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string; held: boolean } {
   const path = `${bareRepo}.lock`;
   const lock = lockFile(path, `${process.pid}\n`);
   if (lock.ok) return lock;
-  if (!lock.held) return { ok: false, problem: lock.problem };
+  if (!lock.held) return { ok: false, problem: lock.problem, held: false };
   const holder = (lock.holder ?? "").trim();
   // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
   // and the words leave room for a filesystem that refused the call.
   const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
-  return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock` };
+  return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock`, held: true };
 }
 
 /**
@@ -760,14 +769,14 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
 
 /** `--name value` or `--name=value`; a flag takes none; anything unknown is refused. Mirrors probes.ts/dry-run.ts. */
 const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
-export function parseArgs(argv: string[]): Record<string, string | true> | { error: string } {
+export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
   const out: Record<string, string | true> = {};
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     const eq = tok.indexOf("=");
     const name = eq > 0 ? tok.slice(0, eq) : tok;
-    const kind = Object.hasOwn(KNOWN, name) ? KNOWN[name] : undefined;
-    if (!kind) return { error: `unknown option ${tok}; known: ${Object.keys(KNOWN).join(" ")}` };
+    const kind = Object.hasOwn(known, name) ? known[name] : undefined;
+    if (!kind) return { error: `unknown option ${tok}; known: ${Object.keys(known).join(" ")}` };
     if (kind === "flag") {
       if (eq > 0) return { error: `${name} takes no value` };
       out[name] = true;
@@ -943,6 +952,8 @@ export type Loaded = {
   cfg: Config;
   brainKey: string;
   githubToken: string | null;
+  /** Why the read token couldn't be read, when it was read leniently (the schedule's tick without a publish); else null. */
+  githubTokenProblem: string | null;
   setup: { ok: true; setup: PublishSetup } | null;
   safeFetch: Fetch;
   gql: Gql;
@@ -952,10 +963,12 @@ export type Loaded = {
 
 /**
  * The checks before any request, dry-run.ts's: the risky environment, the runner's private directory, the config and
- * the keys (the optional read token only when publishing: it raises GitHub's limit for the reads before a publish),
- * the REST URL, and with a publish the App (`publishSetup`). A problem is a refusal's words.
+ * the keys, the REST URL, and with a publish the App (`publishSetup`). A problem is a refusal's words. The optional read
+ * token raises GitHub's limit: `--execute` reads it only to publish (`readGithubToken` true), and a token that can't be
+ * read refuses; the schedule's tick reads it on every tick, leniently without a publish ("lenient": one that can't be
+ * read is said in `githubTokenProblem`, and the tick goes on without it, cut 3c-2b review pass 3).
  */
-export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishing: boolean): { ok: true; loaded: Loaded } | { ok: false; problem: string } {
+export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishing: boolean, readGithubToken: boolean | "lenient" = publishing): { ok: true; loaded: Loaded } | { ok: false; problem: string } {
   const risky = riskyEnv(io.env);
   if (risky.length) return { ok: false, problem: `the environment sets ${risky.join(", ")}: unset it for the run` };
   const dirProblem = privateDirProblem(io.runnerDir);
@@ -964,7 +977,8 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
   let cfg: Config;
   let brainKey: string | null;
   let linearKey: string | null;
-  let githubToken: string | null;
+  let githubToken: string | null = null;
+  let githubTokenProblem: string | null = null;
   try {
     const text = readOwnedFile(configPath, false);
     if (text === null) return { ok: false, problem: `no config at ${configPath}` };
@@ -973,7 +987,15 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
     cfg = parsed;
     brainKey = readKey(io.runnerDir, "brain");
     linearKey = readKey(io.runnerDir, "linear");
-    githubToken = publishing ? readKey(io.runnerDir, "github") : null;
+    if (readGithubToken === "lenient") {
+      // A read token the run doesn't need: one that can't be read is said, and the run goes on without it.
+      try {
+        githubToken = readKey(io.runnerDir, "github");
+      } catch (e) {
+        githubToken = null;
+        githubTokenProblem = (e as Error).message;
+      }
+    } else githubToken = readGithubToken ? readKey(io.runnerDir, "github") : null;
   } catch (e) {
     return { ok: false, problem: (e as Error).message };
   }
@@ -984,7 +1006,7 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
   if (setup && !setup.ok) return { ok: false, problem: setup.problem };
   const safeFetch = noRedirect(io.fetch);
   const gql = linearClient(linearKey, safeFetch, { timeoutMs: TIME_LIMITS.linear });
-  return { ok: true, loaded: { cfg, brainKey, githubToken, setup, safeFetch, gql, mask: masker([linearKey, brainKey, githubToken]) } };
+  return { ok: true, loaded: { cfg, brainKey, githubToken, githubTokenProblem, setup, safeFetch, gql, mask: masker([linearKey, brainKey, githubToken]) } };
 }
 
 /**
@@ -1002,28 +1024,28 @@ export type Taken = { built: BriefTicket; branch: string; agentReady: boolean; p
  * what those reads find in the way is refused, every reason at once, and so is a publish with no git to read with; to
  * plan, each is a NO line. A refusal is code 2, and a read that fails code 1.
  */
-export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string }> {
+export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean }> {
   const { cfg, gql, mask, setup } = a.loaded;
   const row = a.board.tickets.find((t) => t.identifier === ticketId);
-  if (!row) return { ok: false, code: 2, message: `${ticketId} is not on the board (team ${cfg.team}, initiative, open states). Only a labelled, open ticket can be taken.` };
+  if (!row) return { ok: false, code: 2, message: `${ticketId} is not on the board (team ${cfg.team}, initiative, open states). Only a labelled, open ticket can be taken.`, scope: "ticket" };
   const agentReady = row.labelIds.includes(a.board.readyLabelId);
-  if (mode === "execute" && !agentReady) return { ok: false, code: 2, message: `${ticketId} is not labelled ${READY_LABEL}; the runner takes only tickets the maintainer marked for it` };
+  if (mode === "execute" && !agentReady) return { ok: false, code: 2, message: `${ticketId} is not labelled ${READY_LABEL}; the runner takes only tickets the maintainer marked for it`, scope: "ticket" };
   const built = await ticketFor(gql, row);
-  if (!built.ok) return { ok: false, code: 2, message: mask(built.problem) };
+  if (!built.ok) return { ok: false, code: 2, message: mask(built.problem), scope: "ticket" };
   const branch = branchFor(built.ticket.identifier, built.ticket.title);
   const publishLines: string[] = [];
   let publishReads = false;
   if (setup?.ok) {
     if (a.makeGitRun === null) {
-      if (mode === "execute") return { ok: false, code: 2, message: "a publish needs git to make its reads before the claim, and none was given" };
+      if (mode === "execute") return { ok: false, code: 2, message: "a publish needs git to make its reads before the claim, and none was given", scope: "run" };
       publishLines.push("  publish:  NO — no git was given to make a publish's reads before the claim");
     } else {
       const before = await readsBeforeClaim(a.makeGitRun(), gql, cfg, branch, setup.setup.app);
       if ("failed" in before) {
-        if (mode === "execute") return { ok: false, code: 1, message: `a read before the claim failed: ${mask(before.failed)}` };
+        if (mode === "execute") return { ok: false, code: 1, message: `a read before the claim failed: ${mask(before.failed)}`, scope: "run", limited: before.limited, answered: before.answered };
         publishLines.push(`  publish:  NO — a read before the claim failed: ${before.failed}`);
       } else {
-        if (mode === "execute" && before.refused.length) return { ok: false, code: 2, message: mask(before.refused.join("; and ")) };
+        if (mode === "execute" && before.refused.length) return { ok: false, code: 2, message: mask(before.refused.join("; and ")), scope: before.wide ? "run" : "ticket" };
         publishLines.push(...before.lines);
         publishReads = before.refused.length === 0;
       }
@@ -1109,10 +1131,12 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
  * starts only under a stamp that covers this Claude Code, host and install), the bot identity, and `liveRun`. A
  * refusal is code 2, or code 1 when the ticket can't be read again; a run says how it went.
  */
-export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult): Promise<{ kind: "refused"; code: 1 | 2; message: string } | { kind: "ran"; result: LiveResult }> {
+export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult): Promise<{ kind: "refused"; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean } | { kind: "ran"; result: LiveResult }> {
   const { io, state, bareRepo, base, loaded, board, claudePath, sha256, version, scanSecrets, publish } = env;
   const { cfg, brainKey, safeFetch, gql, mask } = loaded;
-  const refuse = (message: string) => ({ kind: "refused" as const, code: 2 as const, message });
+  // `scope` says whether a refusal is about this ticket alone (another candidate may go on) or about the run itself
+  // (the key, the stamp, the pieces: every candidate would meet it). The tick reads it (cut 3c-2b review pass 1).
+  const refuse = (message: string, scope: "ticket" | "run" = "run") => ({ kind: "refused" as const, code: 2 as const, message, scope });
   const { built, branch } = taken;
   const id = built.identifier;
   // What takeTicket and execEnv vouch for, checked here, since a caller other than main (the tick) builds them apart.
@@ -1120,13 +1144,17 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   if (loaded.setup?.ok && !publish) return refuse("the run is asked to publish, and the publish's wiring is missing (execEnv was given no git home)");
   if (publish && !taken.publishReads) return refuse(`a publish's reads before the claim weren't made for ${id}, or found something in its way: no run on it`);
   const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero);
-  if (heldBy) return refuse(heldBy);
+  // A claim token that can't be read holds every run, not this ticket alone (cut 3c-2b review pass 2).
+  if (heldBy) return refuse(heldBy, listTokens(claimsDir(io.runnerDir)).unreadable.length ? "run" : "ticket");
   const mine = zero.reports.filter((p) => p.ticket === id && p.kind !== "finished");
   if (mine.length) {
     const again = await ticketNow(gql, id);
-    if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick` };
+    // Gone (deleted, moved to another team) is Linear's answer, about this ticket alone; a rate limit is said apart (cut
+    // 3c-2b review pass 3).
+    if (!again.ok && again.gone) return refuse(`step 0 reported an earlier run of ${id}, and ${id} is gone from Linear now (${mask(again.detail)}): this run doesn't go on it`, "ticket");
+    if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`, scope: "ticket", ...(again.limited ? { limited: true } : {}), ...(again.refused ? { answered: true } : {}) };
     const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : !again.labelIds.includes(board.readyLabelId) ? `it is no longer labelled ${READY_LABEL}` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : again.assignee || again.delegate ? "it is assigned or delegated to someone now" : null;
-    if (why) return refuse(`step 0 reported an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`);
+    if (why) return refuse(`step 0 reported an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`, "ticket");
   }
 
   const keyFile = join(io.runnerDir, "anthropic.key");

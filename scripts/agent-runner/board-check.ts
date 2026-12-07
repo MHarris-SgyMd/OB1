@@ -8,8 +8,8 @@
  *   bun scripts/agent-runner/board-check.ts --self-check
  */
 
-import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { BACKLOG, IN_PROGRESS, comment, handBack, moveToInProgress } from "./board.ts";
+import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
+import { BACKLOG, IN_PROGRESS, comment, handBack, linearRefused, moveToInProgress, ticketNow } from "./board.ts";
 import type { Config } from "./facts.ts";
 
 const CFG = { team: "SMD" } as unknown as Config;
@@ -166,6 +166,19 @@ export async function selfCheck(): Promise<number> {
     const outage = stub({ gqlError: "rate limited" });
     const rOut = await comment(outage.gql, "SMD-9", "x");
     ok(rOut.ok === false && rOut.detail.includes("failed"), "a GraphQL error is caught as a failed comment, not thrown");
+  });
+
+  await section("linearRefused: Linear answering though not as asked, told from Linear not answering (SMD-4087 cut 3c-2b)", async () => {
+    const refusals = ["Linear returned HTTP 401 Unauthorized: x", "Linear returned HTTP 400 Bad Request: x", "Linear answered HTTP 301, redirecting to x: a redirect is never followed (SMD-2908)", "Linear GraphQL error: no such field", "Linear returned no data and no errors, which should not happen.", "Linear has 0 initiatives of the configured name, not one", "team SMD has 2 labels named agent-ready, not one (SMD-4086 makes it)", "more than 500 labelled tickets: the dry run reads no further"];
+    ok(refusals.every((m) => linearRefused(new Error(m))), "a 4xx, a redirect, a GraphQL error, no data, and a board answered that can't be read are refusals");
+    const downs = ["Linear returned HTTP 500 Internal Server Error: x", "Linear returned HTTP 503 Service Unavailable: x", "Linear returned HTTP 408 Request Timeout: x", "fetch failed", "The operation timed out.", "JSON Parse error: Unexpected identifier"];
+    ok(downs.every((m) => !linearRefused(new Error(m))), "a 5xx, a 408, no answer, a timeout and a body that isn't JSON are Linear not answering");
+    ok(!linearRefused(new LinearRateLimited("Linear returned HTTP 429 Too Many Requests, rate-limited: x", null)), "a rate limit is neither: isRateLimited tells it");
+    const threw = (e: Error): Gql => (async () => { throw e; }) as unknown as Gql;
+    const refused = await ticketNow(threw(new Error("Linear returned HTTP 401 Unauthorized: x")), "SMD-9");
+    const limited = await ticketNow(threw(new LinearRateLimited("Linear returned HTTP 429, rate-limited: x", null)), "SMD-9");
+    const down = await ticketNow(threw(new Error("Linear returned HTTP 502 Bad Gateway: x")), "SMD-9");
+    ok(!refused.ok && refused.refused === true && !refused.limited && !limited.ok && limited.limited === true && !limited.refused && !down.ok && !down.refused && !down.limited && !down.gone, "ticketNow says a refusal, a rate limit and Linear not answering apart");
   });
 
   console.log(`${passed} passed, ${failed} failed`);

@@ -373,6 +373,15 @@ jobs:
       # directory, caffeinate stood in for. No key, no network, no signal.
       - name: The agent runner's gates
         run: bun scripts/agent-runner/gates-check.ts --self-check
+      # SMD-4087 cut 3c-2b: the schedule's tick (tick.ts) end to end over
+      # stubs — the tick lock, caffeinate and the bare repository's lock
+      # held and let go, step 0 once, the gates refusing quietly, GitHub or
+      # Linear not answering with the gates open counted as outages (three in
+      # a row turning the kill switch on), and one run a tick, another key's
+      # claim sending it to the next candidate. runTaken is stood in for: no
+      # session, no claim, no key, no network, no signal.
+      - name: The agent runner's tick
+        run: bun scripts/agent-runner/tick-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
