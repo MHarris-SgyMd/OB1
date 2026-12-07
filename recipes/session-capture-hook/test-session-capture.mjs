@@ -1248,11 +1248,10 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     // The password ends at its first `@`, and one with no `/` where it did on main: at its last `@` before a `/`.
     ["redis://u:ab1/x@db/y@z", `redis://u:${UP4718}@db/y@z`], ["postgres://u:pw1234@db/x@y", `postgres://u:${UP4718}@db/x@y`],
     ["redis://u:p@ss@host", `redis://u:${UP4718}@host`],
-    // Not a password: up to five digits before a path's `/` (`8080/path`, `3000/@alice`), an empty port before a path with
-    // no digit (`/path`), an IPv6
-    // host, a path with no `:` before it, nine `/`, a `:` in a password with a `/`, no host after the `@`, under four
-    // characters, and no digit, `+` or `=`. One ending in `/`, as one unpadded password in 64 does, is read (review
-    // pass 2).
+    // Not a password: up to five digits before a path's `/` (`8080/path`, `3000/@alice`), an empty port before a path
+    // with no digit (`/path`), an IPv6 host, a path with no `:` before it, nine `/`, a `:` in a password with a `/`, no
+    // host after the `@`, under four characters, and no digit, `+` or `=`. One ending in `/`, as one unpadded password
+    // in 64 does, is read (review pass 2).
     ["http://host:8080/path@x", null], ["https://h/a/b@c", null], ["http://localhost:3000/@alice", null], ["http://host:/path@x", null],
     ["file://C:/Users/x@y", null], ["http://[::1]:8080/a@b", null], ["http://[2001:db8::1]:80/a@b", null], ["redis://u:1234/abcd@cache", null],
     ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr/st@h", null], ["redis://u:ab/c:d9@h", null], ["redis://u:ab+c/d9Qz==@)", null], ["redis://u:a/b@c", null], ["redis://u:a/1@c", null],
@@ -1270,9 +1269,9 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ["open file://C:/Users/dev/proj2/assets/icon@3x.png", null], ["file://D:/data/v2/logo@2x.png", null], ["redis://u:ab+c/d9Qz==@ cache", null],
     ["const url = 'postgres://app:Xy7/kQ2+mZ9=@' + host;", `const url = 'postgres://app:${UP4718}@' + host;`], ["redis://u:ab+c/d9Qz==@`cache`", `redis://u:${UP4718}@\`cache\``],
     ["redis://u:ab+c/d9Qz==@\ncache", `redis://u:${UP4718}@\ncache`], ["redis://C:/abc+d9Qz==@cache", `redis://C:${UP4718}@cache`],
-    // Review pass 3: a five-digit port, a dotted part, and each character that may not follow the `@` (white space but a
-    // line break, a closing bracket, `,`, `;`, a second `@`, and their fullwidth forms) leave a text whole; a password of
-    // four characters with a `/` is read.
+    // Review pass 3: a five-digit port, a dotted part, and each character that may not follow the `@` (white space but
+    // `\r` or `\n`, a closing bracket, `,`, `;`, a second `@`, and their fullwidth forms) leave a text whole; a
+    // password of four characters with a `/` is read.
     ["http://localhost:50051/v1/users/@me", null], ["ssh://github.com:org/repo2.git@v1", null], ["redis://u:ab/1@h", `redis://u:${UP4718}@h`],
     // Review pass 4: a `+` or an `=` stands for the digit, `_` and `-` are a part's, and an `@` before `\r\n` or a
     // byte-order mark is a password's.
@@ -1283,10 +1282,10 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     ...["\t", "]", "}", ">", ",", ";", "@", "\u00a0", "\u2009", "\u3000", "\uff09", "\uff3d", "\uff5d", "\uff1e", "\uff0c", "\uff1b", "\uff20"].map((c) => [`redis://u:Xy7/kQ2+mZ9=@${c}cache`, null]),
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text, { softWrap }).length === 0; }) }));
   assert(urls4864.every((x) => x.ok), `a URL's password with a \`/\` in it is blanked whole, one starting with \`/\`, one before libpq's empty host and one before a quote, a backtick or a line break too, and one ending in \`;:\` or \`).\` with its ending, each text then clean in both views; one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a five-digit port, a dotted part, each character that may not follow the \`@\` and a password of three characters are unchanged (SMD-4864) (${JSON.stringify(urls4864.filter((x) => !x.ok).map((x) => x.t))})`);
-  // The slashed password reads at most nine parts, none holding a `:`, so a start never reads on into the next URL: 400 KB
-  // of URLs whose password has a `/` and no `@`, of such URLs 1,000 characters apart, of a `/` before an `@`, or one
-  // start before 400 KB of base64 (review pass 1), is read by the rule in under 50 ms, and the password after it found
-  // at its offset.
+  // The slashed password reads at most nine parts, none holding a `:`, so a start never reads on into the next
+  // URL: 400 KB of URLs whose password has a `/` and no `@`, of such URLs 1,000 characters apart, of a `/` before
+  // an `@`, or one start before 400 KB of base64 (review pass 1), is read by the rule in under 50 ms, and the
+  // password after it found at its offset.
   const long4864 = [];
   for (const [shape, make] of [["x://u:Ab+9/", () => fill4768(() => "x://u:Ab+9/")], ["x://u:Ab+9/a…", () => fill4768(() => "x://u:Ab+9/" + "a".repeat(1000))], ["x://u:a1/@b ", () => fill4768(() => "x://u:a1/@b ")], ["x://u: Ab+9…", () => "x://u:" + fill4768(() => "Ab+9")]]) {
     const t = make() + " redis://u:ab+c/d9Qz==@cache:6379 end";
@@ -1638,7 +1637,7 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   assert(nouser.code === 0 && nouser.payloadPath && nouser.payload.text.includes("redis://:[redacted:url with a password]@cache:6379/0") && nouser.payload.text.includes("rediss://:[redacted:url with a password]@host:6380/0") && !/zq8pw1234|Kp7mWq2z9/.test(nouser.payload.text),
     `a URL's password with no user is blanked in the prompt and the outcome, and the summary sent (SMD-4718) (${nouser.message.slice(0, 80)})`);
   if (nouser.payloadPath) unlinkSync(nouser.payloadPath);
-  // SMD-4864: a URL's password with a `/` in it, in a prompt, and one ending in `;:`, in the outcome, are blanked whole.
+  // SMD-4864: a URL's password with a `/`, in a prompt, and one ending in `;:`, in the outcome, are blanked whole.
   writeFileSync(join(TMP, "slash.jsonl"), [user("connect to redis://u:ab+c/d9Qz==@cache:6379 now", { origin: { kind: "human" } }), assistant([{ type: "text", text: "it answers at redis://u:zq8pw;:@cache too" }])].join("\n"));
   const slash = prepare({ ...base, session_id: "s-slash", transcript_path: join(TMP, "slash.jsonl") });
   assert(slash.code === 0 && slash.payloadPath && slash.payload.text.includes("redis://u:[redacted:url with a password]@cache:6379") && slash.payload.text.includes("redis://u:[redacted:url with a password]@cache too") && !/d9Qz|ab\+c|zq8pw|;:@/.test(slash.payload.text),

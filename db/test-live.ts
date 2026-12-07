@@ -39401,9 +39401,9 @@ if (want("51")) {
       }
       assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the copied URL rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4718) (${JSON.stringify(long4718)})`);
       // SMD-4864, as the hook's suite reads it: a URL's password with a `/` in it (`openssl rand -base64` makes one)
-      // restricts its text, where it was standard. A port's or an IPv6 host's path, the port a placeholder or `PORT` too,
-      // nine `/`, a `:` beside a `/`, no host after the `@`, no digit, `+` or `=` and a password of three characters are
-      // none; one ending in `/` is read (review pass 2).
+      // restricts its text, where it was standard. A port's or an IPv6 host's path, the port a placeholder or `PORT`
+      // too, nine `/`, a `:` beside a `/`, no host after the `@`, no digit, `+` or `=` and a password of three
+      // characters are none; one ending in `/` is read (review pass 2).
       const urls4864: [string, string][] = [
         ["redis://u:ab+c/d9Qz==@cache:6379", "restricted"], ["postgres://app:Xy7/kQ2+mZ9=@db/x", "restricted"], ["redis://:ab+c/d9Qz==@cache", "restricted"],
         ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr@h", "restricted"],
@@ -39423,8 +39423,8 @@ if (want("51")) {
         ["curl http://localhost:PORT/api/v1/users/jane@example.com", "standard"], ["http://host:port/v1@x", "standard"], ["http://HOST:PORT/img/v2/logo@2x.png", "standard"],
         ["open file://C:/Users/dev/proj2/assets/icon@3x.png", "standard"], ["file://D:/data/v2/logo@2x.png", "standard"], ["redis://u:ab+c/d9Qz==@ cache", "standard"],
         ["const url = 'postgres://app:Xy7/kQ2+mZ9=@' + host;", "restricted"], ["redis://u:ab+c/d9Qz==@\ncache", "restricted"], ["redis://C:/abc+d9Qz==@cache", "restricted"],
-        // Review pass 3: a five-digit port and a dotted part are none, nor is any character that may not follow the `@`,
-        // which the brain reads after its fold as the hook reads it before; four characters with a `/` read.
+        // Review pass 3: a five-digit port and a dotted part are none, nor is any character that may not follow the
+        // `@`, which the brain reads after its fold as the hook reads it before; four characters with a `/` read.
         ["http://localhost:50051/v1/users/@me", "standard"], ["ssh://github.com:org/repo2.git@v1", "standard"], ["redis://u:ab/1@h", "restricted"],
         // Review pass 4: `+` or `=` for the digit, `_` and `-` in a part, `\r\n` or a byte-order mark after the `@`.
         ["redis://u:ab+c/dQzx@cache", "restricted"], ["redis://u:abc/dQz==@cache", "restricted"], ["redis://u:ab_c/d9-Qz@cache", "restricted"],
@@ -39432,13 +39432,15 @@ if (want("51")) {
         ...["\t", "]", "}", ">", ",", ";", "@", "\u00a0", "\u2009", "\u3000", "\uff09", "\uff3d", "\uff5d", "\uff1e", "\uff0c", "\uff1b", "\uff20"].map((c): [string, string] => [`redis://u:Xy7/kQ2+mZ9=@${c}cache`, "standard"]),
       ];
       const misread4864 = urls4864.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
-      // …and the copied rule ends a password with a `/` at the first `@` a host follows, and one with none where it did.
+      // …and the copied rule ends a password with a `/` at its first `@`, which a host must follow,
+      // and one with none where it did.
       const span4864 = (t: string) => new RegExp(source4718, "di").exec(t)?.indices?.groups?.v?.join();
       const own4864 = urls4864.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password")
         && span4864("redis://u:ab1/x@db/y@z") === "10,15" && span4864("postgres://u:pw1234@db/x@y") === "13,19" && span4864("redis://u:p@ss@host") === "10,14";
       assert(misread4864.length === 0 && own4864, `a URL's password with a \`/\` in it restricts its text by the copied URL rule, one starting with \`/\`, one before libpq's empty host and one before a quote or a line break too, ending at its first \`@\`, and one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a five-digit port, a dotted part, each character that may not follow the \`@\` and a password of three characters name none (SMD-4864) (${JSON.stringify(misread4864)})`);
-      // 400 KB of URLs whose password has a `/` and no `@`, of them 1,000 characters apart, of a `/` before an `@`, or
-      // one start before 400 KB of base64 (review pass 1), then a URL's password with a `/`: read as SMD-4718's shapes are.
+      // 400 KB of URLs whose password has a `/` and no `@`, of them 1,000 characters apart, of a `/`
+      // before an `@`, or one start before 400 KB of base64 (review pass 1), then a URL's password with a
+      // `/`: read as SMD-4718's shapes are.
       const long4864: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
       for (const [unit, make] of [["x://u:Ab+9/", () => fill4768(() => "x://u:Ab+9/")], ["x://u:Ab+9/a…", () => fill4768(() => "x://u:Ab+9/" + "a".repeat(1000))], ["x://u:a1/@b ", () => fill4768(() => "x://u:a1/@b ")], ["x://u: Ab+9…", () => "x://u:" + fill4768(() => "Ab+9")]] as const) {
         const text = make() + " redis://u:ab+c/d9Qz==@cache:6379 end";
