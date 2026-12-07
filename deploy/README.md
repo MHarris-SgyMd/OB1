@@ -1102,7 +1102,7 @@ network of its own, `postgres-port`, for its loopback port, and
 | `orchestration-runner` (`--profile orchestration`) | `orchestration-runner:8090` on `egress`, which n8n's import templates dial with `OB1_RUNNER_KEY`; it dials `postgres:5432` on `data` as its own role, `ob1_orchestration_runner`, and the model provider, and for a live-API emitter the hosts its pipeline names. Its emitters dial nothing (SMD-2289) | Nothing | Nothing |
 | `lgtm` (`--profile observability`) | `lgtm.ob1.internal` on the `mesh` network: the MCP server and the REST core send their OTLP to `:4318` there, and with `compose.grafana-public.yaml` the proxy dials its Grafana at `:3000` for `/grafana`. On the internal `telemetry` network its collector scrapes `pg-exporter` every 30 s. Its Prometheus, Tempo, Loki and Pyroscope listen on its own loopback. It dials nothing else by itself — a data source its admin adds reaches any name on `mesh` or `telemetry` ("The observability profile" below) — and shares no network with Postgres or the model providers | Nothing by default. `compose.grafana-port.yaml` publishes its Grafana on `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`, an origin of its own; `compose.grafana-public.yaml` routes `/grafana` on the proxy's port | Grafana's own sign-in, anonymous access off: through a TLS proxy to the loopback port (`GRAFANA_ORIGIN` its https origin), or at `/grafana` with `compose.grafana-public.yaml`, which shares the stack's origin ("The observability profile" below) |
 | `pg-exporter` (`--profile observability`) | `pg-exporter.ob1.internal:9187` on the internal `telemetry` network, where lgtm's collector scrapes it at `/cgi-bin/metrics`, the one path that answers; nothing on `data` reaches that port, and the exporter itself listens on the container's loopback (SMD-3023). It dials `postgres:5432` on `data` as `ob1_monitor` (a member of `pg_monitor` alone). It shares no network with the model providers or the mesh | Nothing | Nothing |
-| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
+| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3), and which the MCP server is to ask of ended grants (SMD-4493; nothing asks it yet); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
 
 A canary stood beside this
 stack (`deploy/canary.sh`, "A canary beside the stack" below) is this file
@@ -5392,7 +5392,9 @@ the confidential `gui` client, code and PKCE with a refresh token, with
 `OB1_AUTH_SECRET_GUI` (SMD-3307, `dashboard/README.md`), and lists and
 revokes grants on its page of grants through the server's admin listener:
 port 3001 on the mesh, which no proxy rule routes to, taking the `gui`
-client's credentials alone (`auth/admin.ts`). The
+client's credentials and no other's for the page's two routes
+(`auth/admin.ts`). The listener has one more route, which takes the MCP
+server's credentials instead: the question of ended grants, below. The
 MCP server sends clients to it (SMD-2382): at the public origin, while
 this server answers its probe on the mesh, it serves the protected-resource
 document and answers a keyless `/mcp` with the 401 challenge naming it.
@@ -5428,8 +5430,25 @@ grant <id> of client "<client>" ended by the server: an authorization code of it
 
 The operator GUI's own sign-outs are listed as any client's are. A grant that
 lapses at its 30 days is not listed, and neither is one ended while an `auth`
-built before the list ran. No setting governs the list, and nothing asks it
-yet: the route the MCP server is to ask is not built.
+built before the list ran. No setting governs the list.
+
+The admin listener answers one question of the list (SMD-4493,
+`auth/admin.ts`): `POST /ended-grants`, with a JSON body `{"digests": [...]}`
+of up to 256 digests, says of each whether its grant is listed now:
+`{"grants": [{"digest": "…", "listed": true}, …]}`. It says listed or not, and
+nothing of how a grant ended, when, or whose it was. A grant that was never
+ended, one signed out of less than 600 s ago, and one whose 30 days are over
+are all not listed. The route only reads. It takes the credentials of a
+tier's MCP server and no other's: the `mcp` client's, with
+`OB1_AUTH_SECRET_MCP`, and `mcp-canary`'s and `mcp-working`'s where
+`OB1_AUTH_TIERS` names those tiers. The GUI's credentials are refused there,
+as the MCP server's are on the page of grants' routes. A credential the
+listener refuses counts toward its limit, twenty failures from one address in
+15 minutes, after which that address is answered 429 for the rest of them; a
+question it refuses for its shape (400, or 413 past 16 KiB) does not. No
+setting governs the route, and nothing asks it yet: the MCP server is to ask
+it of the grants its listen streams are held under and end a listed grant's
+streams, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
 If the list cannot be written as a grant ends (the store's disk full, or its
 file damaged), the log says so with the grant's id:

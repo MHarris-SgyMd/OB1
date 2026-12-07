@@ -5040,7 +5040,16 @@ jobs:
       # prints the entries and no token). The server's log has a line for
       # each, naming its client and the grant's id. Then the server is
       # restarted, and each entry is as it was, the sign-out's still not
-      # listed (--ended).
+      # listed (--ended). The listener's route for the MCP servers (SMD-4493
+      # PR 4b-3; `POST /ended-grants`, admin.ts): --admin holds who is
+      # admitted there and what a question may be, the MCP server's own
+      # container is answered at it on the mesh with its own secret, the REST
+      # core with none is not, and the proxy routes nothing to it; and
+      # --end-grants and --ended ask it of the four grants, before their
+      # ends, after them and after the restart, and hold its answers to the
+      # list's; and ten of --admin-lockout's 20 wrong secrets are the `mcp`
+      # client's at the route, where the address turned away is turned away
+      # too.
       - name: The operator GUI signs in through the authorization server
         working-directory: deploy
         run: |
@@ -5055,6 +5064,9 @@ jobs:
           [ "$(auth exec -T api bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/grants"); console.log(r.status)')" = 401 ] || { echo "the admin listener did not answer the REST core on the mesh with 401 without the GUI's credentials" >&2; exit 1; }
           [ "$(auth exec -T forwarder bun -e 'fetch("http://auth.ob1.internal.:3001/grants", { signal: AbortSignal.timeout(3000) }).then((r) => console.log(r.status), () => console.log("unreachable"))')" = unreachable ] || { echo "the forwarder, off the mesh, reached the admin listener" >&2; exit 1; }
           [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8010/grants)" = 404 ] || { echo "the proxy routes /grants somewhere" >&2; exit 1; }
+          [ "$(auth exec -T mcp bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/ended-grants", { method: "POST", headers: { authorization: "Basic " + btoa("mcp:" + encodeURIComponent(process.env.OB1_AUTH_SECRET_MCP ?? "")) }, body: JSON.stringify({ digests: [] }) }); console.log(r.status, await r.text())')" = '200 {"grants":[]}' ] || { echo "the admin listener did not answer the MCP server, on the mesh with its own client's secret, at its route of ended grants" >&2; exit 1; }
+          [ "$(auth exec -T api bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/ended-grants", { method: "POST", body: JSON.stringify({ digests: [] }) }); console.log(r.status)')" = 401 ] || { echo "the admin listener answered the REST core at the route of ended grants with no credentials" >&2; exit 1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST http://127.0.0.1:8010/ended-grants)" = 404 ] || { echo "the proxy routes /ended-grants somewhere" >&2; exit 1; }
           held=$(mktemp)
           ( umask 077; auth exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > "$held" )
           (cd ../dashboard && bun smoke-oauth.ts --url http://127.0.0.1:8010/dashboard --origin https://brain.example.test --revoke-client "$(jq -r .client_id "$held")")

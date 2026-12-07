@@ -393,7 +393,7 @@ const EXEMPT: Record<string, Record<string, [number, string]>> = {
   },
   "store.ts": {
     transaction: [3, "bun:sqlite wraps the purge, a grant's revocation and the library's end of a grant (SMD-4493) in a transaction each, which the store runs in line"],
-    assign: [8, "the adapter's factory and its methods: the provider calls them inside its request handling, and server.ts calls close, countClients, purge, grants and dropGrant itself, in line; listed and ended, the list of ended grants' two reads (SMD-4493), are called in line too, by the restart check today"],
+    assign: [8, "the adapter's factory and its methods: the provider calls them inside its request handling, and server.ts calls close, countClients, purge, grants, dropGrant and listed itself, in line, listed through the admin listener's route (SMD-4493; admin.ts endedGrants, which catches its throw); ended, the list of ended grants' other read, is called in line too, by the restart check alone"],
   },
   "fetch-guard.ts": {
     reject: [2, "a promise's reject, which cannot throw"],

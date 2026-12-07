@@ -65,13 +65,21 @@
  * the container's environment) and holds both access tokens to it: each
  * names the grant by the SHA-256 of that id, as base64url, and neither
  * carries the id (SMD-4493). That read is from 127.0.0.1, the address
- * `--admin` dials, and each `--admin` run counts five failures toward
- * that address's 20 in 15 minutes. So four `--admin` runs on one server
- * with no restart between reach the limit: the fourth is turned away
- * (429), and so is a `--hold-grant` after it. `--admin` holds the admin
- * listener (admin.ts, on 3001) to its rules: no credential, another
- * client's own and a wrong secret are 401, the GUI's lists the grants, and the
- * routes refuse other methods and shapes. `--refused` refreshes with the held
+ * `--admin` dials, and each `--admin` run counts eight failures toward
+ * that address's 20 in 15 minutes (nine on a stack with a second tier). So
+ * three `--admin` runs on one server with no restart between reach the
+ * limit: the third is turned away (429), and so is a `--hold-grant` after
+ * it. `--admin` holds the admin listener (admin.ts, on 3001) to its rules:
+ * no credential, another client's own and a wrong secret are 401, the GUI's
+ * lists the grants, and the routes refuse other methods and shapes. And the
+ * MCP servers' route there, `POST /ended-grants` (SMD-4493): no credential,
+ * the GUI's own and a wrong secret are 401, in the words the page of grants'
+ * 401 has; the `mcp` client's is answered, each digest asked given back in
+ * the order asked, and so is another tier's client's where the stack has
+ * that tier; a question of another shape or of more than 256 digests is 400
+ * and names nothing it was sent; a body of 16 KiB is read and one a byte
+ * larger is 413; and 21 refused questions, one more than the failure limit,
+ * leave the address answered. `--refused` refreshes with the held
  * token and passes only on 400 `invalid_grant`, which the grant's revocation
  * makes. `--admin-lockout` dials the container's own address (its first
  * non-loopback interface, on the mesh or on auth-egress: the listener is on
@@ -79,8 +87,12 @@
  * nor --hold-grant's read has used: 20
  * wrong secrets each 401, the 21st 429 with a Retry-After, and the GUI's own
  * credentials from that address 429 too — the failure limit, 20 in the window
- * (review passes 1 and 2). It leaves that address locked out for the window;
- * nothing else dials it.
+ * (review passes 1 and 2). Ten of the 20 are the `mcp` client's wrong secrets
+ * at the MCP servers' route, which answered that client from this address
+ * before them and answers it 429 after: a credential refused there is one of
+ * the address's 20, and an address turned away is turned away there too
+ * (SMD-4493). It leaves that address locked out for the window; nothing else
+ * dials it.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --end-grants > ended.json
  *   compose restart auth
@@ -102,13 +114,18 @@
  * not when the grant was made; listed from its end, or for the sign-out from
  * 600 s after it and so not listed yet; until 30 days after that. Each access
  * token lasts those 600 s. No grant has an entry before it is ended, and each
- * ended grant's row is gone from the page of grants. It prints the four
- * entries as JSON, each with the server's line its log must have for it, from
- * the grant's id on, for CI to look for. They hold no token. `--ended` reads
- * them back after a restart: each entry is as it was, and the list answers as
- * each one's times say, the sign-out's still not listed inside its 600 s. The
- * four ways' words, the 600 s and the 30 days are written out here, not
- * imported, as the claim's name is.
+ * ended grant's row is gone from the page of grants. The admin listener's
+ * route for the MCP servers (`POST /ended-grants`, asked as the `mcp` client,
+ * its secret from the container's environment) is asked of the four before
+ * any is ended, and says none is listed, and after, and says the three ended
+ * otherwise than by a sign-out are and the signed-out one is not. It prints
+ * the four entries as JSON, each with the server's line its log must have for
+ * it, from the grant's id on, for CI to look for. They hold no token.
+ * `--ended` reads them back after a restart: each entry is as it was, and the
+ * list answers as each one's times say, the sign-out's still not listed
+ * inside its 600 s; and the route, asked of the four, answers as their times
+ * say too. The four ways' words, the 600 s, the 30 days and the route's path
+ * and shapes are written out here, not imported, as the claim's name is.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { DEFAULT_DB } from "./config.ts";
@@ -130,6 +147,26 @@ function claimsOf(jwt: unknown): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The admin listener's route for an MCP server (admin.ts; SMD-4493): which of
+ * some grants are listed as ended, asked as the `mcp` client, the stable
+ * tier's MCP server. The path, the body's and the answer's shapes are written
+ * out here, not imported: they are what the MCP server is to send and read.
+ * `listed` is the answer's yes or no for each digest, in the order asked, or
+ * null where the answer is not a 200 of that shape for exactly those digests.
+ */
+async function askEnded(mcpSecret: string, digests: string[]): Promise<{ status: number; listed: boolean[] | null }> {
+  const r = await fetch("http://127.0.0.1:3001/ended-grants", {
+    method: "POST",
+    headers: { authorization: `Basic ${btoa(`mcp:${encodeURIComponent(mcpSecret)}`)}`, "content-type": "application/json" },
+    body: JSON.stringify({ digests }),
+  });
+  const body = (await r.json().catch(() => null)) as { grants?: unknown } | null;
+  const grants = body !== null && typeof body === "object" && Array.isArray(body.grants) ? (body.grants as { digest?: unknown; listed?: unknown }[]) : null;
+  const whole = r.status === 200 && grants !== null && grants.length === digests.length && grants.every((g, i) => g !== null && typeof g === "object" && g.digest === digests[i] && typeof g.listed === "boolean" && Object.keys(g).length === 2);
+  return { status: r.status, listed: whole ? grants!.map((g) => g.listed as boolean) : null };
 }
 
 if (process.argv.includes("--register")) {
@@ -507,6 +544,50 @@ if (process.argv.includes("--register")) {
   rows.push(["a revoke by GET is 405, naming POST", byGet.status === 405 && byGet.allow === "POST"]);
   rows.push(["a revoke of no live grant is 404", (await call("/grants/no-such-grant/revoke", { method: "POST", headers: { authorization: gui } })).status === 404]);
   rows.push(["an unknown path is 404", (await call("/auth/token", { headers: { authorization: gui } })).status === 404]);
+
+  // The MCP servers' route (SMD-4493): the exchange clients' credentials and no other's, and the question's shape.
+  const mcp = basic("mcp", mcpSecret);
+  const raw = (path: string, init: RequestInit) => fetch(`${ADMIN}${path}`, init).then(async (r) => ({ status: r.status, allow: r.headers.get("allow"), text: await r.text() }));
+  const question = (body: string, authorization: string | null = mcp) => raw("/ended-grants", { method: "POST", headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) }, body });
+  // Digests no grant has: of ids this run makes up.
+  const made = (n: number) => Array.from({ length: n }, () => createHash("sha256").update(randomBytes(32)).digest("base64url"));
+  const [one, other] = made(2);
+  const bare = await question(JSON.stringify({ digests: [one] }), null);
+  rows.push(["the route of ended grants with no credential is 401, in the words the page of grants' 401 has", bare.status === 401 && bare.text === JSON.stringify(none.body)]);
+  rows.push(["the GUI's own credentials are 401 there", (await question(JSON.stringify({ digests: [one] }), gui)).status === 401]);
+  rows.push(["the MCP service's id with a wrong secret is 401 there", (await question(JSON.stringify({ digests: [one] }), basic("mcp", `${mcpSecret}x`))).status === 401]);
+  const unknown = await askEnded(mcpSecret, [one, other, one]);
+  rows.push(["the MCP service's credentials are answered there: each digest asked, in the order asked, a grant never ended not listed", unknown.status === 200 && unknown.listed?.join() === "false,false,false"]);
+  // Another tier's MCP server, where this stack has one: its own client, with its own secret.
+  for (const [id, secret] of [["mcp-canary", process.env.OB1_AUTH_SECRET_MCP_CANARY], ["mcp-working", process.env.OB1_AUTH_SECRET_MCP_WORKING]] as const) {
+    if (!secret || !(process.env.OB1_AUTH_TIERS ?? "").split(",").some((t) => `mcp-${t.trim()}` === id)) continue;
+    rows.push([`${id}'s credentials are answered there too, and not with the stable tier's secret`, (await question(JSON.stringify({ digests: [one] }), basic(id, secret))).status === 200 && (await question(JSON.stringify({ digests: [one] }), basic(id, mcpSecret))).status === 401]);
+  }
+  const none0 = await askEnded(mcpSecret, []);
+  rows.push(["a question of no digest is answered with none", none0.status === 200 && none0.listed?.length === 0]);
+  const byGetEnded = await raw("/ended-grants", { headers: { authorization: mcp } });
+  rows.push(["the route by GET is 405, naming POST", byGetEnded.status === 405 && byGetEnded.allow === "POST"]);
+  const refusals: [string, string][] = [
+    ["not JSON", "digests"],
+    ["no body", ""],
+    ["a list, not an object", JSON.stringify([one])],
+    ["no list at digests", JSON.stringify({ digests: one })],
+    ["a digest cut short", JSON.stringify({ digests: [one, other.slice(1)] })],
+    ["43 characters whose last is not one a digest ends in", JSON.stringify({ digests: [`${one.slice(0, 42)}B`] })],
+    ["257 digests", JSON.stringify({ digests: made(257) })],
+  ];
+  for (const [what, body] of refusals) {
+    const r = await question(body);
+    rows.push([`a question that is ${what} is 400, and says nothing of what it was sent`, r.status === 400 && r.text.includes('"invalid_request"') && !r.text.includes(one) && !r.text.includes(other.slice(1))]);
+  }
+  rows.push(["256 digests are a question", (await askEnded(mcpSecret, made(256))).listed?.length === 256]);
+  // A body of exactly the bound, 16 KiB, and one byte more: the member beside `digests` is not read, and pads it.
+  const padded = (bytes: number) => JSON.stringify({ digests: [one], pad: "x".repeat(bytes - JSON.stringify({ digests: [one], pad: "" }).length) });
+  rows.push(["a body of 16 KiB is read, and one a byte larger is 413", (await question(padded(16 * 1024))).status === 200 && (await question(padded(16 * 1024 + 1))).status === 413]);
+  // A refused question is no failed authentication: more of them than the failure limit, and the address is still answered.
+  const refusedOver = await Promise.all(Array.from({ length: 21 }, () => question("{")));
+  rows.push(["21 refused questions, past the limit of 20 failures, are each 400, and the next question is answered", refusedOver.every((r) => r.status === 400) && (await askEnded(mcpSecret, [one])).status === 200]);
+
   const bad = rows.filter(([, ok]) => !ok).map(([name]) => name);
   if (bad.length) {
     console.error(`the admin listener: ${bad.join("; ")} — does not hold`);
@@ -515,32 +596,39 @@ if (process.argv.includes("--register")) {
   console.log(`the admin listener: ${rows.length} rules hold (${listed.body?.grants?.length} grant(s) listed)`);
 } else if (process.argv.includes("--admin-lockout")) {
   const guiSecret = process.env.OB1_AUTH_SECRET_GUI ?? "";
+  const mcpSecret = process.env.OB1_AUTH_SECRET_MCP ?? "";
   // The container's own address on its networks: a source no other mode uses, so its count starts at none.
   const own = Object.values((await import("node:os")).networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
-  if (!guiSecret || !own) {
-    console.error(`--admin-lockout needs OB1_AUTH_SECRET_GUI in its environment and an address of its own (${own ?? "none found"})`);
+  if (!guiSecret || !mcpSecret || !own) {
+    console.error(`--admin-lockout needs OB1_AUTH_SECRET_GUI and OB1_AUTH_SECRET_MCP in its environment and an address of its own (${own ?? "none found"})`);
     process.exit(2);
   }
-  const at = (secret: string) => fetch(`http://${own}:3001/grants`, { headers: { authorization: `Basic ${btoa(`gui:${encodeURIComponent(secret)}`)}` } }).then(async (r) => {
+  const answered = async (r: Response) => {
     await r.body?.cancel();
     return { status: r.status, retry: r.headers.get("retry-after") };
-  });
+  };
+  const at = (secret: string) => fetch(`http://${own}:3001/grants`, { headers: { authorization: `Basic ${btoa(`gui:${encodeURIComponent(secret)}`)}` } }).then(answered);
+  // The MCP servers' route (SMD-4493): a credential refused there is one of the address's 20, and the address turned away is turned away there too.
+  const atRoute = (secret: string) => fetch(`http://${own}:3001/ended-grants`, { method: "POST", headers: { authorization: `Basic ${btoa(`mcp:${encodeURIComponent(secret)}`)}` }, body: JSON.stringify({ digests: [] }) }).then(answered);
+  const before = await atRoute(mcpSecret);
   const refused: number[] = [];
-  for (let i = 0; i < 20; i++) refused.push((await at(`${guiSecret}-wrong-${i}`)).status);
+  for (let i = 0; i < 10; i++) refused.push((await at(`${guiSecret}-wrong-${i}`)).status, (await atRoute(`${mcpSecret}-wrong-${i}`)).status);
   const past = await at(`${guiSecret}-wrong`);
   const right = await at(guiSecret);
-  const holds = refused.every((c) => c === 401) && past.status === 429 && Number(past.retry) > 0 && right.status === 429;
+  const rightAtRoute = await atRoute(mcpSecret);
+  const holds = before.status === 200 && refused.every((c) => c === 401) && past.status === 429 && Number(past.retry) > 0 && right.status === 429 && rightAtRoute.status === 429;
   if (!holds) {
-    console.error(`the admin listener's failure limit from ${own}: 20 wrong secrets answered ${[...new Set(refused)].join("/")}, the 21st ${past.status} (Retry-After ${past.retry ?? "none"}), the right one after them ${right.status}: not 401 x20, then 429 for the address`);
+    console.error(`the admin listener's failure limit from ${own}: the MCP service's question before any failure answered ${before.status}; 20 wrong secrets, 10 the GUI's on the page of grants and 10 the MCP service's at its route, answered ${[...new Set(refused)].join("/")}, the 21st ${past.status} (Retry-After ${past.retry ?? "none"}), the GUI's right one after them ${right.status} and the MCP service's right one at its route ${rightAtRoute.status}: not 200, 401 x20, then 429 for the address on both`);
     process.exit(1);
   }
-  console.log(`the admin listener: 20 wrong secrets 401, the 21st turned away (429, Retry-After ${past.retry} s), the GUI's own credentials from that address too`);
+  console.log(`the admin listener: 20 wrong secrets 401, 10 of them the MCP service's at its route, the 21st turned away (429, Retry-After ${past.retry} s), the GUI's own credentials from that address too, and the MCP service's own at its route`);
 } else if (process.argv.includes("--end-grants")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
   const origin = process.env.OB1_PUBLIC_ORIGIN ?? "";
   const guiSecret = process.env.OB1_AUTH_SECRET_GUI ?? "";
-  if (!password || !origin || !guiSecret) {
-    console.error("--end-grants needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_GUI in its environment");
+  const mcpSecret = process.env.OB1_AUTH_SECRET_MCP ?? "";
+  if (!password || !origin || !guiSecret || !mcpSecret) {
+    console.error("--end-grants needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN, OB1_AUTH_SECRET_GUI and OB1_AUTH_SECRET_MCP in its environment");
     process.exit(2);
   }
   const fail = (why: string): never => {
@@ -637,6 +725,9 @@ if (process.argv.includes("--register")) {
   try {
     const early = all.filter((d) => store.ended(d) !== null);
     if (early.length || store.listed(all).length) fail(`${early.length} of four live grants had an entry on the list of ended grants before any was ended, and ${store.listed(all).length} were listed`);
+    // The route the MCP server is to ask says the same of them, asked as the MCP server asks it.
+    const liveAsked = await askEnded(mcpSecret, all);
+    if (liveAsked.listed?.join() !== "false,false,false,false") fail(`asked of four live grants, the admin listener's route of ended grants answered ${liveAsked.status}${liveAsked.listed ? ` and said ${liveAsked.listed.filter(Boolean).length} of them listed` : ", not each digest asked with a yes or no"}`);
 
     // Each grant's id is the page of grants', found by the digest its token named it by.
     const basic = `Basic ${btoa(`gui:${encodeURIComponent(guiSecret)}`)}`;
@@ -710,31 +801,44 @@ if (process.argv.includes("--register")) {
     const listed = store.listed(all).sort().join();
     const want = [byOperator, byCode, byRefresh].map((g) => g.digest).sort().join();
     if (listed !== want) fail(`of the four ended grants the list answers ${listed.split(",").filter(Boolean).length} as listed${store.listed([bySignOut.digest]).length ? ", the signed-out one among them inside its 600 s" : ""}, not the three ended otherwise than by a sign-out`);
+    // And the route says so: asked in the order operator, code, refresh, sign-out, with the sign-out's digest again first.
+    const endedAsked = await askEnded(mcpSecret, [bySignOut.digest, ...all]);
+    if (endedAsked.listed?.join() !== "false,true,true,true,false") fail(`asked of the four ended grants, the signed-out one first and last, the admin listener's route of ended grants answered ${endedAsked.status}${endedAsked.listed ? ` and said listed: ${endedAsked.listed.join()}, not the three ended otherwise than by a sign-out alone` : ", not each digest asked with a yes or no"}`);
     console.log(JSON.stringify({ client_id, ended }));
   } finally {
     store.close();
   }
 } else if (process.argv.includes("--ended")) {
   const { ended } = JSON.parse(await Bun.stdin.text()) as { ended: { digest: string; way: string; endedAt: number; listedFrom: number; listedUntil: number; logged: string }[] };
+  const mcpSecret = process.env.OB1_AUTH_SECRET_MCP ?? "";
+  if (!mcpSecret) {
+    console.error("--ended needs OB1_AUTH_SECRET_MCP in its environment");
+    process.exit(2);
+  }
   const store = sqliteAdapter(process.env.OB1_AUTH_DB?.trim() || DEFAULT_DB);
   try {
     // The list reads the clock itself: this side reads it before and after, and takes either second's answer.
     const asked = Math.floor(Date.now() / 1000);
     const listed = new Set(store.listed(ended.map((e) => e.digest)));
     const now = Math.floor(Date.now() / 1000);
+    // The route the MCP server is to ask, asked of the same four after the restart, its clock read the same way.
+    const route = await askEnded(mcpSecret, ended.map((e) => e.digest));
+    const answered = Math.floor(Date.now() / 1000);
     const wrong: string[] = [];
-    for (const { logged: _, ...was } of ended) {
+    if (!route.listed) wrong.push(`the admin listener's route of ended grants answered ${route.status}, not each digest asked with a yes or no`);
+    for (const [i, { logged: _, ...was }] of ended.entries()) {
       const row = store.ended(was.digest);
       if (JSON.stringify(row) !== JSON.stringify(was)) wrong.push(`the entry of the grant ended by ${was.way} is ${row ? "changed" : "gone"}`);
       const dueAt = (t: number) => t >= was.listedFrom && t < was.listedUntil;
       if (listed.has(was.digest) !== dueAt(asked) && listed.has(was.digest) !== dueAt(now)) wrong.push(`the grant ended by ${was.way} is ${dueAt(now) ? "not listed, though its time has come" : `listed ${was.listedFrom - now} s before its time`}`);
+      if (route.listed && route.listed[i] !== dueAt(now) && route.listed[i] !== dueAt(answered)) wrong.push(`the route says the grant ended by ${was.way} is ${route.listed[i] ? `listed, ${was.listedFrom - answered} s before its time` : "not listed, though its time has come"}`);
     }
     if (ended.length !== 4 || wrong.length) {
       console.error(`the list of ended grants after the restart: ${wrong.join("; ") || `${ended.length} entries were handed in, not 4`}`);
       process.exit(1);
     }
     const pending = ended.filter((e) => now < e.listedFrom);
-    console.log(`the list of ended grants: 4 entries as they were before the restart, ${listed.size} listed${pending.map((e) => `, the one ended by ${e.way} due in ${e.listedFrom - now} s`).join("")}`);
+    console.log(`the list of ended grants: 4 entries as they were before the restart, ${listed.size} listed${pending.map((e) => `, the one ended by ${e.way} due in ${e.listedFrom - now} s`).join("")}; the admin listener's route says the same of each`);
   } finally {
     store.close();
   }

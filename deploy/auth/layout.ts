@@ -132,6 +132,14 @@ export function refreshTtl(iiat: number | undefined, now: number): number {
  */
 export const GRANT_CLAIM = "ob1_grant";
 export const grantDigest = (grantId: string) => createHash("sha256").update(grantId).digest("base64url");
+/**
+ * The shape of that value, and nothing shorter, longer or padded: 43
+ * characters of base64url, the last carrying the digest's last four bits and
+ * so one of sixteen. It is what the admin listener's route takes as a digest
+ * (admin.ts). A grant's own id is 43 characters of the same alphabet, so the
+ * shape does not tell a digest from an id.
+ */
+export const GRANT_DIGEST = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
 /**
  * An access token's lifetime, in seconds: every resource's, and the most an
