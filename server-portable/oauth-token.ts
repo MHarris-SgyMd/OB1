@@ -56,7 +56,7 @@ export const AUTH_JWKS_URL = "http://auth.ob1.internal.:3000/auth/jwks";
 /**
  * How long a read key set is used before it is read again, and how long the
  * keys read last go on serving once it is stale and reads fail: the authorization server's
- * access-token lifetime (deploy/auth/server.ts ACCESS_TTL), so a token issued
+ * access-token lifetime (deploy/auth/layout.ts ACCESS_TTL_S), so a token issued
  * before an outage is served to its end.
  */
 export const JWKS_CACHE_MAX_AGE_MS = 600_000;
