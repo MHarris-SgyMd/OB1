@@ -28,7 +28,7 @@
  * real publish wiring (the App's client, the reads before a publish) is live-run.ts's `--publish` (cut 3b-2b-2).
  */
 
-import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, releaseOf, writeToken, type ClaimReply } from "./claims.ts";
+import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, releaseOf, writeToken, type ClaimReply, type HeldBy } from "./claims.ts";
 import { comment, handBack, IN_PROGRESS, moveToInProgress } from "./board.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
@@ -116,11 +116,33 @@ export type LiveResult = {
   /** People-facing notes that are NOT retried — a failed move to In Progress, which a hand-back to Backlog supersedes, and a closed or handed-over run leaves to the person. A published run tries the move again and owes it instead. */
   notes: string[];
   detail: string;
+  /**
+   * At stage `claim`, whose claim was in the way (SMD-4087 cut 3c-2a): `other-key`, another key's live claim
+   * (WORK_CLAIMED), so the schedule's tick goes on to its next candidate; `own-key`, one of the runner's own key, an
+   * orphan of an earlier run step 0 missed, for a person; `none`, a refusal or failure that was no claim in the way, or a
+   * WORK_CLAIMED naming no holder it can read.
+   * Unset at every other stage.
+   */
+  claimBlock?: "other-key" | "own-key" | "none";
 };
+
+/**
+ * Whose claim a claim reply the live run couldn't claim through names: the runner's own key's (any entry the brain
+ * marks its own, named or not), another key's, or none. A WORK_CLAIMED naming no holder it can read is none: whose it
+ * is can't be told, so the tick doesn't go on as if it were another key's (cut 3c-2a review passes 1 to 3).
+ */
+export function claimBlockOf(reply: ClaimReply): "other-key" | "own-key" | "none" {
+  if (reply.kind !== "work-claimed") return "none";
+  if (reply.heldBy.some((h) => h.ownKey)) return "own-key";
+  return namedHolders(reply.heldBy).length ? "other-key" : "none";
+}
+
+/** The holders a WORK_CLAIMED names: claims.ts reads an entry it can't read as an empty holder, which names no one (review pass 2). */
+const namedHolders = (heldBy: HeldBy[]): HeldBy[] => heldBy.filter((h) => h.holder !== "" || h.id !== "");
 
 /** A short word for a claim reply the live run couldn't claim through, never a token. */
 function claimWhy(reply: ClaimReply): string {
-  if (reply.kind === "work-claimed") return `held by ${reply.heldBy.map((h) => `${h.holder}${h.ownKey ? " (your own key)" : ""}`).join(", ") || "another claim"}`;
+  if (reply.kind === "work-claimed") return `held by ${namedHolders(reply.heldBy).map((h) => `${h.holder || h.id}${h.ownKey ? " (your own key)" : ""}`).join(", ") || "another claim"}`;
   if (reply.kind === "ended") return `the claim has ended${reply.ticketClosed ? " (the ticket closed)" : ""}`;
   if (reply.kind === "unattributed") return reply.retryable ? "the registry can't attribute the key yet (retry)" : "the registry can't attribute the key (an operator must act)";
   if (reply.kind === "refused") return `${reply.code}: ${reply.detail}`;
@@ -237,7 +259,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // Step 3 — claim before the branch. Not claimed (held, refused, error): stop, having moved nothing.
   const claim = await claimWork(d.fetch, ready.base, d.brainKey, { ticket: ident, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.leaseSeconds, label: input.claimLabel });
   if (claim.kind !== "claimed") {
-    return { stage: "claim", claimId: null, outcome: null, ran: false, handedBack: false, commented: false, released: "n/a", owed, notes, prUrl: null, detail: `not claimed: ${claimWhy(claim)}` };
+    return { stage: "claim", claimId: null, outcome: null, ran: false, handedBack: false, commented: false, released: "n/a", owed, notes, prUrl: null, detail: `not claimed: ${claimWhy(claim)}`, claimBlock: claimBlockOf(claim) };
   }
   const claimId = claim.claim.id;
   const token = claim.token;

@@ -29,7 +29,7 @@ const HANDED = "label-handed-back";
 /** The fetch replies claims.ts reads, by the scenario. */
 type FetchScenario = {
   brain?: "stable" | "canary" | "down";
-  claim?: "claimed" | "closed" | "held" | "error";
+  claim?: "claimed" | "closed" | "held" | "held-own" | "held-mixed" | "held-nobody" | "held-blank" | "held-own-blank" | "error";
   release?: "released" | "unattributed" | "error" | "closed-meanwhile";
   /** Run when a release reaches the brain, before its answer reaches the runner (cut 3b-3b review pass 4: the record write after it failing). */
   onRelease?: () => void;
@@ -65,6 +65,11 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
     }
     if (url.endsWith("/v1/claims") && method === "POST") {
       if (s.claim === "held") return resp(409, { code: "WORK_CLAIMED", heldBy: [{ id: "c0", holder: "someone-else", holderKind: "agent", ownKey: false, expiresAt: "t" }], message: "held" });
+      if (s.claim === "held-mixed") return resp(409, { code: "WORK_CLAIMED", heldBy: [{ id: "c0", holder: "someone-else", holderKind: "agent", ownKey: false, expiresAt: "t" }, { id: "c1", holder: "agent-runner", holderKind: "agent", ownKey: true, expiresAt: "t" }], message: "held" });
+      if (s.claim === "held-nobody") return resp(409, { code: "WORK_CLAIMED", message: "held" });
+      if (s.claim === "held-blank") return resp(409, { code: "WORK_CLAIMED", heldBy: [null, "x", {}], message: "held" });
+      if (s.claim === "held-own-blank") return resp(409, { code: "WORK_CLAIMED", heldBy: [{ id: "c0", holder: "someone-else", holderKind: "agent", ownKey: false, expiresAt: "t" }, { ownKey: true }], message: "held" });
+      if (s.claim === "held-own") return resp(409, { code: "WORK_CLAIMED", heldBy: [{ id: "c1", holder: "agent-runner", holderKind: "agent", ownKey: true, expiresAt: "t" }], message: "held" });
       if (s.claim === "error") return resp(500, { message: "boom" });
       const claim = { id: "claim-1", issue: "SMD-9", piece: null, holder: "agent-runner", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t2", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" };
       return resp(200, { claim, token: `wc_${"a".repeat(64)}`, ...(s.claim === "closed" ? { ticketClosed: { status: "Done", statusType: "completed" } } : {}) });
@@ -315,6 +320,20 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(m.input);
       ok(r.stage === "claim" && !r.ran && r.claimId === null, "it stopped at the claim");
       ok(seen.claimId === undefined && m.gqlCalls.length === 0 && !existsSync(tokenPath(dir)), "run() not called, no move, no token");
+      ok(r.claimBlock === "other-key", "it says another key's claim was in the way, so the tick goes on to its next candidate (cut 3c-2a)");
+      const own = await liveRun(makeInput(join(root, "held-own"), { brain: "stable", claim: "held-own" }, {}, null, { claimId: undefined }).input);
+      ok(own.stage === "claim" && own.claimBlock === "own-key", "a claim of the runner's own key in the way is said as its own: an orphan step 0 missed, for a person");
+      const failed = await liveRun(makeInput(join(root, "claim-error"), { brain: "stable", claim: "error" }, {}, null, { claimId: undefined }).input);
+      ok(failed.stage === "claim" && failed.claimBlock === "none", "a claim that failed with no claim in the way says none");
+      const mixed = await liveRun(makeInput(join(root, "held-mixed"), { brain: "stable", claim: "held-mixed" }, {}, null, { claimId: undefined }).input);
+      ok(mixed.claimBlock === "own-key", "another key's claim and one of its own: its own, for a person (review pass 1)");
+      const nobody = await liveRun(makeInput(join(root, "held-nobody"), { brain: "stable", claim: "held-nobody" }, {}, null, { claimId: undefined }).input);
+      ok(nobody.stage === "claim" && nobody.claimBlock === "none", "a refusal naming no holder it can read says none: whose it is can't be told (review pass 1)");
+      const blank = await liveRun(makeInput(join(root, "held-blank"), { brain: "stable", claim: "held-blank" }, {}, null, { claimId: undefined }).input);
+      ok(blank.stage === "claim" && blank.claimBlock === "none", "and so does one whose entries can't be read (null, a string, an empty object) (review pass 2)");
+      ok(blank.detail === "not claimed: held by another claim", "its words name no empty holders: held by another claim (review pass 3)");
+      const ownBlank = await liveRun(makeInput(join(root, "held-own-blank"), { brain: "stable", claim: "held-own-blank" }, {}, null, { claimId: undefined }).input);
+      ok(ownBlank.claimBlock === "own-key", "an entry the brain marks the runner's own, though it names no one, is its own: never skipped as another key's (review pass 3)");
     });
 
     await section("a closed ticket: claimed then released at once, never run", async () => {
