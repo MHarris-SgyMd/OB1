@@ -95,9 +95,12 @@ console.log("\n[2] The OpenAPI document lists every operation the tools expose, 
   // check reads (SMD-2617): the bounds (SMD-4769), the keys held to one value, and a capture-only key's ticket keys.
   const capOp = doc.paths[ROUTES.capture_thought.path][ROUTES.capture_thought.method.toLowerCase()];
   const metaDesc = String((capOp.requestBody?.content["application/json"].schema.properties?.metadata as { description?: string } | undefined)?.description ?? "");
-  assert(metaDesc.includes(`At most ${META_KEYS_MAX} lower-case keys`) && metaDesc.includes(`at most ${META_DEPTH_MAX} arrays or objects deep`) && metaDesc.includes(`at most ${META_BYTES_MAX} bytes`)
-      && META_SCALAR_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && metaDesc.includes("`evidence`") && TICKET_META_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && /for a capture-only key/.test(metaDesc),
-    `the capture body's metadata names its bounds, every key held to one value, \`evidence\` refused, and every ticket key a capture-only key is refused (${metaDesc.slice(-160)})`);
+  assert(metaDesc.includes(`At most ${META_KEYS_MAX} keys, each 2–40 lower-case letters`) && metaDesc.includes(`at most ${META_DEPTH_MAX} arrays or objects deep`) && metaDesc.includes(`at most ${META_BYTES_MAX} bytes as compact UTF-8 JSON`)
+      && META_SCALAR_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && TICKET_META_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && /for a capture-only key/.test(metaDesc),
+    `the capture body's metadata names its bounds, every key held to one value, and every ticket key a capture-only key is refused (${metaDesc.slice(-160)})`);
+  // Every key the server refuses is named, not "and the like" (SMD-4769 review pass 2).
+  const unnamed = [...RESERVED_META].filter((k) => !metaDesc.includes(`\`${k}\``));
+  assert(unnamed.length === 0, `the description names every key the server keeps for itself (${unnamed.join(", ") || `${RESERVED_META.size} keys`})`);
   assert(!JSON.stringify(doc).includes("GET /jobs/"), "no description sends a REST client to the MCP server's /jobs");
   for (const path of ["/v1/whoami", "/v1/jobs/{job_id}/stream", "/health"]) assert("405" in (doc.paths[path].get as unknown as { responses: Record<string, unknown> }).responses, `${path} documents its 405`);
   // Every status a keyed operation can answer is documented, each refusal's code under its own.

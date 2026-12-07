@@ -345,6 +345,9 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
   const secretRow = thought({ id: "s", content: "a note", metadata: { tags: [card] } });
   ok(judgedText(secretRow).includes("4111 1111 1111 1111") && !promptWords(secretRow.metadata, "tags")[0].includes("4111 1111 1111 1111"),
     "the patterns judge a tag whole, though the prompt carries it cut: a card number that crosses the cut is still the patterns' to see");
+  // Review pass 2: an element that is no string is never sent, so the patterns do not hold a row back for it.
+  const objectTag = thought({ id: "o", content: "a note", metadata: { tags: [{ card: "4111 1111 1111 1111" }, "kept"] } });
+  ok(!judgedText(objectTag).includes("4111") && judgedText(objectTag).includes("kept"), "the patterns judge the string tags the prompt sends, not an object it never sends");
   const smile = String.fromCodePoint(0x1f600);
   const edge = promptWords({ tags: [`${"a".repeat(59)}${smile}b`] }, "tags")[0];
   ok(edge === `${"a".repeat(59)}${smile}`, `a tag is cut between code points, an emoji at the cut kept whole (${edge.length} UTF-16 units)`);

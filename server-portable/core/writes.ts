@@ -102,8 +102,9 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     const v = metadata[k];
     if (SCALAR_META.has(k)) {
       if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return at("bad_value", { key: k });
-      if (typeof v === "string" && v.length > META_VALUE_MAX) return at("value_too_long", { key: k, length: v.length });
+      // `kind`'s own rule first: a kind of 41 to 200 characters is no word, and one past 200 was told the wrong bound (review pass 2).
       if (k === "kind" && (typeof v !== "string" || !META_KEY_RE.test(v))) return at("bad_kind", { key: k });
+      if (typeof v === "string" && v.length > META_VALUE_MAX) return at("value_too_long", { key: k, length: v.length });
     }
     const problem = valueProblem(v, 1);
     if (problem) return at(problem, { key: k });

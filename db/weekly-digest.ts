@@ -287,12 +287,13 @@ export const promptWords = (metadata: Record<string, unknown> | null | undefined
 };
 
 /**
- * What the patterns judge of what the prompt carries: the text sent, and the type and the first five topics and tags
- * WHOLE. Read cut, a secret that crossed the cut lost its last characters to the patterns while its prefix still went,
- * as lint-sweep found (its review pass 5; SMD-4769 review pass 1).
+ * What the patterns judge of what the prompt carries: the text sent, the type, and the strings among the first five
+ * topics and tags WHOLE. Read cut, a secret that crossed the cut lost its last characters to the patterns while its
+ * prefix still went, as lint-sweep found (its review pass 5; SMD-4769 review pass 1); an element that is no string is
+ * never sent, so it holds no row back (review pass 2).
  */
 export const judgedText = (r: Pick<DigestThought, "content" | "metadata">): string => {
-  const whole = (k: string) => (Array.isArray(r.metadata?.[k]) ? (r.metadata![k] as unknown[]).slice(0, 5) : []);
+  const whole = (k: string) => (Array.isArray(r.metadata?.[k]) ? (r.metadata![k] as unknown[]).slice(0, 5).filter((x) => typeof x === "string") : []);
   return [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(whole("topics")), JSON.stringify(whole("tags"))].join("\n");
 };
 

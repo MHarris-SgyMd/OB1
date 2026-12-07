@@ -25,7 +25,7 @@ import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
-import { ok } from "./core/refusal.ts";
+import { META_SCALAR_KEYS, ok } from "./core/refusal.ts";
 import { listCursor, parseRelationsCursor, relationsCursor, threadCursor } from "./core/list-cursor.ts";
 import * as say from "./render.ts";
 import { REFUSAL_STATUS } from "./rest/app.ts";
@@ -4595,6 +4595,7 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
     ["a list under sensitivity_tier", { sensitivity_tier: ["restricted"] }, "bad_value", "sensitivity_tier"],
     ["an object under kind", { kind: { name: "audit_report" } }, "bad_value", "kind"],
     ["a kind that is no word", { kind: "Audit Report" }, "bad_kind", "kind"],
+    ["a kind of 201 characters", { kind: "a".repeat(201) }, "bad_kind", "kind"],
     ["a project over 200 characters", { project: "p".repeat(201) }, "value_too_long", "project"],
     ["a NUL inside a list", { notes: ["fine", `bad${String.fromCharCode(0)}`] }, "bad_text", "notes"],
     ["a NUL in an object's key", { notes: { [`k${String.fromCharCode(0)}`]: 1 } }, "bad_text", "notes"],
@@ -4612,7 +4613,16 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   const sized = (bytes: number) => ({ long_notes: "x".repeat(bytes - Buffer.byteLength(JSON.stringify({ long_notes: "" }), "utf8")) });
   const atEdge = await rest("POST", "/v1/thoughts", { content: "[33] metadata of exactly 32 KiB", metadata: sized(32_768) }, KEYS.hook);
   const pastEdge = await refused(sized(32_769));
-  assert(atEdge.status === 201 && pastEdge.problem === "too_large", `metadata of exactly 32,768 bytes as JSON is taken, and 32,769 refused too_large (${atEdge.status} | ${JSON.stringify(pastEdge)})`);
+  const pastEdgeLength = (pastEdge as { length?: number }).length;
+  assert(atEdge.status === 201 && pastEdge.problem === "too_large" && pastEdgeLength === 32_769, `metadata of exactly 32,768 bytes as JSON is taken, and 32,769 refused too_large, the REST value saying its length (${atEdge.status} | ${JSON.stringify(pastEdge)})`);
+  // The numbers a client trims by, in the REST value (review pass 2): how many keys, how long a value.
+  const many = (await refused(Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`extra_${i}`, i])))) as { count?: number };
+  const longProject = (await refused({ project: "p".repeat(201) })) as { length?: number };
+  assert(many.count === 33 && longProject.length === 201, `too_many_keys says its count and value_too_long its length (${JSON.stringify(many)} | ${JSON.stringify(longProject)})`);
+  // Every key the brain reads refuses a list from a write key too, the ticket keys among them (review pass 2: a capture-only key never reached their check).
+  const listed = await Promise.all(META_SCALAR_KEYS.map((k) => refused({ [k]: ["x"] }, KEYS.writer)));
+  const loose = META_SCALAR_KEYS.filter((k, i) => listed[i].problem !== "bad_value" || listed[i].key !== k);
+  assert(loose.length === 0, `every key the brain reads refuses a list, from a write key too (${loose.join(", ") || `${META_SCALAR_KEYS.length} keys`})`);
   // A number JSON cannot carry: 1e400 parses to Infinity, which would be stored as null (a raw body: JSON.stringify writes null).
   const huge = await fetch(`${API}/v1/thoughts`, { method: "POST", headers: { "x-brain-key": KEYS.hook, "content-type": "application/json" }, body: '{"content": "[33] a refused capture", "metadata": {"score": 1e400}}' });
   const hugeBody = await huge.json() as { code?: string; problem?: string; key?: string };
