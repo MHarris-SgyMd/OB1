@@ -5433,6 +5433,16 @@ is not listed, and neither is one ended before `auth` was rebuilt with the
 list, or while an older `auth` ran after that. No setting governs the list,
 and nothing asks it yet: the route the MCP server is to ask is not built.
 
+If the list cannot be written as a grant ends (the store's disk full, or its
+file damaged), the grant is not ended, and the log says so with its id:
+`grant <id> was not ended: …`. The line comes after `request failed:` for
+your own revocation, which is answered 500 and has changed nothing, and after
+`server error:` for a client's sign-out or an end of the server's own. In
+that second case the grant's refresh tokens are gone by then and its row is
+still on the page of grants, and a client that signs out again is answered as
+done. Once the store can be written, revoke that grant on the page of grants,
+which lists it.
+
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
 started with. It assumes the stack of step 1: compose reads the whole of

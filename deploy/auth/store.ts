@@ -39,15 +39,17 @@
  * three, which all come through the adapter's `destroy` for the model
  * `Grant`: a client's sign-out, and a refresh token or an authorization code
  * used twice. Which of the three it is, the server reads from the library's
- * request and says through `ends.way`. A row is the digest by which the
- * grant's tokens name it (layout.ts grantDigest), how it ended and when, and
- * the time it is listed from and until: from its end, or for a sign-out from
- * ACCESS_TTL_S after it, when the last token issued under it has lapsed;
- * until ENDED_LISTED_S, 30 days, after that. It names no client. A row not
- * yet due is in the file from the sign-out on, so a restart loses nothing,
- * and `listed()` passes over it until its time. The first row of a digest
- * stands. A grant already lapsed, or not there, is not listed when its row is
- * deleted: nothing ended. `purge()` deletes a row once its 30 days are up.
+ * request and says through `ends.way`. What the list keeps of one grant is
+ * its entry: the digest by which the grant's tokens name it (layout.ts
+ * grantDigest), how it ended and when, and the time it is listed from and
+ * until: from its end, or for a sign-out from ACCESS_TTL_S after it, when the
+ * last token issued under it has lapsed; until ENDED_LISTED_S, 30 days, after
+ * that. It names no client. An entry not yet due is in the file from the
+ * sign-out on, so a restart loses nothing, and `listed()` passes over it
+ * until its time. The first entry of a digest stands: no grant's id is saved
+ * again once its row is deleted, so nothing gives a digest a second. A grant
+ * already lapsed, or not there, is given no entry when its row is deleted.
+ * `purge()` deletes an entry once its 30 days are up.
  *
  * Beyond the library's contract, for the server (SMD-2285's third cut):
  * - `countClients()`, the registered clients stored, which the server holds
@@ -57,7 +59,7 @@
  *   registered name and its newest refresh token; and one grant revoked whole, its
  *   rows and the Grant itself, with its listing as ended, in one transaction;
  * - `listed()` and `ended()`, the list's two reads (SMD-4493): which of some
- *   digests are listed now, and one digest's row whatever its times;
+ *   digests are listed now, and one digest's entry whatever its times;
  * - `purge()`, which the server runs once listening and hourly. Registration is
  *   open, as MCP clients expect, so without it the clients of abandoned
  *   sign-ins, and of anyone registering for the sake of it, would fill the
@@ -298,10 +300,16 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
   /**
    * An end that failed, said with the grant's id: the library's own report of
    * a fault names none. Nothing of the transaction is kept, so the grant's row
-   * stays, and is not listed. (The library has by then deleted the grant's
-   * tokens, each in a statement of its own, before it asks for the row's delete.)
+   * stays, with no entry on the list. (The library has by then deleted the
+   * grant's tokens, each in a statement of its own, before it asks for the
+   * row's delete.) The failure's own kind and code are in the words, since a
+   * log that prints this error's stack does not print its cause's.
    */
-  const notEnded = (id: string, e: unknown) => new Error(`grant ${id} was not ended: the delete of its row and its listing as ended go together, and failed (${e instanceof Error ? e.message : String(e)})`, { cause: e });
+  const notEnded = (id: string, e: unknown) => {
+    const { name, code, message } = e as { name?: string; code?: string; message?: string };
+    const why = e instanceof Error ? `${name ?? "Error"}${code ? ` ${code}` : ""}: ${message}` : String(e);
+    return new Error(`grant ${id} was not ended: nothing of its end was kept, and its row stays with no entry on the list (${why})`, { cause: e });
+  };
   /** The library's end of a grant: its row and its listing, together. The library deletes the grant's other rows itself, in the same turn. */
   const endByLibrary = db.transaction((id: string, way: LibraryEndWay) => end(id, way));
 
@@ -750,6 +758,7 @@ async function selfCheck(): Promise<number> {
       await es("Grant").destroy(id);
       expect(`a grant the library ends as ${way} is listed at once, with that way`, rowOf(id) === row(way, v) && es.listed([grantDigest(id)]).join() === grantDigest(id), rowOf(id));
     }
+    const refreshRow = rowOf("g-refresh");
     how = undefined;
     await saveGrant("g-op", "c-op");
     await es("RefreshToken").upsert("rt-op", { grantId: "g-op", clientId: "c-op" }, 14 * day);
@@ -783,6 +792,7 @@ async function selfCheck(): Promise<number> {
     how = "refresh-reuse";
     await es("Grant").destroy("g-bad");
     expect("a grant whose payload will not parse is ended and listed, its client said as none", rowOf("g-bad") === row("refresh-reuse", v) && said.at(-1)?.id === "g-bad" && said.at(-1)?.clientId === "", JSON.stringify(said.at(-1)));
+    expect("a later end of the same way leaves an earlier one's entry as it was", rowOf("g-refresh") === refreshRow && rowOf("g-refresh") !== rowOf("g-bad"), rowOf("g-refresh"));
 
     // The first row of a digest stands: an id ended once more, another way, later, changes nothing.
     v += 50;
@@ -826,7 +836,7 @@ async function selfCheck(): Promise<number> {
     } catch (e) {
       operatorThrew = (e as Error).message;
     }
-    expect("with the list unwritable, the library's delete of the grant's row fails and the row stays, and the operator's revocation fails whole, the grant's refresh token kept too, each failure naming the grant", libraryThrew.includes("grant g-both was not ended") && operatorThrew.includes("grant g-both was not ended") && inEnded("Grant", "g-both") === 1 && inEnded("RefreshToken", "rt-both") === 1, `${libraryThrew || "no throw"} / ${operatorThrew || "no throw"}`);
+    expect("with the list unwritable, the library's delete of the grant's row fails and the row stays, and the operator's revocation fails whole, the grant's refresh token kept too, each failure naming the grant and what failed", libraryThrew.includes("grant g-both was not ended") && operatorThrew.includes("grant g-both was not ended") && libraryThrew.includes("SQLiteError") && operatorThrew.includes("no such table") && inEnded("Grant", "g-both") === 1 && inEnded("RefreshToken", "rt-both") === 1, `${libraryThrew || "no throw"} / ${operatorThrew || "no throw"}`);
     es.close();
     // A store from before the list has no such table: the open makes it, empty, and the grant ends as any.
     es = openEnded();

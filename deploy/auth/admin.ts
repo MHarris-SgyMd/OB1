@@ -35,6 +35,16 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 
+/**
+ * A client's id as a line of the log carries it, by what the server checked
+ * (SMD-3307 review pass 2): quoted, and everything outside printable ASCII
+ * written as an escape. A metadata document's id is the client's own URL,
+ * which the library takes with a NEL, a C1 control or a bidirectional one in
+ * it (its review pass 3). server.ts's line for a grant's end uses it, for
+ * each way a grant ends (SMD-4493).
+ */
+export const printable = (id: string) => JSON.stringify(id).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+
 /** The admin listener's port in the `auth` container: on the mesh, routed by no proxy rule. */
 export const ADMIN_PORT = 3001;
 
@@ -105,6 +115,7 @@ function selfCheck(): number {
     ["another client with its own secret is not: only the ids handed in count", !isGuiClient({ id: "mcp", secret: "m" }, secrets) && !isGuiClient({ id: "__proto__", secret: "" }, secrets) && !isGuiClient({ id: "constructor", secret: "x" }, secrets)],
     ["a GUI client with no secret configured matches nothing, an empty secret included", !isGuiClient({ id: "gui", secret: "" }, { gui: undefined }) && !isGuiClient({ id: "gui", secret: "" }, { gui: "" })],
     ["no credential is not", !isGuiClient(null, secrets)],
+    ["a client's id is printed quoted, a NEL, a C1 control, a bidirectional mark and a line's end each as an escape", printable("a.b-c") === '"a.b-c"' && printable("x\u0085y\u009bz\u202e\nw") === '"x\\u{85}y\\u{9b}z\\u{202e}\\nw"' && !/[^\x20-\x7e]/.test(printable("\u2028\u00e9\u{1f600}"))],
   ];
   for (const [name, ok] of cases) console.log((ok ? "ok   " : "FAIL ") + name);
   const failed = cases.filter(([, ok]) => !ok).length;

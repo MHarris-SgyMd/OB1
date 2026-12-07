@@ -122,7 +122,7 @@ import { configFromEnv, type Config } from "./config.ts";
 import { ACCESS_TOKEN_TYPE, ACCESS_TTL_S, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
 import { Bucket, clientAddress, clientIdOf, clientKey, countsAgainstClient, retryAfter, SIGN_IN_RATE, SignInBackoff, TOKEN_FAILURES, TOKEN_PATH, Tries, TRIES_PER_SIGN_IN, trustedProxy, WindowLimit } from "./limits.ts";
 import { REGISTRATION_PATH, REGISTRATION_TIMEOUT_MS, RegistrationGate } from "./registration.ts";
-import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient } from "./admin.ts";
+import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient, printable } from "./admin.ts";
 import { CLOCK_TOLERANCE, libraryEndWay, sqliteAdapter, type EndedGrant, type EndWay } from "./store.ts";
 import { guard, say, serve, targetOf, whyOf } from "./target.ts";
 
@@ -150,14 +150,6 @@ try {
 }
 const L = C.layout;
 
-/**
- * A client's id as a log line carries it, by what the server checked (review
- * pass 2 of SMD-3307). A metadata document's id is the client's own URL,
- * which the library takes with a NEL, a C1 control or a bidirectional one in
- * it: everything outside printable ASCII is written as an escape (its review
- * pass 3).
- */
-const printable = (id: string) => JSON.stringify(id).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 /** How each way a grant ends is said in the log (store.ts EndWay). */
 const ENDED_BY: Record<EndWay, string> = {
   operator: "revoked on the operator's page of grants",
@@ -170,20 +162,22 @@ const ENDED_BY: Record<EndWay, string> = {
  * One line for a grant put on the list of ended grants (SMD-4493): its id,
  * which the page of grants showed, its client, how it ended, and the digest
  * its tokens name it by, which is what the list holds and all the MCP server
- * is to know of it. A sign-out's says from when it is listed.
+ * is to know of it. A sign-out's says from when it is listed. Guarded: the
+ * end is committed by the time it is said, the operator's and the library's
+ * alike, and a line that cannot be written fails neither.
  */
-function sayEnded(grantId: string, clientId: string, ended: EndedGrant) {
+const sayEnded = guard("logging a grant's end", (grantId: string, clientId: string, ended: EndedGrant) => {
   const from = ended.listedFrom > ended.endedAt ? ` from ${new Date(ended.listedFrom * 1000).toISOString()}` : "";
   console.log(`grant ${grantId} of client ${printable(clientId)} ${ENDED_BY[ended.way]}; listed as ended${from} (digest ${ended.digest})`);
-}
+});
 
 let store!: ReturnType<typeof sqliteAdapter>;
 try {
   // The library's own ends of a grant come through the store's `destroy`, inside the request that ends it
-  // (Provider.ctx): its route and grant type say which end it is. The line is guarded: the end is committed by then.
+  // (Provider.ctx): its route and grant type say which end it is.
   store = sqliteAdapter(C.dbPath, undefined, {
     way: () => libraryEndWay(Provider.ctx?.oidc?.route, Provider.ctx?.oidc?.params?.grant_type),
-    listed: guard("logging a grant's end", sayEnded),
+    listed: sayEnded,
   });
 } catch (e) {
   await refuseStart((e as Error).message);
