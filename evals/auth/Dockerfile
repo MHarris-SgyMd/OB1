@@ -33,13 +33,16 @@ COPY deploy/auth/layout.ts deploy/auth/pages.ts deploy/auth/fetch-guard.ts /app/
 # are resolved here (SMD-4628), as the import runner's Dockerfile resolves its
 # own: a module one of them imports and this file does not copy, or a package
 # the lockfile does not install, fails the build and is named, not a container
-# that dies at its start. The `*.ts` is the shell's, of the image's own folder
-# and not of the context. A module of another extension, or in a subfolder,
+# that dies at its start. The `./*.ts` is the shell's, of the image's own
+# folder and not of the context. Its `./` makes a module whose name begins
+# with a dash a file to the bundler: bare, such a name is read as a flag, and
+# the module is left out with its imports unresolved, or a sound one fails the
+# build (SMD-4873). A module of another extension, or in a subfolder,
 # is resolved only where one of these imports it. Not resolved: a computed
 # import, a file opened by its path, and a package's files the bundler skips
 # as unused. A package that a dependency imports lazily, outside a try, and
 # that the lockfile leaves out fails here though the container would run:
 # name that package with --external.
-RUN bun build *.ts --target=bun --outdir=/tmp/resolve \
+RUN bun build ./*.ts --target=bun --outdir=/tmp/resolve \
  && rm -rf /tmp/resolve
 USER bun
