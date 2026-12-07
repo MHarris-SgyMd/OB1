@@ -185,7 +185,7 @@ try {
   // (Provider.ctx): its route and grant type say which end it is.
   store = sqliteAdapter(C.dbPath, undefined, {
     way: () => libraryEndWay(Provider.ctx?.oidc?.route, Provider.ctx?.oidc?.params?.grant_type),
-    listed: sayEnded,
+    written: sayEnded,
   });
 } catch (e) {
   await refuseStart((e as Error).message);

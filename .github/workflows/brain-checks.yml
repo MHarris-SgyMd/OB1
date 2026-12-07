@@ -5020,7 +5020,7 @@ jobs:
           auth exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --end-grants > "$ended"
           log=$(auth logs --no-color auth)
           while IFS= read -r line; do
-            grep -qF -- "$line" <<<"$log" || { echo "the authorization server's log has no line for an ended grant ending: $line" >&2; exit 1; }
+            grep -qF -- "$line" <<<"$log" || { echo "the authorization server's log has not this line for an ended grant: $line" >&2; exit 1; }
           done < <(jq -r '.ended[].logged' "$ended")
           # A restart, not a recreation: the same cap as this step's start, so compose changes nothing and waits.
           auth restart auth

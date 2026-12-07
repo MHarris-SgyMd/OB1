@@ -5432,12 +5432,12 @@ built before the list ran. No setting governs the list, and nothing asks it
 yet: the route the MCP server is to ask is not built.
 
 If the list cannot be written as a grant ends (the store's disk full, or its
-file damaged), the log says so with the grant's id: `grant <id> was not
-ended: …`. Your own revocation is then answered 500 and has changed nothing.
-A client's sign-out, or an end of the server's own, leaves the grant's row on
-the page of grants with its refresh tokens gone, and a client that signs out
-again is answered as done. Once the store can be written, revoke that grant
-on the page of grants, which lists it.
+file damaged), the log says so with the grant's id:
+`grant <id> was not ended: …`. Your own revocation is then answered 500 and
+has changed nothing. A client's sign-out, or an end of the server's own,
+leaves the grant's row on the page of grants with its refresh tokens gone,
+and a client that signs out again is answered as done. Once the store can be
+written, revoke that grant on the page of grants, which lists it.
 
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was

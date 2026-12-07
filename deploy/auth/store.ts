@@ -130,11 +130,11 @@ export function libraryEndWay(route: unknown, grantType: unknown): LibraryEndWay
 /**
  * What the server says to the store of the library's ends of a grant, and
  * hears of each: `way`, how the library is ending the grant whose row it is
- * deleting as this is called ("other" without it); and `listed`, called once
- * such an end is on the list, with the grant's id, the client it was for and
- * its entry, for the server's log.
+ * deleting as this is called ("other" without it); and `written`, called once
+ * such an end's entry is written, with the grant's id, the client it was for
+ * and the entry, for the server's log.
  */
-export type Ends = { way?: () => LibraryEndWay; listed?: (grantId: string, clientId: string, ended: EndedGrant) => void };
+export type Ends = { way?: () => LibraryEndWay; written?: (grantId: string, clientId: string, ended: EndedGrant) => void };
 
 /** The most grants one listing returns, newest first: each GUI sign-in is a grant of its own, so a busy month holds many. */
 export const MAX_GRANTS_LISTED = 500;
@@ -300,8 +300,9 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
   /**
    * An end that failed, said with the grant's id: the library's own report of
    * a fault names none. Nothing of the transaction is kept, so the grant's row
-   * stays, with no entry on the list. (The library has by then deleted the
-   * grant's tokens, each in a statement of its own.) The failure's own kind
+   * stays, with no entry on the list. (Where the library was ending the
+   * grant, it has by then deleted the grant's tokens, each in a statement of
+   * its own; the operator's revocation keeps them.) The failure's own kind
    * and code are in the words: a log of this error's stack has not its cause's.
    */
   const notEnded = (id: string, e: unknown) => {
@@ -357,7 +358,7 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
       } catch (e) {
         throw notEnded(id, e);
       }
-      if (done) ends.listed?.(id, done.clientId, done.ended);
+      if (done) ends.written?.(id, done.clientId, done.ended);
     },
     async revokeByGrantId(grantId: string) {
       q.revoke.run({ grant: grantId });
@@ -713,7 +714,7 @@ async function selfCheck(): Promise<number> {
       const sees = seen.query<{ listed: number; grant: number }, [string, string]>("SELECT (SELECT count(*) FROM ended_grant WHERE digest = ?) AS listed, (SELECT count(*) FROM oidc WHERE model = 'Grant' AND id = ?) AS grant").get(digest, id);
       return sees?.listed === 1 && sees.grant === 0;
     };
-    const openEnded = () => sqliteAdapter(endedFile, () => v, { way: () => how ?? "other", listed: (id, clientId, ended) => said.push({ id, clientId, ended, committed: committed(id, ended.digest) }) });
+    const openEnded = () => sqliteAdapter(endedFile, () => v, { way: () => how ?? "other", written: (id, clientId, ended) => said.push({ id, clientId, ended, committed: committed(id, ended.digest) }) });
     let es = openEnded();
     const seen = new Database(endedFile, { readonly: true });
     handles.push(seen);
