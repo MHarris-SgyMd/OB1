@@ -9414,10 +9414,10 @@ Every script reaches its database through `connect.ts` (SMD-2302): `--url`, else
 `DATABASE_URL`, else exit 2 with one refusal (a URL that does not parse is
 refused too, and never printed); one client constructor; and one answer to
 "may this database be reset?". `tier.ts --refresh` and the suites'
-`dropSchema` both ask it, and print why not. backup's, lint-sweep's and
-backfill-metadata's failure lines name the error through its `errorReason`
-(SMD-4749): a database error's SQLSTATE, else Bun's or Node's `ERR_` code, then
-the message's first line.
+`dropSchema` both ask it, and print why not. `connect.ts`'s `errorReason`
+(SMD-4749) names the error in `backup.ts`'s, `lint-sweep.ts`'s and
+`backfill-metadata.ts`'s failure lines: a database error's SQLSTATE, else Bun's
+or Node's `ERR_` code, then the message's first line.
 
 The resolver refuses a URL that Bun and libpq would take to different places
 (SMD-2317): a query key other than `sslmode`, `application_name` and `options` (Bun sends

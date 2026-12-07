@@ -474,13 +474,13 @@ export function toolTarget(url: string, reached: { database: string; user: strin
 
 /**
  * An error as a script's failure line names it: the SQLSTATE a PostgresError
- * carries (its `errno`, five characters), else a Node or Bun `ERR_` code (a
- * refused or closed connection's, from Bun's client), then the message's first
- * line. Anything thrown that is not an Error is read through String().
- * backup.ts, lint-sweep.ts and backfill-metadata.ts each carried a copy, and
- * backup's had lost the `ERR_` code. No copy took a digit in a code, so Bun's
- * ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2 and
- * ERR_POSTGRES_SASL_SIGNATURE_INVALID_BASE64 went unnamed (SMD-4749).
+ * carries (its `errno`, five capitals or digits), else a Node or Bun `ERR_`
+ * code (a refused or closed connection's, from Bun's client), then the
+ * message's first line. A thrown value with no `message`, such as a string, is
+ * read through `String()`. backup.ts, lint-sweep.ts and backfill-metadata.ts
+ * each carried a copy, and backup's had lost the `ERR_` code. No copy took a
+ * digit in a code, so Bun's `ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2` and
+ * `ERR_POSTGRES_SASL_SIGNATURE_INVALID_BASE64` went unnamed (SMD-4749).
  */
 export function errorReason(e: unknown): string {
   const err = e as { errno?: unknown; code?: unknown; message?: unknown } | null | undefined;

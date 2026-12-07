@@ -3,7 +3,7 @@
  * test-connect.ts — how every db/ script reaches its database (db/connect.ts,
  * SMD-2302), hermetic.
  *
- * No Postgres, no model, no network. Four parts: the one loopback rule as a
+ * No Postgres, no model, no network. Five parts: the one loopback rule as a
  * truth table (tier.ts's --refresh and the test scaffolding answered it
  * differently until SMD-2302), with the refusals that print it, tier.ts's run
  * for real; the URL resolver and the client, neither printing a URL; the
@@ -11,7 +11,8 @@
  * the tree's shape — no script outside connect.ts resolves DATABASE_URL, builds
  * a client or spells a loopback host of its own, and no body on the door exits
  * or closes (hnsw-graph.ts and tier.ts's --replay/--diff called process.exit
- * inside the `try` whose `finally` closed the pool). Runs beside test-cli.ts.
+ * inside the `try` whose `finally` closed the pool); and errorReason, the one
+ * way a script names a failure in a line (SMD-4749). Runs beside test-cli.ts.
  * Every child runs with `--no-env-file`: a checkout's db/.env is not the test's.
  */
 
@@ -729,13 +730,14 @@ function callText(text: string, from: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// A failure in a line: errorReason, the one copy backup.ts, lint-sweep.ts and
-// backfill-metadata.ts each kept (SMD-4749).
+// A failure in a line: errorReason, which replaces the copies backup.ts,
+// lint-sweep.ts and backfill-metadata.ts each kept (SMD-4749).
 // ---------------------------------------------------------------------------
 {
   const server = new SQL.PostgresError('relation "nope" does not exist\nLINE 1: SELECT * FROM nope', { errno: "42P01", code: "ERR_POSTGRES_SERVER_ERROR", detail: "", hint: "", severity: "ERROR" });
   ok(errorReason(server) === '42P01 relation "nope" does not exist', `a server's error is named by its SQLSTATE, not the client's code, and its first line (${JSON.stringify(errorReason(server))})`);
-  // Bun's client throws its own failures as a PostgresError with a code and no errno, as a refused connection measured.
+  // Bun's client throws its own failures as a PostgresError with a code and no
+  // errno (measured on a refused connection).
   const client = new SQL.PostgresError("Connection closed\nat the socket", { code: "ERR_POSTGRES_CONNECTION_CLOSED" } as ConstructorParameters<typeof SQL.PostgresError>[1]);
   ok(errorReason(client) === "ERR_POSTGRES_CONNECTION_CLOSED Connection closed", `a client's error with no SQLSTATE is named by its ERR_ code: backup's copy had lost it (${JSON.stringify(errorReason(client))})`);
   const scram = new SQL.PostgresError("SCRAM failed", { code: "ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2" } as ConstructorParameters<typeof SQL.PostgresError>[1]);
@@ -744,7 +746,7 @@ function callText(text: string, from: number): string {
   let fsError: unknown = null;
   try { renameSync(join(scratch, "absent"), join(scratch, "there")); } catch (e) { fsError = e; } finally { rmSync(scratch, { recursive: true, force: true }); }
   const fsCode = (fsError as { code?: string } | null)?.code;
-  ok(fsCode === "ENOENT" && errorReason(fsError) === String((fsError as Error).message).split("\n")[0], `a rename that fails, as backup's can, carries ENOENT, no ERR_ code: its message alone (${JSON.stringify(errorReason(fsError))})`);
+  ok(fsCode === "ENOENT" && errorReason(fsError) === String((fsError as Error).message).split("\n")[0], `a rename that fails, as backup's can, carries ENOENT, not an ERR_ code, and is named by its message alone (${JSON.stringify(errorReason(fsError))})`);
   ok(errorReason("boom\nmore") === "boom" && errorReason(null) === "null" && errorReason(undefined) === "undefined" && errorReason(42) === "42", "a thrown string is its first line; null, undefined and a number read through String()");
   ok(errorReason({ errno: "4201", message: "short errno" }) === "short errno" && errorReason({ errno: "42P01X", message: "long errno" }) === "long errno" && errorReason({ errno: "42p01", message: "lower case" }) === "lower case" && errorReason({ errno: 42601, message: "a number" }) === "a number" && errorReason({ errno: ["42P01"], message: "an array" }) === "an array" && errorReason({ errno: "42_01", message: "an underscore" }) === "an underscore", "an errno that is not a string of five capitals or digits names nothing: four or six, lower case, an underscore, a number or an array of one");
   ok(errorReason({ code: "EEXIST", message: "file exists" }) === "file exists" && errorReason({ code: "ERR_lower", message: "x" }) === "x" && errorReason({ code: "ERR_", message: "bare" }) === "bare" && errorReason({ code: "XERR_Y", message: "before" }) === "before" && errorReason({ code: "ERR_X y", message: "after" }) === "after" && errorReason({ code: ["ERR_X"], message: "an array" }) === "an array" && errorReason({ code: "ERR_X.Y", message: "a dot" }) === "a dot" && errorReason({ code: "ERR_X-Y", message: "a dash" }) === "a dash", "a code that is not a string of ERR_ and capitals, digits and underscores alone names nothing");
