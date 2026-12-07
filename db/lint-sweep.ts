@@ -40,8 +40,9 @@
  * (a fingerprint is unique where set; twins of the same content are left
  * with none, among the rows the no-fingerprint count counts — migration 023's
  * header says why). Its graph checks read `entities` and `edges`, a companion
- * schema's tables; these read 016's. The core's capture writes `topics` and
- * `people`, never `tags`: the over-tagged check sees imported thoughts alone.
+ * schema's tables; these read 016's. The core's extractor writes `topics` and
+ * `people`, never `tags`: the over-tagged check sees imported thoughts' tags and,
+ * since SMD-4769, a caller's own `tags` list on a capture.
  *
  * ── What a run guarantees ───────────────────────────────────────────────────
  * The database the URL names is the one read: a connection that reached
@@ -854,7 +855,7 @@ export function renderReport(r: { tier: string; database: string; startedAt: str
     L.push(`- No content_fingerprint (exact): **${r.t1.noFingerprint}** — a capture through the brain's functions sets it; a raw insert leaves it NULL, \`SELECT backfill_content_fingerprints();\` sets it (migration 023), and a twin of a fingerprinted thought's content keeps none.`);
     L.push(`- No created_at, or an infinite one (exact): **${r.t1.undated}** — in no sample below.`);
     L.push(`- Orphans by tag (no topics, tags or people; newest ${r.t1.sampled}): **${r.t1.orphansByTag}** — pages (\`upsert_page\` writes none), imports and raw inserts, and a capture whose tagging was cut off (an outage or a refused egress leaves its \`metadata_extraction_failed\` marker alone; other failures tag it \`uncategorized\` beside the marker, which counts as tagged).`);
-    L.push(`- Over-tagged (more than ${OVER_TAGGED} tags; newest ${r.t1.sampled}): **${r.t1.overTaggedCount}** — imports' tags: the brain's capture writes topics, not tags.`);
+    L.push(`- Over-tagged (more than ${OVER_TAGGED} tags; newest ${r.t1.sampled}): **${r.t1.overTaggedCount}** — imports' tags, or a caller's own \`tags\` list on a capture: the brain's extractor writes topics, not tags.`);
     for (const o of r.t1.overTagged) L.push(`  - ${o.id} → ${o.tags} tags`);
     if (r.t1.overTaggedCount > r.t1.overTagged.length) L.push(`  - …and ${r.t1.overTaggedCount - r.t1.overTagged.length} more`);
     L.push(`- Empty content (newest ${r.t1.sampled}): **${r.t1.emptyContent}**`);
