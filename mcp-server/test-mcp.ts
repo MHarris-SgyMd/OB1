@@ -1301,13 +1301,14 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
       `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within two seconds, recorded \`revoked\`; that caller, standing again, has the stream it then holds ended by an operator's order on its name, with its frame within two seconds, recorded \`ordered\`, and the stream it opens once the order is made, held before the order has ended the other, is kept by it; that one and the other caller's are kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends; the route then left unanswered is a third, at the pass's own deadline; each line is at the collector as a log record too, ob1.listen_pass, at WARN and the one that says a pass was answered again at INFO, its body the line and what it says, under no span; ob1.mcp.listen_pass.unanswered at the collector reads 0, more in the first outage, 0 once answered, more in the second, and 0 from the stop made during it; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation, and ${Math.round(orderedAfterMs)} ms after the order, held ${passingEnds.find((l) => l.end === "ordered")?.held_ms} ms, ${orderedHeld ? "held until it" : "NOT held until it"}, the other ${keptThroughTheOrder ? "kept" : "NOT kept"}, the one opened after it ${heldBeforeTheEnd ? "held before that end" : "NOT held before that end"} and ${keptAfterTheOrder ? "kept" : "NOT kept"}; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))}; unanswered, as read: ${JSON.stringify(unansweredRead)}; the outage, the answer and the hang each read in an export: ${JSON.stringify([awaySeen, backSeen, hangSeen])})`);
 
     // …and the entry exports at the interval it is given, 250 ms: the median gap between its exports' arrivals, the
-    // flush's left out, is within half an interval of it either way. The rows above wait for an export, each to a
+    // flush's left out, is over half an interval and under 1.8 intervals. The rows above wait for an export, each to a
     // bound of seconds, so a reader that made its exports at twice the interval or more passed them all, where main's
-    // fixed sleeps failed it (review pass 3).
+    // fixed sleeps failed it (review pass 3). The reader skips a tick while an export runs, so a slow machine's lag
+    // adds to every gap: 1.5 intervals, tried first, left a starved run's 294 ms 81 ms (review pass 4).
     const passArrivals = meteredAt.slice(meteredAtPass, -1);
     const passGaps = passArrivals.slice(1).map((at, i) => at - passArrivals[i]).sort((a, b) => a - b);
     const passMedianGap = passGaps.length === 0 ? 0 : passGaps[Math.floor(passGaps.length / 2)];
-    assert(passGaps.length >= 6 && passMedianGap > EXPORT_MS / 2 && passMedianGap < EXPORT_MS * 1.5,
+    assert(passGaps.length >= 6 && passMedianGap > EXPORT_MS / 2 && passMedianGap < EXPORT_MS * 1.8,
       `…and the entry exports at the interval it is given, ${EXPORT_MS} ms: the median gap between its exports ${Math.round(passMedianGap)} ms, over ${passGaps.length} gap(s)`);
 
     // The holding entry cut with a collector that never answers. Its streams are closed at the bound, each with its
@@ -1340,9 +1341,10 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const windowTexts = await Promise.all(windowStreams.map((x) => x.text));
     const windowFramed = windowTexts.filter((t) => t.includes('"resultType":"complete"')).length;
     const windowClosedMs = Math.round(Math.max(...windowStreams.map((x) => x.endedAt())) - windowAt);
-    // The flush's bound after the cut, as the stop says it: what the grace leaves, about 500 ms, less the stop's own time
-    // since its signal, so never more on a slow machine. Read nowhere before, a flush given the close's whole second
-    // after a cut, or the grace's time left uncounted, passed every row here and on main (review pass 3).
+    // The flush's bound after the cut, as the stop says it: the grace less its margin, a second, less the stop's own
+    // time since its signal, the half-second drain among it; about 500 ms, and never more on a slow machine. Read
+    // nowhere before, a flush given the close's whole second after a cut, or one not less the stop's own time,
+    // passed every row here and on main (review pass 3).
     const windowFlushMs = Number(/telemetry not all sent within (\d+) ms/.exec(windowStopped.out)?.[1]);
     assert(windowed.up && windowStopped.code === 1 && windowStopped.ms > 980 && windowGot.every((x) => x === "dropped") && windowDroppedMs < windowStopped.ms - 150 && windowWorked === 2 && windowFlushMs > 0 && windowFlushMs <= 550 && windowFramed === 3 && windowStreams.every((x) => x.endedAt() - windowAt < 900) && windowStopped.lines.filter((l) => l.outcome === "cut").length === 2
       && /2 requests still in flight.*closed unfinished/.test(windowStopped.out) && /3 held streams closed; exit 1/.test(windowStopped.out),
