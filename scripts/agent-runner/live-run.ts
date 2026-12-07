@@ -892,10 +892,10 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     }
     // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
     if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`);
-    const bot = runBot(cfg);
 
     if (mode === "plan") {
       const t = built;
+      const bot = runBot(cfg);
       io.out(mask([
         `A run would take ${t.identifier} — "${t.title}"`,
         `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
@@ -990,16 +990,17 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
 /**
  * A ticket taken for a run: its brief, its branch, whether it is labelled agent-ready, --plan's lines for a publish's
  * reads before the claim, the mode it was taken in, and whether a publish's reads were made and found nothing in its
- * way. `runTaken` runs only a ticket taken to execute, and with a publish only one whose reads were made (review pass 1).
+ * way. `runTaken` runs only a ticket taken to execute, and with a publish only one whose reads were made (review
+ * pass 1).
  */
 export type Taken = { built: BriefTicket; branch: string; agentReady: boolean; publishLines: string[]; mode: "plan" | "execute"; publishReads: boolean };
 
 /**
  * Takes `ticketId` from the board: it must be on it, labelled agent-ready to execute, and its full fields must brief
- * cleanly (`ticketFor`). With a publish, the reads before the claim (`readsBeforeClaim`), over the git `makeGitRun`
- * makes, called only once they are reached (so a ticket refused before them makes no git home): to execute, a read
- * that fails is code 1 and a refusal code 2, every reason at once, and a publish with no git to read with is refused;
- * to plan, each is a NO line. Refusals are code 2.
+ * cleanly (`ticketFor`). With a publish, it makes the reads before the claim (`readsBeforeClaim`) over the git
+ * `makeGitRun` makes, called only once they are reached, so a ticket refused before them makes no git home. To execute,
+ * what those reads find in the way is refused, every reason at once, and so is a publish with no git to read with; to
+ * plan, each is a NO line. A refusal is code 2, and a read that fails code 1.
  */
 export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string }> {
   const { cfg, gql, mask, setup } = a.loaded;
@@ -1012,25 +1013,29 @@ export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: 
   const branch = branchFor(built.ticket.identifier, built.ticket.title);
   const publishLines: string[] = [];
   let publishReads = false;
-  if (setup?.ok && a.makeGitRun === null) {
-    if (mode === "execute") return { ok: false, code: 2, message: "a publish needs git to make its reads before the claim, and none was given" };
-    publishLines.push("  publish:  NO — no git was given to make a publish's reads before the claim");
-  }
-  if (setup?.ok && a.makeGitRun !== null) {
-    const before = await readsBeforeClaim(a.makeGitRun(), gql, cfg, branch, setup.setup.app);
-    if ("failed" in before) {
-      if (mode === "execute") return { ok: false, code: 1, message: `a read before the claim failed: ${mask(before.failed)}` };
-      publishLines.push(`  publish:  NO — a read before the claim failed: ${before.failed}`);
+  if (setup?.ok) {
+    if (a.makeGitRun === null) {
+      if (mode === "execute") return { ok: false, code: 2, message: "a publish needs git to make its reads before the claim, and none was given" };
+      publishLines.push("  publish:  NO — no git was given to make a publish's reads before the claim");
     } else {
-      if (mode === "execute" && before.refused.length) return { ok: false, code: 2, message: mask(before.refused.join("; and ")) };
-      publishLines.push(...before.lines);
-      publishReads = before.refused.length === 0;
+      const before = await readsBeforeClaim(a.makeGitRun(), gql, cfg, branch, setup.setup.app);
+      if ("failed" in before) {
+        if (mode === "execute") return { ok: false, code: 1, message: `a read before the claim failed: ${mask(before.failed)}` };
+        publishLines.push(`  publish:  NO — a read before the claim failed: ${before.failed}`);
+      } else {
+        if (mode === "execute" && before.refused.length) return { ok: false, code: 2, message: mask(before.refused.join("; and ")) };
+        publishLines.push(...before.lines);
+        publishReads = before.refused.length === 0;
+      }
     }
   }
   return { ok: true, taken: { built: built.ticket, branch, agentReady, publishLines, mode, publishReads } };
 }
 
-/** A run's environment once the bare repository is held and the pinned Claude Code resolved: what step 0 and the run share. */
+/**
+ * A run's environment once the bare repository is held and the pinned Claude Code resolved: what step 0 and the run
+ * share.
+ */
 export type ExecEnv = {
   io: Io;
   state: string;
@@ -1043,12 +1048,12 @@ export type ExecEnv = {
   sha256: string;
   version: string;
   scanSecrets: ScanSecrets;
-  /** The publish's wiring (cut 3b-2b-2), with --publish alone. */
+  /** The publish's wiring (cut 3b-2b-2), only with a publish. */
   publish?: LivePublish;
-  /** git's empty HOME for the publish, with --publish alone. */
+  /** git's empty HOME for the publish, only with a publish. */
   gitHome: string | null;
   /**
-   * git over that HOME, with --publish alone. The tick makes both before step 0, which needs the publish's wiring,
+   * git over that HOME, only with a publish. The tick makes both before step 0, which needs the publish's wiring,
    * and hands this to `takeTicket` (with `const run = env.gitRun`, `makeGitRun: run ? () => run : null`), so its reads
    * and the push are one git.
    */
@@ -1095,25 +1100,25 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
 }
 
 /**
- * The run on a taken ticket, after step 0. It goes on only if nothing of an earlier run holds the ticket
- * (`heldAfterStepZero`, cut 3b-3d review passes 1 to 4), and, when step 0 reported any other unfinished run of it, if
- * the ticket, read again (its board read is from before step 0), is still open, labelled agent-ready, not for a
+ * The run on a taken ticket, after step 0. It runs only a ticket taken to execute, and with a publish only one whose
+ * reads before the claim were made and whose wiring is there. It goes on only if nothing of an earlier run holds the
+ * ticket (`heldAfterStepZero`, cut 3b-3d review passes 1 to 4), and, when step 0 reported any other unfinished run of
+ * it, if the ticket, read again (its board read is from before step 0), is still open, labelled agent-ready, not for a
  * person, and assigned and delegated to no one: an owed comment or branch deletion alone holds nothing, once a person
- * has put the ticket back; and only a ticket taken to execute, with a publish's reads made when it publishes. Then the
- * Anthropic key and the developer git, the probe stamp (layer 5: a real session
- * starts only under a stamp that covers this Claude Code, host and install), the bot identity, and liveRun. A refusal
- * is code 2, and code 1 when the ticket can't be read again; a run says how it went.
+ * has put the ticket back. Then the Anthropic key and the developer git, the probe stamp (layer 5: a real session
+ * starts only under a stamp that covers this Claude Code, host and install), the bot identity, and `liveRun`. A
+ * refusal is code 2, or code 1 when the ticket can't be read again; a run says how it went.
  */
 export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult): Promise<{ kind: "refused"; code: 1 | 2; message: string } | { kind: "ran"; result: LiveResult }> {
   const { io, state, bareRepo, base, loaded, board, claudePath, sha256, version, scanSecrets, publish } = env;
   const { cfg, brainKey, safeFetch, gql, mask } = loaded;
   const refuse = (message: string) => ({ kind: "refused" as const, code: 2 as const, message });
   const { built, branch } = taken;
-  // What takeTicket and execEnv vouch for, checked here, since a caller other than main (the tick) builds them apart.
-  if (taken.mode !== "execute") return refuse(`${built.identifier} was taken to plan, not to execute: no run on it`);
-  if (loaded.setup?.ok && !publish) return refuse("the run is asked to publish, and the publish's wiring is missing (execEnv was given no git home)");
-  if (publish && !taken.publishReads) return refuse(`a publish's reads before the claim weren't made for ${built.identifier}, or found something in its way: no run on it`);
   const id = built.identifier;
+  // What takeTicket and execEnv vouch for, checked here, since a caller other than main (the tick) builds them apart.
+  if (taken.mode !== "execute") return refuse(`${id} was taken to plan, not to execute: no run on it`);
+  if (loaded.setup?.ok && !publish) return refuse("the run is asked to publish, and the publish's wiring is missing (execEnv was given no git home)");
+  if (publish && !taken.publishReads) return refuse(`a publish's reads before the claim weren't made for ${id}, or found something in its way: no run on it`);
   const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero);
   if (heldBy) return refuse(heldBy);
   const mine = zero.reports.filter((p) => p.ticket === id && p.kind !== "finished");

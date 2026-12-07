@@ -118,18 +118,18 @@ export type LiveResult = {
   detail: string;
   /**
    * At stage `claim`, whose claim was in the way (SMD-4087 cut 3c-2a): `other-key`, another key's live claim
-   * (WORK_CLAIMED), so the schedule's tick goes on to its next candidate; `own-key`, one of the runner's own key, an
-   * orphan of an earlier run step 0 missed, for a person; `none`, a refusal or failure that was no claim in the way, or a
-   * WORK_CLAIMED naming no holder it can read.
-   * Unset at every other stage.
+   * (WORK_CLAIMED), so the schedule's tick goes on to its next candidate; `own-key`, a claim of the runner's own key,
+   * an orphan of an earlier run step 0 missed, for a person; `none`, a refusal or failure that was no claim in the way,
+   * or a WORK_CLAIMED naming no holder it can read. Unset at every other stage.
    */
   claimBlock?: "other-key" | "own-key" | "none";
 };
 
 /**
- * Whose claim a claim reply the live run couldn't claim through names: the runner's own key's (any entry the brain
- * marks its own, named or not), another key's, or none. A WORK_CLAIMED naming no holder it can read is none: whose it
- * is can't be told, so the tick doesn't go on as if it were another key's (cut 3c-2a review passes 1 to 3).
+ * Whose claim was in the way, from the reply to a claim the live run couldn't make: the runner's own key's (any entry
+ * the brain marks its own, named or not), another key's, or none. A WORK_CLAIMED naming no holder it can read is
+ * none: whose it is can't be told, so the tick doesn't go on as if it were another key's (cut 3c-2a review passes 1
+ * to 3).
  */
 export function claimBlockOf(reply: ClaimReply): "other-key" | "own-key" | "none" {
   if (reply.kind !== "work-claimed") return "none";
@@ -137,7 +137,10 @@ export function claimBlockOf(reply: ClaimReply): "other-key" | "own-key" | "none
   return namedHolders(reply.heldBy).length ? "other-key" : "none";
 }
 
-/** The holders a WORK_CLAIMED names: claims.ts reads an entry it can't read as an empty holder, which names no one (review pass 2). */
+/**
+ * The holders a WORK_CLAIMED names: claims.ts parses an entry it can't read as an empty holder (no holder, no id),
+ * which names no one (cut 3c-2a review pass 2).
+ */
 const namedHolders = (heldBy: HeldBy[]): HeldBy[] => heldBy.filter((h) => h.holder !== "" || h.id !== "");
 
 /** A short word for a claim reply the live run couldn't claim through, never a token. */
