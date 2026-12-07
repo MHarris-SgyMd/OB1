@@ -133,6 +133,22 @@ export function refreshTtl(iiat: number | undefined, now: number): number {
 export const GRANT_CLAIM = "ob1_grant";
 export const grantDigest = (grantId: string) => createHash("sha256").update(grantId).digest("base64url");
 
+/**
+ * An access token's lifetime, in seconds: every resource's, and the most an
+ * exchanged token is given (server.ts). It is also how long after a client's
+ * sign-out its grant is listed as ended (store.ts): the token's `exp` is its
+ * issue plus this, and no token is issued after its grant's row is deleted,
+ * so at the listing no token of the grant is good.
+ */
+export const ACCESS_TTL_S = 600;
+
+/**
+ * How long an ended grant stays on the list of ended grants (store.ts;
+ * SMD-4493, decision 5 of docs/mcp-listen-streams.md): 30 days from its
+ * listing, a grant's whole life, so it is the grant's own setting.
+ */
+export const ENDED_LISTED_S = GRANT_TTL_S;
+
 export const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 export const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
