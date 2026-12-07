@@ -26,8 +26,10 @@
  *   `dropGrant()`): its refresh tokens are refused from then on. An access
  *   token already issued is a JWT the REST core checks on its own, so the
  *   client's next call is refused once it lapses, within the access-token
- *   lifetime (600 s; the maintainer's choice of 2026-10-26). 204, or 404 when
- *   no live grant has that id.
+ *   lifetime (600 s; the maintainer's choice of 2026-10-26). The grant goes on
+ *   the store's list of ended grants in the same transaction, and the server
+ *   logs it (SMD-4493). 204, or 404 when no live grant has that id: a lapsed
+ *   one is removed all the same, and not listed.
  *
  *   bun deploy/auth/admin.ts --self-check   # the routes and the credential rule (CI)
  */

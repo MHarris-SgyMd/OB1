@@ -13,7 +13,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -21,12 +21,13 @@ import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { pathsProblem } from "./profile.ts";
-import type { Gql, GqlResult } from "../../db/linear-api.ts";
+import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
 import type { Ticket } from "./select.ts";
 import type { ProcessDeps } from "./reconcile.ts";
 import { readRecord, runDir, startRecord, updateRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
+import { markedLinear } from "./board.ts";
 
 /** A stub board row: ticketFor reads only its identifier. */
 const row = (identifier: string): Ticket => ({ identifier }) as unknown as Ticket;
@@ -34,6 +35,14 @@ const row = (identifier: string): Ticket => ({ identifier }) as unknown as Ticke
 /** A stub Linear client that answers the one ISSUE query with a fixed issue, or an error. */
 function stubGql(issue: { identifier: string; title: string; description: string | null } | null, errors: GqlResult<unknown>["errors"] = []): Gql {
   return (async () => ({ data: { issue }, errors })) as unknown as Gql;
+}
+
+/**
+ * A stub Linear client whose every read throws `e` from its request (a rate limit, a refusal, or Linear not answering),
+ * marked as loadRunner's client marks it (board.ts `markedLinear`).
+ */
+function throwingGql(e: Error): Gql {
+  return markedLinear((async () => { throw e; }) as unknown as Gql);
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
@@ -585,14 +594,36 @@ export async function selfCheck(): Promise<number> {
     await ok(() => "refused" in there && there.refused.length === 1 && there.refused[0].includes(BRANCH) && there.refused[0].includes(SHA) && !there.refused[0].includes("open a PR") && there.lines.some((l) => l.includes("NO —") && l.includes(BRANCH)), "the run's branch already on GitHub: refused, naming it and its commit");
     const inWay = await beforeClaim(runner({ code: 0, stdout: `${SHA}\trefs/heads/agent\n` }).run);
     await ok(() => "refused" in inWay && inWay.refused.length === 1 && inWay.refused[0].startsWith("agent on GitHub") && inWay.refused[0].includes(`in the way of ${BRANCH}`), "a branch in its way: refused, naming both");
+    // Which refusals every run would meet (`wide`), for the schedule's tick (cut 3c-2b review passes 2, 3).
+    const under = await beforeClaim(runner({ code: 0, stdout: `${SHA}\trefs/heads/${BRANCH}/sub\n` }).run);
+    await ok(() => "refused" in there && !there.wide && "refused" in under && under.refused.length === 1 && !under.wide, "the run's own branch on GitHub, or one under it, is this ticket's alone: not wide");
+    await ok(() => "refused" in inWay && inWay.wide, "a branch named `agent`, in the way of every run branch, is wide");
     const moved = await beforeClaim(none.run, [rule("draft", "In Review")]);
     await ok(() => "refused" in moved && moved.refused.length === 1 && moved.refused[0].includes("draft → In Review") && moved.refused[0].includes("SMD team"), "a rule that moves the ticket when its PR opens: refused, naming the move");
+    await ok(() => "refused" in moved && moved.wide && "refused" in clean && !clean.wide, "the team's rule is wide; nothing in the way is not");
     const movedAndUnread = await beforeClaim(none.run, [rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true })]);
     await ok(() => "refused" in movedAndUnread && movedAndUnread.refused.length === 1 && movedAndUnread.refused[0].includes("start → Done") && movedAndUnread.refused[0].includes("(?i)main"), "a move and a pattern it can't read: both said in the one refusal");
     const garbled = await beforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run);
     await ok(() => "refused" in garbled && garbled.refused[0].includes("(at an unread commit)") && !garbled.refused[0].includes(`zz${SHA}`), "a line whose commit isn't a commit id: the branch is still refused, its commit said unread");
-    const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run);
-    await ok(() => "failed" in failedRead && failedRead.failed.includes("no network"), "a read that fails: failed, with its words");
+    const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Could not resolve host: github.com` }).run);
+    await ok(() => "failed" in failedRead && failedRead.failed.includes("Could not resolve host"), "a read that fails: failed, with its words");
+    // How a failed read is said, for the schedule's tick: Linear's rate limit, its refusal or a failure that isn't its
+    // request's on the team's rules, or GitHub refusing ls-remote, is no outage; Linear or GitHub not answering is
+    // (cut 3c-2b review passes 3 to 5).
+    const rulesThrowing = (e: Error): ReturnType<typeof readsBeforeClaim> => readsBeforeClaim(none.run, throwingGql(e), full, BRANCH, app);
+    const limitedRules = await rulesThrowing(new LinearRateLimited("Linear returned HTTP 429, rate-limited", null));
+    await ok(() => "failed" in limitedRules && limitedRules.limited && limitedRules.answered, "Linear's rate limit on the team's rules is said as a rate limit, which the tick counts as no outage (cut 3c-2b review pass 3)");
+    const refusedRules = await rulesThrowing(new Error("Linear returned HTTP 401 Unauthorized: x"));
+    const downRules = await rulesThrowing(new Error("Linear returned HTTP 503 Service Unavailable: x"));
+    await ok(() => "failed" in refusedRules && refusedRules.answered && !refusedRules.limited && "failed" in downRules && !downRules.answered && "failed" in failedRead && !failedRead.answered && !failedRead.limited, "Linear refusing the team's rules is said as answered; Linear's 503 and a failed ls-remote are not (cut 3c-2b review pass 4)");
+    const faultRules = await readsBeforeClaim(none.run, (async () => { throw new TypeError("Cannot read properties of undefined (reading 'nodes')"); }) as unknown as Gql, full, BRANCH, app);
+    const twoTeams = await readsBeforeClaim(none.run, automationGql({ teams: { nodes: [teamsOf([]).teams.nodes[0], teamsOf([]).teams.nodes[0]] } }).gql, full, BRANCH, app);
+    await ok(() => "failed" in faultRules && faultRules.answered && !faultRules.limited && "failed" in twoTeams && twoTeams.answered && twoTeams.failed.includes("2 teams"), "a failure thrown outside Linear's request, or rules in a shape the runner doesn't read, is said as answered: never Linear not answering (cut 3c-2b review pass 5)");
+    const lsSaid = async (code: number, stderr: string) => { const r = await beforeClaim(runner({ code, stdout: "", stderr }).run); return "failed" in r ? r.answered : null; };
+    const lsRefusals = await Promise.all([lsSaid(128, "fatal: Authentication failed for 'https://github.com/MHarris-SgyMd/OB1.git/'"), lsSaid(128, "remote: Repository not found.\nfatal: repository 'https://github.com/MHarris-SgyMd/OB1.git/' not found"), lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': The requested URL returned error: 403`), lsSaid(128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled")]);
+    const lsDowns = await Promise.all([lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Failed to connect to github.com port 443 after 2 ms: Couldn't connect to server`), lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': The requested URL returned error: 502`), lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Recv failure: Connection reset by peer`), lsSaid(128, "fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': OpenSSL SSL_read: Connection reset by peer, errno 54"), lsSaid(143, "")]);
+    await ok(() => lsRefusals.every((a) => a === true) && lsDowns.every((a) => a === false), "GitHub refusing ls-remote (no credentials, no such repository, a 403) is said as answered; no address, no connection, a 502, a reset or the time limit's kill is GitHub not answering (cut 3c-2b review pass 5)");
+    await ok(() => !gitDown({ code: 1, stderr: "error: unknown option" }) && gitDown({ code: 128, stderr: "fatal: unable to access 'x': Operation timed out after 20000 milliseconds" }), "gitDown: git's own refusal is not GitHub not answering; its timeout is");
 
     console.log("--publish in main, before any request");
     writeFileSync(join(runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });
@@ -764,6 +795,13 @@ export async function selfCheck(): Promise<number> {
     const againOut: string[] = [];
     const again = await zeroDrive({ out: againOut });
     await ok(() => again.code === 2 && again.err.includes("no Anthropic key") && againOut.join("\n").includes("step 0: no open run records"), "a second run: step 0 finds nothing open, and says so");
+    // A record whose run's name carries the brain key: step 0's lines say it masked (cut 3c-2a review pass 3).
+    const keyed = startRecord(zeroState, { run: `run-${"ab".repeat(32)}`, ticket: "SMD-8", base: "base0", branch: "agent/smd-8-x" });
+    const keyedOut: string[] = [];
+    await zeroDrive({ out: keyedOut });
+    rmSync(runDir(zeroState, keyed.run), { recursive: true, force: true });
+    const keyedText = keyedOut.join("\n");
+    await ok(() => keyedText.includes("step 0:") && keyedText.includes("run-<a key>") && !keyedText.includes("ab".repeat(32)), "step 0's lines mask a key a record's run name carries");
     // An earlier run of this very ticket (review passes 1 to 4): read again after step 0, the run goes on while the
     // ticket is still open, labelled agent-ready, not for a person, and assigned and delegated to no one; a claim the
     // runner still keeps on it, or a hand-back an earlier run of it still owes, refuses it.
@@ -966,6 +1004,145 @@ export async function selfCheck(): Promise<number> {
     const noRuns = openRunLines(join(pubRoot, "no-runs-state"), viewRunner).join("\n");
     await ok(() => noRuns.includes("claim claim-o; held: step 0 releases none while there is no runs directory"), "with no runs directory, a token is listed as held, as step 0 holds it (review pass 2)");
     await ok(() => readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8") === before && readRecord(runDir(viewState, held.run)).outcome === null, "and nothing written");
+
+    {
+      console.log("the execute path's pieces, shared with the tick (cut 3c-2a)");
+      // A runner directory of these cases' own (0700, keys and config 0600), so no other case's files reach them.
+      const sharedRunner = join(pubRoot, "shared-runner");
+      const sharedBrainKey = "cd".repeat(32);
+      const sharedLinearKey = `lin_api_${"s".repeat(40)}`;
+      mkdirSync(sharedRunner, { mode: 0o700 });
+      writeFileSync(join(sharedRunner, "brain.key"), `${sharedBrainKey}\n`, { mode: 0o600 });
+      writeFileSync(join(sharedRunner, "linear.key"), `${sharedLinearKey}\n`, { mode: 0o600 });
+      const sharedConfig = (extra: Record<string, unknown>): void => writeFileSync(join(sharedRunner, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
+      const noFetch = async (): Promise<Response> => { throw new Error("no network in the self-check"); };
+      // loadRunner on that directory, with no network.
+      const load = (publishing: boolean, env: Io["env"] = {}) => loadRunner({ env, runnerDir: sharedRunner, fetch: noFetch }, publishing);
+      sharedConfig({});
+      const loadedOk = load(false);
+      await ok(() => loadedOk.ok && loadedOk.loaded.cfg.restUrl === "http://127.0.0.1:1/api" && loadedOk.loaded.brainKey === sharedBrainKey && loadedOk.loaded.githubToken === null && loadedOk.loaded.setup === null, "loadRunner: the config and keys read, no read token and no App when not publishing");
+      await ok(() => loadedOk.ok && !loadedOk.loaded.mask(`key ${sharedBrainKey}`).includes(sharedBrainKey) && !loadedOk.loaded.mask(`key ${sharedLinearKey}`).includes(sharedLinearKey), "its mask hides the brain key's value and the Linear key's");
+      const risky = load(false, { HTTPS_PROXY: "http://evil" });
+      await ok(() => !risky.ok && risky.problem.includes("the environment sets HTTPS_PROXY"), "loadRunner refuses a risky environment, naming the variable");
+      sharedConfig({ restUrl: null });
+      const noRest = load(false);
+      await ok(() => !noRest.ok && noRest.problem.includes("config has no restUrl"), "and a config with no restUrl");
+      sharedConfig({});
+      const noApp = load(true);
+      await ok(() => !noApp.ok && noApp.problem.includes("names none"), "and, publishing, a config that names no App");
+      chmodSync(sharedRunner, 0o755);
+      const openDir = load(false);
+      chmodSync(sharedRunner, 0o700);
+      await ok(() => !openDir.ok && openDir.problem.includes("must be its owner's alone"), "and a runner directory others can read");
+      const inits: (RequestInit | undefined)[] = [];
+      const recording = loadRunner({ env: {}, runnerDir: sharedRunner, fetch: async (_u: string, init?: RequestInit) => { inits.push(init); return new Response("{}"); } }, false);
+      if (recording.ok) await recording.loaded.safeFetch("https://example.invalid/x");
+      await ok(() => inits.length === 1 && inits[0]?.redirect === "manual", "its fetch follows no redirect, which would carry a key wherever it points (review pass 2)");
+
+      if (loadedOk.ok) {
+        const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [] } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: ["L-ready"] } as unknown as Ticket] };
+        // takeTicket's arguments over the plain load, and a Linear that answers one issue.
+        const plainWith = (gql: Gql) => ({ loaded: { ...loadedOk.loaded, gql }, board, makeGitRun: null });
+        const ticketGql = (identifier: string, title = "Fix it", description = "ok"): Gql => stubGql({ identifier, title, description });
+        const absent = await takeTicket(plainWith(stubGql(null)), "SMD-77", "execute");
+        await ok(() => !absent.ok && absent.code === 2 && absent.message.includes("is not on the board"), "takeTicket: a ticket not on the board is refused, code 2");
+        const unlabelled = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "execute");
+        await ok(() => !unlabelled.ok && unlabelled.code === 2 && unlabelled.message.includes("is not labelled agent-ready"), "to execute, one not labelled agent-ready is refused, code 2");
+        const planned = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "plan");
+        await ok(() => planned.ok && !planned.taken.agentReady && planned.taken.branch === "agent/smd-9-fix-it", "to plan, it is taken all the same, said not agent-ready");
+        const keyInError = await takeTicket(plainWith(stubGql(null, [{ message: `bad key ${sharedLinearKey}` }])), "SMD-10", "execute");
+        await ok(() => !keyInError.ok && keyInError.message.includes("Linear errored reading SMD-10") && !keyInError.message.includes(sharedLinearKey), "a Linear error quoting the key is refused, the key masked (review pass 2)");
+        const hidden = await takeTicket(plainWith(ticketGql("SMD-10", "Fix\u200bit")), "SMD-10", "execute");
+        await ok(() => !hidden.ok && hidden.code === 2 && hidden.message.includes("doesn't show"), "a ticket whose brief doesn't read (a character that doesn't show) is refused, code 2");
+        const taken = await takeTicket(plainWith(ticketGql("SMD-10", "Fix it", "## Verify\n- it works")), "SMD-10", "execute");
+        await ok(() => taken.ok && taken.taken.agentReady && taken.taken.built.verify.length === 1 && taken.taken.publishLines.length === 0 && taken.taken.mode === "execute" && !taken.taken.publishReads, "a labelled ticket that briefs is taken to execute, no publish's reads without a publish");
+        // A publishing load, its App stood in for: the reads before the claim need git, made only once they are
+        // reached. `made` counts the git homes a case makes.
+        const publishing = { ...loadedOk.loaded, setup: { ok: true as const, setup: { app: { appId: "1", installationId: "2", repo: "MHarris-SgyMd/OB1", botLogin: "app[bot]" }, pem: "x" } } };
+        const publishingWith = (gql: Gql, makeGitRun: (() => Runner) | null) => ({ loaded: { ...publishing, gql }, board, makeGitRun });
+        let made = 0;
+        const countingGit = (): Runner => { made++; return async () => ({ code: 128, stdout: "", stderr: "no network" }); };
+        const refusedFirst = await takeTicket(publishingWith(ticketGql("SMD-9"), countingGit), "SMD-9", "execute");
+        await ok(() => !refusedFirst.ok && made === 0, "a ticket refused before a publish's reads (not agent-ready) makes no git home (review pass 1)");
+        const readFailed = await takeTicket(publishingWith(ticketGql("SMD-10"), countingGit), "SMD-10", "execute");
+        await ok(() => !readFailed.ok && readFailed.code === 1 && readFailed.message.includes("a read before the claim failed") && made === 1, "one that reaches them makes it, once; a read that fails is code 1");
+        const noGit = await takeTicket(publishingWith(ticketGql("SMD-10"), null), "SMD-10", "execute");
+        await ok(() => !noGit.ok && noGit.code === 2 && noGit.message.includes("needs git"), "a publish to execute with no git to read with is refused, never taken unread (review pass 1)");
+        const noGitPlan = await takeTicket(publishingWith(ticketGql("SMD-10"), null), "SMD-10", "plan");
+        await ok(() => noGitPlan.ok && noGitPlan.taken.publishLines.some((l) => l.includes("NO — no git was given")) && !noGitPlan.taken.publishReads, "to plan, it is a NO line (review pass 2)");
+        const briefBefore = made;
+        const unbriefed = await takeTicket(publishingWith(ticketGql("SMD-10", "Fix\u200bit"), countingGit), "SMD-10", "execute");
+        await ok(() => !unbriefed.ok && unbriefed.code === 2 && made === briefBefore, "a ticket whose brief doesn't read is refused, code 2, and makes no git home either");
+        // A branch in the way whose name carries the brain key: the refusal names it, the key masked (review pass 2).
+        const automationGql = (async (q: string) => q.includes("gitAutomationStates") ? { data: { teams: { nodes: [{ key: "SMD", gitAutomationStates: { nodes: [], pageInfo: { hasNextPage: false } } }] } }, errors: [] } : { data: { issue: { identifier: "SMD-10", title: "Fix it", description: "ok" } }, errors: [] }) as unknown as Gql;
+        const inTheWay = await takeTicket(publishingWith(automationGql, () => async () => ({ code: 0, stdout: `${"c".repeat(40)}\trefs/heads/agent/smd-10-fix-it/${sharedBrainKey}\n`, stderr: "" })), "SMD-10", "execute");
+        await ok(() => !inTheWay.ok && inTheWay.code === 2 && inTheWay.message.includes("is in the way of agent/smd-10-fix-it") && !inTheWay.message.includes(sharedBrainKey), "a publish's refusal naming a branch that carries a key is said with the key masked");
+
+        // execEnv, stepZero and runTaken's own refusals, before liveRun. A state of their own, with no runs and no
+        // tokens.
+        if (taken.ok) {
+          const sharedState = join(pubRoot, "shared-state");
+          mkdirSync(sharedState, { mode: 0o700 });
+          const env: ExecEnv = {
+            io: { argv: [], env: {}, runnerDir: sharedRunner, execArgv: [...START_FLAGS], cwd: pubRoot, stateDir: sharedState, processes: NO_PROCS, fetch: noFetch, git: () => ({ code: 1, stdout: "", stderr: "no git" }), spawnImpl: () => { throw new Error("no spawn in the self-check"); }, out: () => {}, err: () => {} },
+            state: sharedState, bareRepo: join(sharedState, "repo.git"), base: "b".repeat(40), loaded: loadedOk.loaded, board, claudePath: join(pubRoot, "claude"), sha256: "a".repeat(64), version: "2.1.319", scanSecrets: () => [], gitHome: null, gitRun: null,
+          };
+          // execEnv keeps the git it is given and wires the publish over it, as the tick hands it to takeTicket
+          // (review pass 3).
+          const tickGit: Runner = async () => ({ code: 0, stdout: "", stderr: "" });
+          const wired = await execEnv({ ...env, loaded: publishing, gitHome: join(pubRoot, "tick-git-home"), gitRun: tickGit });
+          await ok(() => wired.gitRun === tickGit && wired.publish !== undefined, "execEnv: the env keeps the git it was given, and a publishing run's wiring is built over it");
+          const zeroUnwired = await stepZero({ ...env, loaded: publishing });
+          await ok(() => !zeroUnwired.ok && zeroUnwired.message.includes("wiring is missing"), "stepZero: a publishing run without the publish's wiring is refused, never step 0 holding every published run unsaid (review pass 2)");
+          const noZero: Parameters<typeof runTaken>[2] = { reports: [], unreadable: [], ended: [] };
+          // What takeTicket and execEnv vouch for, checked by runTaken before anything else (review pass 1).
+          if (planned.ok) {
+            const asPlanned = await runTaken(env, planned.taken, noZero);
+            await ok(() => asPlanned.kind === "refused" && asPlanned.message.includes("taken to plan, not to execute"), "runTaken: a ticket taken to plan (not agent-ready, its reads only lines) is never run");
+          }
+          const unwired = await runTaken({ ...env, loaded: publishing }, taken.taken, noZero);
+          await ok(() => unwired.kind === "refused" && unwired.message.includes("wiring is missing"), "a run asked to publish whose publish wiring is missing is refused");
+          const fakePublish = {} as unknown as NonNullable<ExecEnv["publish"]>;
+          const unread = await runTaken({ ...env, loaded: publishing, publish: fakePublish }, taken.taken, noZero);
+          await ok(() => unread.kind === "refused" && unread.message.includes("reads before the claim weren't made"), "and one whose ticket had no publish's reads made");
+          const noKey = await runTaken(env, taken.taken, noZero);
+          await ok(() => noKey.kind === "refused" && noKey.code === 2 && noKey.message.includes("no Anthropic key") && noKey.scope === "run", "runTaken: no Anthropic key is refused, code 2, a refusal about the run (cut 3c-2b)");
+          // Each refusal's scope, which the schedule's tick reads to go on or to end (cut 3c-2b review passes 1, 2).
+          const heldTicket = await (async () => {
+            writeToken(claimsDir(sharedRunner), { id: "claim-held", token: `wc_${"h".repeat(64)}`, ticket: "SMD-10", piece: null, lease_seconds: 86400 });
+            try { return await runTaken(env, taken.taken, noZero); } finally { rmSync(join(claimsDir(sharedRunner), "claim-held.json"), { force: true }); }
+          })();
+          await ok(() => heldTicket.kind === "refused" && heldTicket.message.includes("still keeps a claim token on SMD-10") && heldTicket.scope === "ticket", "a ticket an earlier run's token holds: refused as about the ticket alone, so the tick tries the next");
+          const unreadableToken = await (async () => {
+            writeFileSync(join(claimsDir(sharedRunner), "copy of a token.json"), "not json", { mode: 0o600 });
+            try { return await runTaken(env, taken.taken, noZero); } finally { rmSync(join(claimsDir(sharedRunner), "copy of a token.json"), { force: true }); }
+          })();
+          await ok(() => unreadableToken.kind === "refused" && unreadableToken.message.includes("can't be read") && unreadableToken.scope === "run", "a claim token file that can't be read holds every run: refused as about the run, so the tick ends");
+          // An earlier run of the ticket step 0 reported, the ticket read again: Done now, gone, or not read (a GraphQL
+          // error, a rate limit, a refusal).
+          const reported = { reports: [{ run: "run-earlier", ticket: "SMD-10", kind: "died", lines: [] }], unreadable: [], ended: [] } as unknown as Parameters<typeof runTaken>[2];
+          const withGql = (gql: Gql): ExecEnv => ({ ...env, loaded: { ...env.loaded, gql } });
+          const nowGql = (answer: unknown) => (async () => answer) as unknown as Gql;
+          const doneNow = await runTaken(withGql(nowGql({ data: { issue: { identifier: "SMD-10", state: { name: "Done", type: "completed" }, labelIds: ["L-ready"], assignee: null, delegate: null } }, errors: [] })), taken.taken, reported);
+          await ok(() => doneNow.kind === "refused" && doneNow.message.includes("it is Done now") && doneNow.scope === "ticket", "an earlier run's ticket Done now: refused as about the ticket alone");
+          const unreadNow = await runTaken(withGql(nowGql({ data: null, errors: [{ message: "no such field: issue" }] })), taken.taken, reported);
+          await ok(() => unreadNow.kind === "refused" && unreadNow.code === 1 && unreadNow.scope === "ticket" && !unreadNow.limited && unreadNow.answered === true, "one Linear answers with a GraphQL error when read again: code 1, about the ticket, said as answered (cut 3c-2b review pass 4)");
+          const goneNow = await runTaken(withGql(nowGql({ data: { issue: null }, errors: [] })), taken.taken, reported);
+          await ok(() => goneNow.kind === "refused" && goneNow.code === 2 && goneNow.scope === "ticket" && goneNow.message.includes("gone from Linear"), "one Linear has no more: Linear's answer, code 2, about the ticket alone (cut 3c-2b review pass 3)");
+          const limitedNow = await runTaken(withGql(throwingGql(new LinearRateLimited("Linear returned HTTP 429, rate-limited", null))), taken.taken, reported);
+          await ok(() => limitedNow.kind === "refused" && limitedNow.code === 1 && limitedNow.limited === true, "one Linear's rate limit keeps from being read again: code 1, said as a rate limit");
+          const refusedNow = await runTaken(withGql(throwingGql(new Error("Linear returned HTTP 401 Unauthorized: x"))), taken.taken, reported);
+          await ok(() => refusedNow.kind === "refused" && refusedNow.code === 1 && refusedNow.answered === true && !refusedNow.limited, "one Linear refuses to read again: code 1, said as answered (cut 3c-2b review pass 4)");
+          const downNow = await runTaken(withGql(throwingGql(new Error("Linear returned HTTP 503 Service Unavailable: x"))), taken.taken, reported);
+          await ok(() => downNow.kind === "refused" && downNow.code === 1 && downNow.scope === "ticket" && !downNow.answered && !downNow.limited, "one Linear doesn't answer when read again: code 1, about the ticket, neither answered nor a rate limit, so the tick counts it");
+          writeFileSync(join(sharedRunner, "anthropic.key"), "sk-ant-x\n", { mode: 0o644 });
+          chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
+          const openKey = await runTaken(env, taken.taken, noZero);
+          await ok(() => openKey.kind === "refused" && openKey.message.includes("owner-only"), "an Anthropic key others can read is refused");
+          // No case goes past the key: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.
+        }
+      }
+    }
   } finally {
     rmSync(pubRoot, { recursive: true, force: true });
   }
