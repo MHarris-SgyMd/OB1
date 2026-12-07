@@ -126,11 +126,22 @@ Bold-led paragraphs, in this order, each only if it applies:
 - **Why.** The measured defect — what was observed, on what, before.
 - **Held.** The check, the test, the CI line that fails when it comes back.
 - **Measured after.** The numbers on the same setup, after.
-- **Review passes.** A table, one row per finding that changed the mechanism:
-  pass, finding, who caught it (`cold read` / `run-it` / `mutant` / `CI`), the
-  fix commit. Not a paragraph per pass: the prose is in the pass's commit body,
+- **Review passes.** A table, one row per finding that changed the mechanism,
+  headed `| Pass | Finding | Caught | Fix |`:
+  - **Caught** is what caught the finding, in the word a commit's
+    `(caught: …)` tag takes for it: `cold-read`, `run-it`, `mutant`,
+    `walkthrough` or `automated`. MAINTAINING.md's "Review passes: what caught
+    a finding is written at the catch" says what each is; CI is `automated`.
+    A finding that two of them caught names both.
+  - **Fix** says in a few words what changed. It may name the fix's commit
+    too, and need not.
+
+  Not a paragraph per pass: the prose is in the pass's commit body,
   where `(caught: …)` tags live and `scripts/mechanism-yield.ts` reads them.
-  A finding worth more than a row is worth a follow-up ticket.
+  A finding worth more than a row is worth a follow-up ticket. No check reads
+  the table. A record merged before SMD-4874 may say `cold read` or `CI`, as
+  this page did until then, or head its columns otherwise: it is history and
+  stays as it is.
 - **Not taken.** What was argued and declined, and why.
 - **Follow-ups.** The tickets filed.
 - **Upstream status.**
