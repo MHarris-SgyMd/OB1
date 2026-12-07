@@ -2154,8 +2154,13 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // these rows fail on. Then the bounds against a stand-in server, the call
   // count, the grace period's parse and where compose and preflight read it.
   const { HEALTH_DEADLINE_MS } = await import("./core/reads.ts");
-  /** The busy child's health deadline, by the suite's preload (test-short-deadline.ts): a test's length, not HEALTH_DEADLINE_MS's. */
-  const BUSY_DEADLINE_MS = 1_000;
+  /**
+   * The busy child's health deadline, by the suite's preload (test-short-deadline.ts): a test's length, not
+   * HEALTH_DEADLINE_MS's 2.5 s. 1.5 s, not one: its answer then comes 1.2 s past the signal, so the busy row still fails
+   * a drain that waits on nothing (its pool's close of a second ends first) and one held to a second whatever its bound
+   * (review pass 1: at one, both passed it).
+   */
+  const BUSY_DEADLINE_MS = 1_500;
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {} } });
   // stdout and stderr both read: the per-request lines are warnings. A child is the REST core, on the database that
   // never replies, or the MCP server's entry (SMD-2287 PR 6a), its REST core a listener that never answers, so a
@@ -2196,8 +2201,8 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // REST core of its own, with no store, so the call runs to its embedding, which this suite's provider stub holds.
   const stopForwarder = "e".repeat(64);
   const [busy, idle, ctrlC, cutter, graced, leftBehind, callingCore] = await Promise.all([
-    // Its keyed /health's deadline a second, not HEALTH_DEADLINE_MS's 2.5 s (SMD-4715): the preload changes that one
-    // number for this child alone, so the row below waits a second for the answer it reads at the deadline.
+    // Its keyed /health's deadline BUSY_DEADLINE_MS, not HEALTH_DEADLINE_MS's 2.5 s (SMD-4715): the preload changes that
+    // one number for this child alone, so the row below waits 1.5 s for the answer it reads at the deadline.
     start({ OB1_TEST_HEALTH_DEADLINE_MS: String(BUSY_DEADLINE_MS) }, "api", "./test-short-deadline.ts"),
     // A malformed grace period: said, and read as the default (8 s of drain).
     start({ OB1_STOP_GRACE: "soon" }),
@@ -2242,10 +2247,12 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
       `the keyed /health in flight when SIGTERM landed is answered, 200 \`ok\` at its deadline, the preload's ${BUSY_DEADLINE_MS} ms and not the server's own ${HEALTH_DEADLINE_MS} (${Math.round(answered.at)} ms; got ${answered.status} ${answered.body.slice(0, 60)})`);
     assert(late === "refused" && refusedAt < answered.at, `…a new connection after the signal is refused while it is in flight (${late} at ${Math.round(refusedAt)} ms, the request answered at ${Math.round(answered.at)} ms)`);
     // The drain ended with the answer, and only then did the pool's close begin, its bound a second on this silent
-    // database: so the exit comes at least that long after the answer. A stop that waited on nothing closes the pool at
-    // its signal and exits a second after it, which at the server's own deadline of 2.5 s came before the answer and at
-    // the preload's second does not (SMD-4715: without this, such a stop passed the row).
-    assert(code === 0 && took < BUSY_DEADLINE_MS + 2_500 && took >= answered.at + 900,
+    // database: so the exit comes about a second after the answer. A stop that waited on nothing closes the pool at its
+    // signal and exits a second after that, 1.3 s in: before the answer, which is cut, as at the server's own 2.5 s.
+    // Were the answer to come inside that close (at a deadline of a second it did, and such a stop passed the row, until
+    // this check: review pass 1), the exit would follow it by 0.3 s at most. 650 ms lies between the two, the suite's
+    // own lag in reading either end on each side of it.
+    assert(code === 0 && took < BUSY_DEADLINE_MS + 2_500 && took >= answered.at + 650,
       `…and the server exits 0 once it is, its pool closed after the answer and not from the signal, and not at the drain bound (${code} at ${Math.round(took)} ms, the answer at ${Math.round(answered.at)})`);
     assert(/SIGTERM: no longer accepting; 1 request in flight/.test(log) && /SIGTERM: stopped in [\d.]+ s; database pool not closed within 1000 ms; exit 0/.test(log),
       `…saying so on stdout, the request counted (${log.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
@@ -2381,8 +2388,12 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
       const exitedAt = performance.now();
       const callLog = await calling.out;
       const callStop = callLog.split("\n").find((l) => l.startsWith("SIGTERM: no longer accepting")) ?? "";
-      assert(reached && leftCall === "left" && callCode === 0 && exitedAt >= answeredAt && /; (?:0 requests|1 request) in flight, 1 tool call running\b/.test(callStop),
-        `a tool call running past its client when SIGTERM lands holds the MCP server's stop until it ends, exit 0 (${reached ? "reached its embedding" : "no embedding within 5 s"}, ${leftCall}; ${callCode} at ${Math.round(exitedAt - tw)} ms, ${answeredAt === Infinity ? "before the call was answered" : `the call answered at ${Math.round(answeredAt - tw)} ms`}; ${callStop})`);
+      // …and its drain bound the default grace's 8 s, as the line says it. No child's work here outlasts a second past
+      // its signal since SMD-4715 (this call's answer waited 1.5 s past its embedding before), so an MCP entry that
+      // drained for a second whatever OB1_STOP_GRACE said passed every row (review pass 1); the REST core's malformed
+      // grace row reads its 8 s the same way.
+      assert(reached && leftCall === "left" && callCode === 0 && exitedAt >= answeredAt && /; (?:0 requests|1 request) in flight, 1 tool call running\b/.test(callStop) && /waited on for up to 8 s/.test(callStop),
+        `a tool call running past its client when SIGTERM lands holds the MCP server's stop until it ends, exit 0, the stop's bound the default's 8 s (${reached ? "reached its embedding" : "no embedding within 5 s"}, ${leftCall}; ${callCode} at ${Math.round(exitedAt - tw)} ms, ${answeredAt === Infinity ? "before the call was answered" : `the call answered at ${Math.round(answeredAt - tw)} ms`}; ${callStop})`);
     } finally {
       signalled.resolve();
       embedHold = undefined;
