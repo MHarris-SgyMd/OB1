@@ -39402,8 +39402,8 @@ if (want("51")) {
       assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the copied URL rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4718) (${JSON.stringify(long4718)})`);
       // SMD-4864, as the hook's suite reads it: a URL's password with a `/` in it (`openssl rand -base64` makes one)
       // restricts its text, where it was standard. A port's or an IPv6 host's path, the port a placeholder or a word too,
-      // nine `/`, a `:` beside a `/`, no host after the `@`, no digit, `+` or `=`, a `/` before the `@` and a password of
-      // three characters are none.
+      // nine `/`, a `:` beside a `/`, no host after the `@`, no digit, `+` or `=` and a password of three characters are
+      // none; one ending in `/` is read (review pass 2).
       const urls4864: [string, string][] = [
         ["redis://u:ab+c/d9Qz==@cache:6379", "restricted"], ["postgres://app:Xy7/kQ2+mZ9=@db/x", "restricted"], ["redis://:ab+c/d9Qz==@cache", "restricted"],
         ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr@h", "restricted"],
@@ -39412,19 +39412,24 @@ if (want("51")) {
         ["http://host:8080/path@x", "standard"], ["https://h/a/b@c", "standard"], ["http://localhost:3000/@alice", "standard"], ["http://host:/path@x", "standard"],
         ["file://C:/Users/x@y", "standard"], ["http://[::1]:8080/a@b", "standard"], ["http://[2001:db8::1]:80/a@b", "standard"], ["redis://u:1234/abcd@cache", "standard"],
         ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr/st@h", "standard"], ["redis://u:ab/c:d9@h", "standard"], ["redis://u:ab+c/d9Qz==@)", "standard"], ["redis://u:a/b@c", "standard"], ["redis://u:a/1@c", "standard"],
-        ["redis://u:ab/cdef@h", "standard"], ["redis://u:a1/@h", "standard"], ["redis://u:ab1/c:d9@h", "standard"],
+        ["redis://u:ab/cdef@h", "standard"], ["redis://u:a1/@h", "standard"], ["redis://u:ab1/c:d9@h", "standard"], ["redis://u:Ab3dEf5g/hIjKlMnOpQ/@cache", "restricted"],
         // Review pass 1: a host's port and path, before an `@` in the path, taken for a password.
         ["http://devbox:${PORT}/@vite/client", "standard"], ["http://localhost:$PORT/@vite/client", "standard"], ["http://localhost:<port>/@fs/src/main.ts", "standard"],
         ["http://localhost:{port}/@alice", "standard"], ["https://${HOST}:${PORT}/api/users/@me", "standard"], ["http://HOST:PORT/img/logo@2x.png", "standard"],
         ["http://localhost:PORT/api/v2/@me", "standard"], ["http://localhost:3000#/profile/@alice", "standard"], ["http://localhost:8080?next=/@alice", "standard"],
         ["http://host:8080;jsessionid=x/a@b", "standard"], ["git+ssh://github.com:org/repo.git@v1.0", "standard"], ["docker://registry.local:latest/img@sha256:abc", "standard"],
+        // Review pass 2: `PORT` or `port` and a drive's path are none; an `@` before a quote or a line break, and a
+        // one-letter user before a leading `/` outside `file://`, read.
+        ["curl http://localhost:PORT/api/v1/users/jane@example.com", "standard"], ["http://host:port/v1@x", "standard"], ["http://HOST:PORT/img/v2/logo@2x.png", "standard"],
+        ["open file://C:/Users/dev/proj2/assets/icon@3x.png", "standard"], ["file://D:/data/v2/logo@2x.png", "standard"], ["redis://u:ab+c/d9Qz==@ cache", "standard"],
+        ["const url = 'postgres://app:Xy7/kQ2+mZ9=@' + host;", "restricted"], ["redis://u:ab+c/d9Qz==@\ncache", "restricted"], ["redis://C:/abc+d9Qz==@cache", "restricted"],
       ];
       const misread4864 = urls4864.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
       // …and the copied rule ends a password with a `/` at the first `@` a host follows, and one with none where it did.
       const span4864 = (t: string) => new RegExp(source4718, "di").exec(t)?.indices?.groups?.v?.join();
       const own4864 = urls4864.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password")
         && span4864("redis://u:ab1/x@db/y@z") === "10,15" && span4864("postgres://u:pw1234@db/x@y") === "13,19" && span4864("redis://u:p@ss@host") === "10,14";
-      assert(misread4864.length === 0 && own4864, `a URL's password with a \`/\` in it restricts its text by the copied URL rule, one starting with \`/\` and one before libpq's empty host too, ending at the first \`@\` a host follows, and one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or a word too, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a \`/\` before the \`@\` and a password of three characters name none (SMD-4864) (${JSON.stringify(misread4864)})`);
+      assert(misread4864.length === 0 && own4864, `a URL's password with a \`/\` in it restricts its text by the copied URL rule, one starting with \`/\`, one before libpq's empty host and one before a quote or a line break too, ending at the first \`@\` a host follows, and one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\` and a password of three characters name none (SMD-4864) (${JSON.stringify(misread4864)})`);
       // 400 KB of URLs whose password has a `/` and no `@`, of them 1,000 characters apart, of a `/` before an `@`, or
       // one start before 400 KB of base64 (review pass 1), then a URL's password with a `/`: read as SMD-4718's shapes are.
       const long4864: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
