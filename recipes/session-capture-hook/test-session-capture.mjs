@@ -1023,17 +1023,17 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   });
   assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . - + or _ is found at its offsets, each text read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
   // The scheme, read back, and the name, read without a loop over its prefix, start where they did: a scheme is a letter,
-  // then letters, digits, `+`, `.` or `-`, with no word character before it; a name begins a word or follows `_`, and a
-  // prefixed `token` follows a word and `_`.
+  // then letters, digits, `+`, `.` or `-`, with no letter or digit before it (SMD-4718: `_` may stand there, as before a
+  // name); a name begins a word or follows `_`, and a prefixed `token` follows a word and `_`.
   const has4663 = (t, r) => scanForSecrets(`seen ${t} ok`).some((x) => x.reason === r);
   const starts4663 = {
-    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `db.1://user:zqpw1234@h`, `s3-2://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
-    noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
+    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `db.1://user:zqpw1234@h`, `s3-2://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
+    noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
     name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`, `GITHUB_TOKEN=abcd1234efgh5678ijkl`, `svc_9_token: abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
     noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`, `token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
   };
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
-    `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
+    `a scheme and a name start where they did, but that a scheme may follow \`_\` (SMD-4718): \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\`, one after \`.\` and one after \`_\` are schemes, a bare \`://\` and \`1https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
   // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more words before its
   // `_TOKEN` (`SVC_A_B_C_TOKEN`) passed JSC's backtracking limit at about 155,000 such lines, and a key after them was
   // missed.
@@ -1202,6 +1202,39 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     if (ms >= 50) break;
   }
   assert(long4768.length === 3 && long4768.every((x) => x.ok && x.ms < 50), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the password rule in under 50 ms, and the password after it found at its offset (SMD-4768) (${JSON.stringify(long4768)})`);
+  // SMD-4718: a URL with a password and no user (`redis://:<password>@host`, Redis's own form) was no URL, and its
+  // password was sent. The user may be empty, and a scheme may follow `_`, as a credential's name may. A scheme glued
+  // after a digit, a bare `://`, a password under four characters, a placeholder and a URL with no password are none.
+  const UP4718 = "[redacted:url with a password]";
+  const urls4718 = [
+    ["redis://:zq8pw1234@cache:6379/0", `redis://:${UP4718}@cache:6379/0`], ["rediss://:zq8pw1234@host:6380/0", `rediss://:${UP4718}@host:6380/0`],
+    ["postgres://:zq8pw1234@db/x", `postgres://:${UP4718}@db/x`], ["REDIS_URL=redis://:Kp7mWq2z9@cache:6379", `REDIS_URL=redis://:${UP4718}@cache:6379`],
+    ["ab_postgres://admin:zq8pw1234@db/app", `ab_postgres://admin:${UP4718}@db/app`], ["x_redis://:zq8pw1234@h", `x_redis://:${UP4718}@h`],
+    // Review pass 1: a password with a `:` in it is blanked whole. A user that may hold a `:` reads `:ab` as the user
+    // and sends `ab:`.
+    ["redis://:ab:cd1234@h", `redis://:${UP4718}@h`],
+    // Review pass 2: a scheme in capitals is a scheme, and a path's `name:digits@` after a host is no password. A rule
+    // without `i` sends the first; a user that may hold `/` blanks the second's `1234`.
+    ["REDIS://:zq8pw1234@CACHE:6379", `REDIS://:${UP4718}@CACHE:6379`], ["see https://host/path/a.ts:1234@v2 ok", null],
+    ["1https://user:zqpw1234@h", null], ["://:zqpw1234@h", null], ["redis://:abc@h", null], ["redis://:[YOUR_PASSWORD]@h", null],
+    ["http://[::1]:8080/x", null], ["redis://cache:6379", null], ["redis://user@h", null],
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text).length === 0; }) }));
+  assert(urls4718.every((x) => x.ok), `a URL's password with no user before it is blanked, one with a \`:\` in it whole, one with a scheme in capitals, and one with a scheme after \`_\`, each text then clean; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder, an IPv6 host, a path's \`name:digits@\` and URLs with no password are unchanged (SMD-4718) (${JSON.stringify(urls4718.filter((x) => !x.ok).map((x) => x.t))})`);
+  // The scheme is still read back from the `://`, and the user, now perhaps empty, still holds no `:`: 400 KB of
+  // `x_y://:p`, of `redis://:`, or of schemes glued after a digit is read by the rule in under 50 ms, and the password
+  // after it found at its offset. A reading over its limit is taken once more and the faster kept, and the first slow
+  // shape ends the test.
+  const rule4718 = new RegExp(SECRET_PATTERNS.find(([name]) => name === "url with a password")[1].source, "dig");
+  const long4718 = [];
+  for (const [shape, unit] of [["x_y://:p", () => "x_y://:p"], ["redis://:", () => "redis://:"], ["1aaaa://:zzzz@h/", () => "1aaaaaaaaaaaaaaaaaaa://:zzzz@h/"]]) {
+    const t = fill4768(unit) + " redis://:zq8pw1234@cache:6379 end";
+    const read = () => { rule4718.lastIndex = 0; const t0 = performance.now(), all = []; for (let m; (m = rule4718.exec(t));) all.push(m.indices.groups.v); return { all, ms: Math.round(performance.now() - t0) }; };
+    let { all, ms } = read();
+    if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+    long4718.push({ shape, ms, ok: all.length === 1 && all[0][0] === t.length - 24 && all[0][1] === t.length - 15 });
+    if (ms >= 50) break;
+  }
+  assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the URL rule in under 50 ms, and the password after it found at its offset (SMD-4718) (${JSON.stringify(long4718)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
@@ -1537,6 +1570,12 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   assert(inlineOk.code === 0 && inlineOk.payloadPath && /MCP_ACCESS_KEY=\[redacted:credential assignment, high-entropy token\]/.test(inlineOk.payload.text) && !/abcdefghijklmnop/.test(inlineOk.payload.text),
     `an inline key beside a git sha is redacted and sent — the backstop does not refuse it (${inlineOk.message.slice(0, 80)})`);
   if (inlineOk.payloadPath) unlinkSync(inlineOk.payloadPath);
+  // SMD-4718: a URL's password with no user before it, in a prompt and in the outcome, is blanked and the rest sent.
+  writeFileSync(join(TMP, "nouser.jsonl"), [user("connect to redis://:zq8pw1234@cache:6379/0 now", { origin: { kind: "human" } }), assistant([{ type: "text", text: "it answers at rediss://:Kp7mWq2z9@host:6380/0" }])].join("\n"));
+  const nouser = prepare({ ...base, session_id: "s-nouser", transcript_path: join(TMP, "nouser.jsonl") });
+  assert(nouser.code === 0 && nouser.payloadPath && nouser.payload.text.includes("redis://:[redacted:url with a password]@cache:6379/0") && nouser.payload.text.includes("rediss://:[redacted:url with a password]@host:6380/0") && !/zq8pw1234|Kp7mWq2z9/.test(nouser.payload.text),
+    `a URL's password with no user is blanked in the prompt and the outcome, and the summary sent (SMD-4718) (${nouser.message.slice(0, 80)})`);
+  if (nouser.payloadPath) unlinkSync(nouser.payloadPath);
   // The backstop: a blanking the scan still finds something after is refused as every hit was — the net under the redaction. A URL's password blanked, the URL no longer reads as one, and the digest in its path reads as a bare key.
   writeFileSync(join(TMP, "backstop.jsonl"), [user("pull https://u:p4ssw0rd@h/blobs/" + "3f9a".repeat(16) + " now", { origin: { kind: "human" } }), assistant([{ type: "text", text: "pulled" }])].join("\n"));
   const bs = prepare({ ...base, session_id: "s-backstop", transcript_path: join(TMP, "backstop.jsonl") });

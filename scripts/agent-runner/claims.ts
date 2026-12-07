@@ -377,21 +377,32 @@ export function readToken(dir: string, id: string): StoredToken {
   return { id: parsed.id, token: parsed.token, ticket: parsed.ticket, piece: str(parsed.piece), lease_seconds: parsed.lease_seconds };
 }
 
-/** Every stored token, read on resume to renew or release each (docs step 0). An unreadable or malformed file is skipped, its name returned. */
+/**
+ * Every stored token, read on resume to renew or release each (docs step 0). An unreadable or malformed file is skipped,
+ * its name returned, and so is a copy whose name isn't its claim's id; a directory that can't be read is said as one
+ * entry (SMD-4087 cut 3b-3d review pass 4).
+ */
 export function listTokens(dir: string): { tokens: StoredToken[]; unreadable: string[] } {
   const tokens: StoredToken[] = [];
   const unreadable: string[] = [];
   let names: string[];
   try {
     names = readdirSync(dir);
-  } catch {
+  } catch (e) {
+    // A directory that isn't there holds no tokens; one that can't be read is said, since it may hold some (SMD-4087
+    // cut 3b-3d review pass 4).
+    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable.push("(the claims directory itself)");
     return { tokens, unreadable };
   }
   for (const name of names) {
     const m = /^(.+)\.json$/.exec(name);
     if (!m) continue;
     try {
-      tokens.push(readToken(dir, m[1]));
+      const t = readToken(dir, m[1]);
+      // A copy under another name (a Finder duplicate) is no token the runner wrote: deleting the claim's own file
+      // would never remove it, so it is said, not counted (review pass 4).
+      if (t.id !== m[1]) throw new Error(`it holds claim ${t.id}'s token`);
+      tokens.push(t);
     } catch {
       unreadable.push(name);
     }

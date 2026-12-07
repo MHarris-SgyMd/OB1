@@ -192,7 +192,7 @@ if (!URL_) {
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
   sleep: ["5d", "10g", "26", "37b", "38", "38c"],
   long: ["9", "9f", "10e", "17", "38r", "39"],
-  extract: ["10f", "10h"],
+  extract: ["10f", "10h", "53"],
   sweep: ["38s", "50", "51", "52", "38p"],
   claims: ["10", "38b", "38y"],
 };
@@ -39366,6 +39366,40 @@ if (want("51")) {
         if (ms >= 50 || wholeMs >= 500) break;
       }
       assert(long4768.length === 3 && long4768.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the copied password rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4768) (${JSON.stringify(long4768)})`);
+      // SMD-4718, as the hook's suite reads it: a URL's password with no user before it (`redis://:<password>@host`), and
+      // one with a scheme after `_`, restricts its text. The brain's own password pattern reads such a text only when its
+      // password holds the word `password`, so each of these was standard. A scheme glued after a digit, a bare `://`, a
+      // password under four characters and a placeholder are none.
+      const urls4718: [string, string][] = [
+        ["redis://:zq8pw1234@cache:6379/0", "restricted"], ["rediss://:zq8pw1234@host:6380/0", "restricted"], ["postgres://:zq8pw1234@db/x", "restricted"],
+        ["REDIS_URL=redis://:Kp7mWq2z9@cache:6379", "restricted"], ["ab_postgres://admin:zq8pw1234@db/app", "restricted"],
+        // Review pass 1: no user and a scheme after `_`, and a password with a `:` in it.
+        ["x_redis://:zq8pw1234@h", "restricted"], ["redis://:ab:cd1234@h", "restricted"],
+        // Review pass 2: a scheme in capitals, and a path's `name:digits@` after a host, which is no password.
+        ["REDIS://:zq8pw1234@CACHE:6379", "restricted"], ["see https://host/path/a.ts:1234@v2 ok", "standard"],
+        ["1https://user:zqpw1234@h", "standard"], ["://:zqpw1234@h", "standard"], ["redis://:abc@h", "standard"], ["redis://:[YOUR_PASSWORD]@h", "standard"],
+      ];
+      const misread4718 = urls4718.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
+      // …and the copied rule takes a password with a `:` in it whole: a user that may hold a `:` takes `cd1234` alone.
+      const source4718 = SECRET_SHAPES.find(([name]) => name === "url with a password")![1].source;
+      const colon4718 = new RegExp(source4718, "di").exec("redis://:ab:cd1234@h")?.indices?.groups?.v;
+      const own4718 = urls4718.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password") && colon4718?.join() === "9,18";
+      assert(misread4718.length === 0 && own4718, `a URL's password with no user before it, or with a scheme after \`_\`, restricts its text by the copied URL rule, one with a \`:\` in it read whole and one with a scheme in capitals; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder and a path's \`name:digits@\` name none (SMD-4718) (${JSON.stringify(misread4718)})`);
+      // 400 KB of `x_y://:p`, of `redis://:`, or of schemes glued after a digit, then a URL's password with no user: the
+      // copied rule reads it in under 50 ms and finds the password at its offset, and sensitivityOf restricts it in under
+      // 0.5 s. Read as before, each shape is timed and the first slow one ends the test.
+      const rule4718 = new RegExp(source4718, "dig");
+      const long4718: { shape: string; ms: number; wholeMs: number; ok: boolean }[] = [];
+      for (const unit of ["x_y://:p", "redis://:", "1aaaaaaaaaaaaaaaaaaa://:zzzz@h/"]) {
+        const text = fill4768(() => unit) + " redis://:zq8pw1234@cache:6379 end";
+        const read = () => { rule4718.lastIndex = 0; const t0 = performance.now(), all: [number, number][] = []; for (let m; (m = rule4718.exec(text));) all.push(m.indices!.groups!.v); return { all, ms: Math.round(performance.now() - t0) }; };
+        let { all, ms } = read();
+        if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+        const t0 = performance.now(), tier = sensitivityOf(text).tier, wholeMs = Math.round(performance.now() - t0);
+        long4718.push({ shape: unit, ms, wholeMs, ok: all.length === 1 && all[0][0] === text.length - 24 && all[0][1] === text.length - 15 && tier === "restricted" });
+        if (ms >= 50 || wholeMs >= 500) break;
+      }
+      assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the copied URL rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4718) (${JSON.stringify(long4718)})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;
@@ -40057,6 +40091,407 @@ if (want("52")) {
       stub.stop(true);
       if (!hadLog) await sql.unsafe("DROP TABLE IF EXISTS public.consolidation_log");
       await sql.unsafe("DELETE FROM thoughts WHERE content LIKE 'zqbio %' OR metadata->>'generated_by' = 'consolidation-bio'");
+      await sql.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  })();
+}
+
+if (want("53")) {
+  console.log("\n[53] db/metadata-norm.ts on a real Postgres (SMD-3319): imported rows of low confidence re-typed by the model, through update_thought, the core's types and the row's stamp; restricted, refused and extractor-tagged rows left alone; every row answered marked, so none is asked again and again, and a row a run stops at three runs marked failed; consolidation_log where it exists");
+  // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
+  await (async () => {
+    // integrations/consolidation-workers/metadata-norm's stopgap port (decided 2026-12-03), driven as deployed: `bun
+    // db/metadata-norm.ts` with DATABASE_URL, against a stub model. Raw inserts plant every case, each text beginning
+    // "zqmn " for the cleanup, and naming the answer the stub gives it.
+    const sql = new SQL({ url: URL_, max: 2 });
+    const scratch = mkdtempSync(join(tmpdir(), "ob1-live-3319-mn-"));
+    const { buildUserPrompt, cut, readAnswer, VIA } = await import("./metadata-norm.ts");
+    let chatPrompts: string[] = [];
+    let chatBodies: Record<string, unknown>[] = [];
+    let chatReqs = 0;
+    /** The stub's answer to a prompt, by the first key its text names; the default leaves a row unsure. */
+    const ANSWERS: [string, unknown][] = [
+      ["zqmnalias", { type: "todo", topics: ["errands"], confidence: 0.95, reason: "a to-do" }],
+      ["zqmnword", { type: "decision", topics: ["ledger"], confidence: 0.9, reason: "a decision\u0000" }],
+      ["zqmnsame", { type: "idea", topics: [], confidence: 0.95, reason: "as it is" }],
+      ["zqmnunsure", { type: "task", topics: ["chores"], confidence: 0.6, reason: "unsure" }],
+      ["zqmnstale", { type: "task", topics: ["late"], confidence: 0.95, reason: "a task" }],
+      ["zqmnretype", { type: "task", topics: ["x"], confidence: 0.95, reason: "a task now" }],
+      ["zqmnlesson", { type: "observation", topics: ["y"], confidence: 0.95, reason: "an observation" }],
+      ["zqmnprose", 'Sure! Here is the JSON: ```json\n{"type": "idea", "topics": ["shed"], "confidence": "0.95", "reason": "a shed"}\n```'],
+      ["zqmnjunk", "this is no JSON"],
+      ["zqmnthink", '<think>maybe {"type": "task"} or not</think>\n{"type": "idea", "topics": ["think"], "confidence": 0.95, "reason": "after thinking"}'],
+      ["zqmnempty", ""],
+      ["zqmnnoconf", { type: "task", topics: ["errands"] }],
+      ["zqmnmany", { type: "todo", topics: ["errands"], confidence: 0.95, reason: "a to-do" }],
+    ];
+    /** Replies that are no plain answer, by the key the prompt names: faults every row would meet, and a list-shaped answer. */
+    const RAW: [string, () => Promise<Response> | Response][] = [
+      ["zqmnslow", async () => { await Bun.sleep(2_500); return Response.json({ choices: [{ message: { content: "{}" } }] }); }],
+      ["zqmnparam", () => Response.json({ error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", type: "invalid_request_error" } }, { status: 400 })],
+      ["zqmnhtml", () => new Response("<html><body>a proxy's page</body></html>", { status: 200, headers: { "content-type": "text/html" } })],
+      ["zqmncut", () => Response.json({ choices: [{ message: { content: '{"type": "task", "topi' }, finish_reason: "length" }] })],
+      ["zqmnopencut", () => Response.json({ choices: [{ message: { content: "<think>weighing whether this is a task" } }] })],
+      ["zqmnblankcut", () => Response.json({ choices: [{ message: { content: "" }, finish_reason: "length" }] })],
+      ["zqmnvllm", () => Response.json({ error: { message: "'max_tokens' or 'max_completion_tokens' is too large: 512. This model's maximum context length is 4096 tokens and your request has 3700 input tokens (512 > 4096 - 3700).", type: "BadRequestError" } }, { status: 400 })],
+      ["zqmnfilter", () => Response.json({ choices: [{ message: { content: "" }, finish_reason: "content_filter" }] })],
+      ["zqmnlate", () => Response.json({ choices: [{ message: { content: '{"type": "task", "topics": [], "confidence": 0.95, "reason": "cut after"}' }, finish_reason: "length" }] })],
+      ["zqmnparts", () => Response.json({ choices: [{ message: { content: [{ type: "text", text: '{"type": "task", "topics": [], "confidence": 0.95, "reason": "in parts"}' }] } }] })],
+    ];
+    /** Run once, before the stub's next chat answer: a write made while a run waits on its model. */
+    let beforeAnswer: (() => Promise<void>) | null = null;
+    /** The stub refusing every call with a 401, a fault no retry mends. */
+    let refuseAll = false;
+    const stub = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        if (!new URL(req.url).pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
+        chatReqs++;
+        const body = (await req.json()) as { messages?: { content?: string }[] } & Record<string, unknown>;
+        chatBodies.push(body);
+        const prompt = String(body.messages?.at(-1)?.content ?? "");
+        chatPrompts.push(prompt);
+        if (refuseAll) return Response.json({ error: "bad key" }, { status: 401 });
+        // One row's own failure: a prompt the model's context cannot hold.
+        if (prompt.includes("zqmncontext")) return Response.json({ error: "This model's maximum context length is 8192 tokens" }, { status: 400 });
+        const hook = beforeAnswer;
+        beforeAnswer = null;
+        if (hook) await hook();
+        const raw = RAW.find(([key]) => prompt.includes(key));
+        if (raw) return raw[1]();
+        const hit = ANSWERS.find(([key]) => prompt.includes(key));
+        const answer = hit ? hit[1] : { type: "observation", topics: [], confidence: 0.3, reason: "default" };
+        return Response.json({ choices: [{ message: { content: typeof answer === "string" ? answer : JSON.stringify(answer) } }] });
+      },
+    });
+    const base = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", DATABASE_URL: URL_!, OB1_ENV_FILES: "off", OB1_BACKGROUND_SLOTS: "off",
+      OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_METADATA_MODEL: "stub-classifier" };
+    const norm = (extra: Record<string, string>, ...flags: string[]) => runScript(["bun", join(HERE, "metadata-norm.ts"), ...flags], { cwd: scratch, env: { ...base, ...extra } });
+    const local = { OB1_LLM_LOCAL: "1" };
+    /** A thought planted raw: its text, metadata as JSON text (Bun binds a JS string to jsonb as a JSON string), its age in days. */
+    const plant = async (content: string, metadata: Record<string, unknown>, days = 1) => {
+      const [r] = (await sql.unsafe(
+        `INSERT INTO thoughts (content, metadata, content_fingerprint, created_at)
+         VALUES ($1, $2::text::jsonb, content_fingerprint_of($1), now() - make_interval(days => ${days})) RETURNING id::text AS id`,
+        [content, JSON.stringify(metadata)])) as { id: string }[];
+      return r.id;
+    };
+    const meta = async (id: string) => ((await sql`SELECT metadata FROM thoughts WHERE id = ${id}::uuid`) as { metadata: Record<string, unknown> }[])[0]?.metadata;
+    let hadLog = true;
+    try {
+      hadLog = ((await sql`SELECT to_regclass('public.consolidation_log') IS NOT NULL AS had`) as { had: boolean }[])[0].had;
+      // No other section's row is a candidate, so the counts below are this section's alone.
+      const [{ others }] = (await sql.unsafe(
+        `SELECT count(*)::int AS others FROM thoughts WHERE content NOT LIKE 'zqmn %' AND jsonb_typeof(metadata) = 'object'
+            AND metadata->>'generated_by' IS NULL AND metadata->>'consolidation_reviewed' IS NULL AND metadata ? 'confidence'`)) as { others: number }[];
+      assert(others === 0, `no row but this section's carries metadata.confidence unreviewed, so the counts are its own (${others})`);
+      const ids = {
+        alias: await plant("zqmn alias row zqmnalias — buy stamps on the way home", { type: "observation", confidence: 0.5, source: "import" }, 1),
+        word: await plant("zqmn word row zqmnword — chose the north field for the barley", { type: "reference", confidence: "0.4", topics: ["old"] }, 2),
+        same: await plant("zqmn same row zqmnsame — an idea for the shed roof", { type: "idea", confidence: 0.6, topics: ["old"] }, 3),
+        unsure: await plant("zqmn unsure row zqmnunsure — something about the fence", { type: "idea", confidence: 0.5 }, 4),
+        long: await plant(`zqmn long row — ${"the far rows again ".repeat(240)}zqmnstop`, { type: "observation", confidence: 0.5 }, 5),
+        strong: await plant("zqmn strong row zqmnalias — sure of itself", { type: "observation", confidence: 0.95 }, 1),
+        worded: await plant("zqmn worded row zqmnalias — a tentative thought", { type: "observation", confidence: "tentative" }, 1),
+        wideSpace: await plant("zqmn wide-space row zqmnalias — a confidence with an ideographic space", { type: "observation", confidence: "0.4\u3000" }, 1),
+        restricted: await plant("zqmn restricted row zqmnalias — the clinic's letter", { type: "observation", confidence: 0.5, sensitivity_tier: "restricted" }, 1),
+        patterned: await plant("zqmn patterned row zqmnalias — my password is hunter2hunter2", { type: "observation", confidence: 0.5 }, 1),
+        topicSecret: await plant("zqmn topic row zqmnalias — a harmless text", { type: "observation", confidence: 0.5, topics: ["my password is hunter2hunter2"] }, 1),
+        tagged: await plant("zqmn tagged row zqmnalias — the extractor tagged it", { type: "idea", confidence: 0.5 }, 1),
+        generated: await plant("zqmn generated row zqmnalias — a pass's summary", { type: "observation", confidence: 0.5, generated_by: "some-pass" }, 1),
+        reviewed: await plant("zqmn reviewed row zqmnalias — done before", { type: "observation", confidence: 0.5, consolidation_reviewed: true }, 1),
+        fellBack: await plant("zqmn fell-back row zqmnalias — a capture whose extraction fell back", { type: "observation", confidence: 0, metadata_extraction_failed: "egress_denied" }, 1),
+      };
+      // The extractor's tags row: a captured row's type and topics are db/retag.ts's, never this script's (review pass 1).
+      await sql`INSERT INTO derivations (artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe)
+                VALUES ('metadata', ${ids.tagged}::uuid, ARRAY[${ids.tagged}::uuid], ARRAY['fp'], 'metadata', '{"deterministic": false, "model": "stub-classifier", "prompt_version": 1}')`;
+      const textOf = new Map((await sql`SELECT id::text AS id, content FROM thoughts WHERE id = ANY(${sql.array(Object.values(ids), "TEXT")}::uuid[])` as { id: string; content: string }[]).map((r) => [r.id, r.content]));
+      const sentRows = [ids.alias, ids.word, ids.same, ids.unsure, ids.long];
+      const leftRows = [ids.strong, ids.worded, ids.wideSpace, ids.restricted, ids.patterned, ids.topicSecret, ids.tagged, ids.generated, ids.reviewed, ids.fellBack];
+      const inPrompts = (id: string) => chatPrompts.some((p) => p.includes(String(textOf.get(id)).slice(0, 40)));
+      const name = (id: string) => Object.entries(ids).find(([, v]) => v === id)?.[0];
+
+      // ── The default egress: deny, nothing sent, the advice the operator's own ──
+      chatReqs = 0; chatPrompts = [];
+      const denied = await norm({}, "--dry-run");
+      assert(denied.code === 1 && chatReqs === 0 && /lets no candidate out: nothing was sent\. Allow actor:<the worker key's name> \(set OB1_WORKER_KEY\)/.test(denied.stderr) && /only if the chat endpoint runs on this box/.test(denied.stderr),
+        `under the default deny nothing leaves and the run fails, naming the term and the local knob only for an endpoint on this box (exit ${denied.code}, ${chatReqs} request(s): ${denied.stderr.trim().slice(-220)})`);
+      chatReqs = 0;
+      const allDenied = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmn" }, "--dry-run");
+      assert(allDenied.code === 0 && chatReqs === 0 && /deny terms \(OB1_EGRESS_DENY\) keep every candidate on the box, as they are set to/.test(allDenied.stderr) && !/declare it local/.test(allDenied.stderr),
+        `under allow, deny terms refusing every row are said to work as set, with no advice to go around them, and the run does not fail: the policy is doing its job (review passes 1, 2; exit ${allDenied.code}: ${allDenied.stderr.trim().slice(-200)})`);
+
+      chatReqs = 0;
+      const termsSet = await norm({ OB1_EGRESS_ALLOW: "source:zqmn-nonesuch" }, "--dry-run");
+      assert(termsSet.code === 0 && chatReqs === 0 && /lets none of these candidates out by the OB1_EGRESS_ALLOW terms set, as they are set to/.test(termsSet.stderr) && !/Allow actor:/.test(termsSet.stderr),
+        `under deny with allow terms set that match no row, the run says the terms are working as set, suggests no wider term, and does not fail (review pass 3; exit ${termsSet.code}: ${termsSet.stderr.trim().slice(-200)})`);
+
+      // ── A dry run: the candidates the model sees, nothing written ──
+      chatReqs = 0; chatPrompts = [];
+      const dry = await norm(local, "--dry-run");
+      assert(dry.code === 0 && chatReqs === sentRows.length && sentRows.every(inPrompts) && /2 held back/.test(dry.stdout) && /would change 2, would mark 1 reviewed and 2 unsure, would mark 2 held/.test(dry.stdout),
+        `a dry run asks the model once for each weak row — a numeric confidence and one written as a string — holds back the patterned rows, and says what it would do (exit ${dry.code}, ${chatReqs} request(s), missing ${sentRows.filter((id) => !inPrompts(id)).map(name).join(", ") || "none"}: ${dry.stdout.trim().slice(-220)})`);
+      assert(leftRows.every((id) => !inPrompts(id)) && chatPrompts.every((p) => !p.includes("hunter2")),
+        `…and not the confident row, a confidence in words or with a wide space, a restricted row, the patterned ones (one by its text, one by a topic the prompt would carry), an extractor-tagged one, a capture whose extraction fell back, a pass's own or one reviewed before (sent: ${leftRows.filter(inPrompts).map(name).join(", ") || "none"})`);
+      assert(/2 row\(s\) carry a confidence that is no number/.test(dry.stdout), `…and says how many rows carry a confidence in words, which are no candidates (${dry.stdout.split("\n").find((l) => /no number/.test(l))})`);
+      assert((await meta(ids.alias))?.consolidation_reviewed === undefined && (await meta(ids.patterned))?.consolidation_reviewed === undefined, "…and writes nothing");
+      assert(chatPrompts.every((p) => !p.includes("zqmnstop")) && chatPrompts.some((p) => p.includes("the far rows again")),
+        "…a long row's text cut to what the prompt carries (4,000 characters)");
+      assert(chatBodies.every((b) => b.max_tokens === 512), "…each call with the answer's token budget, reasoning off");
+
+      // ── A deny marker past what the prompt carries keeps the row on the box ──
+      chatReqs = 0; chatPrompts = [];
+      const marked = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmnstop" }, "--dry-run");
+      assert(marked.code === 0 && !inPrompts(ids.long) && inPrompts(ids.alias) && /1 the egress policy keeps on the box/.test(marked.stdout),
+        `a writer's marker past the first 4,000 characters is the row's: it stays on the box, and the rest go (exit ${marked.code}: ${marked.stdout.trim().slice(-200)})`);
+
+      // ── A refused row does not fill the batch: the next candidate takes its place ──
+      chatReqs = 0; chatPrompts = [];
+      const passed = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmnalias" }, "--dry-run", "--limit", "1");
+      assert(passed.code === 0 && chatReqs === 1 && inPrompts(ids.word) && !inPrompts(ids.alias),
+        `with --limit 1 and the newest candidate refused, the next one is classified: rows held back or refused never fill the batch (exit ${passed.code}, ${chatReqs} request(s): ${passed.stdout.trim().slice(-160)})`);
+
+      // ── The cap on rows asked; reasoning on sends no token budget ──
+      chatReqs = 0; chatBodies = [];
+      const capped = await norm({ ...local, OB1_METADATA_REASONING: "on" }, "--dry-run", "--max-calls", "1");
+      assert(capped.code === 0 && chatReqs === 1 && /the cap of 1 rows reached/.test(capped.stdout) && chatBodies[0] !== undefined && !("max_tokens" in chatBodies[0]),
+        `--max-calls 1 asks one row and says the cap stopped it; with reasoning on the call carries no max_tokens, which would cap the thinking too (review pass 1; exit ${capped.code}, ${chatReqs} request(s), ${JSON.stringify(chatBodies[0]?.max_tokens)})`);
+
+      // ── A provider that refuses stops the run at the first failed call ──
+      chatReqs = 0; refuseAll = true;
+      const refusedRun = await norm(local, "--dry-run");
+      refuseAll = false;
+      assert(refusedRun.code === 1 && chatReqs === 1 && /the run stops, nothing marked, the rest left for the next/.test(refusedRun.stderr) && /stopped at a failed call/.test(refusedRun.stdout),
+        `a call no retry mends (a 401) stops the run, rather than ask every row the same way (review pass 1; exit ${refusedRun.code}, ${chatReqs} request(s))`);
+
+      // ── Written: the core's types through update_thought, the row's stamp, consolidation_log where it exists ──
+      if (!hadLog) await sql.unsafe("CREATE TABLE public.consolidation_log (id BIGSERIAL PRIMARY KEY, operation TEXT NOT NULL, survivor_id UUID, loser_id UUID, details JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+      chatReqs = 0;
+      const live = await norm(local);
+      const [alias, word, same, unsure] = [await meta(ids.alias), await meta(ids.word), await meta(ids.same), await meta(ids.unsure)];
+      assert(live.code === 0 && /changed 2, marked 1 reviewed and 2 unsure, marked 2 held/.test(live.stdout),
+        `a run writes the two material answers, marks the third reviewed, the two unsure ones unsure and the two patterned ones held (exit ${live.code}: ${live.stdout.trim().slice(-220)})`);
+      assert(alias?.type === "task" && alias.type_raw === "todo" && JSON.stringify(alias.topics) === JSON.stringify(["errands"]) && alias.consolidation_reviewed === true &&
+             alias.consolidation_model === "stub-classifier" && alias.consolidation_confidence === 0.95 && alias.consolidation_reason === "a to-do" && alias.source === "import",
+        `…an alias the core's canonicalType resolves (todo → task, its word kept as type_raw), the topics and the reviewed keys added, the row's other keys kept (${JSON.stringify(alias)})`);
+      assert(word?.type === "observation" && word.type_raw === "decision" && JSON.stringify(word.topics) === JSON.stringify(["old", "ledger"]) && word.consolidation_reason === "a decision",
+        `…a word outside the core's five recorded as observation, the word as type_raw, the topics merged, a NUL in the answer dropped (${JSON.stringify({ type: word?.type, type_raw: word?.type_raw, topics: word?.topics, reason: word?.consolidation_reason })})`);
+      assert(same?.consolidation_reviewed === true && same.type === "idea" && same.consolidation_model === undefined,
+        `…an answer that changes nothing material marks the row reviewed alone (${JSON.stringify(same)})`);
+      assert(unsure?.consolidation_reviewed === "unsure" && unsure.type === "idea" && unsure.consolidation_confidence === 0.6,
+        `…one of confidence 0.8 or less leaves the type as it is and marks the row unsure, so it is not asked again and again (review pass 1; ${JSON.stringify(unsure)})`);
+      assert((await meta(ids.patterned))?.consolidation_reviewed === "held" && (await meta(ids.topicSecret))?.consolidation_reviewed === "held",
+        "…and the rows the patterns hold back marked held, so a run reads past them (review pass 1: 500 of them starved every older candidate)");
+      const [audit] = (await sql`SELECT origin, actor_name FROM thought_audit WHERE thought_id = ${ids.alias}::uuid AND action = 'update'`) as { origin: string | null; actor_name: string | null }[];
+      assert(audit?.origin === VIA && audit?.actor_name === "metadata-norm", `…through update_thought, its audit row naming this script as the door and, with no worker key, metadata-norm as the actor (${JSON.stringify(audit)})`);
+      const logged = (await sql`SELECT survivor_id::text AS id, details FROM public.consolidation_log WHERE operation = 'metadata_quality' AND survivor_id = ANY(${sql.array(Object.values(ids), "TEXT")}::uuid[])`) as { id: string; details: Record<string, unknown> }[];
+      assert(logged.length === 2 && logged.some((l) => l.id === ids.alias && l.details.new_type === "task") && logged.some((l) => l.id === ids.word && l.details.type_raw === "decision") &&
+             logged.every((l) => !("reason" in l.details) && !("new_topics" in l.details) && !("old_topics" in l.details)),
+        `…and a consolidation_log row for each change, not for a mark, holding the change's shape and none of the row's words, which forget_thought does not reach (review pass 3; ${JSON.stringify(logged.map((l) => [name(l.id), Object.keys(l.details)]))})`);
+      assert((await meta(ids.tagged))?.consolidation_reviewed === undefined && (await meta(ids.tagged))?.type === "idea", "…and the extractor-tagged row untouched");
+
+      // ── Again: every row asked was marked, so none is asked again ──
+      chatReqs = 0;
+      const again = await norm(local);
+      assert(again.code === 0 && chatReqs === 0 && /nothing to classify/.test(again.stdout),
+        `a second run asks no row: each one asked was marked (exit ${again.code}, ${chatReqs} request(s): ${again.stdout.trim().slice(-120)})`);
+
+      // ── type_raw: cleared when the answer and the row name none outside the five, kept from the row's own word; a JSON answer in prose ──
+      const retype = await plant("zqmn retype row zqmnretype — sort the seed packets", { type: "observation", type_raw: "musing", confidence: 0.5 }, 0);
+      const lesson = await plant("zqmn lesson row zqmnlesson — never plant mint in the bed", { type: "lesson", confidence: 0.5 }, 0);
+      const prose = await plant("zqmn prose row zqmnprose — mend the shed door", { type: "observation", confidence: 0.5 }, 0);
+      const think = await plant("zqmn think row zqmnthink — a thought a reasoning model weighs", { type: "observation", confidence: 0.5 }, 0);
+      const typed = await norm(local);
+      const [rt, ls, pr, th] = [await meta(retype), await meta(lesson), await meta(prose), await meta(think)];
+      assert(typed.code === 0 && rt?.type === "task" && rt.type_raw === null && ls?.type === "observation" && ls.type_raw === "lesson" && pr?.type === "idea" && pr.consolidation_confidence === 0.95 && th?.type === "idea",
+        `a re-type clears a type_raw left from the old type, keeps a row's own word outside the five, reads a JSON answer wrapped in prose, its confidence a string, and one after a reasoning block's </think> (review passes 1, 2; exit ${typed.code}: ${JSON.stringify({ rt: [rt?.type, rt?.type_raw], ls: [ls?.type, ls?.type_raw], pr: [pr?.type, pr?.consolidation_confidence], th: th?.type })})`);
+
+      // ── One row's own failure is marked and the run goes on; a long type is cut ──
+      const context = await plant("zqmn context row zqmncontext — a row the model's context cannot hold", { type: "observation", confidence: 0.5 }, 0);
+      const wide = await plant("zqmn wide-type row zqmnwide — an import's long type", { type: `zqmnwidetype${"w".repeat(300)}`, confidence: 0.5 }, 1);
+      const vllm = await plant("zqmn vllm row zqmnvllm — a row vLLM's context cannot hold", { type: "observation", confidence: 0.5 }, 0);
+      const filtered = await plant("zqmn filtered row zqmnfilter — a row a content filter stops", { type: "observation", confidence: 0.5 }, 0);
+      const late = await plant("zqmn late row zqmnlate — an answer the budget cut after it", { type: "observation", confidence: 0.5 }, 0);
+      chatReqs = 0; chatPrompts = [];
+      const failing = await norm(local, "--limit", "5");
+      assert(failing.code === 1 && chatReqs === 5 && (await meta(context))?.consolidation_reviewed === "failed" && /refused this row: .*marked failed, not asked again/.test(failing.stderr) && !/the run stops/.test(failing.stderr),
+        `a failure that is the row's own (a 400 for its length) marks it failed and the run goes on to the next, rather than stop every run at that row (review pass 2; exit ${failing.code}, ${chatReqs} request(s): ${failing.stderr.trim().slice(-200)})`);
+      const [vl, fl, lt] = [await meta(vllm), await meta(filtered), await meta(late)];
+      assert(vl?.consolidation_reviewed === "failed" && fl?.consolidation_reviewed === "failed" && /content filter stopped the answer: marked failed/.test(failing.stderr) && lt?.type === "task" && lt.consolidation_reviewed === true,
+        `…so is vLLM's 400 for a length that names max_tokens, and a content filter's finish; an answer read whole before the budget cut the rest is kept (review pass 4; ${JSON.stringify([vl?.consolidation_reviewed, fl?.consolidation_reviewed, lt?.type])})`);
+      assert(chatPrompts.some((pr) => pr.includes("zqmnwidetype")) && chatPrompts.every((pr) => !pr.includes("w".repeat(100))),
+        "…and a long type is cut in the prompt to 64 characters (review pass 2: an import's long type or topic made a prompt no context held)");
+
+      // ── Faults every row would meet stop the run and mark nothing (review pass 3: a hung provider marked every row failed) ──
+      const budget = /cut off by the token budget \(512\): a model that reasons wants OB1_METADATA_REASONING=on/;
+      for (const [key, extra, says, stops] of [
+        ["zqmnempty", local, /answer is empty: the run stops/, 1],
+        ["zqmnslow", { ...local, OB1_LLM_TIMEOUT: "1" }, /the run stops, nothing marked/, 1],
+        ["zqmnparam", local, /the run stops, nothing marked/, undefined],
+        ["zqmnhtml", local, /the run stops, nothing marked/, undefined],
+        ["zqmncut", local, budget, 1],
+        ["zqmnopencut", local, budget, 1],
+        ["zqmnblankcut", local, budget, 1],
+        ["zqmncut", { ...local, OB1_METADATA_REASONING: "on" }, /cut off by the provider's own limit \(no budget is sent/, 1],
+      ] as [string, Record<string, string>, RegExp, number | undefined][]) {
+        const victim = await plant(`zqmn fault row ${key} — one row of many`, { type: "observation", confidence: 0.5 }, 0);
+        // The row after names no key of the stub's, so it would be answered (review pass 4: it named the fault's key too).
+        const behind = await plant(`zqmn behind row zqmnbehind${key.slice(4)} — the row after it`, { type: "observation", confidence: 0.5 }, 0);
+        await sql`UPDATE thoughts SET created_at = created_at - interval '1 minute' WHERE id = ${behind}::uuid`;
+        chatReqs = 0;
+        const faulted = await norm(extra, "--limit", "2");
+        const [vm, bm] = [await meta(victim), await meta(behind)];
+        assert(faulted.code === 1 && chatReqs === 1 && says.test(faulted.stderr) && vm?.consolidation_reviewed === undefined && vm?.consolidation_stops === stops && bm?.consolidation_reviewed === undefined && /stopped at /.test(faulted.stdout),
+          `${key}${extra.OB1_METADATA_REASONING ? " (reasoning on)" : ""}: a fault every row would meet stops the run at its first row, marks neither it nor the next, and counts the stop on the row only where its answer or its timeout may be its own (review passes 3, 4; exit ${faulted.code}, ${chatReqs} request(s), ${JSON.stringify([vm?.consolidation_reviewed, vm?.consolidation_stops, bm?.consolidation_reviewed])}: ${faulted.stderr.trim().slice(-160)})`);
+        await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([victim, behind], "TEXT")}::uuid[])`;
+      }
+      // A row the run stops at a third time is marked failed, so one row stalls the batch three runs at most.
+      const thrice = await plant("zqmn thrice row zqmnempty — stopped at twice before", { type: "observation", confidence: 0.5, consolidation_stops: 2 }, 0);
+      const stoppedThrice = await norm(local, "--limit", "1");
+      const tm = await meta(thrice);
+      assert(stoppedThrice.code === 1 && tm?.consolidation_reviewed === "failed" && tm.consolidation_stops === 3 && /stopped at this row 3 times: marked failed/.test(stoppedThrice.stderr),
+        `a row the run stops at a third time is marked failed, so an empty or cut-off answer stalls the batch three runs at most (review pass 4; exit ${stoppedThrice.code}: ${JSON.stringify([tm?.consolidation_reviewed, tm?.consolidation_stops])})`);
+      await sql`DELETE FROM thoughts WHERE id = ${thrice}::uuid`;
+
+      // ── A list-shaped answer is read; one with no confidence is unread, not unsure at a guessed 0.5 ──
+      const parts = await plant("zqmn parts row zqmnparts — an answer in parts", { type: "observation", confidence: 0.5 }, 0);
+      const noconf = await plant("zqmn no-confidence row zqmnnoconf — an answer with no confidence", { type: "observation", confidence: 0.5 }, 0);
+      const shaped = await norm(local, "--limit", "2");
+      const [pm, nm] = [await meta(parts), await meta(noconf)];
+      assert(pm?.type === "task" && nm?.consolidation_reviewed === "unread" && nm.consolidation_confidence === undefined,
+        `an answer given as a list of parts is read, and one with no confidence is marked unread, with no confidence the model never gave (review pass 3; exit ${shaped.code}: ${JSON.stringify([pm?.type, nm?.consolidation_reviewed, nm?.consolidation_confidence])})`);
+
+      // ── A row's own topics are kept whole; topics that are no list are left as they are ──
+      const ownTopics = Array.from({ length: 20 }, (_, i) => `own${i}`);
+      const manyRow = await plant("zqmn many-topics row zqmnmany — a row with twenty topics", { type: "observation", confidence: 0.5, topics: ownTopics }, 0);
+      const stringRow = await plant("zqmn string-topics row zqmnmany — topics in a string", { type: "observation", confidence: 0.5, topics: "garden, sheds" }, 0);
+      const mixedRow = await plant("zqmn mixed-topics row zqmnmany — topics of several kinds", { type: "observation", confidence: 0.5, topics: ["Errands", 7, { x: 1 }] }, 0);
+      const blankRow = await plant("zqmn blank-topics row zqmnmany — topics an empty string", { type: "observation", confidence: 0.5, topics: "" }, 0);
+      await norm(local, "--limit", "4");
+      const [mm, sm, xm, em] = [await meta(manyRow), await meta(stringRow), await meta(mixedRow), await meta(blankRow)];
+      assert(mm?.type === "task" && JSON.stringify(mm.topics) === JSON.stringify(ownTopics) && sm?.type === "task" && sm.topics === "garden, sheds",
+        `a re-type keeps all of a row's own topics, past the 12 it adds up to, and leaves topics that are no list as they are (review pass 3; ${JSON.stringify([(mm?.topics as unknown[] | undefined)?.length, sm?.topics])})`);
+      const added = new Map(((await sql`SELECT survivor_id::text AS id, details FROM public.consolidation_log WHERE survivor_id = ANY(${sql.array([mixedRow, blankRow], "TEXT")}::uuid[])`) as { id: string; details: { topics_added?: number } }[]).map((l) => [l.id, l.details.topics_added]));
+      assert(JSON.stringify(xm?.topics) === JSON.stringify(["Errands", 7, { x: 1 }]) && JSON.stringify(em?.topics) === JSON.stringify(["errands"]) && added.get(mixedRow) === 0 && added.get(blankRow) === 1,
+        `…keeps the row's own items that are no string, adds no topic it holds in another case, writes topics where the row's were an empty string, and logs the topics it added (review pass 4; ${JSON.stringify([xm?.topics, em?.topics, [...added.values()]])})`);
+
+      // ── --retry clears the marks named, so their rows are asked again ──
+      const wouldClear = await norm(local, "--retry", "failed,unread", "--dry-run", "--limit", "1");
+      assert(wouldClear.code !== 2 && /--retry failed,unread: would clear [1-9]\d* mark\(s\); a dry run clears none/.test(wouldClear.stdout) && (await meta(noconf))?.consolidation_reviewed === "unread",
+        `--retry --dry-run says how many marks it would clear and clears none (review pass 3; ${wouldClear.stdout.split("\n").find((l) => /--retry/.test(l))})`);
+      await sql`UPDATE thoughts SET metadata = metadata || '{"consolidation_stops": 2}'::jsonb WHERE id = ${noconf}::uuid`;
+      chatReqs = 0; chatPrompts = [];
+      const retried = await norm(local, "--retry", "unread", "--limit", "1");
+      assert(/--retry unread: cleared [1-9]\d* of [1-9]\d* mark\(s\)/.test(retried.stdout) && chatPrompts.some((pr) => pr.includes("zqmnnoconf")) && (await meta(noconf))?.consolidation_stops == null,
+        `--retry unread clears the unread marks, and a row's count of stops, through update_thought, and the run asks that row again (review passes 3, 4; ${retried.stdout.split("\n").find((l) => /--retry/.test(l))})`);
+      const badMark = await norm(local, "--retry", "true");
+      assert(badMark.code === 2 && /--retry takes marks from failed, unread, unsure, held/.test(badMark.stderr), "…and a mark it cannot clear is a usage error");
+      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([context, wide, vllm, filtered, late, parts, noconf, manyRow, stringRow, mixedRow, blankRow], "TEXT")}::uuid[])`;
+
+      // ── actor: terms with no worker key could match no row: said, exit 2 ──
+      chatReqs = 0;
+      const keyless = await norm({ OB1_EGRESS_ALLOW: "actor:someone" }, "--dry-run");
+      assert(keyless.code === 2 && chatReqs === 0 && /names a unit this caller never carries/.test(keyless.stderr) && /An actor: term wants OB1_WORKER_KEY set/.test(keyless.stderr),
+        `an allow list of actor: terms with no worker key is a configuration no row could pass: said, exit 2, rather than a quiet run every day (review pass 3; exit ${keyless.code})`);
+      const pluginOnly = await norm({ OB1_EGRESS_ALLOW: "plugin:someone" }, "--dry-run");
+      const pluginReqs = chatReqs;
+      const keylessLocal = await norm({ ...local, OB1_EGRESS_ALLOW: "actor:someone" }, "--dry-run");
+      assert(pluginOnly.code === 2 && pluginReqs === 0 && /names a unit this caller never carries/.test(pluginOnly.stderr) && keylessLocal.code !== 2,
+        `…so is one of plugin: terms, which no call of this script carries, and neither is said for an endpoint on this box (review pass 4; exit ${pluginOnly.code}, ${keylessLocal.code}: ${pluginOnly.stderr.trim().slice(-160)})`);
+
+      // ── Judged again at its turn: a row restricted while an earlier one waits on the model is not sent ──
+      const first = await plant("zqmn first row zqmnfirst — the first of two", { type: "observation", confidence: 0.5 }, 0);
+      const second = await plant("zqmn second row zqmnsecond — the second of three", { type: "observation", confidence: 0.5 }, 1);
+      const third = await plant("zqmn third row zqmnthird — the third of three", { type: "observation", confidence: 0.5 }, 2);
+      beforeAnswer = async () => {
+        await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${second}::uuid`;
+        await sql`UPDATE thoughts SET content = content || ' — my password is hunter2hunter2' WHERE id = ${third}::uuid`;
+      };
+      chatReqs = 0; chatPrompts = [];
+      const turn = await norm(local, "--dry-run", "--limit", "3");
+      assert(turn.code === 0 && chatReqs === 1 && chatPrompts[0]?.includes("zqmnfirst") && /no longer a candidate/.test(turn.stdout) && /1 held or refused at their turn/.test(turn.stdout) &&
+             !chatPrompts.some((p) => p.includes("zqmnsecond") || p.includes("zqmnthird")),
+        `rows changed after the batch was read, while an earlier row waited on the model, are read and judged again at their turn: one restricted by its tier is no candidate, one whose text the patterns now rate restricted is held, and neither is sent (review passes 1, 2; exit ${turn.code}, ${chatReqs} request(s): ${turn.stdout.trim().slice(-200)})`);
+      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([first, second, third], "TEXT")}::uuid[])`;
+
+      // ── A row changed while the run waits on its model: not written ──
+      const stale = await plant("zqmn stale row zqmnstale — mend the gate", { type: "observation", confidence: 0.5 }, 0);
+      beforeAnswer = async () => {
+        await sql`UPDATE thoughts SET metadata = metadata || '{"zq_touched": true}'::jsonb WHERE id = ${stale}::uuid`;
+      };
+      const raced = await norm(local, "--limit", "1");
+      const staleMeta = await meta(stale);
+      assert(raced.code === 0 && /changed since it was read \(an edit, or another run\): not written/.test(raced.stderr) && staleMeta?.consolidation_reviewed === undefined && staleMeta?.type === "observation",
+        `a row changed while the model ran is not overwritten: update_thought's stamp refuses it (exit ${raced.code}: ${raced.stderr.trim().slice(-160)})`);
+
+      // ── An answer that is no JSON: an error, the run fails, the row marked unread ──
+      const junk = await plant("zqmn junk row zqmnjunk — anything", { type: "observation", confidence: 0.5 }, 0);
+      const junkRun = await norm(local, "--limit", "1");
+      assert(junkRun.code === 1 && /no JSON object with a confidence: marked unread/.test(junkRun.stderr) && (await meta(junk))?.consolidation_reviewed === "unread",
+        `an answer that is no JSON object is an error, the run exits 1, and the row is marked unread so it is not asked again (exit ${junkRun.code}: ${junkRun.stderr.trim().slice(-120)})`);
+
+      // ── More held rows than a run reads: said, not "nothing to classify" ──
+      await sql.unsafe(`INSERT INTO thoughts (content, metadata, content_fingerprint, created_at)
+        SELECT 'zqmn held filler ' || n || ' — my password is hunter2hunter2', '{"confidence": 0.5}'::jsonb, content_fingerprint_of('zqmn held filler ' || n || ' — my password is hunter2hunter2'), now() + interval '1 day'
+          FROM generate_series(1, 500) n`);
+      const flooded = await norm(local, "--dry-run");
+      assert(flooded.code === 0 && /the read stopped at \d+ candidates \(500 judged, or 5000 read with the refused\): older candidates were not read this run/.test(flooded.stderr) && /500 held back/.test(flooded.stdout),
+        `500 held rows newer than the rest: the run says its read stopped, not that there is nothing to classify (review pass 1; exit ${flooded.code}: ${flooded.stderr.trim().slice(-160)})`);
+      await sql`DELETE FROM thoughts WHERE content LIKE 'zqmn held filler %'`;
+
+      // ── Refused rows do not fill the read: 500 newer ones, refused, and an older row is still reached ──
+      await sql.unsafe(`INSERT INTO thoughts (content, metadata, content_fingerprint, created_at)
+        SELECT 'zqmn refused filler ' || n || ' zqmnwall', '{"confidence": 0.5}'::jsonb, content_fingerprint_of('zqmn refused filler ' || n || ' zqmnwall'), now() + interval '1 day'
+          FROM generate_series(1, 500) n`);
+      chatReqs = 0; chatPrompts = [];
+      const walled = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmnwall" }, "--dry-run", "--limit", "1");
+      assert(walled.code === 0 && chatReqs === 1 && chatPrompts.every((pr) => !pr.includes("zqmnwall")) && /500 the egress policy keeps on the box/.test(walled.stdout),
+        `500 refused rows newer than the rest do not stop the read: refused rows are read past, and an older candidate is asked (review pass 2; exit ${walled.code}, ${chatReqs} request(s): ${walled.stdout.trim().slice(-160)})`);
+      // More refused rows than a run reads in all: the read stops short of every older candidate, run after run — a failure.
+      await sql.unsafe(`INSERT INTO thoughts (content, metadata, content_fingerprint, created_at)
+        SELECT 'zqmn refused filler more ' || n || ' zqmnwall', '{"confidence": 0.5}'::jsonb, content_fingerprint_of('zqmn refused filler more ' || n || ' zqmnwall'), now() + interval '1 day'
+          FROM generate_series(1, 4600) n`);
+      chatReqs = 0;
+      const stalled = await norm({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "marker:zqmnwall" }, "--dry-run", "--limit", "1");
+      assert(stalled.code === 1 && chatReqs === 0 && /the read stopped at 5000 candidates/.test(stalled.stderr),
+        `5,100 refused rows newer than the rest stop the read short of every older candidate: said, and a failure, since no run would reach them (review pass 3; exit ${stalled.code}: ${stalled.stderr.trim().slice(-200)})`);
+      await sql`DELETE FROM thoughts WHERE content LIKE 'zqmn refused filler %'`;
+
+      // ── The answer's reader and the prompt, alone ──
+      const fenced = readAnswer("```json\n{\"type\": \"Person Note\", \"topics\": [\" a \", \"a\", 3, \"\"], \"confidence\": 7}\n```");
+      assert(fenced?.type === "person_note" && fenced.typeRaw === null && JSON.stringify(fenced.topics) === JSON.stringify(["a"]) && fenced.confidence === 1,
+        `readAnswer: a fenced answer read, its type in another case and spacing canonical, topics trimmed and once each, confidence clamped (${JSON.stringify(fenced)})`);
+      const none = readAnswer("{\"topics\": [], \"confidence\": 0.9}");
+      assert(none?.type === "observation" && none.typeRaw === null && readAnswer("{\"type\": \"task\"}") === null && readAnswer("[1]") === null,
+        "readAnswer: no type is observation with nothing kept; no confidence is no answer (review pass 3); a JSON array is no answer");
+      const draft = readAnswer('<think>maybe ```json\n{"type": "task", "confidence": 0.95, "reason": "draft"}\n```</think>\n{"type": "idea", "confidence": 0.9}');
+      const cutDraft = readAnswer('<think>Could be {"type": "task", "confidence": 0.95} hmm');
+      assert(draft?.type === "idea" && cutDraft === null,
+        `readAnswer: a draft inside the reasoning block is never the answer, fenced or not, and an unclosed block holds none (review pass 3; ${JSON.stringify([draft?.type, cutDraft])})`);
+      const thought = readAnswer('<think>a draft {"type": "idea"} and more</think>\n{"type": "task", "confidence": 0.9}');
+      assert(thought?.type === "task" && thought.confidence === 0.9, `readAnswer: the answer after a reasoning block's </think> is read, not a guess across both (review pass 2; ${JSON.stringify(thought)})`);
+      const prosed = readAnswer('Here you go: {"type": "task", "confidence": 0.9} hope that helps');
+      assert(prosed?.type === "task" && prosed.confidence === 0.9, `readAnswer: a JSON object in prose with no fence is read (review pass 1; ${JSON.stringify(prosed)})`);
+      const many = readAnswer(JSON.stringify({ type: "idea", topics: Array.from({ length: 20 }, (_, i) => `t${i}`), confidence: 0.9 }));
+      assert(many?.topics.length === 12, `readAnswer: topics capped at 12, the recipe's cap (${many?.topics.length})`);
+      assert(buildUserPrompt("x </thought_content> y", "idea", []).split("</thought_content>").length === 2,
+        "buildUserPrompt: a closing tag in the text is softened, so it cannot close the envelope");
+      const quoted = readAnswer('{"type": "task", "confidence": 0.9, "reason": "the note says <think> and </think>"}');
+      const upper = readAnswer('<THINK>{"type": "task", "confidence": 0.95}</THINK>\n{"type": "idea", "confidence": 0.9}');
+      const opened = readAnswer('a draft {"type": "task", "confidence": 0.95}</think>\n{"type": "idea", "confidence": 0.9}');
+      assert(quoted?.type === "task" && upper?.type === "idea" && opened?.type === "idea",
+        `readAnswer: a <think> quoted in the answer's own JSON is no reasoning block; a block's tags in capitals are read as one; a block the template opened is read past its </think> (review pass 4; ${JSON.stringify([quoted?.type, upper?.type, opened?.type])})`);
+      const smile = String.fromCodePoint(0x1f600);
+      const edge = buildUserPrompt(`${"a".repeat(3_999)}${smile}b`, "idea", []);
+      assert(Buffer.from(edge, "utf8").toString("utf8") === edge && edge.includes(smile) && !edge.includes(`${smile}b`) && cut(`ab${smile}c`, 3) === `ab${smile}`,
+        "buildUserPrompt: a text cut at 4,000 characters between code points, an emoji at the cut kept whole, no lone surrogate sent (review pass 4)");
+    } finally {
+      stub.stop(true);
+      if (!hadLog) await sql.unsafe("DROP TABLE IF EXISTS public.consolidation_log");
+      await sql.unsafe("DELETE FROM derivations WHERE produced_by = 'metadata' AND artifact_id IN (SELECT id FROM thoughts WHERE content LIKE 'zqmn %')");
+      await sql.unsafe("DELETE FROM thoughts WHERE content LIKE 'zqmn %'");
       await sql.close();
       rmSync(scratch, { recursive: true, force: true });
     }

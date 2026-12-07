@@ -85,10 +85,7 @@
  *
  * The database is Daemonic Brain's migrations plus a vendored sidecar the
  * writers assume: schemas/enhanced-thoughts (the columns the APIs write
- * beside the function — type, importance, sensitivity_tier …) — and the metadata worker's log
- * table, `consolidation_log`, from `schemas/entity-extraction/schema.sql`'s
- * definition alone (that sidecar's other tables include a `thought_entities`
- * migration 016 owns). Their tables and
+ * beside the function — type, importance, sensitivity_tier …). Its tables and
  * functions are dropped before they are applied and again at the end, whether
  * or not the run finished (an aborted run's orphaned rows would meet the next
  * run's: agent-memory-api's write-back once short-circuited on one), because CI
@@ -144,15 +141,11 @@ async function dropSidecars() {
     for (const m of text.matchAll(/CREATE TABLE IF NOT EXISTS (?:public\.)?(\w+)/g)) await sql.unsafe(`DROP TABLE IF EXISTS public.${m[1]} CASCADE`);
     for (const m of text.matchAll(/CREATE OR REPLACE FUNCTION (?:public\.)?(\w+)\s*\(/g)) await sql.unsafe(`DROP FUNCTION IF EXISTS public.${m[1]} CASCADE`);
   }
-  await sql.unsafe("DROP TABLE IF EXISTS public.consolidation_log CASCADE");
 }
 await dropSidecars(); // an earlier run that aborted left its tables (CREATE TABLE IF NOT EXISTS keeps their rows)
 for (const file of SIDECARS) await sql.unsafe(readFileSync(join(ROOT, file), "utf8"));
-// The metadata worker logs each change to consolidation_log (the bio worker did too, until it became db/bio-profile.ts,
-// SMD-3319): the table from the entity-extraction sidecar's own definition, alone.
-const LOG_TABLE = readFileSync(join(ROOT, "schemas/entity-extraction/schema.sql"), "utf8").match(/CREATE TABLE IF NOT EXISTS public\.consolidation_log \([\s\S]*?\);/)?.[0];
-if (!LOG_TABLE) throw new Error("test-writes.ts: schemas/entity-extraction/schema.sql no longer defines consolidation_log");
-await sql.unsafe(LOG_TABLE);
+// The consolidation workers' log table, consolidation_log, left with them (SMD-3319): db/bio-profile.ts and
+// db/metadata-norm.ts write it where it exists, and test-live [52] and [53] drive them.
 
 // ── The model provider, stubbed ──────────────────────────────────────────────
 
@@ -176,10 +169,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body ?? "{}"));
   if (url.endsWith("/embeddings")) {
     return Response.json({ data: [{ embedding: unit(String(body.input)) }] });
-  }
-  // The metadata worker's classifier is answered with a confident, material reclassification (SMD-1798).
-  if (/classifier for personal thoughts/.test(String(body.messages?.[0]?.content ?? ""))) {
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ type: "decision", importance: 4, topics: ["ledger"], confidence: 0.95, reason: "stub" }) } }] });
   }
   return Response.json({ choices: [{ message: { content: JSON.stringify(STUB_METADATA) } }] });
 }) as typeof fetch;
@@ -313,40 +302,8 @@ function judgeCapture(label: string, r: Row, text: string) {
 // Everything below runs inside one try so the sidecars are dropped however it ends.
 try {
 
-// ── integrations/consolidation-workers/metadata-norm (SMD-1798) ──────────────
-
-{
-  const F = "integrations/consolidation-workers/metadata-norm/index.ts";
-  console.log(`\n[${F}]`);
-  const h = await load(F);
-  // A candidate — a reference of weak confidence, unreviewed — beside one the worker's two and() groups over JSON
-  // paths must leave alone: the .or() the shim reads since SMD-1798.
-  // Planted as the other rows are, then given the enhanced columns and the metadata the worker's filters read (a
-  // write of neither content nor vector, so not one check 10 counts). One row for each and() group — an idea of
-  // default importance, a reference of another importance — so each arm selects a row the other does not (the
-  // fourth review pass's mutant: with both rows reference/3, either arm alone found them), beside a confident one.
-  const weak = await plant("metadata-norm weak");
-  await sql`UPDATE thoughts SET type = 'idea', importance = 3, metadata = metadata || '{"confidence": 0.5, "topics": ["old"]}'::jsonb WHERE id = ${weak}`;
-  const weakRef = await plant("metadata-norm weak reference");
-  await sql`UPDATE thoughts SET type = 'reference', importance = 2, metadata = metadata || '{"confidence": 0.5}'::jsonb WHERE id = ${weakRef}`;
-  const strong = await plant("metadata-norm strong");
-  await sql`UPDATE thoughts SET type = 'reference', importance = 3, metadata = metadata || '{"confidence": 0.95}'::jsonb WHERE id = ${strong}`;
-  const dry = await send(h, "POST", "/?dry_run=true&limit=10");
-  const dryIds = ((dry.json?.changes ?? []) as { thought_id: string }[]).map((c) => c.thought_id).sort();
-  assert(dry.status === 200 && dry.json?.candidates_found === 2 && dry.json?.changed === 2 && dry.json?.dry_run === true && dryIds.join() === [weak, weakRef].sort().join(),
-    `a dry run finds the two weak rows, one through each and() group on the JSON path, not the confident one — through the shim — and says what it would change (${dry.status}: ${JSON.stringify(dry.json).slice(0, 140)})`);
-  const [before] = await sql`SELECT type, importance, metadata FROM thoughts WHERE id = ${weak}`;
-  assert(before.type === "idea" && before.metadata.consolidation_reviewed === undefined, "…and writes nothing");
-  const run = await send(h, "POST", "/?limit=10");
-  assert(run.status === 200 && run.json?.changed === 2 && run.json?.errors === 0 && run.json?.llm_calls === 2, `a live run reclassifies both through the stubbed classifier (${run.status}: ${JSON.stringify(run.json).slice(0, 140)})`);
-  const [after] = await sql`SELECT type, importance, metadata FROM thoughts WHERE id = ${weak}`;
-  assert(after.type === "decision" && Number(after.importance) === 4 && after.metadata.consolidation_reviewed === true && JSON.stringify(after.metadata.topics) === JSON.stringify(["old", "ledger"]),
-    `…the type and importance from the answer, the topics merged, the row marked reviewed (${JSON.stringify({ type: after.type, importance: after.importance, topics: after.metadata.topics, reviewed: after.metadata.consolidation_reviewed })})`);
-  const [{ n: logged }] = await sql`SELECT count(*)::int AS n FROM consolidation_log WHERE operation = 'metadata_quality' AND survivor_id = ${weak}`;
-  assert(logged === 1, `…and one consolidation_log row for it (${logged})`);
-  const again = await send(h, "POST", "/?limit=10");
-  assert(again.status === 200 && again.json?.candidates_found === 0, `a second run finds no candidate — the reviewed marker excludes it (${again.json?.candidates_found})`);
-}
+// integrations/consolidation-workers/metadata-norm, driven here since SMD-1798, is db/metadata-norm.ts since SMD-3319
+// (test-live [53] drives it).
 
 // ── recipes/editorial-policy/auditor (SMD-1524) ──────────────────────────────
 
@@ -354,6 +311,9 @@ try {
   const F = "recipes/editorial-policy/auditor/index.ts";
   console.log(`\n[${F}]`);
   const h = await load(F);
+  // A thought in the window for it to audit: it calls no model over none. (metadata-norm's rows were its thoughts until
+  // that worker left this suite, SMD-3319.)
+  await plant("auditor's sample");
   // The stubbed model answers metadata, not findings: the auditor reads no findings and stores an empty report — no Slack.
   const mark = sent.length;
   const r = await send(h, "POST", "/", { days: 30, post_to_slack: false });
