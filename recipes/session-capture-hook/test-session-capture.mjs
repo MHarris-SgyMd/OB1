@@ -1248,7 +1248,8 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     // The password ends at its first `@`, and one with no `/` where it did on main: at its last `@` before a `/`.
     ["redis://u:ab1/x@db/y@z", `redis://u:${UP4718}@db/y@z`], ["postgres://u:pw1234@db/x@y", `postgres://u:${UP4718}@db/x@y`],
     ["redis://u:p@ss@host", `redis://u:${UP4718}@host`],
-    // Not a password: up to five digits or nothing before a path's `/` (`8080/path`, `/path`, `3000/@alice`), an IPv6
+    // Not a password: up to five digits before a path's `/` (`8080/path`, `3000/@alice`), an empty port before a path with
+    // no digit (`/path`), an IPv6
     // host, a path with no `:` before it, nine `/`, a `:` in a password with a `/`, no host after the `@`, under four
     // characters, and no digit, `+` or `=`. One ending in `/`, as one unpadded password in 64 does, is read (review
     // pass 2).
@@ -1273,6 +1274,12 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     // line break, a closing bracket, `,`, `;`, a second `@`, and their fullwidth forms) leave a text whole; a password of
     // four characters with a `/` is read.
     ["http://localhost:50051/v1/users/@me", null], ["ssh://github.com:org/repo2.git@v1", null], ["redis://u:ab/1@h", `redis://u:${UP4718}@h`],
+    // Review pass 4: a `+` or an `=` stands for the digit, `_` and `-` are a part's, and an `@` before `\r\n` or a
+    // byte-order mark is a password's.
+    ["redis://u:ab+c/dQzx@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:abc/dQz==@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:ab_c/d9-Qz@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:ab+c/d9Qz==@\r\ncache", `redis://u:${UP4718}@\r\ncache`], ["redis://u:ab+c/d9Qz==@\ufeffcache", `redis://u:${UP4718}@\ufeffcache`],
     ...["\t", "]", "}", ">", ",", ";", "@", "\u00a0", "\u2009", "\u3000", "\uff09", "\uff3d", "\uff5d", "\uff1e", "\uff0c", "\uff1b", "\uff20"].map((c) => [`redis://u:Xy7/kQ2+mZ9=@${c}cache`, null]),
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text, { softWrap }).length === 0; }) }));
   assert(urls4864.every((x) => x.ok), `a URL's password with a \`/\` in it is blanked whole, one starting with \`/\`, one before libpq's empty host and one before a quote, a backtick or a line break too, and one ending in \`;:\` or \`).\` with its ending, each text then clean in both views; one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a five-digit port, a dotted part, each character that may not follow the \`@\` and a password of three characters are unchanged (SMD-4864) (${JSON.stringify(urls4864.filter((x) => !x.ok).map((x) => x.t))})`);

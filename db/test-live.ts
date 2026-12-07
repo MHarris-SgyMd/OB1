@@ -39401,7 +39401,7 @@ if (want("51")) {
       }
       assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the copied URL rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4718) (${JSON.stringify(long4718)})`);
       // SMD-4864, as the hook's suite reads it: a URL's password with a `/` in it (`openssl rand -base64` makes one)
-      // restricts its text, where it was standard. A port's or an IPv6 host's path, the port a placeholder or a word too,
+      // restricts its text, where it was standard. A port's or an IPv6 host's path, the port a placeholder or `PORT` too,
       // nine `/`, a `:` beside a `/`, no host after the `@`, no digit, `+` or `=` and a password of three characters are
       // none; one ending in `/` is read (review pass 2).
       const urls4864: [string, string][] = [
@@ -39426,6 +39426,9 @@ if (want("51")) {
         // Review pass 3: a five-digit port and a dotted part are none, nor is any character that may not follow the `@`,
         // which the brain reads after its fold as the hook reads it before; four characters with a `/` read.
         ["http://localhost:50051/v1/users/@me", "standard"], ["ssh://github.com:org/repo2.git@v1", "standard"], ["redis://u:ab/1@h", "restricted"],
+        // Review pass 4: `+` or `=` for the digit, `_` and `-` in a part, `\r\n` or a byte-order mark after the `@`.
+        ["redis://u:ab+c/dQzx@cache", "restricted"], ["redis://u:abc/dQz==@cache", "restricted"], ["redis://u:ab_c/d9-Qz@cache", "restricted"],
+        ["redis://u:ab+c/d9Qz==@\r\ncache", "restricted"], ["redis://u:ab+c/d9Qz==@\ufeffcache", "restricted"],
         ...["\t", "]", "}", ">", ",", ";", "@", "\u00a0", "\u2009", "\u3000", "\uff09", "\uff3d", "\uff5d", "\uff1e", "\uff0c", "\uff1b", "\uff20"].map((c): [string, string] => [`redis://u:Xy7/kQ2+mZ9=@${c}cache`, "standard"]),
       ];
       const misread4864 = urls4864.filter(([text, tier]) => sensitivityOf(text).tier !== tier).map(([text]) => text);
