@@ -36,6 +36,11 @@ function stubGql(issue: { identifier: string; title: string; description: string
   return (async () => ({ data: { issue }, errors })) as unknown as Gql;
 }
 
+/** A stub Linear client whose every read throws `e`: a rate limit, a refusal, or Linear not answering. */
+function throwingGql(e: Error): Gql {
+  return (async () => { throw e; }) as unknown as Gql;
+}
+
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
 function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string } = {}): { git: GitRun; calls: string[][] } {
   const calls: string[][] = [];
@@ -592,18 +597,20 @@ export async function selfCheck(): Promise<number> {
     const moved = await beforeClaim(none.run, [rule("draft", "In Review")]);
     await ok(() => "refused" in moved && moved.refused.length === 1 && moved.refused[0].includes("draft → In Review") && moved.refused[0].includes("SMD team"), "a rule that moves the ticket when its PR opens: refused, naming the move");
     await ok(() => "refused" in moved && moved.wide && "refused" in clean && !clean.wide, "the team's rule is wide; nothing in the way is not");
-    const limitedRules = await readsBeforeClaim(none.run, (async () => { throw new LinearRateLimited("Linear returned HTTP 429, rate-limited", null); }) as unknown as Gql, full, BRANCH, app);
-    await ok(() => "failed" in limitedRules && limitedRules.limited && !limitedRules.answered, "Linear's rate limit on the team's rules is said as a rate limit, which the tick counts as no outage (cut 3c-2b review pass 3)");
-    const refusedRules = await readsBeforeClaim(none.run, (async () => { throw new Error("Linear returned HTTP 401 Unauthorized: x"); }) as unknown as Gql, full, BRANCH, app);
-    const downRules = await readsBeforeClaim(none.run, (async () => { throw new Error("Linear returned HTTP 503 Service Unavailable: x"); }) as unknown as Gql, full, BRANCH, app);
-    const lsDown = await beforeClaim(runner({ code: 128, stdout: "", stderr: "fatal: unable to access" }).run);
-    await ok(() => "failed" in refusedRules && refusedRules.answered && !refusedRules.limited && "failed" in downRules && !downRules.answered && "failed" in lsDown && !lsDown.answered && !lsDown.limited, "Linear refusing the team's rules is said as answered; Linear's 503 and a failed ls-remote are not (cut 3c-2b review pass 4)");
     const movedAndUnread = await beforeClaim(none.run, [rule("start", "Done", null, "completed"), rule("draft", null, { branchPattern: "(?i)main", isRegex: true })]);
     await ok(() => "refused" in movedAndUnread && movedAndUnread.refused.length === 1 && movedAndUnread.refused[0].includes("start → Done") && movedAndUnread.refused[0].includes("(?i)main"), "a move and a pattern it can't read: both said in the one refusal");
     const garbled = await beforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run);
     await ok(() => "refused" in garbled && garbled.refused[0].includes("(at an unread commit)") && !garbled.refused[0].includes(`zz${SHA}`), "a line whose commit isn't a commit id: the branch is still refused, its commit said unread");
     const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run);
     await ok(() => "failed" in failedRead && failedRead.failed.includes("no network"), "a read that fails: failed, with its words");
+    // How a failed read is said, for the schedule's tick: Linear's rate limit, or its refusal, on the team's rules is
+    // no outage; Linear not answering, or ls-remote failing, is (cut 3c-2b review passes 3, 4).
+    const rulesThrowing = (e: Error): ReturnType<typeof readsBeforeClaim> => readsBeforeClaim(none.run, throwingGql(e), full, BRANCH, app);
+    const limitedRules = await rulesThrowing(new LinearRateLimited("Linear returned HTTP 429, rate-limited", null));
+    await ok(() => "failed" in limitedRules && limitedRules.limited && !limitedRules.answered, "Linear's rate limit on the team's rules is said as a rate limit, which the tick counts as no outage (cut 3c-2b review pass 3)");
+    const refusedRules = await rulesThrowing(new Error("Linear returned HTTP 401 Unauthorized: x"));
+    const downRules = await rulesThrowing(new Error("Linear returned HTTP 503 Service Unavailable: x"));
+    await ok(() => "failed" in refusedRules && refusedRules.answered && !refusedRules.limited && "failed" in downRules && !downRules.answered && "failed" in failedRead && !failedRead.answered && !failedRead.limited, "Linear refusing the team's rules is said as answered; Linear's 503 and a failed ls-remote are not (cut 3c-2b review pass 4)");
 
     console.log("--publish in main, before any request");
     writeFileSync(join(runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });
@@ -1098,19 +1105,23 @@ export async function selfCheck(): Promise<number> {
             try { return await runTaken(env, taken.taken, noZero); } finally { rmSync(join(claimsDir(sharedRunner), "copy of a token.json"), { force: true }); }
           })();
           await ok(() => unreadableToken.kind === "refused" && unreadableToken.message.includes("can't be read") && unreadableToken.scope === "run", "a claim token file that can't be read holds every run: refused as about the run, so the tick ends");
-          // An earlier run of the ticket step 0 reported, the ticket read again: closed now, or unreadable.
+          // An earlier run of the ticket step 0 reported, the ticket read again: Done now, gone, or not read (a GraphQL
+          // error, a rate limit, a refusal).
           const reported = { reports: [{ run: "run-earlier", ticket: "SMD-10", kind: "died", lines: [] }], unreadable: [], ended: [] } as unknown as Parameters<typeof runTaken>[2];
+          const withGql = (gql: Gql): ExecEnv => ({ ...env, loaded: { ...env.loaded, gql } });
           const nowGql = (answer: unknown) => (async () => answer) as unknown as Gql;
-          const doneNow = await runTaken({ ...env, loaded: { ...env.loaded, gql: nowGql({ data: { issue: { identifier: "SMD-10", state: { name: "Done", type: "completed" }, labelIds: ["L-ready"], assignee: null, delegate: null } }, errors: [] }) } }, taken.taken, reported);
+          const doneNow = await runTaken(withGql(nowGql({ data: { issue: { identifier: "SMD-10", state: { name: "Done", type: "completed" }, labelIds: ["L-ready"], assignee: null, delegate: null } }, errors: [] })), taken.taken, reported);
           await ok(() => doneNow.kind === "refused" && doneNow.message.includes("it is Done now") && doneNow.scope === "ticket", "an earlier run's ticket Done now: refused as about the ticket alone");
-          const unreadNow = await runTaken({ ...env, loaded: { ...env.loaded, gql: nowGql({ data: null, errors: [{ message: "Linear is down" }] }) } }, taken.taken, reported);
-          await ok(() => unreadNow.kind === "refused" && unreadNow.code === 1 && unreadNow.scope === "ticket" && !unreadNow.limited, "one that can't be read again: code 1, about the ticket");
-          const goneNow = await runTaken({ ...env, loaded: { ...env.loaded, gql: nowGql({ data: { issue: null }, errors: [] }) } }, taken.taken, reported);
+          const unreadNow = await runTaken(withGql(nowGql({ data: null, errors: [{ message: "no such field: issue" }] })), taken.taken, reported);
+          await ok(() => unreadNow.kind === "refused" && unreadNow.code === 1 && unreadNow.scope === "ticket" && !unreadNow.limited && unreadNow.answered === true, "one Linear answers with a GraphQL error when read again: code 1, about the ticket, said as answered (cut 3c-2b review pass 4)");
+          const goneNow = await runTaken(withGql(nowGql({ data: { issue: null }, errors: [] })), taken.taken, reported);
           await ok(() => goneNow.kind === "refused" && goneNow.code === 2 && goneNow.scope === "ticket" && goneNow.message.includes("gone from Linear"), "one Linear has no more: Linear's answer, code 2, about the ticket alone (cut 3c-2b review pass 3)");
-          const limitedNow = await runTaken({ ...env, loaded: { ...env.loaded, gql: (async () => { throw new LinearRateLimited("Linear returned HTTP 429, rate-limited", null); }) as unknown as Gql } }, taken.taken, reported);
+          const limitedNow = await runTaken(withGql(throwingGql(new LinearRateLimited("Linear returned HTTP 429, rate-limited", null))), taken.taken, reported);
           await ok(() => limitedNow.kind === "refused" && limitedNow.code === 1 && limitedNow.limited === true, "one Linear's rate limit keeps from being read again: code 1, said as a rate limit");
-          const refusedNow = await runTaken({ ...env, loaded: { ...env.loaded, gql: (async () => { throw new Error("Linear returned HTTP 401 Unauthorized: x"); }) as unknown as Gql } }, taken.taken, reported);
+          const refusedNow = await runTaken(withGql(throwingGql(new Error("Linear returned HTTP 401 Unauthorized: x"))), taken.taken, reported);
           await ok(() => refusedNow.kind === "refused" && refusedNow.code === 1 && refusedNow.answered === true && !refusedNow.limited, "one Linear refuses to read again: code 1, said as answered (cut 3c-2b review pass 4)");
+          const downNow = await runTaken(withGql(throwingGql(new Error("Linear returned HTTP 503 Service Unavailable: x"))), taken.taken, reported);
+          await ok(() => downNow.kind === "refused" && downNow.code === 1 && downNow.scope === "ticket" && !downNow.answered && !downNow.limited, "one Linear doesn't answer when read again: code 1, about the ticket, neither answered nor a rate limit, so the tick counts it");
           writeFileSync(join(sharedRunner, "anthropic.key"), "sk-ant-x\n", { mode: 0o644 });
           chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
           const openKey = await runTaken(env, taken.taken, noZero);

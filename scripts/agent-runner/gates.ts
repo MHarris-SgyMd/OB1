@@ -44,7 +44,8 @@ export type TickHolder = { pid: number; since: string };
  * Takes the tick lock, refused at once when held. The kernel holds it (lock.ts `lockFile`) and drops it when its
  * process ends, however it ends, so a lock is stale once its holder is gone and no tick takes one over on a pid's word.
  * A child the tick starts (a session, `caffeinate`) doesn't inherit it: Bun starts a child with only its standard
- * streams. A refusal names the holder the file names, when it names one.
+ * streams. A refusal names the holder the file names, when it names one, and is `held`; one whose file can't be
+ * locked at all (lock.ts `lockFile`) is not `held`, a person's to mend.
  */
 export function lockTick(state: string, now: Date, pid: number = process.pid): { ok: true; release: () => void } | { ok: false; problem: string; held: boolean } {
   const path = join(state, TICK_LOCK);

@@ -446,9 +446,9 @@ export async function main(io: Io): Promise<number> {
     }
     const safeFetch = noRedirect(io.fetch);
     const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github } });
-    // The board the verdicts came from is the tick's (cut 3c-2b), not the dry run's output: --json prints the verdicts.
-    const { board: _board, ...verdicts } = result;
-    const masked = JSON.parse(mask(JSON.stringify(verdicts))) as Omit<DryRun, "board">;
+    // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
+    const { board: _board, ...shown } = result;
+    const masked = JSON.parse(mask(JSON.stringify(shown))) as Omit<DryRun, "board">;
     io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board }, cfg));
     return 0;
   } catch (e) {

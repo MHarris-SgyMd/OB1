@@ -108,14 +108,15 @@ export type Person = { name: string | null };
  * A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an
  * owed move or relabel, so a late retry never undoes what a person did meanwhile, and whom it is assigned or delegated
  * to, a published run's hand-over (cut 3b-3b). `gone` when Linear has no such ticket (deleted), or answers it under
- * another identifier (moved to another team): a person's act, so what was owed on it is dropped.
+ * another identifier (moved to another team): a person's act, so what was owed on it is dropped. `limited` when Linear's
+ * rate limit failed the read, `refused` when Linear refused it (`linearRefused`).
  */
 export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true; limited?: true; refused?: true };
 
 /**
  * Whether a failed Linear read was Linear answering, though not as asked: an HTTP status other than 408, 429 or a 5xx,
- * a GraphQL error, no data, or a board it answered that can't be read (the initiative or a label not found once, more
- * tickets than are read). The schedule's tick counts these as no outage, as it counts GitHub's refusals (SMD-4087 cut
+ * a GraphQL error, no data, or a board it answered that can't be read (the initiative or a label found other than once,
+ * more tickets than are read). The schedule's tick counts these as no outage, as it counts GitHub's refusals (SMD-4087 cut
  * 3c-2b review pass 4); no answer, a 408, a 5xx or a body that isn't JSON is Linear not answering. A rate limit is told
  * apart by `isRateLimited`.
  */
@@ -142,7 +143,8 @@ export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow
     return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds, assignee: person(issue.assignee), delegate: person(issue.delegate) };
   } catch (e) {
     const detail = `reading ${identifier}'s state failed: ${oneLine(e)}`;
-    // A rate limit is said apart: Linear answered, and the schedule's tick counts no outage for it (SMD-4087 cut 3c-2b).
+    // A rate limit or a refusal is said apart: Linear answered, and the schedule's tick counts no outage for either
+    // (SMD-4087 cut 3c-2b review passes 3, 4).
     return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : isRateLimited(e) ? { ok: false, detail, limited: true } : linearRefused(e) ? { ok: false, detail, refused: true } : { ok: false, detail };
   }
 }

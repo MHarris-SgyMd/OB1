@@ -6,15 +6,18 @@
  *   0. The tick lock (one tick at a time), `caffeinate` held to the end, and the bare repository's lock, held through
  *      the run: a run started by hand holds it too, so the gates are read under it. The board, the brain, step 0 once.
  *   1. The gates: the kill switch, the hours, the day's runs and spend (local reads, made before step 0 so the tick
- *      knows whether its reads count), then GitHub answering. A refusal ends the tick quietly, said in one line.
+ *      knows whether its reads count) and `caffeinate`, then GitHub answering. A refusal ends the tick quietly, said
+ *      in one line.
  *   2. The selection (dry-run.ts's rule): the ticket taken, and after it each that passes every check but comes later.
  *   3. The run on the first candidate. Another key's claim in the way, a closed ticket's or a refusal about the ticket
- *      alone sends the tick to the next candidate; one of the runner's own key stops it for a person. One run a tick.
+ *      alone sends the tick to the next candidate; a refusal every run would meet ends it, and a claim of the runner's
+ *      own key stops it for a person. One run a tick.
  *
  * Outages: with the gates open, GitHub or Linear not answering at a read the tick makes for itself (the board, GitHub's
  * page, a read before the claim, a ticket read again) is an outage, counted, three in a row turning the kill switch on
- * (gates.ts); the selection's own reads, made just after both answered, are not counted. Every tick past the tick lock that doesn't end in one breaks the row:
- * the count is cleared when it ends. A rate limit, or an answer that refuses (GitHub's or Linear's), is no outage.
+ * (gates.ts); the selection's own reads, made just after both answered, are not counted. Every tick past the tick lock
+ * that doesn't end in one breaks the row: the count is cleared when it ends. A rate limit, or an answer that refuses
+ * (GitHub's or Linear's), is no outage.
  *
  * Every line it says starts with the time and `tick:`, for launchd's log; the pieces say their own (`step 0:`,
  * `live-run:`). Exit 0 for every ending the design makes quiet (the lock held, the brain not ready, a gate refused, an
@@ -31,7 +34,7 @@ import { join } from "node:path";
 import { RUNNER_DIR, START_FLAGS, dryRun, spawner, type DryRun, type SpawnImpl } from "./dry-run.ts";
 import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
-import { takenFirst, type Verdict } from "./select.ts";
+import { takenFirst } from "./select.ts";
 import { linearRefused } from "./board.ts";
 import { RUN_LIMITS, STATE_DIR, ensureBareRepo, execEnv, exitOf, gitRunner, loadRunner, lockBareRepo, parseArgs, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
 import { checkGates, clearOutages, holdAwake, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
@@ -48,6 +51,11 @@ export type TickIo = Io & {
 const TICK_OPTIONS: Record<string, "value" | "flag"> = { "--claude": "value", "--sha256": "value", "--version": "value", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
 const USAGE = "bun --no-env-file --config=/dev/null scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]";
 
+/** The tick's clock: the self-check's when it gives one. */
+const clockOf = (io: TickIo): Date => (io.now ? io.now() : new Date());
+/** One of the tick's lines, for launchd's log: the time, then `tick:`. */
+const lineOf = (io: TickIo, m: string): string => `${clockOf(io).toISOString()} tick: ${m}`;
+
 /**
  * The tick's candidates, in order: the ticket the selection takes, then each skipped for that alone (select.ts
  * `takenFirst`): every other check passed. None when nothing is taken.
@@ -55,7 +63,7 @@ const USAGE = "bun --no-env-file --config=/dev/null scripts/agent-runner/tick.ts
 export function candidatesOf(picked: Pick<DryRun, "taken" | "verdicts">): string[] {
   if (picked.taken === null) return [];
   const queued = takenFirst(picked.taken);
-  return picked.verdicts.filter((v: Verdict) => v.take || (v.reasons.length === 1 && v.reasons[0] === queued)).map((v) => v.identifier);
+  return picked.verdicts.filter((v) => v.take || (v.reasons.length === 1 && v.reasons[0] === queued)).map((v) => v.identifier);
 }
 
 /** How the tick ended for the outage count: whether it counted an outage, and the state directory the count is kept in (set once the tick lock is held). */
@@ -72,7 +80,7 @@ export async function tick(io: TickIo): Promise<number> {
     // The row of outages breaks at every tick past the tick lock that didn't end in one (review passes 2, 3).
     if (row.state !== null && !row.counted) {
       const problem = clearOutages(row.state);
-      if (problem) io.out(`${(io.now ? io.now() : new Date()).toISOString()} tick: ${problem}`);
+      if (problem) io.out(lineOf(io, problem));
     }
     for (const release of releases.reverse()) {
       try {
@@ -87,9 +95,10 @@ export async function tick(io: TickIo): Promise<number> {
 
 /** tick's body; `made` collects the directories it makes, `releases` what it holds, and `row` how it ended for the outage count, for tick to undo and settle. */
 async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row: Row): Promise<number> {
-  const at = (): Date => (io.now ? io.now() : new Date());
-  const say = (m: string): void => io.out(`${at().toISOString()} tick: ${m}`);
-  const refuse = (m: string): number => { io.err(`${at().toISOString()} tick: ${m}`); return 2; };
+  const at = (): Date => clockOf(io);
+  const say = (m: string): void => io.out(lineOf(io, m));
+  const refuse = (m: string): number => { io.err(lineOf(io, m)); return 2; };
+  const fail = (m: string): number => { io.err(lineOf(io, m)); return 1; };
   const opts = parseArgs(io.argv, TICK_OPTIONS);
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./tick-check.ts")).selfCheck();
@@ -111,7 +120,6 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   const pid = io.pid ?? process.pid;
   let claudePath: string;
   try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
-  const fail = (m: string): number => { io.err(`${at().toISOString()} tick: ${m}`); return 1; };
 
   // Step 0: the tick lock, caffeinate, the bare repository's lock, the brain, the reconcile. A lock another process
   // holds ends the tick quietly; one that can't be taken at all (a broken lock file) is a person's (review pass 1).
@@ -145,7 +153,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   const gitRun = spawner(home, io.spawnImpl);
 
   // Step 1's gates are local reads: read now, so the tick knows whether its reads count toward an outage. A tick the
-  // gates refuse reconciles all the same, and adds nothing to the count (review pass 2).
+  // gates refuse, or one that can't hold the Mac awake, reconciles all the same and counts no outage: it breaks the row
+  // (review passes 2, 3).
   const ceilings = { workerUsd: RUN_LIMITS.workerBudgetUsd, reviewUsd: RUN_LIMITS.reviewBudgetUsd };
   const gates = checkGates({ runnerDir: io.runnerDir, state, now: at(), ceilings });
   const counting = gates.open && awake.ok;
@@ -157,8 +166,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     for (const p of noted.problems) say(p);
     return 0;
   };
-  // A read of GitHub or Linear that failed: an outage when the gates are open; a rate limit, or the service answering
-  // though not as asked, never (exit 1, said: a person's; review passes 2 to 4).
+  // A read of GitHub or Linear that failed: a rate limit, or the service answering though not as asked, is a person's
+  // (exit 1, said; review passes 2 to 4); not answering is an outage when the gates are open, else only said, exit 0.
   const unanswered = (why: string, answered: boolean): number => (answered ? fail(why) : counting ? outage(why) : (say(why), 0));
 
   // Linear's board, for the labels step 0 writes. Unread, step 0 can't run (review pass 2: a lasting Linear failure is
@@ -174,9 +183,9 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   if (!gates.open) { say(`no run: ${gates.gate}: ${gates.why}`); return 0; }
   if (!awake.ok) { say(`no run: ${awake.problem}`); return 0; }
   const github = await githubAnswers(safeFetch, cfg, githubToken);
-  // Down (no answer, a 5xx) is an outage; a rate limit, or another refusal (a bad token, no such repository), is a
-  // person's, exit 1 (review pass 3).
-  if (!github.ok) return github.kind === "down" ? unanswered(mask(github.why), false) : fail(mask(github.why));
+  // Down (no answer, a 408, a 5xx) is GitHub not answering; a rate limit, or another refusal (a bad token, no such
+  // repository), is GitHub answering, a person's (review pass 3).
+  if (!github.ok) return unanswered(mask(github.why), github.kind !== "down");
 
   // Step 2: the selection. GitHub and Linear have just answered, so a read that fails now is something else (the brain,
   // the main checkout's git): a person's to look at, never counted as an outage (review pass 1).
@@ -200,10 +209,11 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     try {
       took = await takeTicket({ loaded, board: picked.board, makeGitRun: run ? () => run : null }, id, "execute");
     } catch (e) {
-      return unanswered(`taking ${id} failed (${linearWords(e)}): ${mask((e as Error).message)}`, isRateLimited(e) || linearRefused(e));
+      return unanswered(`taking ${id} failed (${linearWords(e)}): ${mask((e as Error).message)}`, linearAnswered(e));
     }
     if (!took.ok) {
-      // A read before the claim that failed is GitHub or Linear not answering, the gates open: counted (review pass 1).
+      // A read before the claim that failed: GitHub or Linear not answering is counted (review pass 1); Linear's rate
+      // limit or refusal is a person's (review passes 3, 4).
       if (took.code === 1) return unanswered(`${id}: ${took.message}`, took.limited === true || took.answered === true);
       // One every run would meet (the team's Linear rules, a branch in the way of every run branch, no git) ends the
       // tick for a person; one about this ticket sends it on (review pass 2).
@@ -253,12 +263,15 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
 /** How a failed Linear read is said: rate-limited, refused (answered, though not as asked), or not answering. */
 const linearWords = (e: unknown): string => (isRateLimited(e) ? "Linear's rate limit is spent" : linearRefused(e) ? "Linear refused it" : "Linear didn't answer");
 
+/** Whether Linear answered a read that failed (its rate limit, or a refusal): no outage, a person's. */
+const linearAnswered = (e: unknown): boolean => isRateLimited(e) || linearRefused(e);
+
 /** Linear's board, or why it couldn't be read (masked) and whether Linear answered all the same (a rate limit, a refusal: no outage). */
 async function readTheBoard(gql: Gql, cfg: Config, mask: (t: string) => string): Promise<{ board: Board } | { why: string; answered: boolean }> {
   try {
     return { board: await readBoard(gql, cfg) };
   } catch (e) {
-    return { why: `the board read failed (${linearWords(e)}): ${mask((e as Error).message)}`, answered: isRateLimited(e) || linearRefused(e) };
+    return { why: `the board read failed (${linearWords(e)}): ${mask((e as Error).message)}`, answered: linearAnswered(e) };
   }
 }
 

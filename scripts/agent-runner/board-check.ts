@@ -174,10 +174,10 @@ export async function selfCheck(): Promise<number> {
     const downs = ["Linear returned HTTP 500 Internal Server Error: x", "Linear returned HTTP 503 Service Unavailable: x", "Linear returned HTTP 408 Request Timeout: x", "fetch failed", "The operation timed out.", "JSON Parse error: Unexpected identifier"];
     ok(downs.every((m) => !linearRefused(new Error(m))), "a 5xx, a 408, no answer, a timeout and a body that isn't JSON are Linear not answering");
     ok(!linearRefused(new LinearRateLimited("Linear returned HTTP 429 Too Many Requests, rate-limited: x", null)), "a rate limit is neither: isRateLimited tells it");
-    const threw = (e: Error): Gql => (async () => { throw e; }) as unknown as Gql;
-    const refused = await ticketNow(threw(new Error("Linear returned HTTP 401 Unauthorized: x")), "SMD-9");
-    const limited = await ticketNow(threw(new LinearRateLimited("Linear returned HTTP 429, rate-limited: x", null)), "SMD-9");
-    const down = await ticketNow(threw(new Error("Linear returned HTTP 502 Bad Gateway: x")), "SMD-9");
+    const throwing = (e: Error): Gql => (async () => { throw e; }) as unknown as Gql;
+    const refused = await ticketNow(throwing(new Error("Linear returned HTTP 401 Unauthorized: x")), "SMD-9");
+    const limited = await ticketNow(throwing(new LinearRateLimited("Linear returned HTTP 429, rate-limited: x", null)), "SMD-9");
+    const down = await ticketNow(throwing(new Error("Linear returned HTTP 502 Bad Gateway: x")), "SMD-9");
     ok(!refused.ok && refused.refused === true && !refused.limited && !limited.ok && limited.limited === true && !limited.refused && !down.ok && !down.refused && !down.limited && !down.gone, "ticketNow says a refusal, a rate limit and Linear not answering apart");
   });
 

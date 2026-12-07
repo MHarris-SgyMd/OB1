@@ -24,6 +24,10 @@ const REST = "http://127.0.0.1:1/api";
 const PINNED = ["--claude", "/bin/sh", "--sha256", "a".repeat(64), "--version", "2.1.329"];
 /** Monday 2026-12-07, 12:00 Central: inside the hours. */
 const NOON = new Date("2026-12-07T18:00:00.000Z");
+/** Sunday 2026-12-06, 22:00 Central: outside the hours. */
+const NIGHT = new Date("2026-12-07T04:00:00.000Z");
+/** GitHub's answer once its rate limit is spent: a 403 with none remaining. */
+const SPENT = { status: 403, headers: { "x-ratelimit-remaining": "0" } };
 const T0 = "2026-11-01T00:00:00.000Z";
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -47,11 +51,16 @@ const bareGit: GitRun = (args) => {
 
 const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("no signal in the self-check"); }, sleep: async () => {}, self: { pid: 1, pgid: 1 } };
 
-/** What a stub `runTaken` answers for a ticket: a run that ran, a claim in the way, a refusal (about the ticket or the run), or a throw. */
+/**
+ * What a stub `runTaken` answers for a ticket: the stage a run reached (with the claim in its way, if any), a refusal
+ * (about the ticket or the run; Linear's rate limit, or its answer, said apart), or a throw.
+ */
 type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"] } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
 const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"] }): LiveResult => ({
   stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: "n/a", owed: [], notes: [], prUrl: null, detail: a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}),
 });
+/** The tickets that reached `runTaken`, in order. */
+const ranIds = (d: { ran: { id: string }[] }): string => d.ran.map((r) => r.id).join(", ");
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -87,54 +96,57 @@ export async function selfCheck(): Promise<number> {
   };
 
   type Drive = {
+    // The start: its arguments and Bun's flags, the runner and state directories (fresh ones when not given), the
+    // clock, and whether caffeinate is there.
     argv?: string[];
+    execArgv?: string[];
     runner?: string;
     state?: string;
-    tickets?: ReturnType<typeof issue>[];
-    /** The board's tickets read by read, the last repeated: the tick's before step 0, the selection's, the tick's after. */
-    boards?: ReturnType<typeof issue>[][];
-    /** The brain's tier, or a status it answers. */
-    brain?: string | number;
-    /** Linear's board reads failing from the nth on (0: every one; 1: from the read after step 0's); GitHub failing. */
-    linearFailsFrom?: number;
-    githubFails?: boolean;
-    /** The selection's reads alone failing: the open-PR list on GitHub, the main checkout's git. */
-    prsFail?: boolean;
-    checkoutFails?: boolean;
-    /** Linear failing outright (a thrown fetch) on a ticket's own read, as takeTicket makes it. */
-    issueThrows?: boolean;
-    /** The bare repository's fetch failing (ensureBareRepo refusing), and the start's own flags. */
-    bareFails?: boolean;
-    /** GitHub's check rate-limited (403, none remaining); Linear's board read rate-limited (429); a team rule moving a ticket when its PR opens. */
-    githubLimited?: boolean;
-    /** Linear answering the board read though not as asked: a 401, a GraphQL error, no initiative of the configured name. */
-    linearAnswers?: "401" | "graphql" | "none";
-    /** GitHub's check answering a status of its own (and headers), and Linear's rate limit on a ticket's own read or on the team's rules. */
-    githubStatus?: { status: number; headers?: Record<string, string> };
-    issueLimited?: boolean;
-    rulesLimited?: boolean;
-    /** Linear refusing (a 401) a ticket's own read, or the team's rules. */
-    issueRefused?: boolean;
-    rulesRefused?: boolean;
-    linearLimited?: boolean;
-    moveRule?: boolean;
-    /** Something done when a ticket's own read is made, as a person acting during the tick. */
-    onIssueRead?: () => void;
-    /** What each request carried, by URL. */
-    seenInit?: Map<string, RequestInit | undefined>;
-    /** GitHub's own check throwing, its words carrying the brain key; ls-remote failing from its nth call on. */
-    githubThrows?: boolean;
-    lsFailsFrom?: number;
-    execArgv?: string[];
-    /** Each of a stub runTaken's calls tries the bare repository's lock here, and says whether it was refused. */
-    bareLockSeen?: boolean[];
-    claimsMissing?: boolean;
-    /** A ticket whose brief doesn't read (a character that doesn't show in its title). */
-    unbriefable?: string;
-    answers?: Record<string, Answer>;
     now?: Date;
     caffeinate?: boolean;
+    // The brain: its tier, and its claims route missing (a 404).
+    brain?: string;
+    claimsMissing?: boolean;
+    // Linear's board: its labelled tickets, or each read's, the last repeated (the tick's before step 0, then the
+    // selection's). Every board read failing (a 503), rate-limited (a 429), or answered though not as asked (a 401, a
+    // GraphQL error, no initiative of the configured name).
+    tickets?: ReturnType<typeof issue>[];
+    boards?: ReturnType<typeof issue>[][];
+    linearDown?: boolean;
+    linearLimited?: boolean;
+    linearAnswers?: "401" | "graphql" | "none";
+    // GitHub's check (this repo's own page): a 500 (every other GitHub read failing with it), a throw whose words
+    // carry the brain key, or a status of its own (and headers). `seenInit` keeps what each request but the brain's
+    // carried, by URL.
+    githubFails?: boolean;
+    githubThrows?: boolean;
+    githubStatus?: { status: number; headers?: Record<string, string> };
+    seenInit?: Map<string, RequestInit | undefined>;
+    // The selection's own reads failing: the open-PR list on GitHub, the main checkout's git. ls-remote's listing, and
+    // its failing from the nth call on (with a publish: the selection's call, then the ticket's).
+    prsFail?: boolean;
+    checkoutFails?: boolean;
     lsRemote?: string;
+    lsFailsFrom?: number;
+    // A ticket's own read, as takeTicket makes it: throwing, rate-limited (a 429), refused (a 401), something done
+    // when it is made (a person acting during the tick), or a ticket whose brief doesn't read (a character that
+    // doesn't show in its title).
+    issueThrows?: boolean;
+    issueLimited?: boolean;
+    issueRefused?: boolean;
+    onIssueRead?: () => void;
+    unbriefable?: string;
+    // The team's Linear rules, read before the claim with a publish: rate-limited (a 429), refused (a 401), or moving
+    // a ticket when its PR opens.
+    rulesLimited?: boolean;
+    rulesRefused?: boolean;
+    moveRule?: boolean;
+    // The bare repository: its fetch failing (ensureBareRepo refusing), and its lock tried by each stub runTaken
+    // call, whether it was refused kept here.
+    bareFails?: boolean;
+    bareLockSeen?: boolean[];
+    // What the stub runTaken answers, by ticket (a run that ran when not given).
+    answers?: Record<string, Answer>;
   };
   /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
   const drive = async (o: Drive = {}) => {
@@ -148,7 +160,6 @@ export async function selfCheck(): Promise<number> {
     const ran: { id: string; env: ExecEnv; taken: Taken }[] = [];
     const tickets = o.tickets ?? [issue("SMD-9"), issue("SMD-10", "2026-11-02T00:00:00.000Z")];
     let boardReads = 0;
-    let boardQueries = 0;
     let lsCalls = 0;
     const stub: typeof runTaken = async (env, taken) => {
       ran.push({ id: taken.built.identifier, env, taken });
@@ -170,12 +181,11 @@ export async function selfCheck(): Promise<number> {
       runTaken: stub,
       fetch: async (u, init) => {
         sent.push(u);
-        if (u === `${REST}/v1/brain`) return typeof o.brain === "number" ? json({ message: "no" }, o.brain) : json({ tier: o.brain ?? "stable" });
+        if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable" });
         if (u.startsWith(`${REST}/v1/claims?`)) return o.claimsMissing ? json({ message: "no route" }, 404) : json({ claims: [], truncated: false });
         o.seenInit?.set(u, init);
         if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1") {
           if (o.githubThrows) throw new Error(`ECONNREFUSED ${"ab".repeat(32)}`);
-          if (o.githubLimited) return new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
           if (o.githubStatus) return new Response("{}", { status: o.githubStatus.status, headers: o.githubStatus.headers ?? {} });
           return o.githubFails ? json({ message: "down" }, 500) : json({ full_name: "MHarris-SgyMd/OB1" });
         }
@@ -185,9 +195,7 @@ export async function selfCheck(): Promise<number> {
         const q = body.query;
         if (q.includes("initiatives(") && o.linearLimited) return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
         if (q.includes("initiatives(")) {
-          const failing = o.linearFailsFrom !== undefined && boardQueries >= o.linearFailsFrom;
-          boardQueries++;
-          if (failing) return new Response(`Service Unavailable, key lin_api_${"k".repeat(40)}`, { status: 503, statusText: "Service Unavailable" });
+          if (o.linearDown) return new Response(`Service Unavailable, key lin_api_${"k".repeat(40)}`, { status: 503, statusText: "Service Unavailable" });
           if (o.linearAnswers === "401") return new Response("Unauthorized", { status: 401, statusText: "Unauthorized" });
           if (o.linearAnswers === "graphql") return json({ errors: [{ message: "Field 'initiatives' is not defined" }] });
           if (o.linearAnswers === "none") return json({ data: { initiatives: { nodes: [] } } });
@@ -270,7 +278,7 @@ export async function selfCheck(): Promise<number> {
       const noBare = await drive({ bareFails: true });
       ok(noBare.code === 1 && noBare.out.includes("step 0: no open run records") && noBare.err.includes("step 0 ran, but no run starts") && noBare.err.includes("fetch boom") && noBare.ran.length === 0, "a bare repository that can't be readied: step 0 still renews and releases, then exit 1, said (review pass 1)");
       const canary = await drive({ brain: "canary" });
-      ok(canary.code === 0 && canary.out.includes("the brain isn't ready") && !canary.sent.some((u) => u.startsWith("https://api.github.com/")) && canary.ran.length === 0, "a brain not stable's: the tick ends quietly, no step 0, no selection, no run");
+      ok(canary.code === 0 && canary.out.includes("the brain isn't ready") && !canary.out.includes("step 0:") && !canary.sent.some((u) => u.startsWith("https://api.github.com/")) && canary.ran.length === 0, "a brain not stable's: the tick ends quietly, no step 0, no selection, no run");
       const fine = await drive();
       ok(JSON.stringify(fine.awakeCalls) === JSON.stringify([["/usr/bin/caffeinate", "-i", "-w", "4242"]]) && fine.awakeKills === 1, "caffeinate held for the tick's pid, and let go when it ends");
       ok(fine.out.includes("step 0: no open run records"), "step 0 runs and says what it found");
@@ -285,7 +293,7 @@ export async function selfCheck(): Promise<number> {
       const off = await drive({ runner, state });
       ok(off.code === 0 && off.out.includes("no run: kill switch: the kill switch is on: paused") && off.out.includes("step 0:") && off.ran.length === 0, "the kill switch: step 0 still runs, then no run, said");
       ok(!off.sent.some((u) => u.startsWith("https://api.github.com/")), "and the selection isn't read");
-      const night = await drive({ now: new Date("2026-12-07T04:00:00.000Z") });
+      const night = await drive({ now: NIGHT });
       ok(night.code === 0 && night.out.includes("no run: hours:") && night.ran.length === 0, "outside the hours: no run, said");
       const { runner: rc, state: sc } = dirs();
       for (const run of ["r1", "r2", "r3"]) {
@@ -303,18 +311,28 @@ export async function selfCheck(): Promise<number> {
       const first = await drive({ runner, state, githubFails: true });
       ok(first.code === 0 && first.out.includes("an outage, 1 in a row: GitHub answered 500") && first.ran.length === 0, "GitHub not answering, after the gates: an outage, counted");
       ok(readOutages(state).outages.count === 1, "the count kept in outages.json");
-      const linear = await drive({ runner, state, linearFailsFrom: 0 });
+      const linear = await drive({ runner, state, linearDown: true });
       ok(linear.code === 0 && linear.out.includes("an outage, 2 in a row: the board read failed (Linear didn't answer)") && linear.out.includes("step 0 can't run") && !linear.out.includes("step 0:"), "Linear not answering the board read, the gates open: an outage, counted, though step 0 can't run (review pass 2: a lasting Linear failure counts)");
       ok(!linear.out.includes("lin_api_") && !JSON.stringify(readOutages(state).outages).includes("lin_api_"), "a key in Linear's words is masked, in the tick's lines and in outages.json (review pass 1)");
       const third = await drive({ runner, state, githubFails: true });
       ok(third.out.includes("an outage, 3 in a row") && third.out.includes("The kill switch is now on") && existsSync(join(runner, KILL_SWITCH)), "the third in a row turns the kill switch on, said");
       rmSync(join(runner, KILL_SWITCH));
+      // The switch off again, an outage starts the count afresh (the trip cleared it), for the next tick to clear.
       await drive({ runner, state, githubFails: true });
       const answered = await drive({ runner, state });
       ok(answered.code === 0 && !existsSync(join(state, OUTAGES_FILE)) && answered.ran.length === 1, "a tick whose GitHub and Linear answer clears the count, and runs");
       ok(OUTAGE_TICKS === 3, "three, as gates.ts counts them");
+      // What GitHub down is: a 5xx, a 408, or no answer at all (review pass 4).
+      const downDirs = dirs();
+      const down = await drive({ ...downDirs, githubStatus: { status: 502 } });
+      ok(down.code === 0 && readOutages(downDirs.state).outages.count === 1, "GitHub answering 502: down, an outage, counted");
+      const timedOut = await drive({ ...downDirs, githubStatus: { status: 408 } });
+      ok(timedOut.code === 0 && readOutages(downDirs.state).outages.count === 2, "GitHub answering 408: down, counted (review pass 4)");
+      const thrownDirs = dirs();
+      const thrown = await drive({ ...thrownDirs, githubThrows: true });
+      ok(thrown.out.includes("an outage, 1 in a row: GitHub didn't answer") && !thrown.out.includes("ab".repeat(32)) && !JSON.stringify(readOutages(thrownDirs.state).outages).includes("ab".repeat(32)), "GitHub's check throwing: an outage, a key in its words masked in the lines and the count");
       // Every tick past the tick lock that doesn't end in an outage breaks the row (review pass 3).
-      for (const [what, breaker] of [["a brain not ready", { brain: "canary" }], ["a bare repository that can't be readied", { bareFails: true }], ["a rate limit", { githubLimited: true }], ["a gate refused with Linear down", { linearFailsFrom: 0, now: new Date("2026-12-07T04:00:00.000Z") }]] as const) {
+      for (const [what, breaker] of [["a brain not ready", { brain: "canary" }], ["a bare repository that can't be readied", { bareFails: true }], ["a rate limit", { githubStatus: SPENT }], ["a gate refused with Linear down", { linearDown: true, now: NIGHT }]] as const) {
         const { runner: rr, state: sr } = dirs();
         await drive({ runner: rr, state: sr, githubFails: true });
         await drive({ runner: rr, state: sr, githubFails: true });
@@ -330,67 +348,64 @@ export async function selfCheck(): Promise<number> {
       ok(dirOutage.out.includes("no plain file") && dirOutage.out.includes("The kill switch is now on"), "and an outage with a count that can't be kept says why, and turns the switch on (gates.ts)");
     });
 
-    await section("not outages: the board before step 0, a closed gate, the selection's other reads (review pass 1)", async () => {
+    await section("not outages: a closed gate, the selection's own reads, GitHub or Linear answering though not as asked (review passes 1 to 4)", async () => {
       const { runner, state } = dirs();
-      const early = await drive({ runner, state, linearFailsFrom: 0, now: new Date("2026-12-07T04:00:00.000Z") });
+      const early = await drive({ runner, state, linearDown: true, now: NIGHT });
       ok(early.code === 0 && early.out.includes("step 0 can't run, so this tick ends") && !existsSync(join(state, OUTAGES_FILE)), "Linear failing the board read with the gates closed (the hours): the tick ends quietly, nothing counted");
       ok(!early.out.includes("lin_api_"), "its words masked");
       await drive({ runner, state, githubFails: true });
       await drive({ runner, state, githubFails: true });
-      const night = await drive({ runner, state, githubFails: true, now: new Date("2026-12-07T04:00:00.000Z") });
+      const night = await drive({ runner, state, githubFails: true, now: NIGHT });
       ok(night.out.includes("no run: hours:") && !existsSync(join(state, OUTAGES_FILE)), "a tick a gate refuses breaks the row: two outages before it, and the count is cleared, so a weekend between never makes three (review pass 2)");
+      // The selection's own reads, made once GitHub and Linear have answered.
+      await drive({ runner, state, githubFails: true });
+      await drive({ runner, state, githubFails: true });
+      const checkout = await drive({ runner, state, checkoutFails: true });
+      ok(checkout.code === 1 && checkout.err.includes("the selection failed, GitHub and Linear having answered") && checkout.err.includes("not a git repository") && !existsSync(join(state, OUTAGES_FILE)), "the main checkout's git failing the selection: exit 1, said, not an outage (and GitHub and Linear having answered, the count cleared)");
+      ok(!checkout.err.includes("ab".repeat(32)) && checkout.err.includes("<a key>"), "a key in its words masked");
+      const prs = await drive({ runner, state, prsFail: true });
+      ok(prs.code === 1 && prs.err.includes("the selection failed") && !existsSync(join(state, OUTAGES_FILE)), "a selection read failing after GitHub's own check answered: exit 1, said, not counted");
+      const blind = await drive({ runner, state, claimsMissing: true });
+      ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && !existsSync(join(state, OUTAGES_FILE)), "the brain's claims unreadable: no run, said, not counted");
+      // GitHub's rate limit, or its refusal: a person's, exit 1.
       const { runner: rl, state: sl } = dirs();
-      const limited = await drive({ runner: rl, state: sl, githubLimited: true });
+      const limited = await drive({ runner: rl, state: sl, githubStatus: SPENT });
       ok(limited.code === 1 && limited.err.includes("its rate limit is spent") && !existsSync(join(sl, OUTAGES_FILE)), "GitHub's rate limit spent: exit 1, said, never an outage (review pass 2)");
       for (const [what, status, headers] of [["401 (a refused token)", 401, {}], ["404 (no such repository)", 404, {}], ["403 with retry-after (a secondary limit)", 403, { "retry-after": "60" }], ["429", 429, {}]] as const) {
         const refusedGh = await drive({ runner: rl, state: sl, githubStatus: { status, headers } });
         const saysLimit = status === 429 || "retry-after" in headers;
         ok(refusedGh.code === 1 && !existsSync(join(sl, OUTAGES_FILE)) && refusedGh.err.includes("its rate limit is spent") === saysLimit && refusedGh.err.includes("GitHub refused") === !saysLimit, `GitHub answering ${what}: exit 1, said as ${saysLimit ? "its rate limit" : "a refusal"}, never an outage (review pass 3)`);
       }
-      const { runner: r5, state: s5 } = dirs();
-      const down = await drive({ runner: r5, state: s5, githubStatus: { status: 502 } });
-      ok(down.code === 0 && readOutages(s5).outages.count === 1, "GitHub answering 502: down, an outage, counted");
-      const timedOut = await drive({ runner: r5, state: s5, githubStatus: { status: 408 } });
-      ok(timedOut.code === 0 && readOutages(s5).outages.count === 2, "GitHub answering 408: down, counted (review pass 4)");
       const moved = await drive({ runner: rl, state: sl, githubStatus: { status: 301, headers: { location: "https://api.github.com/x" } } });
       ok(moved.code === 1 && moved.err.includes("GitHub refused") && !existsSync(join(sl, OUTAGES_FILE)), "GitHub answering 301 (no redirect followed): refused, exit 1, never an outage");
-      const issueRefused = await drive({ runner: rl, state: sl, issueRefused: true });
-      ok(issueRefused.code === 1 && issueRefused.ran.length === 0 && issueRefused.err.includes("Linear refused it") && !existsSync(join(sl, OUTAGES_FILE)), "Linear refusing a ticket's own read: exit 1, never an outage (review pass 4)");
-      const unreadAnswered = await drive({ runner: rl, state: sl, answers: { "SMD-9": { refused: 1, scope: "ticket", answered: true } } });
-      ok(unreadAnswered.code === 1 && !existsSync(join(sl, OUTAGES_FILE)), "Linear refusing a ticket read again: exit 1, never an outage");
-      const issueLimited = await drive({ runner: rl, state: sl, issueLimited: true });
-      ok(issueLimited.code === 1 && issueLimited.ran.length === 0 && !existsSync(join(sl, OUTAGES_FILE)), "Linear's rate limit on a ticket's own read: exit 1, never an outage");
-      const { runner: r6, state: s6 } = dirs();
-      const sleepyDown = await drive({ runner: r6, state: s6, caffeinate: false, linearFailsFrom: 0 });
-      ok(sleepyDown.code === 0 && !existsSync(join(s6, OUTAGES_FILE)), "no caffeinate (a gate) with Linear down: nothing counted, the tick's reads not counting");
-      writeFileSync(join(rl, "github.token"), "not a token\n", { mode: 0o600 });
-      const badToken = await drive({ runner: rl, state: sl });
-      ok(badToken.code === 0 && badToken.ran.length === 1 && badToken.out.includes("the read token can't be read, so GitHub is read without it"), "a read token that can't be read: said, and a tick not asked to publish goes on without it (review pass 3)");
-      rmSync(join(rl, "github.token"));
+      // Linear's rate limit, or its refusal: at the board read, at a ticket's own read, at a ticket read again.
       const linearLimited = await drive({ runner: rl, state: sl, linearLimited: true });
       ok(linearLimited.code === 1 && linearLimited.err.includes("the board read failed (Linear's rate limit is spent)") && !existsSync(join(sl, OUTAGES_FILE)), "Linear's rate limit at the board read: exit 1, never an outage");
       for (const [what, answer] of [["a 401 (a revoked key)", "401"], ["a GraphQL error", "graphql"], ["no initiative of the configured name", "none"]] as const) {
         const refusedLinear = await drive({ runner: rl, state: sl, linearAnswers: answer });
         ok(refusedLinear.code === 1 && refusedLinear.err.includes("the board read failed (Linear refused it)") && !existsSync(join(sl, OUTAGES_FILE)), `Linear answering the board read with ${what}: refused, exit 1, never an outage, as GitHub's refusals (review pass 4)`);
       }
-      writeFileSync(join(rl, "github.token"), `ghp_${"t".repeat(36)}\n`, { mode: 0o600 });
+      const issueRefused = await drive({ runner: rl, state: sl, issueRefused: true });
+      ok(issueRefused.code === 1 && issueRefused.ran.length === 0 && issueRefused.err.includes("Linear refused it") && !existsSync(join(sl, OUTAGES_FILE)), "Linear refusing a ticket's own read: exit 1, never an outage (review pass 4)");
+      const unreadAnswered = await drive({ runner: rl, state: sl, answers: { "SMD-9": { refused: 1, scope: "ticket", answered: true } } });
+      ok(unreadAnswered.code === 1 && !existsSync(join(sl, OUTAGES_FILE)), "Linear refusing to read a ticket again (step 0 reported an earlier run): exit 1, never an outage");
+      const issueLimited = await drive({ runner: rl, state: sl, issueLimited: true });
+      ok(issueLimited.code === 1 && issueLimited.ran.length === 0 && !existsSync(join(sl, OUTAGES_FILE)), "Linear's rate limit on a ticket's own read: exit 1, never an outage");
+      const noAwake = dirs();
+      const sleepyDown = await drive({ ...noAwake, caffeinate: false, linearDown: true });
+      ok(sleepyDown.code === 0 && !existsSync(join(noAwake.state, OUTAGES_FILE)), "no caffeinate (a gate) with Linear down: nothing counted, the tick's reads not counting");
+    });
+
+    await section("the read token: every GitHub read made with it, and one that can't be read said (review passes 2, 3)", async () => {
+      const { runner, state } = dirs();
+      writeFileSync(join(runner, "github.token"), "not a token\n", { mode: 0o600 });
+      const badToken = await drive({ runner, state });
+      ok(badToken.code === 0 && badToken.ran.length === 1 && badToken.out.includes("the read token can't be read, so GitHub is read without it"), "a read token that can't be read: said, and a tick not asked to publish goes on without it (review pass 3)");
+      writeFileSync(join(runner, "github.token"), `ghp_${"t".repeat(36)}\n`, { mode: 0o600 });
       const seenInit = new Map<string, RequestInit | undefined>();
-      await drive({ runner: rl, state: sl, seenInit });
+      await drive({ runner, state, seenInit });
       const auth = (seenInit.get("https://api.github.com/repos/MHarris-SgyMd/OB1")?.headers as Record<string, string> | undefined)?.Authorization;
       ok(auth === `Bearer ghp_${"t".repeat(36)}`, "a tick not asked to publish reads GitHub with the read token all the same, raising its limit (review pass 2)");
-      rmSync(join(rl, "github.token"));
-      await drive({ runner, state, githubFails: true });
-      await drive({ runner, state, githubFails: true });
-      const checkout = await drive({ runner, state, checkoutFails: true });
-      ok(checkout.code === 1 && checkout.err.includes("the selection failed, GitHub and Linear having answered") && checkout.err.includes("not a git repository") && !existsSync(join(state, OUTAGES_FILE)), "the main checkout's git failing the selection: exit 1, said, not an outage (and GitHub and Linear having answered, the count cleared)");
-      ok(!checkout.err.includes("ab".repeat(32)) && checkout.err.includes("<a key>"), "a key in its words masked");
-      const { runner: rt, state: st } = dirs();
-      const thrown = await drive({ runner: rt, state: st, githubThrows: true });
-      ok(thrown.out.includes("an outage, 1 in a row: GitHub didn't answer") && !thrown.out.includes("ab".repeat(32)) && !JSON.stringify(readOutages(st).outages).includes("ab".repeat(32)), "GitHub's check throwing: an outage, a key in its words masked in the lines and the count");
-      const prs = await drive({ runner, state, prsFail: true });
-      ok(prs.code === 1 && prs.err.includes("the selection failed") && !existsSync(join(state, OUTAGES_FILE)), "a selection read failing after GitHub's own check answered: exit 1, said, not counted");
-      const blind = await drive({ runner, state, claimsMissing: true });
-      ok(blind.code === 0 && blind.out.includes("no run: claims can't be read"), "the brain's claims unreadable: no run, said, not counted");
     });
 
     await section("step 2: the selection, and nothing to take", async () => {
@@ -404,9 +419,10 @@ export async function selfCheck(): Promise<number> {
 
     await section("step 3: one run a tick, another key's claim sending it to the next candidate", async () => {
       const first = await drive();
-      ok(first.code === 0 && JSON.stringify(first.ran.map((r) => r.id)) === JSON.stringify(["SMD-9"]) && first.out.includes("SMD-9: ran"), "the first candidate runs, and the tick ends: one run a tick");
+      ok(first.code === 0 && ranIds(first) === "SMD-9" && first.out.includes("SMD-9: ran"), "the first candidate runs, and the tick ends: one run a tick");
+      ok(first.ran[0].taken.mode === "execute" && first.ran[0].env.board.tickets.length === 2, "the run is handed a ticket taken to execute, over the board read after step 0");
       const other = await drive({ answers: { "SMD-9": { stage: "claim", block: "other-key" } } });
-      ok(other.code === 0 && JSON.stringify(other.ran.map((r) => r.id)) === JSON.stringify(["SMD-9", "SMD-10"]) && other.out.includes("another key's claim is in the way") && other.out.includes("on to the next candidate"), "another key's claim on the first: the next candidate runs");
+      ok(other.code === 0 && ranIds(other) === "SMD-9, SMD-10" && other.out.includes("another key's claim is in the way") && other.out.includes("on to the next candidate"), "another key's claim on the first: the next candidate runs");
       ok(!other.out.includes("lin_api_") && other.out.includes("<a key>"), "the claim's words said with a key masked");
       const { runner: ro, state: so } = dirs();
       const own = await drive({ runner: ro, state: so, answers: { "SMD-9": { stage: "claim", block: "own-key" } } });
@@ -426,15 +442,15 @@ export async function selfCheck(): Promise<number> {
       const refused = await drive({ answers: { "SMD-9": { refused: 2 } } });
       ok(refused.code === 2 && refused.ran.length === 1 && refused.out.includes("refused SMD-9: no run this tick"), "a run refused on its own checks (the key, the stamp): the tick ends with its code, no next candidate");
       const ticketOnly = await drive({ answers: { "SMD-9": { refused: 2, scope: "ticket" } } });
-      ok(ticketOnly.code === 0 && JSON.stringify(ticketOnly.ran.map((r) => r.id)) === JSON.stringify(["SMD-9", "SMD-10"]) && ticketOnly.out.includes("refused SMD-9: on to the next candidate"), "a refusal about the ticket alone (held by an earlier run): the next candidate runs (review pass 1)");
+      ok(ticketOnly.code === 0 && ranIds(ticketOnly) === "SMD-9, SMD-10" && ticketOnly.out.includes("refused SMD-9: on to the next candidate"), "a refusal about the ticket alone (held by an earlier run): the next candidate runs (review pass 1)");
       const { runner: r1, state: s1 } = dirs();
       const unread = await drive({ runner: r1, state: s1, answers: { "SMD-9": { refused: 1, scope: "ticket" } } });
       ok(unread.code === 0 && unread.ran.length === 1 && readOutages(s1).outages.count === 1, "a ticket that can't be read again (Linear not answering): an outage, counted");
       const { runner: rq, state: sq } = dirs();
       const unreadLimited = await drive({ runner: rq, state: sq, answers: { "SMD-9": { refused: 1, scope: "ticket", limited: true } } });
-      ok(unreadLimited.code === 1 && !existsSync(join(sq, OUTAGES_FILE)), "one Linear's rate limit kept from being read again: exit 1, never an outage (review pass 3)");
+      ok(unreadLimited.code === 1 && !existsSync(join(sq, OUTAGES_FILE)), "a ticket Linear's rate limit keeps from being read again: exit 1, never an outage (review pass 3)");
       const closed = await drive({ answers: { "SMD-9": { stage: "closed" } } });
-      ok(closed.code === 0 && JSON.stringify(closed.ran.map((r) => r.id)) === JSON.stringify(["SMD-9", "SMD-10"]) && closed.out.includes("closed on the brain"), "a claim released at once because the brain records the ticket closed: back to the next candidate (docs, step 3)");
+      ok(closed.code === 0 && ranIds(closed) === "SMD-9, SMD-10" && closed.out.includes("closed on the brain"), "a claim released at once because the brain records the ticket closed: back to the next candidate (docs, step 3)");
       ok(!closed.out.includes("lin_api_"), "its words with a key masked");
       const brainDown = await drive({ answers: { "SMD-9": { stage: "brain" } } });
       ok(brainDown.code === 0 && brainDown.ran.length === 1 && brainDown.out.includes("this tick ends") && !brainDown.out.includes("lin_api_"), "the brain down at the claim: the tick ends quietly, as at step 0, its words masked");
@@ -444,53 +460,56 @@ export async function selfCheck(): Promise<number> {
       const takeThrows = await drive({ runner: r2, state: s2, issueThrows: true });
       ok(takeThrows.code === 0 && takeThrows.ran.length === 0 && readOutages(s2).outages.count === 1 && !takeThrows.out.includes("lin_api_"), "Linear failing outright on a ticket's own read: an outage, counted, masked");
       const unbriefable = await drive({ unbriefable: "SMD-9" });
-      ok(unbriefable.code === 0 && JSON.stringify(unbriefable.ran.map((r) => r.id)) === JSON.stringify(["SMD-10"]) && unbriefable.out.includes("SMD-9:") && unbriefable.out.includes("can't be briefed"), "a candidate takeTicket refuses (a brief that doesn't read): said, and the next candidate runs");
-      ok(first.ran[0].taken.mode === "execute" && first.ran[0].env.board.tickets.length === 2, "the run is handed a ticket taken to execute, over the board read after step 0");
+      ok(unbriefable.code === 0 && ranIds(unbriefable) === "SMD-10" && unbriefable.out.includes("SMD-9:") && unbriefable.out.includes("can't be briefed"), "a candidate takeTicket refuses (a brief that doesn't read): said, and the next candidate runs");
       // A ticket labelled after the tick's first board read, before step 0's end: taken from the board read after it.
       const later = await drive({ boards: [[issue("SMD-9")], [issue("SMD-9"), issue("SMD-10", "2026-11-02T00:00:00.000Z")]], answers: { "SMD-9": { stage: "claim", block: "other-key" } } });
-      ok(JSON.stringify(later.ran.map((r) => r.id)) === JSON.stringify(["SMD-9", "SMD-10"]) && !later.out.includes("is not on the board"), "a candidate the boards before the selection didn't hold is taken from the selection's own board read");
+      ok(ranIds(later) === "SMD-9, SMD-10" && !later.out.includes("is not on the board"), "a candidate the boards before the selection didn't hold is taken from the selection's own board read");
     });
 
     await section("a publishing tick: one git home, made before step 0, for the reads and the push", async () => {
-      const appKey = join(root, "app.pem");
       const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-      writeFileSync(appKey, privateKey.export({ type: "pkcs8", format: "pem" }) as string, { mode: 0o600 });
-      const { runner, state } = dirs({ githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3" });
-      writeFileSync(join(runner, "github-app.pem"), privateKey.export({ type: "pkcs8", format: "pem" }) as string, { mode: 0o600 });
-      const pub = await drive({ runner, state, argv: [...PINNED, "--publish"] });
+      const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+      /** A runner configured to publish, the App's key beside its other secrets. */
+      const publishing = (): { runner: string; state: string } => {
+        const d = dirs({ githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3" });
+        writeFileSync(join(d.runner, "github-app.pem"), pem, { mode: 0o600 });
+        return d;
+      };
+      const argv = [...PINNED, "--publish"];
+      const { runner, state } = publishing();
+      const pub = await drive({ runner, state, argv });
       ok(pub.code === 0 && pub.out.includes("publishing") && !pub.out.includes("wiring is missing") && pub.ran.length === 1, "step 0 runs with the publish's wiring, and the run is handed it");
       const homes = [...new Set(pub.spawned.map((s) => s.home))];
       ok(homes.length === 1 && pub.ran[0].env.gitHome === homes[0] && pub.ran[0].env.publish !== undefined && pub.ran[0].taken.publishReads, "one git HOME: the selection's reads, the ticket's reads before the claim, and the env's (the push's)");
       ok(pub.spawned.filter((s) => s.cmd.includes("ls-remote")).length === 2, "ls-remote twice: the selection's, then the ticket's reads before the claim");
-      const onGitHub = await drive({ runner, state, argv: [...PINNED, "--publish"], lsRemote: `${"c".repeat(40)}\trefs/heads/agent/smd-9-fix-smd-9\n` });
+      ok(!existsSync(homes[0]), "the git HOME is removed when the tick ends");
+      const onGitHub = await drive({ runner, state, argv, lsRemote: `${"c".repeat(40)}\trefs/heads/agent/smd-9-fix-smd-9\n` });
       ok(JSON.stringify(onGitHub.ran.map((r) => r.id)) === JSON.stringify(["SMD-10"]) && onGitHub.out.includes("candidates: SMD-10"), "a ticket whose branch is already on GitHub is no candidate: the selection skips it as work in hand, and the next runs");
       // A branch named `agent` mentions no ticket, so the selection passes both; it is in the way of every run branch.
-      const inTheWay = await drive({ runner, state, argv: [...PINNED, "--publish"], lsRemote: `${"c".repeat(40)}\trefs/heads/agent\n` });
+      const inTheWay = await drive({ runner, state, argv, lsRemote: `${"c".repeat(40)}\trefs/heads/agent\n` });
       ok(inTheWay.code === 1 && inTheWay.ran.length === 0 && inTheWay.err.includes("is in the way of") && inTheWay.err.includes("none will until that is put right") && !inTheWay.out.includes("SMD-10:"), "a branch in the way of every run branch: the tick ends at the first, exit 1, for a person, no other candidate tried (review pass 2)");
-      const rulesLimited = await drive({ runner, state, argv: [...PINNED, "--publish"], rulesLimited: true });
+      const rulesLimited = await drive({ runner, state, argv, rulesLimited: true });
       ok(rulesLimited.code === 1 && rulesLimited.ran.length === 0 && !existsSync(join(state, OUTAGES_FILE)), "Linear's rate limit on the team's rules, a read before the claim: exit 1, never an outage (review pass 3)");
-      const rulesRefused = await drive({ runner, state, argv: [...PINNED, "--publish"], rulesRefused: true });
+      const rulesRefused = await drive({ runner, state, argv, rulesRefused: true });
       ok(rulesRefused.code === 1 && rulesRefused.ran.length === 0 && !existsSync(join(state, OUTAGES_FILE)), "Linear refusing the team's rules: exit 1, never an outage (review pass 4)");
       writeFileSync(join(runner, "github.token"), "not a token\n", { mode: 0o600 });
-      const badPubToken = await drive({ runner, state, argv: [...PINNED, "--publish"] });
+      const badPubToken = await drive({ runner, state, argv });
       rmSync(join(runner, "github.token"));
       ok(badPubToken.code === 2 && badPubToken.ran.length === 0, "a publishing tick whose read token can't be read is refused, as --execute --publish is");
-      const rule = await drive({ runner, state, argv: [...PINNED, "--publish"], moveRule: true });
+      const rule = await drive({ runner, state, argv, moveRule: true });
       ok(rule.code === 1 && rule.ran.length === 0 && rule.err.includes("draft → In Review"), "a team rule that moves a ticket when its PR opens: every run would meet it, so exit 1, for a person");
-      const { runner: rs, state: ss } = dirs({ githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3" });
-      writeFileSync(join(rs, "github-app.pem"), privateKey.export({ type: "pkcs8", format: "pem" }) as string, { mode: 0o600 });
-      for (let i = 0; i < 3; i++) await drive({ runner: rs, state: ss, argv: [...PINNED, "--publish"], lsFailsFrom: 1 });
-      ok(existsSync(join(rs, KILL_SWITCH)) && !existsSync(join(ss, OUTAGES_FILE)), "three ticks whose reads before the claim fail make three in a row, and turn the kill switch on: step 3's outages are no longer cleared by step 1's answers (review pass 2)");
-      ok(!existsSync(homes[0]), "the git HOME is removed when the tick ends");
-      const { runner: rl, state: sl } = dirs({ githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3" });
-      writeFileSync(join(rl, "github-app.pem"), privateKey.export({ type: "pkcs8", format: "pem" }) as string, { mode: 0o600 });
-      const readFailed = await drive({ runner: rl, state: sl, argv: [...PINNED, "--publish"], lsFailsFrom: 1 });
-      ok(readFailed.code === 0 && readFailed.ran.length === 0 && readOutages(sl).outages.count === 1 && readFailed.out.includes("a read before the claim failed"), "a read before the claim failing (GitHub not answering, the gates open): an outage, counted (review pass 1)");
+      const { runner: rTrip, state: sTrip } = publishing();
+      for (let i = 0; i < 3; i++) await drive({ runner: rTrip, state: sTrip, argv, lsFailsFrom: 1 });
+      ok(existsSync(join(rTrip, KILL_SWITCH)) && !existsSync(join(sTrip, OUTAGES_FILE)), "three ticks whose reads before the claim fail make three in a row, and turn the kill switch on: step 3's outages are no longer cleared by step 1's answers (review pass 2)");
+      const { runner: rRead, state: sRead } = publishing();
+      const readFailed = await drive({ runner: rRead, state: sRead, argv, lsFailsFrom: 1 });
+      ok(readFailed.code === 0 && readFailed.ran.length === 0 && readOutages(sRead).outages.count === 1 && readFailed.out.includes("a read before the claim failed"), "a read before the claim failing (GitHub not answering, the gates open): an outage, counted (review pass 1)");
     });
 
     await section("everything held is let go", async () => {
       const { runner, state } = dirs();
-      // A temp directory of these cases' own, so a git HOME left behind is seen, whatever other processes do (review pass 1).
+      // A temp directory of these cases' own, so a git HOME left behind is seen whatever other processes do (review
+      // pass 1).
       const ownTmp = join(root, "tmp");
       mkdirSync(ownTmp, { mode: 0o700 });
       const savedTmp = process.env.TMPDIR;

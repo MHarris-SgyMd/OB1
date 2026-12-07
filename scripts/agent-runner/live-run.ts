@@ -273,8 +273,9 @@ export function openRunLines(state: string, runnerDir: string): string[] {
 /**
  * A publish's reads before the claim: the run's branch on GitHub (`remoteBranch`) and the team's Linear rules for a PR
  * that opens (`automationMoves`). `refused` says why a run would be refused (the run's branch already there, or a branch
- * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's.
- * `failed` when a read fails.
+ * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's;
+ * `wide` when the refusal is one every run would meet. `failed` when a read fails: `limited` for Linear's rate limit,
+ * `answered` for Linear refusing (board.ts `linearRefused`).
  */
 export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[]; wide: boolean } | { failed: string; limited: boolean; answered: boolean }> {
   let onGitHub: { name: string; sha: string } | null;
@@ -450,12 +451,13 @@ export const RUNNER_MADE = "ob1-runner-made";
 const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
 
 /**
- * One runner process at a time in the bare repository. `--execute` holds it for its whole run, `--plan` while it reads
- * and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
+ * One runner process at a time in the bare repository. `--execute` holds it for its whole run, the schedule's tick
+ * (tick.ts) for its whole tick, `--plan` while it reads and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
  * import, a fetch, a clone or another sweep in flight. The kernel holds it (lock.ts `lockFile`): an exclusive flock on
  * `repo.git.lock` beside the repository, which the kernel drops when its process ends, however it ends, so no lock
  * outlives its holder and none is taken over on a pid's word. The file holds the holder's pid for the refusal's words
- * alone. Refused at once when held; `release` is safe to call twice.
+ * alone. Refused at once when held (`held`), or when the file can't be locked at all (not `held`: a person's to mend);
+ * `release` is safe to call twice.
  */
 export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string; held: boolean } {
   const path = `${bareRepo}.lock`;
@@ -767,7 +769,7 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   };
 }
 
-/** `--name value` or `--name=value`; a flag takes none; anything unknown is refused. Mirrors probes.ts/dry-run.ts. */
+/** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
 const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
   const out: Record<string, string | true> = {};
@@ -988,11 +990,10 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
     brainKey = readKey(io.runnerDir, "brain");
     linearKey = readKey(io.runnerDir, "linear");
     if (readGithubToken === "lenient") {
-      // A read token the run doesn't need: one that can't be read is said, and the run goes on without it.
+      // A read token the tick doesn't need: one that can't be read is kept for the tick to say, and it goes on without it.
       try {
         githubToken = readKey(io.runnerDir, "github");
       } catch (e) {
-        githubToken = null;
         githubTokenProblem = (e as Error).message;
       }
     } else githubToken = readGithubToken ? readKey(io.runnerDir, "github") : null;
@@ -1022,7 +1023,9 @@ export type Taken = { built: BriefTicket; branch: string; agentReady: boolean; p
  * cleanly (`ticketFor`). With a publish, it makes the reads before the claim (`readsBeforeClaim`) over the git
  * `makeGitRun` makes, called only once they are reached, so a ticket refused before them makes no git home. To execute,
  * what those reads find in the way is refused, every reason at once, and so is a publish with no git to read with; to
- * plan, each is a NO line. A refusal is code 2, and a read that fails code 1.
+ * plan, each is a NO line. A refusal is code 2, and a read that fails code 1, saying whether Linear's rate limit
+ * (`limited`) or Linear refusing (`answered`) failed it. Each says its `scope`: this ticket alone, or the run (what
+ * every run would meet: the team's rules, a branch in the way of every run branch, no git).
  */
 export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean }> {
   const { cfg, gql, mask, setup } = a.loaded;
@@ -1129,7 +1132,8 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
  * person, and assigned and delegated to no one: an owed comment or branch deletion alone holds nothing, once a person
  * has put the ticket back. Then the Anthropic key and the developer git, the probe stamp (layer 5: a real session
  * starts only under a stamp that covers this Claude Code, host and install), the bot identity, and `liveRun`. A
- * refusal is code 2, or code 1 when the ticket can't be read again; a run says how it went.
+ * refusal is code 2, or code 1 when the ticket can't be read again (`limited` or `answered` when Linear's rate limit or
+ * its refusal kept it unread), and says its `scope`; a run says how it went.
  */
 export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult): Promise<{ kind: "refused"; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean } | { kind: "ran"; result: LiveResult }> {
   const { io, state, bareRepo, base, loaded, board, claudePath, sha256, version, scanSecrets, publish } = env;
@@ -1149,8 +1153,8 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const mine = zero.reports.filter((p) => p.ticket === id && p.kind !== "finished");
   if (mine.length) {
     const again = await ticketNow(gql, id);
-    // Gone (deleted, moved to another team) is Linear's answer, about this ticket alone; a rate limit is said apart (cut
-    // 3c-2b review pass 3).
+    // Gone (deleted, moved to another team) is Linear's answer, about this ticket alone; a rate limit or Linear refusing
+    // is said apart (cut 3c-2b review passes 3, 4).
     if (!again.ok && again.gone) return refuse(`step 0 reported an earlier run of ${id}, and ${id} is gone from Linear now (${mask(again.detail)}): this run doesn't go on it`, "ticket");
     if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`, scope: "ticket", ...(again.limited ? { limited: true } : {}), ...(again.refused ? { answered: true } : {}) };
     const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : !again.labelIds.includes(board.readyLabelId) ? `it is no longer labelled ${READY_LABEL}` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : again.assignee || again.delegate ? "it is assigned or delegated to someone now" : null;
