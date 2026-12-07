@@ -1240,32 +1240,44 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   const urls4864 = [
     ["redis://u:ab+c/d9Qz==@cache:6379", `redis://u:${UP4718}@cache:6379`], ["postgres://app:Xy7/kQ2+mZ9=@db/x", `postgres://app:${UP4718}@db/x`],
     ["redis://:ab+c/d9Qz==@cache", `redis://:${UP4718}@cache`], ["redis://u:zq8pw;:@cache", `redis://u:${UP4718}@cache`],
-    ["redis://u:zq8pw1).@cache", `redis://u:${UP4718}@cache`], ["redis://u:ab/cd/ef/gh/ij/kl/mn/op/qr@h", `redis://u:${UP4718}@h`],
-    ["redis://u:abcd/@h.", `redis://u:${UP4718}@h.`],
+    ["redis://u:zq8pw1).@cache", `redis://u:${UP4718}@cache`], ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr@h", `redis://u:${UP4718}@h`],
+    // Review pass 1: with no user, the trim's case; a password that starts with `/`, or with six digits; libpq's empty
+    // host (`@/db?host=/tmp`).
+    ["redis://:zq8pw;:@cache", `redis://:${UP4718}@cache`], ["redis://u:/abc+d9Qz==@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:123456/ab+c=@cache", `redis://u:${UP4718}@cache`], ["postgresql://app:Xy7/kQ2+mZ9=@/db?host=/tmp", `postgresql://app:${UP4718}@/db?host=/tmp`],
     // The password ends at the first `@` a host follows, and one with no `/` where it did on main: at its last `@`
     // before a `/`.
-    ["redis://u:abc/x@db/y@z", `redis://u:${UP4718}@db/y@z`], ["postgres://u:pw1234@db/x@y", `postgres://u:${UP4718}@db/x@y`],
+    ["redis://u:ab1/x@db/y@z", `redis://u:${UP4718}@db/y@z`], ["postgres://u:pw1234@db/x@y", `postgres://u:${UP4718}@db/x@y`],
     ["redis://u:p@ss@host", `redis://u:${UP4718}@host`],
-    // Not a password: a port or nothing before a path's `/` (`8080/path`, `/path`, `3000/@alice`), an IPv6 host, a
-    // path with no `:` before it, nine `/`, a `:` in a password with a `/`, no host after the `@`, under four characters.
+    // Not a password: up to five digits or nothing before a path's `/` (`8080/path`, `/path`, `3000/@alice`), an IPv6
+    // host, a path with no `:` before it, nine `/`, a `:` in a password with a `/`, no host after the `@`, under four
+    // characters, no digit, `+` or `=`, and a `/` before the `@`.
     ["http://host:8080/path@x", null], ["https://h/a/b@c", null], ["http://localhost:3000/@alice", null], ["http://host:/path@x", null],
     ["file://C:/Users/x@y", null], ["http://[::1]:8080/a@b", null], ["http://[2001:db8::1]:80/a@b", null], ["redis://u:1234/abcd@cache", null],
-    ["redis://u:ab/cd/ef/gh/ij/kl/mn/op/qr/st@h", null], ["redis://u:ab/c:d9@h", null], ["redis://u:ab+c/d9Qz==@)", null], ["redis://u:a/b@c", null],
+    ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr/st@h", null], ["redis://u:ab/c:d9@h", null], ["redis://u:ab+c/d9Qz==@)", null], ["redis://u:a/b@c", null], ["redis://u:a/1@c", null],
+    ["redis://u:ab/cdef@h", null], ["redis://u:a1/@h", null], ["redis://u:ab1/c:d9@h", null],
+    // Review pass 1: a host's port and path, the port a placeholder or a word, or digits before a `?`, `#` or `;`, and
+    // a remote's or an image's path, each before an `@` in the path, were taken for a password.
+    ["http://devbox:${PORT}/@vite/client", null], ["http://localhost:$PORT/@vite/client", null], ["http://localhost:<port>/@fs/src/main.ts", null],
+    ["http://localhost:{port}/@alice", null], ["https://${HOST}:${PORT}/api/users/@me", null], ["http://HOST:PORT/img/logo@2x.png", null],
+    ["http://localhost:PORT/api/v2/@me", null], ["http://localhost:3000#/profile/@alice", null], ["http://localhost:8080?next=/@alice", null],
+    ["http://host:8080;jsessionid=x/a@b", null], ["git+ssh://github.com:org/repo.git@v1.0", null], ["docker://registry.local:latest/img@sha256:abc", null],
   ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text).length === 0; }) }));
-  assert(urls4864.every((x) => x.ok), `a URL's password with a \`/\` in it is blanked whole, and one ending in \`;:\` or \`).\` with its ending, each text then clean; one with no \`/\` ends where it did; a port's or an IPv6 host's path, nine \`/\`, a \`:\` beside a \`/\`, no host and a password of three characters are unchanged (SMD-4864) (${JSON.stringify(urls4864.filter((x) => !x.ok).map((x) => x.t))})`);
+  assert(urls4864.every((x) => x.ok), `a URL's password with a \`/\` in it is blanked whole, one starting with \`/\` and one before libpq's empty host too, and one ending in \`;:\` or \`).\` with its ending, each text then clean; one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or a word too, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a \`/\` before the \`@\` and a password of three characters are unchanged (SMD-4864) (${JSON.stringify(urls4864.filter((x) => !x.ok).map((x) => x.t))})`);
   // The slashed password reads at most nine parts, none holding a `:`, so a start never reads on into the next URL: 400 KB
-  // of URLs whose password has a `/` and no `@`, of such URLs 1,000 characters apart, or of `@`s no host follows, is
-  // read by the rule in under 50 ms, and the password after it found at its offset.
+  // of URLs whose password has a `/` and no `@`, of such URLs 1,000 characters apart, of a `/` before an `@`, or one
+  // start before 400 KB of base64 (review pass 1), is read by the rule in under 50 ms, and the password after it found
+  // at its offset.
   const long4864 = [];
-  for (const [shape, unit] of [["x://u:ab/", () => "x://u:ab/"], ["x://u:ab/a…", () => "x://u:ab/" + "a".repeat(1000)], ["x://u:ab/cd@/", () => "x://u:ab/cd@/"]]) {
-    const t = fill4768(unit) + " redis://u:ab+c/d9Qz==@cache:6379 end";
+  for (const [shape, make] of [["x://u:Ab+9/", () => fill4768(() => "x://u:Ab+9/")], ["x://u:Ab+9/a…", () => fill4768(() => "x://u:Ab+9/" + "a".repeat(1000))], ["x://u:a1/@b ", () => fill4768(() => "x://u:a1/@b ")], ["x://u: Ab+9…", () => "x://u:" + fill4768(() => "Ab+9")]]) {
+    const t = make() + " redis://u:ab+c/d9Qz==@cache:6379 end";
     const read = () => { rule4718.lastIndex = 0; const t0 = performance.now(), all = []; for (let m; (m = rule4718.exec(t));) all.push(m.indices.groups.v); return { all, ms: Math.round(performance.now() - t0) }; };
     let { all, ms } = read();
     if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
     long4864.push({ shape, ms, ok: all.length === 1 && all[0][0] === t.length - 26 && all[0][1] === t.length - 15 });
     if (ms >= 50) break;
   }
-  assert(long4864.length === 3 && long4864.every((x) => x.ok && x.ms < 50), `400 KB of URLs whose password has a \`/\` and no \`@\`, of them 1,000 characters apart, or of \`@\`s with no host is read by the URL rule in under 50 ms, and the password after it found at its offset (SMD-4864) (${JSON.stringify(long4864)})`);
+  assert(long4864.length === 4 && long4864.every((x) => x.ok && x.ms < 50), `400 KB of URLs whose password has a \`/\` and no \`@\`, of them 1,000 characters apart, of a \`/\` before an \`@\`, or of base64 after one start is read by the URL rule in under 50 ms, and the password after it found at its offset (SMD-4864) (${JSON.stringify(long4864)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");

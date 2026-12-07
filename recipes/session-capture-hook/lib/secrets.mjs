@@ -89,11 +89,13 @@ export const SECRET_PATTERNS = [
   // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
   // credential's name may, but not a letter or a digit: `1https://` is still none.
   // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
-  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before, at the same span. One
-  // with a `/` ends at the first `@` that a host follows, after at most eight `/`, and none of its parts holds a `:` or
-  // an `@`: so a start never reads on into the next URL. Before its first `/` it is not digits alone, as a port is
-  // (`http://host:8080/path@x`), and holds no `:`, as an IPv6 host does (`http://[::1]:80/a@b`).
-  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d*\/)(?=[^\s@]{4})[^\s/:@]+(?:\/[^\s/:@]*){1,8}(?=@[A-Za-z0-9_[$%{-])))@/di],
+  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before. One with a `/` is read
+  // as base64 is written: letters, digits, `+`, `=`, `_` and `-` in up to nine parts, a digit, `+` or `=` among them, not
+  // ending in `/`, and then an `@` and a host. So a host's port and path are not taken for a user's password, whether the
+  // port is a placeholder or a word (`localhost:${PORT}/@vite/client`, `HOST:PORT/img/logo@2x.png`), digits before a `?`,
+  // `#` or `;` (`localhost:3000#/profile/@alice`), or up to five digits before a `/` (`host:8080/a1@b`); nor is an IPv6
+  // host's, whose parts hold a `:` (review pass 1). No part holds a `:`, so a start never reads on into the next URL.
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d{1,5}\/)(?=[^\s@]{4})(?=[A-Za-z/_-]*[\d+=])[\w+=-]*(?:\/[\w+=-]*){1,8}(?<!\/)(?=@[^\s"'`)\]>,;@])))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
