@@ -315,7 +315,7 @@ const ADDS = { destructiveHint: false, openWorldHint: false } as const;
 const CHANGES = { destructiveHint: true, openWorldHint: false } as const;
 const CLOSED = { openWorldHint: false } as const;
 
-/** The flat metadata keys a memory's thought carries (capture_thought takes at most eight): the rest is the memory row's. */
+/** The flat metadata keys a memory's thought carries: the rest is the memory row's, where the plugin keeps it. */
 function thoughtMetadata(m: { workspace_id: string; memory_type: string; runtime_name: string | null; provenance_status: string; project_id?: string | null; task_id?: string | null }) {
   const metadata: Record<string, string> = { agent_memory_workspace: m.workspace_id, agent_memory_type: m.memory_type, agent_memory_provenance: m.provenance_status };
   if (m.runtime_name) metadata.agent_memory_runtime = m.runtime_name;

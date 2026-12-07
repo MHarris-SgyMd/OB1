@@ -277,12 +277,23 @@ export function digestSubject(content: string, keyName: string | undefined): Egr
 // ── The synthesis prompt (pure) ─────────────────────────────────────────────
 
 /**
- * A row's topics or tags as the prompt carries them: its first five, the strings among them, each cut to 60 characters.
- * A caller's capture may hold any JSON under `tags` (SMD-4769), and an element went into the prompt whole.
+ * A row's topics or tags as the prompt carries them: its first five, the strings among them, each cut to 60 characters
+ * between code points. A caller's capture may hold any JSON under `tags` (SMD-4769), and an element went into the
+ * prompt whole.
  */
 export const promptWords = (metadata: Record<string, unknown> | null | undefined, key: "topics" | "tags"): string[] => {
   const v = metadata?.[key];
-  return Array.isArray(v) ? v.slice(0, 5).filter((x): x is string => typeof x === "string").map((x) => x.slice(0, 60)) : [];
+  return Array.isArray(v) ? v.slice(0, 5).filter((x): x is string => typeof x === "string").map((x) => [...x].slice(0, 60).join("")) : [];
+};
+
+/**
+ * What the patterns judge of what the prompt carries: the text sent, and the type and the first five topics and tags
+ * WHOLE. Read cut, a secret that crossed the cut lost its last characters to the patterns while its prefix still went,
+ * as lint-sweep found (its review pass 5; SMD-4769 review pass 1).
+ */
+export const judgedText = (r: Pick<DigestThought, "content" | "metadata">): string => {
+  const whole = (k: string) => (Array.isArray(r.metadata?.[k]) ? (r.metadata![k] as unknown[]).slice(0, 5) : []);
+  return [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(whole("topics")), JSON.stringify(whole("tags"))].join("\n");
 };
 
 export function buildUserPrompt(thoughts: DigestThought[], startDate: Date, endDate: Date): string {
@@ -388,10 +399,7 @@ export async function readThoughts(
   if (!filter || kept.length === 0) return { rows: kept, more, patternExcluded: 0 };
   // The patterns over what the prompt would send (the 280 characters read above, the type, topics and tags) and over the
   // row's whole text, read again (a secret can sit past 280 characters); a row that second read does not return is held.
-  const sent = (r: DigestThought) => {
-    return [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(promptWords(r.metadata, "topics")), JSON.stringify(promptWords(r.metadata, "tags"))].join("\n");
-  };
-  const held = await heldByPatterns(sql, kept.map((r) => ({ id: String(r.id), sent: sent(r) })), heldTiers(opts.includePersonal));
+  const held = await heldByPatterns(sql, kept.map((r) => ({ id: String(r.id), sent: judgedText(r) })), heldTiers(opts.includePersonal));
   return { rows: kept.filter((r) => !held.has(String(r.id))), more, patternExcluded: held.size };
 }
 

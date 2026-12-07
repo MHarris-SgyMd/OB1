@@ -4580,8 +4580,10 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
     await mcp("search_thoughts_keyword", { query: "editorial audit" }, KEYS.reader),
     await mcp("list_thoughts", { limit: 50 }, KEYS.reader),
   ];
-  assert(prose.every((p) => !p.isError && p.text.includes(restId) && !p.text.includes("--- Result 9") && !p.text.includes("op-key (operator)")),
-    `a nested value holding a newline and a forged result block forges no line in search_thoughts, search_thoughts_keyword or list_thoughts (${prose.map((p) => p.text.split("\n").filter((l) => /Result 9|op-key/.test(l)).join(" / ") || "clean").join(" | ")})`);
+  // Review pass 1: the forged block's own id and lines, not "--- Result 9", which a reply of nine hits prints itself.
+  const forgedLines = forged.split("\n").filter(Boolean);
+  assert(prose.every((p) => !p.isError && p.text.includes(restId) && !p.text.includes("00000000-0000-4000-8000-000000000009") && !p.text.split("\n").some((l) => forgedLines.includes(l.trim()))),
+    `a nested value holding a newline and a forged result block forges no line in search_thoughts, search_thoughts_keyword or list_thoughts (${prose.map((p) => p.text.split("\n").filter((l) => /0000-4000-8000-000000000009|op-key/.test(l)).join(" / ") || "clean").join(" | ")})`);
 
   // Over a bound, and the keys held to one value: each refused by its problem, naming the key where there is one.
   const refused = async (metadata: unknown, key: string = KEYS.hook) => (await rest("POST", "/v1/thoughts", { content: "[33] a refused capture", metadata }, key)).body as { code?: string; problem?: string; key?: string };
@@ -4594,8 +4596,11 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
     ["an object under kind", { kind: { name: "audit_report" } }, "bad_value", "kind"],
     ["a kind that is no word", { kind: "Audit Report" }, "bad_kind", "kind"],
     ["a project over 200 characters", { project: "p".repeat(201) }, "value_too_long", "project"],
-    ["a NUL inside a list", { notes: ["fine", `bad${String.fromCharCode(0)}`] }, "bad_value", "notes"],
-    ["a NUL in an object's key", { notes: { [`k${String.fromCharCode(0)}`]: 1 } }, "bad_value", "notes"],
+    ["a NUL inside a list", { notes: ["fine", `bad${String.fromCharCode(0)}`] }, "bad_text", "notes"],
+    ["a NUL in an object's key", { notes: { [`k${String.fromCharCode(0)}`]: 1 } }, "bad_text", "notes"],
+    ["a lone surrogate", { notes: { line: `a${String.fromCharCode(0xd800)}b` } }, "bad_text", "notes"],
+    ["a NUL under a key the brain reads", { project: `a${String.fromCharCode(0)}b` }, "bad_text", "project"],
+    ["11,000 three-byte characters, under 32,768 UTF-16 units", { long_notes: "€".repeat(11_000) }, "too_large", undefined],
     ["evidence, append_thought_evidence's", { evidence: [{ source_label: "forged", excerpt: "x" }] }, "reserved_key", "evidence"],
   ];
   const got = await Promise.all(cases.map(([, m]) => refused(m)));
@@ -4603,10 +4608,22 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   assert(wrong.length === 0, `each over-bound or misshapen metadata is refused REFUSED_METADATA_SHAPE by its problem and key (${wrong.map(([what], i) => `${what}: ${JSON.stringify(got[cases.findIndex((c) => c[0] === what)])}`).join("; ") || `${cases.length} cases`})`);
   const fourDeep = await rest("POST", "/v1/thoughts", { content: "[33] four deep", metadata: { nested: { a: [{ b: [1] }] } } }, KEYS.hook);
   assert(fourDeep.status === 201, `four arrays or objects deep is within the bound (${fourDeep.status} ${JSON.stringify(fourDeep.body).slice(0, 120)})`);
+  // The size bound at its edge (review pass 1): exactly 32,768 bytes as JSON taken, one more refused.
+  const sized = (bytes: number) => ({ long_notes: "x".repeat(bytes - Buffer.byteLength(JSON.stringify({ long_notes: "" }), "utf8")) });
+  const atEdge = await rest("POST", "/v1/thoughts", { content: "[33] metadata of exactly 32 KiB", metadata: sized(32_768) }, KEYS.hook);
+  const pastEdge = await refused(sized(32_769));
+  assert(atEdge.status === 201 && pastEdge.problem === "too_large", `metadata of exactly 32,768 bytes as JSON is taken, and 32,769 refused too_large (${atEdge.status} | ${JSON.stringify(pastEdge)})`);
+  // A number JSON cannot carry: 1e400 parses to Infinity, which would be stored as null (a raw body: JSON.stringify writes null).
+  const huge = await fetch(`${API}/v1/thoughts`, { method: "POST", headers: { "x-brain-key": KEYS.hook, "content-type": "application/json" }, body: '{"content": "[33] a refused capture", "metadata": {"score": 1e400}}' });
+  const hugeBody = await huge.json() as { code?: string; problem?: string; key?: string };
+  assert(huge.status === 400 && hugeBody.problem === "bad_number" && hugeBody.key === "score", `a number past JSON's range is refused bad_number, naming its key (${huge.status} ${JSON.stringify(hugeBody)})`);
   const words = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { kind: "Audit Report" } }, KEYS.hook);
   const big = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { long_notes: "x".repeat(32_800) } }, KEYS.hook);
-  assert(words.isError && /`metadata\.kind` names what kind of thought this is/.test(words.text) && big.isError && /`metadata` is 3\d{4} bytes as JSON — at most 32768/.test(big.text),
-    `…and the MCP text says why (${words.text.slice(0, 120)} | ${big.text.slice(0, 120)})`);
+  const nul = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { project: `a${String.fromCharCode(0)}b` } }, KEYS.hook);
+  const ev = await mcp("capture_thought", { content: "[33] a refused capture", metadata: { evidence: [] } }, KEYS.hook);
+  assert(words.isError && /`metadata\.kind` names what kind of thought this is/.test(words.text) && big.isError && /`metadata` is 3\d{4} bytes as JSON — at most 32768/.test(big.text)
+      && nul.isError && /`metadata\.project` holds a string or key with a NUL character or a lone surrogate/.test(nul.text) && ev.isError && /append_thought_evidence's list/.test(ev.text),
+    `…and the MCP text says why, a NUL under a key the brain reads and \`evidence\` in words of their own (review pass 1; ${[words, big, nul, ev].map((r) => r.text.slice(0, 90)).join(" | ")})`);
 
   // The refusals that stay: the actor and trust keys, client_key, source, the extractor's keys, and a capture-only key's ticket keys.
   const stay: [Record<string, unknown>, string][] = [

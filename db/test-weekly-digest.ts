@@ -20,6 +20,8 @@ import { resolveEgressPolicy, mayLeaveBox, type EgressSubject } from "../server-
 import {
   pickForDigest,
   buildUserPrompt,
+  judgedText,
+  promptWords,
   chunkForTelegram,
   digestUnits,
   digestSubject,
@@ -338,6 +340,14 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
   const row = (JSON.parse(tagged.split("INPUT:\n")[1].split("\n")[0]) as { topics: unknown[]; tags: unknown[] }[])[0];
   ok(JSON.stringify(row.tags) === JSON.stringify(["t".repeat(60), "ok"]) && JSON.stringify(row.topics) === JSON.stringify(["garden"]) && !tagged.includes("an object's words") && !tagged.includes("t".repeat(61)),
     `a row's tags and topics reach the prompt as strings of at most 60 characters, the first five only, no object or list among them (${JSON.stringify(row?.tags).slice(0, 120)})`);
+  // Review pass 1: the patterns judge the tags whole, so a secret crossing the prompt's cut is still seen whole.
+  const card = "billing note for the household account, card on file: 4111 1111 1111 1111";
+  const secretRow = thought({ id: "s", content: "a note", metadata: { tags: [card] } });
+  ok(judgedText(secretRow).includes("4111 1111 1111 1111") && !promptWords(secretRow.metadata, "tags")[0].includes("4111 1111 1111 1111"),
+    "the patterns judge a tag whole, though the prompt carries it cut: a card number that crosses the cut is still the patterns' to see");
+  const smile = String.fromCodePoint(0x1f600);
+  const edge = promptWords({ tags: [`${"a".repeat(59)}${smile}b`] }, "tags")[0];
+  ok(edge === `${"a".repeat(59)}${smile}`, `a tag is cut between code points, an emoji at the cut kept whole (${edge.length} UTF-16 units)`);
 }
 
 // ---------------------------------------------------------------------------

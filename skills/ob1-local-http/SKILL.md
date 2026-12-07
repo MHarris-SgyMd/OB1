@@ -85,8 +85,11 @@ The operator's `POST /v1/thoughts/{id}/reset-capture-stamp` reopens a settled
 row. Optional fields: `metadata`
 (at most 32 lower-case keys, each any JSON value nested at most four deep, at
 most 32 KiB in all; name the kind of thought with `kind`, a lower-case word
-such as `audit_report`; the brain's own keys such as `type` and `topics` are
-refused -- its extractor sets them), `trust` (`ingested` for text copied in from elsewhere), `supersedes`
+such as `audit_report`; `kind`, `sensitivity_tier`, `project`, `priority`,
+`due_date`, `confidence`, `summary_model` and the ticket keys each take one
+string, number or boolean of at most 200 characters; the brain's own keys such
+as `type`, `topics` and `evidence` are refused -- its extractor and
+`append_thought_evidence` set them), `trust` (`ingested` for text copied in from elsewhere), `supersedes`
 (the id of a thought this one replaces).
 
 ### Search

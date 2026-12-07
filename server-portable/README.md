@@ -2021,8 +2021,10 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   from, `issue`, `ticket`, `status`, `status_type` and `linear_updated_at`,
   SMD-2617, SMD-2657; since SMD-4769 a caller's metadata is at most 32 keys,
   each any JSON value nested at most four arrays or objects deep, the whole at
-  most 32 KiB as JSON (`too_many_keys`, `too_deep`, `too_large`), no string
-  holding a NUL or a lone surrogate (`bad_value`); the keys the brain reads —
+  most 32 KiB as JSON, each capture's (`too_many_keys`, `too_deep`, `too_large`;
+  a write key's re-capture merges its keys onto the thought's, as before), no
+  string or object key holding a NUL or a lone surrogate (`bad_text`) and no
+  number past JSON's range (`bad_number`); the keys the brain reads —
   `kind`, `sensitivity_tier`, `project`, `priority`, `due_date`, `confidence`,
   `summary_model` and the ticket keys — each one string, number or boolean of at
   most 200 characters (`bad_value`, `value_too_long`), `kind` a lower-case word

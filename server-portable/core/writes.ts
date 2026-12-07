@@ -65,17 +65,18 @@ const storable = (s: string) => !s.includes(String.fromCharCode(0)) && !/[\uD800
 
 /**
  * What is wrong with a caller's metadata value, at `depth` (a key's own value is 1): `too_deep` for an array or object
- * past META_DEPTH_MAX; `bad_value` for anything JSON does not carry as itself, or a string or an object's key that
- * jsonb cannot hold (a NUL, a lone surrogate) — refused here, rather than fail the write after the model calls.
+ * past META_DEPTH_MAX; `bad_text` for a string or an object's key that jsonb cannot hold (a NUL, a lone surrogate) —
+ * refused here, rather than fail the write after the model calls; `bad_number` for a number JSON cannot carry (`1e400`
+ * parses to Infinity, which would be stored as null); `bad_value` for anything else JSON does not carry as itself.
  */
 function valueProblem(v: unknown, depth: number): MetadataProblem | null {
   if (v === null || typeof v === "boolean") return null;
-  if (typeof v === "number") return Number.isFinite(v) ? null : "bad_value";
-  if (typeof v === "string") return storable(v) ? null : "bad_value";
+  if (typeof v === "number") return Number.isFinite(v) ? null : "bad_number";
+  if (typeof v === "string") return storable(v) ? null : "bad_text";
   if (typeof v !== "object") return "bad_value";
   if (depth > META_DEPTH_MAX) return "too_deep";
   for (const [name, x] of Object.entries(v)) {
-    if (!Array.isArray(v) && !storable(name)) return "bad_value";
+    if (!Array.isArray(v) && !storable(name)) return "bad_text";
     const problem = valueProblem(x, depth + 1);
     if (problem) return problem;
   }
@@ -86,7 +87,8 @@ function valueProblem(v: unknown, depth: number): MetadataProblem | null {
  * The refusal for a bad `metadata` argument, or null when it is clean (or absent). Checked before the model calls, as
  * the other shape refusals are. A key the brain reads (META_SCALAR_KEYS) is a string, number or boolean of at most
  * META_VALUE_MAX characters, and `kind` a word as a key is; any other key takes any JSON value within the depth, and the
- * whole within META_BYTES_MAX as JSON (SMD-4769: a REST client's structured report in one write).
+ * whole within META_BYTES_MAX as JSON (SMD-4769: a REST client's structured report in one write). The bound is this
+ * capture's: a write key's re-capture of a text merges these keys onto the row's (080), as it always has.
  */
 function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean): Refusal | null {
   if (metadata === undefined) return null;

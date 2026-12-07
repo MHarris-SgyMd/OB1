@@ -133,11 +133,10 @@
     return who;
   }
 
-  // Within capture_thought's bounds on `metadata`: at most eight keys, each a
-  // short lower-case name the brain does not keep for itself, each value a
-  // scalar of at most 200 characters (UTF-16 units, as the server counts
-  // them). The server takes more since SMD-4769 (32 keys, nested values); the
-  // extension's page fields are scalars, and eight of them are its own bound.
+  // The extension's own bounds, inside capture_thought's: at most eight keys,
+  // each a short lower-case name the brain does not keep for itself, each value
+  // a scalar of at most 200 UTF-16 units (the server's limit for the keys it
+  // reads; since SMD-4769 it takes 32 keys and nested values within 32 KiB).
   const META_KEYS_MAX = 8;
   const META_VALUE_MAX = 200;
   const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
