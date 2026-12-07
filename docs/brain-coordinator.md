@@ -28,7 +28,7 @@ The decision table marks which rows are that direction, which the maintainer dec
 - **Scheduling.** board-sync's interval, sleep's work period and n8n's schedules are three separate clocks.
 
 **The extensions** sit where SMD-2308 left them, with three gaps:
-- **Plugins were decided as the destination** (`operator-surface-tiers.md` decisions 9–12): a plugin's operations join the brain's contract, and the brain's servers serve them behind the brain's keys. The mechanism is built (SMD-2310), and the example and the six extensions use it (SMD-2311). One consolidation worker (`metadata-norm`) still runs as a standalone server on `compat/supabase-sql` (SMD-3216; the entity-extraction worker retired, and `bio` became `db/bio-profile.ts` as a stopgap, SMD-3319).
+- **Plugins were decided as the destination** (`operator-surface-tiers.md` decisions 9–12): a plugin's operations join the brain's contract, and the brain's servers serve them behind the brain's keys. The mechanism is built (SMD-2310), and the example and the six extensions use it (SMD-2311). No consolidation worker runs on `compat/supabase-sql` now (SMD-3216): the entity-extraction worker retired, and `bio` and `metadata-norm` became `db/bio-profile.ts` and `db/metadata-norm.ts` as stopgaps (SMD-3319).
 - **A plugin runs inside the brain's servers**, so it must be curated, and its SQL needs a role boundary that one plugin cannot step out of (SMD-2756).
 - **A plugin has no way out of the brain.** Check 31 refuses `fetch` in plugin code, so anything that reaches an outside service has no home. n8n was chosen as Daemonic Brain's integration point for exactly that (SMD-1863), but `orchestration-tool.md`'s decision 7 kept it away from the brain's own tools.
 
@@ -292,7 +292,7 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
 
 ## Open questions, answered
 
-1. **Core passes: answered 2026-10-27, they stay native** (row 9). They claim and lease rows on Postgres in batches, and as a workflow each thought would cost a REST call through n8n. **Answered 2026-10-28:** SMD-3319's two vendored consolidation workers (bio, metadata-norm) are extensions, so they become plugin tasks, not the `db/` workers decided on 2026-10-22. **Meanwhile (2026-12-03):** a stopgap ports each to `db/` so the SQL shim can go (SMD-3216) before the coordinator has tasks; `bio` is `db/bio-profile.ts`. The plugin tasks remain the plan.
+1. **Core passes: answered 2026-10-27, they stay native** (row 9). They claim and lease rows on Postgres in batches, and as a workflow each thought would cost a REST call through n8n. **Answered 2026-10-28:** SMD-3319's two vendored consolidation workers (bio, metadata-norm) are extensions, so they become plugin tasks, not the `db/` workers decided on 2026-10-22. **Meanwhile (2026-12-03):** a stopgap ports each to `db/` so the SQL shim can go (SMD-3216) before the coordinator has tasks: `bio` is `db/bio-profile.ts`, `metadata-norm` `db/metadata-norm.ts`. The plugin tasks remain the plan.
 2. **Ports before runs: answered 2026-10-27, yes.** A port lands now with handlers, under the same contract, and moves to workflows once step 2 exists. The shim's importers retire without waiting for the coordinator.
 3. **SMD-2756: answered 2026-10-28, one login per plugin**, its password derived from one master secret, before the first port that carries SQL (see "Data").
 4. **n8n: answered 2026-10-28, in every brain** (row 11), a default service rather than a profile.

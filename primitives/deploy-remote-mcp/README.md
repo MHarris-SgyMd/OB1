@@ -26,14 +26,13 @@ These servers run this way, and `integrations/test-auth.ts` starts each one so i
 
 | Server | Kind | Called by |
 |--------|------|-----------|
-| [`integrations/consolidation-workers`](../../integrations/consolidation-workers/) (`metadata-norm`; `bio` is `db/bio-profile.ts` since SMD-3319) | worker | a schedule |
 | [`recipes/editorial-policy`](../../recipes/editorial-policy/) (`auditor/index.ts`) | worker | a weekly schedule |
 
 ---
 
 ## Step 1: Apply the Server's Tables
 
-Each server's README names the schemas it needs, under its prerequisites or in its first step: `schemas/entity-extraction` (its `consolidation_log`) for the consolidation workers, `schemas/enhanced-thoughts` for most of them, and the auditor its recipe's own `recipes/editorial-policy/schema.sql`. Run each against your brain's database, as the README says: `psql "$DATABASE_URL" -f schemas/<name>/schema.sql`, nothing first (no `auth.*` stub, no Supabase role: SMD-1810). With the compose stack, run it inside the database's container, `podman compose -f deploy/compose.yaml exec -T postgres psql -U postgres openbrain < schemas/<name>/schema.sql`, which needs neither a published port nor psql on the host.
+Each server's README names the schemas it needs, under its prerequisites or in its first step: the auditor its recipe's own `recipes/editorial-policy/schema.sql` (the consolidation workers, which needed `schemas/entity-extraction`'s `consolidation_log` and `schemas/enhanced-thoughts`, are `db/` scripts since SMD-3319). Run each against your brain's database, as the README says: `psql "$DATABASE_URL" -f schemas/<name>/schema.sql`, nothing first (no `auth.*` stub, no Supabase role: SMD-1810). With the compose stack, run it inside the database's container, `podman compose -f deploy/compose.yaml exec -T postgres psql -U postgres openbrain < schemas/<name>/schema.sql`, which needs neither a published port nor psql on the host.
 
 The server in Step 4 does need to reach the database from the host, so the stack must have come up with `-f deploy/compose.host-ports.yaml` (`deploy/README.md`, "What is reachable from where"); `SUPABASE_URL` is then `postgres://postgres:<POSTGRES_PASSWORD>@127.0.0.1:5432/openbrain`.
 
@@ -95,9 +94,11 @@ From the checkout, with the environment on the command (or in a file your proces
 
 ```bash
 SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
-MCP_ACCESS_KEYS='cron:write:paste-the-hash-here' \
-PORT=8787 bun --no-install integrations/<name>/index.ts
+AUDITOR_ACCESS_KEYS='cron:write:paste-the-hash-here' \
+PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts
 ```
+
+The auditor, the one server left in the table above, reads its keys from `AUDITOR_ACCESS_KEYS`; a server that reads `MCP_ACCESS_KEYS` takes the same line there (no such server is left under `integrations/` since SMD-3319).
 
 `SUPABASE_URL` carries the Postgres connection string (the SQL shim, `compat/supabase-sql`, keeps supabase-js's variable names so the vendored code does not change), and `SUPABASE_SERVICE_ROLE_KEY` may be left unset. Bun prints its start line, `Started development server: http://localhost:8787` (`Started server:` under `NODE_ENV=production`). The server's README names its routes under that root, and what its callers send.
 
@@ -121,7 +122,7 @@ Pull the checkout, install again in case the pins moved, and restart the process
 ```bash
 git pull
 (cd integrations && bun install)
-PORT=8787 … bun --no-install integrations/<name>/index.ts
+PORT=8787 … bun --no-install recipes/editorial-policy/auditor/index.ts
 ```
 
 The URL and access key stay the same, so its callers need no change. If the server's tables changed, its README says what to re-run.

@@ -14,7 +14,7 @@ The `recipes/ob-graph/` manual graph this README used to compare itself with ret
 - **`edges`** — Typed relationships (`co_occurs_with`, `works_on`, `uses`, `related_to`, `member_of`, `located_in`) with support counts and confidence scores.
 - **`thought_entities`** — Evidence-bearing links: which thought mentions which entity, in what role, with what extraction confidence, from which source.
 - **`entity_extraction_queue`** — Async work queue. Tracks attempt counts, errors, and content fingerprints so the worker can skip no-op updates.
-- **`consolidation_log`** — Audit trail for dedup merges, metadata fixes, and bio synthesis.
+- **`consolidation_log`** — Audit trail for dedup merges, metadata fixes, and bio synthesis. In Daemonic Brain, `db/bio-profile.ts` and `db/metadata-norm.ts` write a row here where the table exists (SMD-3319).
 - A trigger on `thoughts` enqueues new/updated rows automatically, skipping system-generated artifacts and fingerprint no-ops.
 
 ## Prerequisites

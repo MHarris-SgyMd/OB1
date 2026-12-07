@@ -35,7 +35,7 @@ cd ~/brain-backup && bun /path/to/checkout/db/backup.ts --out ~/brain-backups
   `postgres` service row). The URL is then
   `postgres://<role>:<password>@127.0.0.1:<that port>/openbrain`, the password
   percent-encoded if it holds `@ / # ? % :`. Without that file the run says
-  `backup FAILED — Failed to connect`.
+  `backup FAILED — ERR_POSTGRES_CONNECTION_REFUSED Failed to connect`.
 - **Where the files go.** `--out`, or `./backup` under the directory the run
   starts from. One JSON array per table, named `<table>-<UTC date>.json`, as the
   recipe named them; a second run the same day replaces them (a companion
