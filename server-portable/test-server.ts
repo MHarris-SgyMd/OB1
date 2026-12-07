@@ -35,7 +35,8 @@ import { hashKey } from "./auth.ts";
 const { assert, report } = createAssert();
 
 // Seed env before importing: the module itself no longer reads it at import
-// time, but the first request will, and request bindings are absent here.
+// time, but the first request will (initEnv reads process.env, not the
+// request).
 // No store configuration, on purpose (change 97, SMD-1797): nothing below calls
 // a tool, so the server never builds a store — [14] exercises the factory
 // directly — and a section that did reach one would surface the SQL store's
@@ -213,21 +214,15 @@ console.log("\n[2] Runtime neutrality");
   // The two HTTP apps that serve — the REST core's and the MCP server's (SMD-2287 PR 6b: index.ts was the one) — the
   // process root they build on and its stream keepalive (SMD-2284), and the MCP endpoint's HTTP edge.
   const read = (rel: string) => Bun.file(new URL(rel, import.meta.url)).text();
-  const rootSrc = await read("./root.ts");
-  const files: [string, string][] = [["rest/app.ts", await read("./rest/app.ts")], ["mcp-server/app.ts", await read("../mcp-server/app.ts")], ["root.ts", rootSrc], ["sse.ts", await read("./sse.ts")], ["mcp-edge.ts", await read("./mcp-edge.ts")]];
+  const files: [string, string][] = [["rest/app.ts", await read("./rest/app.ts")], ["mcp-server/app.ts", await read("../mcp-server/app.ts")], ["root.ts", await read("./root.ts")], ["sse.ts", await read("./sse.ts")], ["mcp-edge.ts", await read("./mcp-edge.ts")]];
   for (const [file, text] of files) {
     assert(!/\bDeno\./.test(text), `${file}: no Deno.* references`);
     assert(!/\bBun\./.test(text), `${file}: no Bun.* references`);
     assert(!/jsr:/.test(text), `${file}: no jsr: imports`);
   }
-  // initEnv is the in-process guard (a direct `bun api.ts` runs no preflight): a bad
-  // OB1_TIER throws here at the env-freeze boundary, so it never reaches the
-  // best-effort log write that would silently drop every query_log row (SMD-1953).
-  // The throw must come BEFORE `ENV = candidate`: the `if (ENV) return` at the top
-  // means a bad env assigned first would stick and let the next call skip the
-  // guard (the guard would fire once, then be bypassed).
-  assert(/tierProblem\(candidate\.OB1_TIER\)/.test(rootSrc) && rootSrc.indexOf("throw new Error(tierIssue)") < rootSrc.indexOf("ENV = candidate"),
-    "initEnv refuses an invalid OB1_TIER before assigning ENV, so a bad tier throws on every call, not just the first");
+  // initEnv's refusal of a bad OB1_TIER is held in [16a], by what it does
+  // (SMD-4739): a row here read root.ts's text, and passed with the throw
+  // deleted.
 }
 
 console.log("\n[3] CORS preflight");
@@ -3067,6 +3062,47 @@ console.log("\n[16a] tierProblem validates OB1_TIER at the boundary initEnv and 
   assert(tierProblem("prod") !== null && tierProblem("canary ") !== null, "an unknown value, or one with surrounding space (the caller trims first), is refused");
   const msg = tierProblem("prod") ?? "";
   assert(msg.includes("prod") && msg.includes("stable, canary, working") && /045|query_log/.test(msg), "the message names the bad value, the allowed set, and why it matters (the silent drop)");
+
+  // initEnv by what it does (SMD-4739): a fresh process root for each case,
+  // as [15] makes one, since a root seeds its env once. initEnv is the
+  // in-process guard (a direct `bun api.ts` runs no preflight): a bad
+  // OB1_TIER throws at the env-freeze boundary, before ENV is assigned, so
+  // every call refuses it, not only the first.
+  type FreshRoot = { initEnv: () => void; env: () => Record<string, unknown> };
+  const freshRoot = async (tag: string): Promise<FreshRoot> => {
+    const specifier = `./root.ts?init-env-${tag}`; // a variable, so tsc does not try to resolve the query string as a module
+    return (await import(specifier)) as FreshRoot;
+  };
+  const threw = (f: () => unknown): string | null => { try { f(); return null; } catch (e) { return String((e as Error).message); } };
+  const savedTier = process.env.OB1_TIER;
+  // Outside the OB1_ prefix, so a trim of the OB1_ knobs alone fails the row:
+  // MCP_ACCESS_KEYS and the provider keys are SMD-1843's case.
+  const PROBE = "SMD4739_PROBE";
+  try {
+    process.env.OB1_TIER = "Stable";
+    const bad = await freshRoot("bad-tier");
+    const first = threw(() => bad.initEnv()), second = threw(() => bad.initEnv());
+    assert(first !== null && first === tierProblem("Stable") && second === first && threw(() => bad.env()) !== null,
+      `a bad OB1_TIER makes initEnv throw tierProblem's words on every call, and leaves env() unread (${JSON.stringify(first?.slice(0, 40))}, then ${JSON.stringify(second?.slice(0, 40))})`);
+
+    process.env.OB1_TIER = " canary ";
+    process.env[PROBE] = "\t padded \r"; // a tab and a carriage return too: a trim of spaces alone fails
+    const good = await freshRoot("trimmed");
+    const snapshot = () => JSON.stringify(Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    const before = snapshot();
+    // Each call caught, and env() read only once a seed succeeded (unseeded,
+    // it throws): a tier read untrimmed fails this row, not the suite.
+    const seedFailed = threw(() => good.initEnv());
+    const seeded = seedFailed ?? { tier: good.env().OB1_TIER, probe: good.env()[PROBE], untouched: snapshot() === before };
+    process.env[PROBE] = "changed";
+    const againFailed = seedFailed ?? threw(() => good.initEnv());
+    const after = seedFailed === null && againFailed === null ? good.env()[PROBE] : null;
+    assert(seedFailed === null && againFailed === null && typeof seeded === "object" && seeded.tier === "canary" && seeded.probe === "padded" && seeded.untouched && after === "padded",
+      `initEnv trims every value it reads from process.env, leaves every key of process.env as it was, and keeps what it read: a later change is not seen (${JSON.stringify(seeded)}, then ${JSON.stringify(after)})`);
+  } finally {
+    if (savedTier === undefined) delete process.env.OB1_TIER; else process.env.OB1_TIER = savedTier;
+    delete process.env[PROBE];
+  }
 }
 
 console.log("\n[16b] said_by and actor fold into the filter, and the By: line renders the row's mark and nothing else (SMD-1726)");
