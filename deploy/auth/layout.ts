@@ -27,9 +27,12 @@
  * Its id is assigned by the server or is an https URL, so it cannot collide
  * with a static one.
  *
- * Dependency-free, so the proof of concept's verifier (evals/eval-auth.ts)
- * reads the same layout the server does.
+ * Dependency-free (the runtime's own `node:crypto` aside), so the proof of
+ * concept's verifier (evals/eval-auth.ts) reads the same layout the server
+ * does.
  */
+import { createHash } from "node:crypto";
+
 export const SCOPES = ["brain:read", "brain:write", "brain:capture"] as const;
 
 /**
@@ -116,6 +119,20 @@ export function refreshTtl(iiat: number | undefined, now: number): number {
   return Math.max(1, Math.min(REFRESH_IDLE_S, GRANT_TTL_S - spent));
 }
 
+/**
+ * The claim by which an access token for an MCP server names its grant
+ * (SMD-4493; decision 5 of docs/mcp-listen-streams.md), and its value: the
+ * SHA-256 of the grant's id, as base64url with no padding, 43 characters. A
+ * digest, so that neither the client nor the MCP server holds the id itself,
+ * which is the value the operator's page of grants revokes by (admin.ts).
+ * The id is the library's own, random, so its digest is not guessed back to
+ * it. The claim is for the MCP server, which is to end the listen streams of
+ * a grant that has ended: a token says which grant a stream is of by this
+ * alone, since one client id is many grants.
+ */
+export const GRANT_CLAIM = "ob1_grant";
+export const grantDigest = (grantId: string) => createHash("sha256").update(grantId).digest("base64url");
+
 export const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 export const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
@@ -167,6 +184,16 @@ export function layout(origin: string, tiers: TierName[], services: Record<strin
       if (!Object.hasOwn(clients, clientId)) return mcpResources;
       const p = clients[clientId];
       return p.kind === "exchange" ? [] : p.resources;
+    },
+    /**
+     * What an access token says of its grant (GRANT_CLAIM): a token for one
+     * of the MCP servers, issued under a grant, names it by its digest. A
+     * token for a REST core (the GUI's, a service's, an exchanged one) names
+     * none, and neither does a token with no grant.
+     */
+    grantClaim(audience: unknown, grantId: unknown): Record<string, string> | undefined {
+      if (typeof audience !== "string" || !mcpResources.includes(audience)) return undefined;
+      return typeof grantId === "string" && grantId ? { [GRANT_CLAIM]: grantDigest(grantId) } : undefined;
     },
     /** The four discovery paths the proxy routes to the server: RFC 8414 and OIDC under the issuer's path, and Claude Code's bare one. */
     discovery: [

@@ -4897,7 +4897,8 @@ jobs:
       # origin's Host, where the MCP server built on the REST core trades each
       # /mcp token at the hop (SMD-2286 PR 2, live since SMD-2287 PR 5b): a
       # write token lists the write tools, a read token the read ones alone,
-      # and a read token's tool call answers.
+      # and a read token's tool call answers. --tokens hands its two tokens
+      # over only once the exchanged one carries no ob1_grant (SMD-4493).
       - name: The REST core accepts the authorization server's tokens, and only its own
         working-directory: deploy
         run: |
@@ -4983,7 +4984,10 @@ jobs:
       # without the GUI's credentials, the forwarder, off the mesh, reaches
       # nothing, and the proxy routes nothing to it. A third-party client is
       # signed in with a refresh token, refreshed once so it is one the server
-      # took (--hold-grant); the smoke revokes its grant on the page, and its
+      # took (--hold-grant, which also holds its first and its refreshed
+      # access token to naming the grant by the digest of the id the admin
+      # listener lists, SMD-4493, as --gui-refresh holds the GUI's own tokens
+      # to naming none); the smoke revokes its grant on the page, and its
       # refresh token is refused at once (--refused; its access token lapses
       # within 600 s, the maintainer's choice). Last, the listener's failure
       # limit: 20 wrong secrets from the container's own address (one no

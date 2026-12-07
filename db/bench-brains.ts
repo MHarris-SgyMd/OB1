@@ -173,7 +173,9 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { commandLine } from "./cli.ts";
-import { answerTo, connectorOf, errorKind, fileProblem, jsonOf, keyFromFile, outcomeOf, percentile, shownUrl, textOf, tierRefusal } from "./bench-live.ts";
+import { answerTo, connectorOf, errorKind, fileProblem, jsonOf, keyFromFile, outcomeOf, shownUrl, textOf, tierRefusal } from "./bench-live.ts";
+import { nearestRank } from "./bench-common.ts";
+import { seededRandom } from "./test-support.ts";
 import { INGESTED_NOTICE, renderDelete, renderFetch } from "../server-portable/render.ts";
 import { ok as okOutcome, refuse } from "../server-portable/core/refusal.ts";
 
@@ -279,18 +281,6 @@ function append(path: string, text: string, what: string): void {
   try { appendFileSync(path, text); } catch (e) { throw new Error(`${what} could not be written (${fileProblem(e)})`); }
 }
 
-/** A small seeded generator (mulberry32), so an arm's notes are the same text on every run and in every brain. */
-function seeded(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 const PEOPLE = ["Ana Ruiz", "Bo Lindqvist", "Chidi Okafor", "Dana Weiss", "Eitan Bar", "Fern Takeda", "Gus Moreau", "Hana Kovac", "Ines Duarte", "Jun Park", "Kofi Mensah", "Lea Brandt"];
 const PROJECTS = ["the Larch ingest service", "Quarry billing", "the Heron search API", "the Tern mobile app", "the Pike data lake", "the Wren notification hub", "Juniper payroll", "the Osprey audit log"];
 const TOOLS = ["Postgres", "Kafka", "Redis", "Terraform", "Grafana", "Kubernetes", "pgvector", "Airflow", "Envoy", "ClickHouse"];
@@ -327,7 +317,7 @@ const FOLLOWUPS = [
 export function notesFor(arm: string, i: number): string {
   let h = 2166136261;
   for (const ch of `${arm}#${i}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  const r = seeded(h);
+  const r = seededRandom(h).rnd;
   const pick = <T>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)];
   const [a, b, c] = [pick(PEOPLE), pick(PEOPLE), pick(PEOPLE)];
   const project = pick(PROJECTS);
@@ -1049,7 +1039,7 @@ export function summaryLines(lines: readonly Record<string, any>[], splitMin: nu
           if (!k.length) continue;
           const ok = k.filter((x) => x.ok).map((x) => x.ms).sort((a, b) => a - b);
           const f = (v: number) => (Number.isNaN(v) ? "-" : Math.round(v).toString()).padStart(8);
-          out.push(`  ${label.padEnd(24)} ${kind.padEnd(8)} ${String(k.length).padStart(4)} ${String(ok.length).padStart(4)} ${f(percentile(ok, 50))} ${f(percentile(ok, 90))} ${f(ok[ok.length - 1] ?? NaN)} ${String(place + 1).padStart(7)}`);
+          out.push(`  ${label.padEnd(24)} ${kind.padEnd(8)} ${String(k.length).padStart(4)} ${String(ok.length).padStart(4)} ${f(nearestRank(ok, 50))} ${f(nearestRank(ok, 90))} ${f(ok[ok.length - 1] ?? NaN)} ${String(place + 1).padStart(7)}`);
         }
       }
     });
@@ -1269,7 +1259,7 @@ async function selfRows(ok: (pass: boolean, what: string) => void): Promise<void
   ok(cells(brief.find((l) => l.includes(" before ") && l.trim().startsWith("canary")) ?? "")[5] === "6.00", "a window shorter than a second divides by one: 6 s of calls is 6.00 in flight, not 12");
   const okMs = Array.from({ length: 18 }, (_, i) => (i + 1) * 10);
   const lt = summaryLines([], 3, [[...okMs.map((ms) => ({ label: "rv", kind: "search", ms, ok: true })), ...[9000, 9000].map((ms) => ({ label: "rv", kind: "search", ms, ok: false })), { label: "rv", kind: "metadata", ms: 7, ok: true }]]);
-  ok(cells(lt.find((l) => l.includes(" search ")) ?? "").join(" ") === `rv search 20 18 ${Math.round(percentile(okMs, 50))} ${Math.round(percentile(okMs, 90))} 180 1` && percentile(okMs, 50) !== percentile(okMs, 90) && lt.some((l) => l.includes(" metadata ")) && !lt.includes(LEGEND),
+  ok(cells(lt.find((l) => l.includes(" search ")) ?? "").join(" ") === `rv search 20 18 ${Math.round(nearestRank(okMs, 50))} ${Math.round(nearestRank(okMs, 90))} 180 1` && nearestRank(okMs, 50) !== nearestRank(okMs, 90) && lt.some((l) => l.includes(" metadata ")) && !lt.includes(LEGEND),
     "the live table counts every call and reads its percentiles and its longest from the ok calls alone, a kind a row");
   ok(brief.some((l) => l === `  ${"canary".padEnd(10)} after    no sample of it after the split`) && brief.filter((l) => l.trim().startsWith("canary") && l.includes(" after ")).length === 1, "a window the arm never reached says so, not a count of none beside it");
   ok(!lt.some((l) => l.includes(" capture ") || l.includes(" embed ")), "a kind with no call has no row");
