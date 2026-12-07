@@ -114,13 +114,14 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
   // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before. One with a `/` is read
   // as base64 is written: letters, digits, `+`, `=`, `_` and `-` in up to nine parts, a digit, `+` or `=` among them,
-  // then an `@` that a space, a tab or a closing `)`, `]`, `>`, `,` or `;` does not follow. So a host's port
+  // and ends at its `@`, which a host must follow: no white space but a line break, no closing `)`, `]`, `}`, `>`, `,` or
+  // `;`, and no second `@`, nor their fullwidth forms, which the brain folds to these (review pass 3). So a host's port
   // and path are not taken for a user's password when the port is a placeholder (`localhost:${PORT}/@vite/client`),
-  // `PORT` or `port`, digits before a `?`, `#` or `;` (`localhost:3000#/profile/@alice`), or up to five digits before a
+  // `PORT` in any case, digits before a `?`, `#` or `;` (`localhost:3000#/profile/@alice`), or up to five digits before a
   // `/` (`host:8080/a1@b`), nor a drive's path (`file://C:/proj2/icon@3x.png`), nor an IPv6 host's, whose parts hold a `:`
   // (review passes 1 and 2). Another word as the port, before a path with a digit and an `@`, is still read. No part
   // holds a `:`, so a start never reads on into the next URL.
-  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d{1,5}\/|port\/|(?<=file:\/\/[a-z]:)\/)(?=[^\s@]{4})(?=[A-Za-z/_-]*[\d+=])[\w+=-]*(?:\/[\w+=-]*){1,8}(?=@(?![\t )\]>,;@]))))@/di],
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d{1,5}\/|port\/|(?<=file:\/\/[a-z]:)\/)(?=[^\s@]{4})(?=[A-Za-z/_-]*[\d+=])[\w+=-]*(?:\/[\w+=-]*){1,8}(?=@(?![^\S\r\n]|[)\]}>,;@\uff09\uff3d\uff5d\uff1e\uff0c\uff1b\uff20]))))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
