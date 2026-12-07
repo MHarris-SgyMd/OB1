@@ -376,9 +376,9 @@ export function cleanup(dir: string): void {
 }
 
 /**
- * Records that a session of `role` is about to start (record.ts SESSION_UNENDED), before it starts, so a run that stops
- * during it leaves a record saying so: the day's spend counts such a session at its role's ceiling (gates.ts). Throws
- * as updateRecord does, and then the session never starts.
+ * Writes a session of `role` as started (record.ts `SESSION_UNENDED`) before it starts, so a run that stops during it
+ * leaves a record saying so: the day's spend then counts its role at no less than its ceiling (gates.ts `runSpend`).
+ * Throws as updateRecord does, and then the session never starts.
  */
 function startSession(dir: string, role: "worker" | "review"): void {
   updateRecord(dir, (r) => { r.sessions.push({ role, turns: null, costUsd: null, ended: SESSION_UNENDED }); });

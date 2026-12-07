@@ -2,7 +2,8 @@
  * lock.ts — the runner's kernel locks (SMD-4087): an exclusive `flock` on a file, which the kernel drops when its
  * process ends, however it ends. So no lock outlives its holder, and none is taken over on a pid's word. The bare
  * repository's lock (live-run.ts `lockBareRepo`, SMD-4574) and the schedule's tick lock (gates.ts `lockTick`, cut 3c-1)
- * are both one of these. The file's text names the holder, for a refusal's words alone.
+ * are both one of these. The file's text names the holder, for a refusal's words alone. `readPlain`, the read of a
+ * file of the runner's own, is here too.
  */
 
 import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
@@ -25,20 +26,27 @@ function flock(fd: number, op: number): number {
 /** How a lock file is opened: never through a link, never waiting on a pipe, made if missing. */
 const OPEN_LOCK = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
-/** Reads a lock file's text as `lockFile` opens it (no link followed, no wait on a pipe), or null when it can't be read as a plain file. */
-function holderText(path: string): string | null {
-  let fd: number;
+/**
+ * Reads a file of the runner's own: through no link, never waiting on a pipe, and only a plain file. Throws otherwise,
+ * so a pipe or a device put at the path between a check and the read is refused, never waited on (review pass 3).
+ * The lock's holder is read so, and so are gates.ts's kill switch and outage count.
+ */
+export function readPlain(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : null;
-  } catch {
-    return null;
+    if (!fstatSync(fd).isFile()) throw new Error("no plain file");
+    return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
+  }
+}
+
+/** A lock file's text as `readPlain` reads it, or null when it can't be read as a plain file. */
+function holderText(path: string): string | null {
+  try {
+    return readPlain(path);
+  } catch {
+    return null;
   }
 }
 

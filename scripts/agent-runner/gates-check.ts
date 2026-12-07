@@ -16,6 +16,12 @@ import { recordFile, runDir, runsDir, SESSION_UNENDED, startRecord, updateRecord
 
 const CEIL: Ceilings = { workerUsd: 10, reviewUsd: 3 };
 
+/** gates.ts, for a Bun child to import. */
+const GATES_TS = join(import.meta.dir, "gates.ts");
+
+/** The command line of a Bun child that runs `script`, reading no env file and no bunfig. */
+const bunEval = (script: string): string[] => [process.execPath, "--no-env-file", "--config=/dev/null", "-e", script];
+
 /** A run record in `state`, started at `startedAt`, at `step`, with `sessions`. */
 function addRun(state: string, run: string, startedAt: string, step: RunRecord["step"], sessions: SessionCost[]): void {
   startRecord(state, { run, ticket: "SMD-9", base: "b".repeat(40), branch: "agent/smd-9-x" });
@@ -27,7 +33,7 @@ const review = (costUsd: number | null): SessionCost => ({ role: "review", turns
 /** A session run.ts wrote as started and never recorded the end of (record.ts SESSION_UNENDED). */
 const unended = (role: "worker" | "review"): SessionCost => ({ role, turns: null, costUsd: null, ended: SESSION_UNENDED });
 
-/** A record whose fields are given whole, for runSpend alone: ended (an outcome set) unless `more` says otherwise. */
+/** A record of a step and sessions alone, cast for runSpend: ended (an outcome set) unless `more` says otherwise. */
 const rec = (step: RunRecord["step"], sessions: SessionCost[], more: Partial<RunRecord> = {}): RunRecord => ({ step, sessions, outcome: "work-failure", ...more } as unknown as RunRecord);
 
 /** Makes a named pipe, by mkfifo(1); false when there is none to run. */
@@ -80,8 +86,9 @@ export async function selfCheck(): Promise<number> {
       const b = lockTick(state, new Date("2026-12-07T15:01:00Z"), 4343);
       ok(!b.ok && b.problem.includes("is held by pid 4242, since 2026-12-07T15:00:00.000Z") && b.problem.includes("another tick is running"), "a second tick is refused at once, naming the holder and when it took the lock");
       ok(readFileSync(join(state, TICK_LOCK), "utf8") === text, "a refused tick leaves the holder's words in the file");
-      if (a.ok) { a.release(); a.release(); }
-      ok(true, "release is safe to call twice");
+      let releaseThrew = false;
+      try { if (a.ok) { a.release(); a.release(); } } catch { releaseThrew = true; }
+      ok(a.ok && !releaseThrew, "release is safe to call twice");
       const c = lockTick(state, now, 4444);
       ok(c.ok, "once released, the next tick takes it");
       if (c.ok) c.release();
@@ -97,10 +104,9 @@ export async function selfCheck(): Promise<number> {
 
     await section("the tick lock is stale once its holder is gone, however it ended", async () => {
       const { state } = dirs();
-      const lockTs = join(import.meta.dir, "gates.ts");
       // A holder in another process: it takes the lock, says so, and exits without releasing it once its input closes.
-      const script = `import { lockTick } from ${JSON.stringify(lockTs)}; const l = lockTick(${JSON.stringify(state)}, new Date("2026-12-07T15:00:00Z"), process.pid); console.log(l.ok ? "held" : "refused"); for await (const _ of Bun.stdin.stream()) {} process.exit(0);`;
-      const child = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", script], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      const script = `import { lockTick } from ${JSON.stringify(GATES_TS)}; const l = lockTick(${JSON.stringify(state)}, new Date("2026-12-07T15:00:00Z"), process.pid); console.log(l.ok ? "held" : "refused"); for await (const _ of Bun.stdin.stream()) {} process.exit(0);`;
+      const child = Bun.spawn(bunEval(script), { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
       const reader = child.stdout.getReader();
       const first = new TextDecoder().decode((await reader.read()).value ?? new Uint8Array());
       ok(first.trim() === "held", "a tick in another process holds the lock");
@@ -138,7 +144,7 @@ export async function selfCheck(): Promise<number> {
       if (mkfifo(path)) {
         // A helper opens the pipe's other end after 2.5 s, so an open that waits on the pipe fails the timing row
         // rather than hanging the suite (review pass 4). Unreferenced, it ends on its own.
-        const helper = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", `const fs = require("node:fs"); setTimeout(() => { try { fs.closeSync(fs.openSync(${JSON.stringify(path)}, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)); } catch {} }, 2500);`], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+        const helper = Bun.spawn(bunEval(`const fs = require("node:fs"); setTimeout(() => { try { fs.closeSync(fs.openSync(${JSON.stringify(path)}, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)); } catch {} }, 2500);`), { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
         helper.unref();
         const started = Date.now();
         const pipe = lockTick(state, now, 77);
@@ -182,12 +188,12 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("awake: the real child never keeps the tick's process alive", async () => {
-      // A process that starts a long child through the real spawn and returns: with the child referenced, Bun would wait
-      // on it, and a tick that returned without its release would never end (review pass 1). /bin/sleep stands in for
-      // caffeinate, which Linux lacks; it ends on its own.
-      const script = `import { realAwakeSpawn } from ${JSON.stringify(join(import.meta.dir, "gates.ts"))}; realAwakeSpawn(["/bin/sleep", "8"]); console.log("started");`;
+      // A process that starts a long child through the real spawn and returns: with the child referenced, Bun would
+      // wait on it, and a tick that returned without its release would never end (review pass 1). /bin/sleep stands
+      // in for caffeinate, which Linux lacks; it ends on its own.
+      const script = `import { realAwakeSpawn } from ${JSON.stringify(GATES_TS)}; realAwakeSpawn(["/bin/sleep", "8"]); console.log("started");`;
       const started = Date.now();
-      const child = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(bunEval(script), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       const code = await child.exited;
       const out = await new Response(child.stdout).text();
       ok(code === 0 && out.trim() === "started" && Date.now() - started < 5000, "a process that started it and returned ends at once, not when the child does");
@@ -295,9 +301,10 @@ export async function selfCheck(): Promise<number> {
       ok(runSpend(rec("gate", [worker(null), review(1)]), CEIL) === 11 && runSpend(rec("gate", [worker(Number.NaN), review(-1)]), CEIL) === 13, "a cost not reported, or one that isn't a cost (NaN, negative), counts its role at its ceiling");
       ok(runSpend(rec("review", [worker(9), review(0.5), worker(null)]), CEIL) === 10.5, "a resume that never reported counts its role at its ceiling once, not a ceiling a session: the resume gets only what the first run left (review pass 2)");
       ok(runSpend(rec("work", [worker(12), worker(null)]), CEIL) === 12, "and a role whose reported costs pass its ceiling counts them");
-      ok(runSpend(rec("work", []), CEIL) === 0 && runSpend(rec("review", [worker(6)]), CEIL) === 6, "a step reached with no session started spent nothing there: run.ts writes each session as started before it starts (a run with no bundle ends at the review's step before its review)");
+      ok(runSpend(rec("work", []), CEIL) === 0 && runSpend(rec("review", [worker(6)]), CEIL) === 6, "a step whose session never started adds nothing: run.ts writes each session as started before it starts (a run with no bundle ends at the review's step before its review)");
       // A run killed during a session leaves that session written as started, however the record is then settled: left
-      // open, found dead by step 0, or settled with no `died` (live.ts's catch, step 0's released settle) (review passes 1 to 3).
+      // open, found dead by step 0, or settled with no `died` (live.ts's catch, step 0's released settle) (review
+      // passes 1 to 3).
       ok(runSpend(rec("work", [unended("worker")], { outcome: null }), CEIL) === 10, "a run killed during its first worker session counts the worker's ceiling");
       for (const more of [{ outcome: null }, { died: { step: "review" as const, at: "t" } }, { outcome: "work-failure" as const }]) {
         ok(runSpend(rec("review", [worker(2), review(0.5), unended("worker")], more), CEIL) === 10.5, `one killed during the worker's resume counts the worker at its ceiling, the review at what it reported (${JSON.stringify(more)})`);
@@ -305,7 +312,7 @@ export async function selfCheck(): Promise<number> {
       }
       // The day's arithmetic the design gives: a run starts while the day's spend plus $13 fits within $40.
       const overshot = runSpend(rec("gate", [worker(10.6), review(0.5)]), CEIL);
-      ok(overshot === 11.1 && 2 * overshot + 13 <= DAY_LIMITS.usd, "two runs whose workers overshot a little ($10.60) leave room for a third, as reported cost does (review pass 3)");
+      ok(overshot === 11.1 && 2 * overshot + 13 <= DAY_LIMITS.usd, "two runs whose workers overshot a little ($10.60) still leave room for a third, each counted at what it reported (review pass 3)");
     });
 
     await section("the day's runs and spend: the records started on the Central day", () => {
@@ -327,10 +334,9 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(recordFile(runDir(state, "r-today-1")), "{ torn", { mode: 0o600 });
       const torn = dayUse(state, now, CEIL);
       ok(!torn.ok && torn.problem.includes("can't be read") && torn.problem.includes("r-today-1"), "a record that can't be read is a problem, never a run left out");
-      updateRecord(runDir(state, "r-today-2"), () => {});
       writeFileSync(recordFile(runDir(state, "r-today-1")), JSON.stringify({ run: "r-today-1", startedAt: "never", sessions: [], step: "gate" }), { mode: 0o600 });
       const bad = dayUse(state, now, CEIL);
-      ok(!bad.ok && bad.problem.includes("no start, sessions or step"), "a record with no start a date reads is a problem");
+      ok(!bad.ok && bad.problem.includes("no start, sessions or step"), "a record whose start isn't a date is a problem");
       writeFileSync(recordFile(runDir(state, "r-today-1")), JSON.stringify({ run: "r-today-1", startedAt: "2026-12-07T15:10:00.000Z", sessions: {}, step: "gate" }), { mode: 0o600 });
       ok(!dayUse(state, now, CEIL).ok, "so is one whose sessions aren't a list");
       writeFileSync(recordFile(runDir(state, "r-today-1")), JSON.stringify({ run: "r-today-1", startedAt: "2026-12-07T15:10:00.000Z", sessions: [], step: "lunch" }), { mode: 0o600 });
@@ -345,26 +351,28 @@ export async function selfCheck(): Promise<number> {
       addRun(shapes, "r-shape", "2026-12-07T15:10:00.000Z", "gate", []);
       const file = recordFile(runDir(shapes, "r-shape"));
       const base = { run: "r-shape", ticket: "SMD-9", startedAt: "2026-12-07T15:10:00.000Z", sessions: [] as unknown[], step: "gate", outcome: null, owed: [] };
+      /** Writes r-shape's record as `base` with `fields` over it. */
+      const shape = (fields: Record<string, unknown>): void => writeFileSync(file, JSON.stringify({ ...base, ...fields }), { mode: 0o600 });
       for (const [what, sessions] of [["null", [null]], ["a string", ["x"]], ["a number", [5]], ["a list", [[]]]] as const) {
-        writeFileSync(file, JSON.stringify({ ...base, sessions }), { mode: 0o600 });
+        shape({ sessions });
         let threw = false;
         let refused = false;
         try { const u = dayUse(shapes, now, CEIL); refused = !u.ok && u.problem.includes("no start, sessions or step"); } catch { threw = true; }
         ok(!threw && refused, `a session that is ${what} refuses the day, never throws out of it`);
       }
       for (const startedAt of ["2026-12-07T15:10:00Z", "2026-12-07", "2026-12-07T09:10:00.000-06:00", "2026-12-07T15:10:00.000z", 1765120200000]) {
-        writeFileSync(file, JSON.stringify({ ...base, startedAt }), { mode: 0o600 });
+        shape({ startedAt });
         const u = dayUse(shapes, now, CEIL);
         ok(!u.ok && u.problem.includes("no start"), `a start not as the runner writes one (${JSON.stringify(startedAt)}) refuses, rather than fall on a day read another way`);
       }
-      writeFileSync(file, JSON.stringify({ ...base, startedAt: "2026-12-08T12:00:00.000Z", sessions: [{ role: "worker", turns: 1, costUsd: 30, ended: "result" }, { role: "review", turns: 1, costUsd: 0, ended: "result" }] }), { mode: 0o600 });
+      shape({ startedAt: "2026-12-08T12:00:00.000Z", sessions: [worker(30), review(0)] });
       const ahead = dayUse(shapes, now, CEIL);
       ok(ahead.ok && ahead.use.runs.length === 1 && ahead.use.usd === 30, "a start later than now, within a day (the clock moved back), is counted as today's");
-      for (const [ahead, counted] of [[23 * 3600_000 + 59 * 60_000, true], [24 * 3600_000, true], [24 * 3600_000 + 1, false]] as const) {
-        writeFileSync(file, JSON.stringify({ ...base, startedAt: new Date(now.getTime() + ahead).toISOString() }), { mode: 0o600 });
-        ok(dayUse(shapes, now, CEIL).ok === counted, `a start ${ahead} ms ahead of now is ${counted ? "counted" : "refused"}: a day's slack, exactly`);
+      for (const [aheadMs, counted] of [[23 * 3600_000 + 59 * 60_000, true], [24 * 3600_000, true], [24 * 3600_000 + 1, false]] as const) {
+        shape({ startedAt: new Date(now.getTime() + aheadMs).toISOString() });
+        ok(dayUse(shapes, now, CEIL).ok === counted, `a start ${aheadMs} ms ahead of now is ${counted ? "counted" : "refused"}: a day's slack, exactly`);
       }
-      writeFileSync(file, JSON.stringify({ ...base, startedAt: "2099-01-01T15:00:00.000Z" }), { mode: 0o600 });
+      shape({ startedAt: "2099-01-01T15:00:00.000Z" });
       const far = dayUse(shapes, now, CEIL);
       ok(!far.ok && far.problem.includes("r-shape") && far.problem.includes("more than a day after now"), "one more than a day ahead refuses, named, rather than hold a run of every day until then (review pass 3)");
     });
@@ -372,7 +380,7 @@ export async function selfCheck(): Promise<number> {
     await section("the day admits a run: fewer than 3 started, and its ceilings within $40", () => {
       const day = (runs: number, usd: number): DayUse => ({ day: "2026-12-07", runs: Array.from({ length: runs }, (_, i) => `r${i}`), usd });
       ok(DAY_LIMITS.runs === 3 && DAY_LIMITS.usd === 40, "the caps are decision 6's and 7's");
-      ok(dayAdmits(day(0, 0), CEIL).ok && dayAdmits(day(2, 27), CEIL).ok, "two runs and $27 spent admit a third ($27 + $13 = $40)");
+      ok(dayAdmits(day(0, 0), CEIL).ok && dayAdmits(day(2, 27), CEIL).ok, "no runs admit one, and two runs with $27 spent admit a third ($27 + $13 = $40)");
       const over = dayAdmits(day(2, 27.01), CEIL);
       ok(!over.ok && over.why.includes("$27.01") && over.why.includes("$13.00") && over.why.includes("$40"), "$27.01 spent doesn't, said with the figures");
       ok(!dayAdmits(day(0, Number.NaN), CEIL).ok, "a spend that isn't a number refuses");
@@ -402,7 +410,7 @@ export async function selfCheck(): Promise<number> {
       const torn = checkGates({ runnerDir: runner, state, now: inside, ceilings: CEIL });
       ok(!torn.open && torn.gate === "day" && torn.why.includes("can't be counted"), "a day that can't be counted refuses");
       rmSync(runDir(state, "r-torn"), { recursive: true });
-      for (const [i, cost] of [5, 5, 5].entries()) addRun(state, `r-${i}`, "2026-12-07T15:10:00.000Z", "gate", [worker(cost)]);
+      for (const i of [0, 1, 2]) addRun(state, `r-${i}`, "2026-12-07T15:10:00.000Z", "gate", [worker(5)]);
       const full = checkGates({ runnerDir: runner, state, now: inside, ceilings: CEIL });
       ok(!full.open && full.gate === "day" && full.why.includes("3 run(s)"), "a day at its cap refuses");
     });
@@ -490,8 +498,8 @@ export async function selfCheck(): Promise<number> {
       noteOutage(state, runner, "a", now);
       noteOutage(state, runner, "b", now);
       const third = noteOutage(state, runner, "c", now);
-      ok(third.count === 3 && !third.tripped && readFileSync(join(runner, KILL_SWITCH), "utf8") === "the maintainer's own words", "a switch already on is left as the maintainer wrote it, and the count starts again");
-      ok(!existsSync(join(state, OUTAGES_FILE)), "the count is cleared");
+      ok(third.count === 3 && !third.tripped && readFileSync(join(runner, KILL_SWITCH), "utf8") === "the maintainer's own words", "a third outage with a switch already on leaves it as the maintainer wrote it");
+      ok(!existsSync(join(state, OUTAGES_FILE)), "and the count starts again: it is cleared");
       writeFileSync(join(state, OUTAGES_FILE), "{\"count\": \"many\"}", { mode: 0o600 });
       const torn = noteOutage(state, runner, "d", now);
       ok(torn.count === 1 && torn.problems.some((p) => p.includes("can't be read as an outage count")), "a count that isn't one is said, and counting starts again");
@@ -503,17 +511,17 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(join(state, OUTAGES_FILE), `{"count": 1, "ticks": [{"at": 1}]}`, { mode: 0o600 });
       ok(noteOutage(state, runner, "f", now).count === 1, "nor is one whose ticks aren't each a time and a reason");
       const gone = join(root, "runner-missing");
+      const { state: s3 } = dirs();
+      writeFileSync(join(s3, OUTAGES_FILE), "{ torn", { mode: 0o600 });
+      const unkept = noteOutage(s3, gone, "a", now);
+      ok(!unkept.tripped && readOutages(s3).outages.count === OUTAGE_TICKS - 1, "a count that couldn't be read, with a switch that can't be written, is kept one short of the switch (review pass 2)");
+      ok(noteOutage(s3, gone, "b", now).problems.some((p) => p.includes("writing the kill switch")), "so the next outage tries the switch again");
       const { state: s2 } = dirs();
       noteOutage(s2, gone, "a", now);
       noteOutage(s2, gone, "b", now);
       const failedWrite = noteOutage(s2, gone, "c", now);
       ok(!failedWrite.tripped && failedWrite.problems.some((p) => p.includes("writing the kill switch")), "a switch that can't be written is said");
       ok(readOutages(s2).outages.count === 3, "and the count is kept, so the next outage tries the switch again");
-      const { state: s3 } = dirs();
-      writeFileSync(join(s3, OUTAGES_FILE), "{ torn", { mode: 0o600 });
-      const unkept = noteOutage(s3, gone, "a", now);
-      ok(!unkept.tripped && readOutages(s3).outages.count === OUTAGE_TICKS - 1, "a count that couldn't be read, with a switch that can't be written, is kept one short of the switch (review pass 2)");
-      ok(noteOutage(s3, gone, "b", now).problems.some((p) => p.includes("writing the kill switch")), "so the next outage tries the switch again");
       const fourth = noteOutage(s2, gone, "d", now);
       ok(fourth.count === 4 && readOutages(s2).outages.ticks.length === 3, "it goes on counting, the last three reasons kept");
       ok((JSON.parse(readFileSync(join(s2, OUTAGES_FILE), "utf8")) as { ticks: unknown[] }).ticks.length === 3, "its file keeps no more than three");

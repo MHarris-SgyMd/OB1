@@ -445,8 +445,8 @@ const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
  * and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
  * import, a fetch, a clone or another sweep in flight. The kernel holds it (lock.ts `lockFile`): an exclusive flock on
  * `repo.git.lock` beside the repository, which the kernel drops when its process ends, however it ends, so no lock
- * outlives its holder and none is taken over by a pid's word. The file holds the holder's pid for the refusal's words alone. Refused at
- * once when held; `release` is safe to call twice.
+ * outlives its holder and none is taken over on a pid's word. The file holds the holder's pid for the refusal's words
+ * alone. Refused at once when held; `release` is safe to call twice.
  */
 export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string } {
   const path = `${bareRepo}.lock`;

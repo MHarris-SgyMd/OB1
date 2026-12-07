@@ -4,29 +4,30 @@
  * the tick is cut 3c-3.
  *
  *   * **The tick lock** (`lockTick`): one tick at a time. A kernel lock on `tick.lock` in the state directory
- *     (lock.ts), whose text is the holder's pid and start time, so it is stale once that process is gone, however it
- *     ended. launchd never starts the job again while it runs; the lock covers a tick started by hand.
- *   * **Awake** (`holdAwake`): `caffeinate -i -w <pid>` from the lock to the tick's end. This Mac otherwise sleeps after
- *     a minute idle, and `-w` ends it with the tick, however the tick ends; the child is unreferenced, so it never
- *     keeps the tick alive.
+ *     (lock.ts), which the kernel drops when its holder ends, however it ends, so it is stale once that process is
+ *     gone. Its file names the holder's pid and when it took the lock. launchd never starts the job again while it
+ *     runs; the lock covers a tick started by hand.
+ *   * **Awake** (`holdAwake`): `caffeinate -i -w <pid>` from the lock to the tick's end. This Mac otherwise sleeps
+ *     after a minute idle, and `-w` ends it with the tick, however the tick ends; the child is unreferenced, so it
+ *     never keeps the tick alive.
  *   * **The kill switch** (`killSwitch`, `writeKillSwitch`): a `disabled` file beside the secrets stops new runs, while
  *     step 0 goes on renewing and releasing. Anything at that path counts, a link or a file that can't be read
  *     included.
- *   * **The hours** (`inHours`): a run starts on a weekday between 09:00 and 16:00 Central, so one started at 16:00
+ *   * **The hours** (`inHours`): a run starts on a weekday from 09:00 to 16:00 Central, so one started at 16:00
  *     ends by 17:00.
  *   * **The day's runs and spend** (`dayUse`, `dayAdmits`): at most 3 runs a day, and a run starts only if the day's
- *     spend plus its ceilings fits within $40. Both are read from the run records started on the Central day, each
- *     session's reported cost, and a role the record can't vouch for at no less than its ceiling.
- *   * **Outages** (`noteOutage`, `clearOutages`): a tick that ends because GitHub or Linear doesn't answer is counted in
- *     `outages.json`, and three in a row write the kill switch, with the reasons; so does one while the count can't be
- *     kept.
+ *     spend plus its ceilings fits within $40. Both are read from the run records started on the Central day: the
+ *     spend is each session's reported cost, and a role the record can't vouch for counts at no less than its ceiling.
+ *   * **Outages** (`noteOutage`, `clearOutages`): a tick that ends because GitHub or Linear doesn't answer is counted
+ *     in `outages.json`, and three in a row turn the kill switch on, with the reasons; so does one while the count
+ *     can't be kept.
  *
  *   bun scripts/agent-runner/gates-check.ts --self-check
  */
 
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { lockFile } from "./lock.ts";
+import { lockFile, readPlain } from "./lock.ts";
 import { listRuns, readRecord, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
 import { markerAt } from "./session.ts";
 import { shownText } from "./guard.ts";
@@ -117,20 +118,6 @@ export function holdAwake(pid: number, spawn: AwakeSpawn = realAwakeSpawn, exist
   };
 }
 
-/**
- * Reads a file of the runner's own: through no link, never waiting on a pipe, and only a plain file. Throws otherwise,
- * so a pipe or a device put at the path between a check and the read is refused, never waited on (review pass 3).
- */
-function readPlain(path: string): string {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error("no plain file");
-    return readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
 // ── The kill switch ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The kill switch's file, beside the runner's secrets (docs, "Stopping it"). */
@@ -213,7 +200,10 @@ export function inHours(now: Date): { ok: true } | { ok: false; why: string } {
 /** The day's caps (decision 6 and 7): runs started, and dollars spent, on one Central day. */
 export const DAY_LIMITS = { runs: 3, usd: 40 } as const;
 
-/** A run's ceilings, the sessions' `--max-budget-usd` (live-run.ts RUN_LIMITS): what a session is counted at when its record doesn't say. */
+/**
+ * A run's ceilings, the sessions' `--max-budget-usd` (live-run.ts RUN_LIMITS): what a role is counted at, at least,
+ * when its record can't vouch for it (`runSpend`).
+ */
 export type Ceilings = { workerUsd: number; reviewUsd: number };
 
 /**
@@ -253,10 +243,9 @@ export type DayUse = { day: string; runs: string[]; usd: number };
 /**
  * The runs started on `now`'s Central day, by their records, and what they spent (`runSpend`). Every run record counts:
  * the live run writes one only once its claim is made. One started later than `now` counts too (a clock moved back),
- * and one more than a day later refuses, named. A
- * record that can't be read, or whose start, sessions or step aren't a record's, is a problem, not a run left out, and
- * so is a runs directory that is there but can't be read: the caps can't be checked without them. No runs directory
- * yet is a day with no runs.
+ * and one more than a day later refuses, named. A record that can't be read, or whose start, sessions or step aren't
+ * a record's, is a problem, not a run left out, and so is a runs directory that is there but can't be read: the caps
+ * can't be checked without them. No runs directory yet is a day with no runs.
  */
 export function dayUse(state: string, now: Date, c: Ceilings): { ok: true; use: DayUse } | { ok: false; problem: string } {
   const day = central(now).day;
@@ -324,7 +313,7 @@ export function checkGates(a: { runnerDir: string; state: string; now: Date; cei
 /** The outage count's file, in the state directory. */
 export const OUTAGES_FILE = "outages.json";
 
-/** How many ticks in a row ending in an outage write the kill switch. */
+/** How many ticks in a row ending in an outage turn the kill switch on. */
 export const OUTAGE_TICKS = 3;
 
 /** The outage count: the ticks in a row that ended in one, each with when and why (the last OUTAGE_TICKS kept). */
@@ -356,7 +345,10 @@ function writeAll(fd: number, text: string): void {
   for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at, bytes.length - at);
 }
 
-/** Writes a file whole: a temporary file, synced, renamed over it, so a reader meets the old text or the new, never a torn one. */
+/**
+ * Writes a file whole: a temporary file, synced, renamed over it, so a reader meets the old text or the new, never a
+ * torn one.
+ */
 function writeWhole(path: string, text: string): void {
   const tmp = `${path}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
@@ -427,7 +419,10 @@ export function noteOutage(state: string, runnerDir: string, why: string, now: D
   return { count, tripped: sw.written, problems };
 }
 
-/** Clears the outage count: a tick whose GitHub and Linear answered breaks the row. A problem when it can't be removed. */
+/**
+ * Clears the outage count: a tick whose GitHub and Linear answered breaks the row. A problem when it can't be
+ * removed.
+ */
 export function clearOutages(state: string): string | null {
   const path = join(state, OUTAGES_FILE);
   try {

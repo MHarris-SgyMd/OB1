@@ -14,6 +14,8 @@
  * helpers, and the second read's own (secondReviewRoom, parseSecondReview and answerCode).
  * Since SMD-4635 it covers the bounds a branch is checked against before any diff (size.ts): each, on real git, refused
  * before a diff, a review or the gate, and what stays within them.
+ * Since SMD-4087 cut 3c-1 it covers each session written to the record as started before it starts, and a cost the
+ * record can't vouch for (a resume's below its first run's, one that isn't finite) recorded as not reported.
  *
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
@@ -150,8 +152,8 @@ export async function selfCheck(): Promise<number> {
       scanSecrets?: RunDeps["scanSecrets"];
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
       wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
-      /** Called as each session starts, with the state directory, the role and whether it is a resume. */
-      onSession?: (state: string, role: "worker" | "review", resume: boolean) => void;
+      /** Called as each stub session starts, before it acts, with the run's state directory. */
+      onSession?: (state: string) => void;
     };
 
     const runScenario = async (opts: ScenarioOpts) => {
@@ -167,7 +169,7 @@ export async function selfCheck(): Promise<number> {
 
       const runWorker: RunSession = async (req) => {
         const phase = req.resume ? opts.worker.resume ?? opts.worker.first : opts.worker.first;
-        opts.onSession?.(state, "worker", req.resume !== undefined);
+        opts.onSession?.(state);
         phase.act?.({ root: req.root, branch, bundlePath });
         return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls });
       };
@@ -176,7 +178,7 @@ export async function selfCheck(): Promise<number> {
       const reviewCalls: SessionRequest[] = [];
       const runReview: RunSession = async (req) => {
         reviewCalls.push(req);
-        opts.onSession?.(state, "review", req.resume !== undefined);
+        opts.onSession?.(state);
         if (req.resume === undefined) {
           skewMs += opts.review.elapsedMs ?? 0;
           return outcome({ ended: opts.review.ended, report: opts.review.report, cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1" });
@@ -310,17 +312,6 @@ export async function selfCheck(): Promise<number> {
       ok(second.result.gatePassed === true, "the second run of the same ticket also reaches a passing gate — the stale ref was cleared before import");
     });
 
-    await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {
-      const low = await runScenario({
-        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: `${WORKED} Addressed the review.`, cost: 1.5 } },
-        review: { report: "Finding one: rename x.", cost: 0.5, second: { report: "@@ F1: addressed", cost: 0.4 } },
-      });
-      ok(low.record.sessions.length === 4 && low.record.sessions[2]?.role === "worker" && low.record.sessions[2]?.costUsd === null, "a resume reporting less than its first run's total is recorded as not reported, not as $0");
-      ok(low.record.sessions[3]?.role === "review" && low.record.sessions[3]?.costUsd === null, "and so is a second read reporting less than its first read's");
-      const inf = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: Number.POSITIVE_INFINITY } }, review: { report: "No issues found." } });
-      ok(inf.record.sessions[0]?.costUsd === null, "a cost that isn't a finite figure is recorded as not reported (JSON would write it as null all the same)");
-    });
-
     await section("findings with budget: the worker is resumed, and the review's second read says which findings it addressed (SMD-4573)", async () => {
       // What the record says as each session starts: the sessions before it, ended, and this one written as started.
       const seen: string[] = [];
@@ -347,6 +338,17 @@ export async function selfCheck(): Promise<number> {
       ok(result.publishable?.resume === "taken" && result.publishable?.resumeReport === null, "the resume is said taken, with no words apart: its report is the worker report (cut 3b-2b)");
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0 && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "with the resumed run's report, none open, and both findings handed on as the second read found them addressed");
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
+    });
+
+    await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {
+      const low = await runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: `${WORKED} Addressed the review.`, cost: 1.5 } },
+        review: { report: "Finding one: rename x.", cost: 0.5, second: { report: "@@ F1: addressed", cost: 0.4 } },
+      });
+      ok(low.record.sessions.length === 4 && low.record.sessions[2]?.role === "worker" && low.record.sessions[2]?.costUsd === null, "a resume reporting less than its first run's total is recorded as not reported, not as $0");
+      ok(low.record.sessions[3]?.role === "review" && low.record.sessions[3]?.costUsd === null, "and so is a second read reporting less than its first read's");
+      const inf = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: Number.POSITIVE_INFINITY } }, review: { report: "No issues found." } });
+      ok(inf.record.sessions[0]?.costUsd === null, "a cost that isn't a finite figure is recorded as not reported (JSON would write it as null all the same)");
     });
 
     // The worker the second read's sections share: a first run that commits v1, and a resume that commits v2.
