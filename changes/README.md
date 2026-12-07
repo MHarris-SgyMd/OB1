@@ -133,7 +133,7 @@ Bold-led paragraphs, in this order, each only if it applies:
   worth a follow-up ticket. The table's shape is held by review alone. A table
   begun before SMD-4874 may say `cold read` or `CI`, as this page did until
   then, or head its columns otherwise: it keeps its own words, in a row added
-  later too. Its last two cells:
+  later too. In a table begun since, the last two columns:
   - **Caught** is what caught the finding, in the word a commit's
     `(caught: …)` tag takes for it: `cold-read`, `run-it`, `mutant`,
     `walkthrough` or `automated`. MAINTAINING.md's "Review passes: what caught
