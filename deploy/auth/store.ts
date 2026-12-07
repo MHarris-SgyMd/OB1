@@ -423,7 +423,7 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
         throw notEnded(id, e);
       }
     },
-    /** Which of these digests are on the list of ended grants now: from each one's listing until its 30 days are up. It checks and bounds nothing of what it is handed, and throws where the store does: both are its caller's. */
+    /** Which of these digests are listed as ended now: from each one's listing until its 30 days are up. It checks and bounds nothing of what it is handed, and throws where the store does: both are its caller's. */
     listed: (digests: string[]): string[] => q.listed.all({ digests: JSON.stringify(digests), now: clock() }).map((r) => r.digest),
     /** One digest's entry, whatever its times: a sign-out's is there before it is listed. Null when the list has none. For the checks: an answer to another service is by `listed` alone. */
     ended: (digest: string): EndedGrant | null => endedOf(q.ended.get({ digest })),
@@ -724,7 +724,7 @@ async function selfCheck(): Promise<number> {
 
     await saveGrant("g-out");
     await es("RefreshToken").upsert("rt-out", { grantId: "g-out", clientId: "c-ended" }, 14 * day);
-    expect("a live grant is not on the list, and has no row there", es.ended(grantDigest("g-out")) === null && es.listed([grantDigest("g-out")]).length === 0);
+    expect("a live grant is not listed, and has no entry on the list", es.ended(grantDigest("g-out")) === null && es.listed([grantDigest("g-out")]).length === 0);
     // Each grant is ended some time after it was made: an end's time is the delete's, not the grant's own.
     v += 700;
     how = "sign-out";
@@ -734,7 +734,7 @@ async function selfCheck(): Promise<number> {
     expect("the server is told the end once its entry is written: the grant's id, its client and the entry", said.length === 1 && said[0].id === "g-out" && said[0].clientId === "c-ended" && JSON.stringify(said[0].ended) === JSON.stringify(es.ended(grantDigest("g-out"))), JSON.stringify(said));
     expect("it is told after the end is committed: another connection sees the entry by then, and the grant's own row gone", said[0]?.committed === true);
     v = outAt + 599;
-    expect("nor 599 s on", es.listed([grantDigest("g-out")]).length === 0);
+    expect("599 s after the sign-out the grant is not listed", es.listed([grantDigest("g-out")]).length === 0);
     const early = es.purge();
     expect("the purge leaves an entry not yet due", early.ended === 0 && rowOf("g-out") === row("sign-out", outAt, 600), JSON.stringify(early));
     es.close();
@@ -761,7 +761,7 @@ async function selfCheck(): Promise<number> {
     v += 7;
     const toldBefore = said.length;
     const dropped = es.dropGrant("g-op");
-    expect("the operator's revocation is listed at once, as the operator's, and answers with the client and the row", dropped?.clientId === "c-op" && JSON.stringify(dropped.ended) === JSON.stringify(es.ended(grantDigest("g-op"))) && rowOf("g-op") === row("operator", v) && es.listed([grantDigest("g-op")]).length === 1 && inEnded("RefreshToken", "rt-op") === 0, JSON.stringify(dropped));
+    expect("the operator's revocation is listed at once, as the operator's, and answers with the client and the entry", dropped?.clientId === "c-op" && JSON.stringify(dropped.ended) === JSON.stringify(es.ended(grantDigest("g-op"))) && rowOf("g-op") === row("operator", v) && es.listed([grantDigest("g-op")]).length === 1 && inEnded("RefreshToken", "rt-op") === 0, JSON.stringify(dropped));
     expect("the operator's revocation is its caller's to log: the library's listener is not called", said.length === toldBefore);
     const asked = es.listed([grantDigest("g-op"), grantDigest("no-such-grant"), grantDigest("g-refresh"), "not-a-digest"]).sort().join();
     expect("a question of several digests is answered with the listed ones alone, and one of none with none", asked === [grantDigest("g-op"), grantDigest("g-refresh")].sort().join() && es.listed([]).length === 0, asked);
@@ -780,7 +780,7 @@ async function selfCheck(): Promise<number> {
     await es("RefreshToken").upsert("g-kept", { grantId: "g-kept", clientId: "c-ended" }, 14 * day);
     await es("RefreshToken").destroy("g-kept");
     await es("AccessToken").revokeByGrantId("g-kept");
-    expect("deleting no row, a lapsed grant's row (the library's delete or the operator's), or another model's row of a grant's id lists nothing and tells no one", listRows() === had && said.length === toldSoFar && lapsedOp === null && inEnded("Grant", "g-lapsed") === 0 && inEnded("Grant", "g-lapsed-op") === 0 && inEnded("Grant", "g-kept") === 1 && es.ended(grantDigest("g-kept")) === null, `${listRows()} rows, ${said.length} told`);
+    expect("deleting no row, a lapsed grant's row (the library's delete or the operator's), or another model's row of a grant's id lists nothing and tells no one", listRows() === had && said.length === toldSoFar && lapsedOp === null && inEnded("Grant", "g-lapsed") === 0 && inEnded("Grant", "g-lapsed-op") === 0 && inEnded("Grant", "g-kept") === 1 && es.ended(grantDigest("g-kept")) === null, `${listRows()} entries, ${said.length} told`);
     // A payload that will not parse, written by hand: a live grant of no client, ended and listed all the same.
     const rawEnded = new Database(endedFile);
     rawEnded.query("INSERT INTO oidc (model, id, payload, expires_at) VALUES ('Grant', 'g-bad', '{not json', ?)").run(v + 600);
@@ -812,7 +812,7 @@ async function selfCheck(): Promise<number> {
     const atUntil = es.purge();
     expect("at its 30 days it is listed no more, and the purge deletes its entry alone, and says so", stillRow && notListed && es.ended(grantDigest("g-out")) === null && atUntil.ended === 1 && es.listed([grantDigest("g-op")]).length === 1, JSON.stringify(atUntil));
 
-    // The row and the delete are one transaction: a list that cannot be written keeps the grant's row, and in the operator's revocation its tokens.
+    // The entry and the delete are one transaction: a list that cannot be written keeps the grant's row, and in the operator's revocation its tokens.
     await saveGrant("g-both");
     await es("RefreshToken").upsert("rt-both", { grantId: "g-both", clientId: "c-ended" }, 14 * day);
     const breaker = new Database(endedFile);

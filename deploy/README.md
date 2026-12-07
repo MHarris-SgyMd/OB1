@@ -5416,7 +5416,7 @@ each:
 
 A grant stays listed 30 days. A signed-out grant is listed 600 s after its
 sign-out, when the last access token issued under it has lapsed, and the
-others at once. Each is one line in the server's log, naming the grant's id,
+others at once. Each end is one line in the server's log, naming the grant's id,
 its client and the digest:
 
 ```text
@@ -5595,15 +5595,16 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   again within 10 s is honoured, as often as it comes, since MCP clients
   refresh several times at once; each use gets a new token. Used again
   later, it is taken as stolen: the grant is revoked, with a line in the
-  server's log, and the client signs in again. The price of the 10 s: a stolen token replayed inside them forks the
-  chain undetected.
+  server's log, and the client signs in again. The price of the 10 s: a
+  stolen token replayed inside them forks the chain undetected.
 
 **Its state** — sessions, grants, the list of ended grants, refresh tokens and
-dynamically registered clients — is one SQLite file in the `auth-data` volume, so a restart keeps
-it, and so does an upgrade, which rebuilds and recreates the container. The server holds
-no Postgres credential and shares no network with Postgres (SMD-2583). On a stop it finishes
-what is in flight, closes the store and exits. The library's in-memory store,
-which the proof of concept first ran on, forgot all of it at every restart.
+dynamically registered clients — is one SQLite file in the `auth-data` volume,
+so a restart keeps it, and so does an upgrade, which rebuilds and recreates
+the container. The server holds no Postgres credential and shares no network
+with Postgres (SMD-2583). On a stop it finishes what is in flight, closes the
+store and exits. The library's in-memory store, which the proof of concept
+first ran on, forgot all of it at every restart.
 
 **Registration** is open, as MCP clients expect: claude.ai and Claude Code
 register themselves before anyone signs in. It is bounded two ways:

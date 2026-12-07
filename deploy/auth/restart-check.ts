@@ -94,22 +94,21 @@
  * second time, a refresh token presented again, and the client's revocation
  * of its refresh token. A refresh token's 10 s of grace are waited out before
  * any of the four (so the mode takes 12 s and more), which makes each grant
- * at least 11 s old at its end, and the ends are a part of a second apart,
- * so that they do not all fall at one point of a second. It opens
- * the store's file beside the server, which WAL mode allows, and holds the
- * list to each: an entry under the digest the grant's access token named it
- * by (`ob1_grant`), with that way; ended in the seconds its ending request
- * took, not when the grant was made; listed from its end, or for the
- * sign-out from 600 s after it and so not listed yet; until 30 days after
- * that. Each access token lasts those 600 s. No grant has an entry before it
- * is ended, and each ended grant's row is gone from the page of grants. It
- * prints the four entries as JSON, each with the
- * server's line its log must have for it, from the grant's id on, for CI to
- * look for. They hold no token. `--ended` reads them back after a restart: each
- * entry is as it was, and the list answers as each one's times say, the
- * sign-out's still not listed inside its 600 s. The four ways' words, the 600
- * s and the 30 days are written out here, not imported, as the claim's name
- * is.
+ * at least 11 s old at its end, and the ends are a part of a second apart, so
+ * that they do not all fall at one point of a second. It opens the store's
+ * file beside the server, which WAL mode allows, and holds the list to each:
+ * an entry under the digest the grant's access token named it by
+ * (`ob1_grant`), with that way; ended in the seconds its ending request took,
+ * not when the grant was made; listed from its end, or for the sign-out from
+ * 600 s after it and so not listed yet; until 30 days after that. Each access
+ * token lasts those 600 s. No grant has an entry before it is ended, and each
+ * ended grant's row is gone from the page of grants. It prints the four
+ * entries as JSON, each with the server's line its log must have for it, from
+ * the grant's id on, for CI to look for. They hold no token. `--ended` reads
+ * them back after a restart: each entry is as it was, and the list answers as
+ * each one's times say, the sign-out's still not listed inside its 600 s. The
+ * four ways' words, the 600 s and the 30 days are written out here, not
+ * imported, as the claim's name is.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { DEFAULT_DB } from "./config.ts";
