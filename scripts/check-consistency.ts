@@ -5041,7 +5041,8 @@ function checkTypecheckSurface() {
   const readJson = (rel: string) => (existsSync(join(ROOT, rel)) ? JSON.parse(readFileSync(join(ROOT, rel), "utf8")) : undefined);
   const packages = Object.fromEntries(TYPECHECKED_DIRS.map((d) => [d, readJson(`${d}/package.json`)]));
   const tsconfigs = Object.fromEntries(TYPECHECKED_DIRS.map((d) => [d, readJson(`${d}/tsconfig.json`)]));
-  const doc = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as WorkflowDoc;
+  let doc: WorkflowDoc;
+  try { doc = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as WorkflowDoc; } catch (e) { fail(WORKFLOW, `does not parse, so check 18 cannot read its tsc steps: ${(e as Error).message}`); return; }
   // One walk over the steps for the script: a step it reads makes check 18 run the script below; one running it in
   // a form the reader does not take counts for nothing, every directory it names reading as untype-checked, so it
   // is said once, first, as that (review pass 3).
@@ -7777,7 +7778,9 @@ function checkHealthcheckStarts() {
   if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") return;
   for (const f of HEALTHCHECK_START_FILES) {
     if (!existsSync(join(ROOT, f))) continue;
-    for (const p of healthcheckStartProblems(Bun.YAML.parse(readFileSync(join(ROOT, f), "utf8")))) fail(f, `${p} — Docker's first probe waits its 5 s default otherwise, and every wait on the service with it (check 40, SMD-3194)`);
+    let doc: unknown;
+    try { doc = Bun.YAML.parse(readFileSync(join(ROOT, f), "utf8")); } catch (e) { fail(f, `does not parse, so check 40 cannot read its healthchecks: ${(e as Error).message}`); continue; }
+    for (const p of healthcheckStartProblems(doc)) fail(f,`${p} — Docker's first probe waits its 5 s default otherwise, and every wait on the service with it (check 40, SMD-3194)`);
   }
 }
 checkHealthcheckStarts();
@@ -11690,7 +11693,8 @@ function checkRunAllJobs() {
   const wrong = cases.map(([why, script, wf, says]) => ({ why, says, got: runAllProblems(script, wf) }))
     .filter((c) => (c.says === "" ? c.got.length !== 0 : c.got.length !== 1 || !c.got[0].includes(c.says)));
   if (wrong.length) fail(SELF, `check 51's RUN_ALL_JOBS rule no longer reads its probe as written: ${JSON.stringify(wrong)} (SMD-2435)`);
-  const wf = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as JobsDoc;
+  let wf: JobsDoc;
+  try { wf = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as JobsDoc; } catch (e) { fail(WORKFLOW, `does not parse, so check 51 cannot read which jobs run the checker: ${(e as Error).message}`); return; }
   for (const msg of runAllProblems(readFileSync(join(ROOT, CHANGES_SCRIPT), "utf8"), wf)) fail(CHANGES_SCRIPT, msg);
 }
 checkRunAllJobs();
@@ -13969,9 +13973,10 @@ function checkDashboard() {
   // Were these missed, the reading is broken, not the dashboard.
   for (const n of Object.keys(DASHBOARD_INSTRUMENT_LABELS)) if (!instruments.has(`${n}_count`)) { fail(SELF, `check 37 reads no ${n} from server-portable/'s code, in seconds — the reading is broken, or the instrument moved: the dashboard reads it`); return; }
   const composeText = readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8");
-  const doc = Bun.YAML.parse(composeText);
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(composeText); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 37 cannot read its copy of the dashboard or lgtm's labels: ${(e as Error).message}`); return; }
   const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
-  const lgtm = isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
+  const lgtm =isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
   let fileText: string;
   try { fileText = readFileSync(join(ROOT, DASHBOARD_FILE), "utf8"); } catch { fail(DASHBOARD_FILE, "missing — compose.yaml's lgtm loads it as the observability profile's dashboard (check 37, SMD-1849)"); return; }
   // The alert rules' file (check 38's), whose sha256 is lgtm's third label.
@@ -14225,9 +14230,10 @@ function checkAlertRules() {
   if (JSON.stringify(extra) !== JSON.stringify(["identity"])) fail(SELF, `check 38 no longer reports exactly ["identity"] for its probe "a rule dropped from the held list" (reported ${JSON.stringify(extra)})`);
   let fileText: string;
   try { fileText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { return; } // check 37 said it is missing
-  const doc = Bun.YAML.parse(readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8"));
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8")); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 38 cannot read its copy of the alert rules: ${(e as Error).message}`); return; }
   const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
-  const code = readdirSync(join(ROOT, "server-portable")).filter((f) => f.endsWith(".ts") && !f.startsWith("test-")).map((f) => readFileSync(join(ROOT, "server-portable", f), "utf8"));
+  const code =readdirSync(join(ROOT, "server-portable")).filter((f) => f.endsWith(".ts") && !f.startsWith("test-")).map((f) => readFileSync(join(ROOT, "server-portable", f), "utf8"));
   const written = new Map([...instrumentNamesIn(code), ...Object.entries(DASHBOARD_IMAGE_SERIES)]);
   for (const [rule, detail] of alertRulesProblems(fileText, configs["grafana-alert-rules"], written)) {
     fail(rule === "copy" ? "deploy/compose.yaml" : ALERT_FILE, `${detail} (check 38, SMD-3050)`);
