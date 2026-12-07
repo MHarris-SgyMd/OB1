@@ -268,6 +268,12 @@ export function byPriorityThenAge(a: Ticket, b: Ticket): number {
 }
 
 /**
+ * The one reason a ticket that passes every check is skipped: the ticket taken comes first. The schedule's tick reads
+ * a verdict with this reason alone as its next candidate (cut 3c-2b).
+ */
+export const takenFirst = (taken: string): string => `a run takes one ticket, and ${taken} comes first`;
+
+/**
  * Every ticket's verdict, in the order a run considers them. A ticket that fails the label or board checks is
  * skipped for those; one that passes them is held to the work checks. The first that passes everything is taken,
  * and each later one that does is skipped for that reason alone.
@@ -277,7 +283,7 @@ export function select(tickets: Ticket[], facts: Facts, rules: Rules): Verdict[]
   return [...tickets].sort(byPriorityThenAge).map((t) => {
     const first = firstReasons(t, rules);
     const reasons = first.length ? first : workReasons(t.identifier, facts);
-    if (reasons.length === 0 && taken !== null) reasons.push(`a run takes one ticket, and ${taken} comes first`);
+    if (reasons.length === 0 && taken !== null) reasons.push(takenFirst(taken));
     const take = reasons.length === 0;
     if (take) taken = t.identifier;
     return { identifier: t.identifier, title: t.title, take, reasons };
