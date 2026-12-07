@@ -555,6 +555,13 @@ export function batchSizes(queueAsked: string | undefined, batchAsked: string | 
 }
 
 /**
+ * The metric reader's shortest interval: a second. Nothing an operator sets
+ * lowers it; test-mcp's preload (mcp-server/test-listen-on.ts) does, for rows
+ * that wait on its exports (SMD-4715).
+ */
+export const MIN_METRIC_EXPORT_INTERVAL_MS = 1_000;
+
+/**
  * The metric reader's interval and export timeout: 60 s and 30 s by default,
  * as the SDK's variables say; the interval at least a second and at most a
  * timer's longest, and the timeout held to the interval — the reader refuses
@@ -563,7 +570,7 @@ export function batchSizes(queueAsked: string | undefined, batchAsked: string | 
  */
 export function metricTimes(intervalAsked: string | undefined, timeoutAsked: string | undefined): { interval: number; timeout: number; notes: string[] } {
   const notes: string[] = [];
-  const interval = wholeNumber(intervalAsked, "OTEL_METRIC_EXPORT_INTERVAL", 60_000, notes, { min: 1000, max: MAX_TIMER });
+  const interval = wholeNumber(intervalAsked, "OTEL_METRIC_EXPORT_INTERVAL", 60_000, notes, { min: MIN_METRIC_EXPORT_INTERVAL_MS, max: MAX_TIMER });
   // As the queue for the export size (batchSizes): the operator's own interval is named, not said.
   const pair = intervalAsked?.trim() && notes.length === 0 ? "OTEL_METRIC_EXPORT_INTERVAL" : "";
   const timeout = wholeNumber(timeoutAsked, "OTEL_METRIC_EXPORT_TIMEOUT", Math.min(30_000, interval), notes, { max: interval, pair });
