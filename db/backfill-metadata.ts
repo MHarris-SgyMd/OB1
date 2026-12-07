@@ -86,7 +86,7 @@
 import type { SQL } from "bun";
 import { canonicalType } from "../server-portable/thoughts.ts";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
-import { closeThenExit, databaseUrl, openSql, reachedDatabaseRefusal } from "./connect.ts";
+import { closeThenExit, databaseUrl, errorReason, openSql, reachedDatabaseRefusal } from "./connect.ts";
 import { RANK, sensitivityOf, sqlTier, TIER_OF_RANK, tierRank } from "./sensitivity.ts";
 
 /** The rows a page reads, by default. */
@@ -133,14 +133,6 @@ interface Counts {
 }
 
 type PageRow = { id: string; stamp: Date; kind: string | null; type: unknown; trust: string | null; meta_tier: unknown; col_type?: string | null; col_tier?: string | null; content: string | null };
-
-/** The SQLSTATE and message of a database error, else the client's code and message, else the message. */
-function reasonOf(e: unknown): string {
-  const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-  const state = typeof err?.errno === "string" && /^[0-9A-Z]{5}$/.test(err.errno) ? `${err.errno} `
-    : typeof err?.code === "string" && /^ERR_[A-Z_]+$/.test(err.code) ? `${err.code} ` : "";
-  return `${state}${String(err?.message ?? e).split("\n")[0]}`;
-}
 
 /** The backfill. Exit code: 0 ended, 1 failed, 2 another database. */
 export async function run(opts: BackfillOptions): Promise<number> {
@@ -270,7 +262,7 @@ export async function run(opts: BackfillOptions): Promise<number> {
       if (rows.length < batch) break;
     }
   } catch (e) {
-    w.err(`backfill-metadata FAILED — ${reasonOf(e)}. ${opts.apply ? `${c.written} rows were written before it; they stay.` : "Nothing was written (a dry run)."}`);
+    w.err(`backfill-metadata FAILED — ${errorReason(e)}. ${opts.apply ? `${c.written} rows were written before it; they stay.` : "Nothing was written (a dry run)."}`);
     return 1;
   }
   report(w, opts, c);

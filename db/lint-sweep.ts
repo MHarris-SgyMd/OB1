@@ -187,7 +187,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SQL } from "bun";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
-import { closeThenExit, databaseUrl, LOOPBACK_HOSTS, openSql, reachedDatabaseRefusal } from "./connect.ts";
+import { closeThenExit, databaseUrl, errorReason, LOOPBACK_HOSTS, openSql, reachedDatabaseRefusal } from "./connect.ts";
 import { heldByPatterns, heldTiers, sensitivityColumn, sensitivityOf, tierExcluded } from "./sensitivity.ts";
 import { classifyError, egressDescription, egressRefusal, TRANSIENT_PAUSES_MS, workerIdentity } from "./worker-bootstrap.ts";
 import { ProviderError, providerCallPrepared, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
@@ -788,7 +788,7 @@ async function tier3Calls(sql: SQL, sample: Tier3Sample, o: Tier3Options, w: Wri
           try {
             batch = await recheck(sql, planned, o, sample.hasColumn);
           } catch (e) {
-            throw Object.assign(new Error(`${label}, read again before its call: ${reasonOf(e)}`), { recheck: true });
+            throw Object.assign(new Error(`${label}, read again before its call: ${errorReason(e)}`), { recheck: true });
           }
           readAgain = true;
           if (batch.length === 0) return null;
@@ -959,14 +959,6 @@ export interface SweepOptions {
   writer?: Writer;
 }
 
-/** The SQLSTATE and message of a database error, else the client's code (a refused connection's) and message, else the message. */
-function reasonOf(e: unknown): string {
-  const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-  const state = typeof err?.errno === "string" && /^[0-9A-Z]{5}$/.test(err.errno) ? `${err.errno} `
-    : typeof err?.code === "string" && /^ERR_[A-Z_]+$/.test(err.code) ? `${err.code} ` : "";
-  return `${state}${String(err?.message ?? e).split("\n")[0]}`;
-}
-
 /**
  * The sweep: the tiers asked for, from one snapshot, then Tier 3's calls, then the report. Exit code: 0 written; 1 not
  * written, or written with Tier 3 failed (its read, a batch's second read, or a call); 2 another database, or the worker
@@ -1028,7 +1020,7 @@ export async function run(opts: SweepOptions): Promise<number> {
       try {
         await tx.unsafe(`LOCK TABLE ${toLock.join(", ")} IN ACCESS SHARE MODE`);
       } catch (e) {
-        throw new Error(`locking ${toLock.join(", ")}: ${reasonOf(e)}`);
+        throw new Error(`locking ${toLock.join(", ")}: ${errorReason(e)}`);
       }
       const [{ bound }] = (await tx.unsafe("SELECT pg_catalog.current_setting('statement_timeout') AS bound")) as { bound: string }[];
       // Every lock wait bounded too, the unbounded counts' included: the table lock above does not cover an index
@@ -1039,7 +1031,7 @@ export async function run(opts: SweepOptions): Promise<number> {
         try {
           t1 = await tier1(tx, bound);
         } catch (e) {
-          throw new Error(`tier 1: ${reasonOf(e)}`);
+          throw new Error(`tier 1: ${errorReason(e)}`);
         }
         w.out(`[tier 1] ${t1.total} thoughts, ${t1.noFingerprint} without a fingerprint, ${t1.undated} undated; of the newest ${t1.sampled}: ${t1.orphansByTag} orphans by tag, ${t1.overTaggedCount} over-tagged, ${t1.emptyContent} empty, ${t1.veryLong} very long`);
       }
@@ -1047,7 +1039,7 @@ export async function run(opts: SweepOptions): Promise<number> {
         try {
           t2 = await tier2(tx, bound);
         } catch (e) {
-          throw new Error(`tier 2: ${reasonOf(e)}`);
+          throw new Error(`tier 2: ${errorReason(e)}`);
         }
         w.out(`[tier 2] of the newest ${t2.sampled}: ${t2.unmentionedCount} with no entity mention; ${t2.entitiesWithNoEdges} of ${t2.entities} entities with no edge`);
       }
@@ -1061,7 +1053,7 @@ export async function run(opts: SweepOptions): Promise<number> {
           await tx.unsafe("RELEASE SAVEPOINT tier3");
         } catch (e) {
           await tx.unsafe("ROLLBACK TO SAVEPOINT tier3");
-          t3 = skipped3(o3, `its sample's read: ${reasonOf(e)}`,
+          t3 = skipped3(o3, `its sample's read: ${errorReason(e)}`,
             { read: partial.read, readCapped: partial.readCapped, heldSensitive: partial.heldSensitive, heldEgress: partial.heldEgress }, "failed");
         }
       }
@@ -1073,13 +1065,13 @@ export async function run(opts: SweepOptions): Promise<number> {
       if (t3.answered > 0 && t3.unreadable === t3.answered) w.err(`lint-sweep: every Tier 3 answer was unreadable (${t3.unreadable}): the model did not answer one JSON document with a category's key; try another --model`);
     }
   } catch (e) {
-    w.err(`lint-sweep FAILED — ${reasonOf(e)}. No report was written.`);
+    w.err(`lint-sweep FAILED — ${errorReason(e)}. No report was written.`);
     return 1;
   }
   try {
     writeReport(opts.report, renderReport({ tier: opts.tier, database, startedAt, finishedAt: new Date().toISOString(), t1, t2, t3 }));
   } catch (e) {
-    w.err(`lint-sweep FAILED writing ${opts.report}: ${reasonOf(e)}. An earlier report there is as it was.`);
+    w.err(`lint-sweep FAILED writing ${opts.report}: ${errorReason(e)}. An earlier report there is as it was.`);
     return 1;
   }
   w.out(`[lint-sweep] report written: ${opts.report}`);
