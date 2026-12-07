@@ -13,7 +13,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -27,6 +27,7 @@ import type { Ticket } from "./select.ts";
 import type { ProcessDeps } from "./reconcile.ts";
 import { readRecord, runDir, startRecord, updateRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
+import { markedLinear } from "./board.ts";
 
 /** A stub board row: ticketFor reads only its identifier. */
 const row = (identifier: string): Ticket => ({ identifier }) as unknown as Ticket;
@@ -36,9 +37,12 @@ function stubGql(issue: { identifier: string; title: string; description: string
   return (async () => ({ data: { issue }, errors })) as unknown as Gql;
 }
 
-/** A stub Linear client whose every read throws `e`: a rate limit, a refusal, or Linear not answering. */
+/**
+ * A stub Linear client whose every read throws `e` from its request (a rate limit, a refusal, or Linear not answering),
+ * marked as loadRunner's client marks it (board.ts `markedLinear`).
+ */
 function throwingGql(e: Error): Gql {
-  return (async () => { throw e; }) as unknown as Gql;
+  return markedLinear((async () => { throw e; }) as unknown as Gql);
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
@@ -601,16 +605,25 @@ export async function selfCheck(): Promise<number> {
     await ok(() => "refused" in movedAndUnread && movedAndUnread.refused.length === 1 && movedAndUnread.refused[0].includes("start → Done") && movedAndUnread.refused[0].includes("(?i)main"), "a move and a pattern it can't read: both said in the one refusal");
     const garbled = await beforeClaim(runner({ code: 0, stdout: `zz${SHA}\trefs/heads/${BRANCH}\n` }).run);
     await ok(() => "refused" in garbled && garbled.refused[0].includes("(at an unread commit)") && !garbled.refused[0].includes(`zz${SHA}`), "a line whose commit isn't a commit id: the branch is still refused, its commit said unread");
-    const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: "no network" }).run);
-    await ok(() => "failed" in failedRead && failedRead.failed.includes("no network"), "a read that fails: failed, with its words");
-    // How a failed read is said, for the schedule's tick: Linear's rate limit, or its refusal, on the team's rules is
-    // no outage; Linear not answering, or ls-remote failing, is (cut 3c-2b review passes 3, 4).
+    const failedRead = await beforeClaim(runner({ code: 128, stdout: "", stderr: `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Could not resolve host: github.com` }).run);
+    await ok(() => "failed" in failedRead && failedRead.failed.includes("Could not resolve host"), "a read that fails: failed, with its words");
+    // How a failed read is said, for the schedule's tick: Linear's rate limit, its refusal or a failure that isn't its
+    // request's on the team's rules, or GitHub refusing ls-remote, is no outage; Linear or GitHub not answering is
+    // (cut 3c-2b review passes 3 to 5).
     const rulesThrowing = (e: Error): ReturnType<typeof readsBeforeClaim> => readsBeforeClaim(none.run, throwingGql(e), full, BRANCH, app);
     const limitedRules = await rulesThrowing(new LinearRateLimited("Linear returned HTTP 429, rate-limited", null));
-    await ok(() => "failed" in limitedRules && limitedRules.limited && !limitedRules.answered, "Linear's rate limit on the team's rules is said as a rate limit, which the tick counts as no outage (cut 3c-2b review pass 3)");
+    await ok(() => "failed" in limitedRules && limitedRules.limited && limitedRules.answered, "Linear's rate limit on the team's rules is said as a rate limit, which the tick counts as no outage (cut 3c-2b review pass 3)");
     const refusedRules = await rulesThrowing(new Error("Linear returned HTTP 401 Unauthorized: x"));
     const downRules = await rulesThrowing(new Error("Linear returned HTTP 503 Service Unavailable: x"));
     await ok(() => "failed" in refusedRules && refusedRules.answered && !refusedRules.limited && "failed" in downRules && !downRules.answered && "failed" in failedRead && !failedRead.answered && !failedRead.limited, "Linear refusing the team's rules is said as answered; Linear's 503 and a failed ls-remote are not (cut 3c-2b review pass 4)");
+    const faultRules = await readsBeforeClaim(none.run, (async () => { throw new TypeError("Cannot read properties of undefined (reading 'nodes')"); }) as unknown as Gql, full, BRANCH, app);
+    const twoTeams = await readsBeforeClaim(none.run, automationGql({ teams: { nodes: [teamsOf([]).teams.nodes[0], teamsOf([]).teams.nodes[0]] } }).gql, full, BRANCH, app);
+    await ok(() => "failed" in faultRules && faultRules.answered && !faultRules.limited && "failed" in twoTeams && twoTeams.answered && twoTeams.failed.includes("2 teams"), "a failure thrown outside Linear's request, or rules in a shape the runner doesn't read, is said as answered: never Linear not answering (cut 3c-2b review pass 5)");
+    const lsSaid = async (code: number, stderr: string) => { const r = await beforeClaim(runner({ code, stdout: "", stderr }).run); return "failed" in r ? r.answered : null; };
+    const lsRefusals = await Promise.all([lsSaid(128, "fatal: Authentication failed for 'https://github.com/MHarris-SgyMd/OB1.git/'"), lsSaid(128, "remote: Repository not found.\nfatal: repository 'https://github.com/MHarris-SgyMd/OB1.git/' not found"), lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': The requested URL returned error: 403`), lsSaid(128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled")]);
+    const lsDowns = await Promise.all([lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Failed to connect to github.com port 443 after 2 ms: Couldn't connect to server`), lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': The requested URL returned error: 502`), lsSaid(128, `fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Recv failure: Connection reset by peer`), lsSaid(128, "fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': OpenSSL SSL_read: Connection reset by peer, errno 54"), lsSaid(143, "")]);
+    await ok(() => lsRefusals.every((a) => a === true) && lsDowns.every((a) => a === false), "GitHub refusing ls-remote (no credentials, no such repository, a 403) is said as answered; no address, no connection, a 502, a reset or the time limit's kill is GitHub not answering (cut 3c-2b review pass 5)");
+    await ok(() => !gitDown({ code: 1, stderr: "error: unknown option" }) && gitDown({ code: 128, stderr: "fatal: unable to access 'x': Operation timed out after 20000 milliseconds" }), "gitDown: git's own refusal is not GitHub not answering; its timeout is");
 
     console.log("--publish in main, before any request");
     writeFileSync(join(runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });

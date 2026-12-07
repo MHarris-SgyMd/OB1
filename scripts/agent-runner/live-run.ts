@@ -50,7 +50,7 @@ import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./liv
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
-import { IN_PROGRESS, linearRefused, ticketNow } from "./board.ts";
+import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
@@ -112,16 +112,26 @@ export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup:
 }
 
 /**
+ * git's words, or the spawner's kill at its time limit (143), for GitHub not answering: no address, no connection, a
+ * timeout, a connection cut short, a 408 or a 5xx. Any other failure (no credentials, a 401 or 403, no such
+ * repository) is GitHub answering (SMD-4087 cut 3c-2b review pass 5).
+ */
+const GIT_NO_ANSWER = /Could not resolve (?:host|proxy)|Failed to connect|Couldn't connect|Connection (?:timed out|refused|reset)|Operation timed out|timed out after|The requested URL returned error: (?:408|5\d\d)|RPC failed|early EOF|unexpected disconnect|Empty reply from server|Recv failure|SSL_ERROR_SYSCALL|gnutls_handshake|TLS connect error/i;
+export function gitDown(r: { code: number; stderr: string }): boolean {
+  return r.code === 143 || GIT_NO_ANSWER.test(r.stderr);
+}
+
+/**
  * The branch on this repo on GitHub that a push of `branch` would meet, or null when there is none: `branch` itself,
  * or one git can't hold beside it (`agent` beside `agent/smd-9-x`, or `agent/smd-9-x/y`), listed with `ls-remote` run
  * from outside any repository, as facts.ts `readBranches` runs it. A run's branch is fixed by its ticket's id and title
  * (`branchFor`), so one already there (an earlier run's, left after its PR closed) can't be fast-forwarded, and one in
  * its way can't be pushed beside: either way the push would be refused only after the whole run. Throws when the read
- * fails.
+ * fails, its `down` set when GitHub didn't answer (`gitDown`).
  */
 export async function remoteBranch(run: Runner, repo: string, branch: string): Promise<{ name: string; sha: string } | null> {
   const r = await run(["git", ...GIT_SAFE, "ls-remote", "--heads", `https://github.com/${repo}.git`], { cwd: "/" });
-  if (r.code !== 0) throw new Error(`git ls-remote exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
+  if (r.code !== 0) throw Object.assign(new Error(`git ls-remote exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`), { down: gitDown(r) });
   // Read line by line, not by facts.ts's parser, which refuses the whole listing for one line it can't read: one branch
   // with an odd name anywhere in the repository would then stop every publish. A line is `<id>\t<ref>`, cut at its
   // tab and only its line end trimmed, so a name that differs from the run's only in trailing white space isn't it.
@@ -275,7 +285,7 @@ export function openRunLines(state: string, runnerDir: string): string[] {
  * that opens (`automationMoves`). `refused` says why a run would be refused (the run's branch already there, or a branch
  * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's;
  * `wide` when the refusal is one every run would meet. `failed` when a read fails: `limited` for Linear's rate limit,
- * `answered` for Linear refusing (board.ts `linearRefused`).
+ * `answered` unless GitHub or Linear didn't answer (`gitDown`, board.ts `linearDown`).
  */
 export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[]; wide: boolean } | { failed: string; limited: boolean; answered: boolean }> {
   let onGitHub: { name: string; sha: string } | null;
@@ -283,14 +293,16 @@ export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branc
   try {
     onGitHub = await remoteBranch(run, cfg.repo, branch);
   } catch (e) {
-    return { failed: String((e as Error)?.message ?? e), limited: false, answered: false };
+    // GitHub refusing (no credentials, no such repository), or git failing to start, is no outage to the schedule's
+    // tick (cut 3c-2b review pass 5).
+    return { failed: String((e as Error)?.message ?? e), limited: false, answered: (e as { down?: unknown } | null)?.down !== true };
   }
   try {
     rules = await readAutomation(gql, cfg.team);
   } catch (e) {
-    // Linear's rate limit, or Linear answering though not as asked (board.ts `linearRefused`), is no outage to the
-    // schedule's tick (cut 3c-2b review passes 3, 4).
-    return { failed: String((e as Error)?.message ?? e), limited: isRateLimited(e), answered: linearRefused(e) };
+    // Only Linear not answering (board.ts `linearDown`) is an outage to the schedule's tick: its rate limit, a refusal,
+    // or rules that can't be read are not (cut 3c-2b review passes 3 to 5).
+    return { failed: String((e as Error)?.message ?? e), limited: isRateLimited(e), answered: !linearDown(e) };
   }
   // Not "open a PR from it": that would leave the branch there, and every later run refused alike.
   const branchSaid = onGitHub === null ? null : onGitHub.name === branch
@@ -1006,7 +1018,7 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
   const setup = publishing ? publishSetup(cfg, io.runnerDir) : null;
   if (setup && !setup.ok) return { ok: false, problem: setup.problem };
   const safeFetch = noRedirect(io.fetch);
-  const gql = linearClient(linearKey, safeFetch, { timeoutMs: TIME_LIMITS.linear });
+  const gql = markedLinear(linearClient(linearKey, safeFetch, { timeoutMs: TIME_LIMITS.linear }));
   return { ok: true, loaded: { cfg, brainKey, githubToken, githubTokenProblem, setup, safeFetch, gql, mask: masker([linearKey, brainKey, githubToken]) } };
 }
 
@@ -1156,7 +1168,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     // Gone (deleted, moved to another team) is Linear's answer, about this ticket alone; a rate limit or Linear refusing
     // is said apart (cut 3c-2b review passes 3, 4).
     if (!again.ok && again.gone) return refuse(`step 0 reported an earlier run of ${id}, and ${id} is gone from Linear now (${mask(again.detail)}): this run doesn't go on it`, "ticket");
-    if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`, scope: "ticket", ...(again.limited ? { limited: true } : {}), ...(again.refused ? { answered: true } : {}) };
+    if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`, scope: "ticket", ...(again.limited ? { limited: true } : {}), ...(again.answered ? { answered: true } : {}) };
     const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : !again.labelIds.includes(board.readyLabelId) ? `it is no longer labelled ${READY_LABEL}` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : again.assignee || again.delegate ? "it is assigned or delegated to someone now" : null;
     if (why) return refuse(`step 0 reported an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`, "ticket");
   }

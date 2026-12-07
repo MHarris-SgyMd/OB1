@@ -16,8 +16,8 @@
  * Outages: with the gates open, GitHub or Linear not answering at a read the tick makes for itself (the board, GitHub's
  * page, a read before the claim, a ticket read again) is an outage, counted, three in a row turning the kill switch on
  * (gates.ts); the selection's own reads, made just after both answered, are not counted. Every tick past the tick lock
- * that doesn't end in one breaks the row: the count is cleared when it ends. A rate limit, or an answer that refuses
- * (GitHub's or Linear's), is no outage.
+ * that doesn't end in one breaks the row: the count is cleared when it ends. A rate limit, an answer that refuses
+ * (GitHub's or Linear's), or a failure that isn't the service's (thrown once Linear had answered) is no outage.
  *
  * Every line it says starts with the time and `tick:`, for launchd's log; the pieces say their own (`step 0:`,
  * `live-run:`). Exit 0 for every ending the design makes quiet (the lock held, the brain not ready, a gate refused, an
@@ -35,7 +35,7 @@ import { RUNNER_DIR, START_FLAGS, dryRun, spawner, type DryRun, type SpawnImpl }
 import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
-import { linearRefused } from "./board.ts";
+import { linearDown, linearRefused } from "./board.ts";
 import { RUN_LIMITS, STATE_DIR, ensureBareRepo, execEnv, exitOf, gitRunner, loadRunner, lockBareRepo, parseArgs, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
 import { checkGates, clearOutages, holdAwake, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
 
@@ -209,7 +209,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     try {
       took = await takeTicket({ loaded, board: picked.board, makeGitRun: run ? () => run : null }, id, "execute");
     } catch (e) {
-      return unanswered(`taking ${id} failed (${linearWords(e)}): ${mask((e as Error).message)}`, linearAnswered(e));
+      return unanswered(`taking ${id} failed (${linearWords(e)}): ${mask((e as Error).message)}`, !linearDown(e));
     }
     if (!took.ok) {
       // A read before the claim that failed: GitHub or Linear not answering is counted (review pass 1); Linear's rate
@@ -260,18 +260,18 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   return 0;
 }
 
-/** How a failed Linear read is said: rate-limited, refused (answered, though not as asked), or not answering. */
-const linearWords = (e: unknown): string => (isRateLimited(e) ? "Linear's rate limit is spent" : linearRefused(e) ? "Linear refused it" : "Linear didn't answer");
+/**
+ * How a failed Linear read is said: rate-limited, not answering (board.ts `linearDown`, the one outage), refused
+ * (answered, though not as asked), or a failure that isn't Linear's (thrown once Linear had answered: review pass 5).
+ */
+const linearWords = (e: unknown): string => (isRateLimited(e) ? "Linear's rate limit is spent" : linearDown(e) ? "Linear didn't answer" : linearRefused(e) ? "Linear refused it" : "not Linear's failure");
 
-/** Whether Linear answered a read that failed (its rate limit, or a refusal): no outage, a person's. */
-const linearAnswered = (e: unknown): boolean => isRateLimited(e) || linearRefused(e);
-
-/** Linear's board, or why it couldn't be read (masked) and whether Linear answered all the same (a rate limit, a refusal: no outage). */
+/** Linear's board, or why it couldn't be read (masked) and whether it failed other than by Linear not answering (no outage). */
 async function readTheBoard(gql: Gql, cfg: Config, mask: (t: string) => string): Promise<{ board: Board } | { why: string; answered: boolean }> {
   try {
     return { board: await readBoard(gql, cfg) };
   } catch (e) {
-    return { why: `the board read failed (${linearWords(e)}): ${mask((e as Error).message)}`, answered: linearAnswered(e) };
+    return { why: `the board read failed (${linearWords(e)}): ${mask((e as Error).message)}`, answered: !linearDown(e) };
   }
 }
 

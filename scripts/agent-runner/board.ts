@@ -109,9 +109,10 @@ export type Person = { name: string | null };
  * owed move or relabel, so a late retry never undoes what a person did meanwhile, and whom it is assigned or delegated
  * to, a published run's hand-over (cut 3b-3b). `gone` when Linear has no such ticket (deleted), or answers it under
  * another identifier (moved to another team): a person's act, so what was owed on it is dropped. `limited` when Linear's
- * rate limit failed the read, `refused` when Linear refused it (`linearRefused`).
+ * rate limit failed the read, `answered` when it failed other than by Linear not answering (`linearDown`): Linear refused
+it, answered what can't be read, or the read failed after Linear's answer.
  */
-export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true; limited?: true; refused?: true };
+export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true; limited?: true; answered?: true };
 
 /**
  * Whether a failed Linear read was Linear answering, though not as asked: an HTTP status other than 408, 429 or a 5xx,
@@ -130,6 +131,35 @@ export function linearRefused(e: unknown): boolean {
   }
   return /^(Linear GraphQL error|Linear returned no data|Linear has \d+ initiatives|team .* has \d+ labels named|more than \d+ labelled tickets)/.test(message);
 }
+const FROM_LINEAR = Symbol("thrown by a Linear request");
+
+/**
+ * `gql` with every error its own request throws marked as Linear's (SMD-4087 cut 3c-2b review pass 5): a fetch that
+ * failed, a timeout, an HTTP status, a body that isn't JSON. An error thrown once Linear has answered (a GraphQL error,
+ * a board that can't be read, a fault in the runner's own reading of the answer) is not marked, so `linearDown` never
+ * takes it for Linear not answering. A thrown value that can't carry the mark is wrapped in an Error that does.
+ */
+export function markedLinear(gql: Gql): Gql {
+  return (async (query: string, variables?: Record<string, unknown>) => {
+    try {
+      return await gql(query, variables);
+    } catch (e) {
+      const marked = typeof e === "object" && e !== null && Object.isExtensible(e) ? e : new Error(String((e as Error | null)?.message ?? e), { cause: e });
+      Object.defineProperty(marked, FROM_LINEAR, { value: true });
+      throw marked;
+    }
+  }) as Gql;
+}
+
+/**
+ * Whether a failed read was Linear not answering: an error its request threw (`markedLinear`) that is neither a rate
+ * limit (`isRateLimited`) nor a refusal (`linearRefused`), so no answer, a timeout, a 408, a 5xx or a body that isn't
+ * JSON. Only these are the schedule's tick's outages (cut 3c-2b review passes 4, 5); every other failure is a person's.
+ */
+export function linearDown(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as Record<symbol, unknown>)[FROM_LINEAR] === true && !isRateLimited(e) && !linearRefused(e);
+}
+
 const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds assignee { id name } delegate { id name } } }`;
 export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow> {
   try {
@@ -138,14 +168,14 @@ export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow
     const issue = data.issue;
     if (issue && issue.identifier !== identifier) return { ok: false, detail: `${identifier} is ${cut(String(issue.identifier))} now`, gone: true };
     if (!issue) return { ok: false, detail: `Linear has no ${identifier}`, gone: true };
-    if (!issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}` };
+    if (!issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}`, answered: true };
     const person = (w: Who): Person | null => (w && typeof w === "object" ? { name: typeof w.name === "string" && w.name.trim() ? cut(w.name, 80) : null } : null);
     return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds, assignee: person(issue.assignee), delegate: person(issue.delegate) };
   } catch (e) {
     const detail = `reading ${identifier}'s state failed: ${oneLine(e)}`;
-    // A rate limit or a refusal is said apart: Linear answered, and the schedule's tick counts no outage for either
-    // (SMD-4087 cut 3c-2b review passes 3, 4).
-    return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : isRateLimited(e) ? { ok: false, detail, limited: true } : linearRefused(e) ? { ok: false, detail, refused: true } : { ok: false, detail };
+    // Only Linear not answering is said bare: the schedule's tick counts it as an outage, and a rate limit or any
+    // other failure as none (SMD-4087 cut 3c-2b review passes 3 to 5).
+    return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : isRateLimited(e) ? { ok: false, detail, limited: true } : linearDown(e) ? { ok: false, detail } : { ok: false, detail, answered: true };
   }
 }
 

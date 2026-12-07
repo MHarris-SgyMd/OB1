@@ -114,7 +114,7 @@ export async function selfCheck(): Promise<number> {
     boards?: ReturnType<typeof issue>[][];
     linearDown?: boolean;
     linearLimited?: boolean;
-    linearAnswers?: "401" | "graphql" | "none";
+    linearAnswers?: "401" | "graphql" | "none" | "odd";
     // GitHub's check (this repo's own page): a 500 (every other GitHub read failing with it), a throw whose words
     // carry the brain key, or a status of its own (and headers). `seenInit` keeps what each request but the brain's
     // carried, by URL.
@@ -123,15 +123,18 @@ export async function selfCheck(): Promise<number> {
     githubStatus?: { status: number; headers?: Record<string, string> };
     seenInit?: Map<string, RequestInit | undefined>;
     // The selection's own reads failing: the open-PR list on GitHub, the main checkout's git. ls-remote's listing, and
-    // its failing from the nth call on (with a publish: the selection's call, then the ticket's).
+    // its failing from the nth call on (with a publish: the selection's call, then the ticket's), GitHub not answering
+    // it or, with `lsRefused`, refusing it (no credentials).
     prsFail?: boolean;
     checkoutFails?: boolean;
     lsRemote?: string;
     lsFailsFrom?: number;
+    lsRefused?: boolean;
     // A ticket's own read, as takeTicket makes it: throwing, rate-limited (a 429), refused (a 401), something done
-    // when it is made (a person acting during the tick), or a ticket whose brief doesn't read (a character that
-    // doesn't show in its title).
+    // when it is made (a person acting during the tick), a ticket whose brief doesn't read (a character that doesn't
+    // show in its title), or one answered in a shape the runner's reading of it fails on (a number for its description).
     issueThrows?: boolean;
+    issueOdd?: boolean;
     issueLimited?: boolean;
     issueRefused?: boolean;
     onIssueRead?: () => void;
@@ -199,6 +202,7 @@ export async function selfCheck(): Promise<number> {
           if (o.linearAnswers === "401") return new Response("Unauthorized", { status: 401, statusText: "Unauthorized" });
           if (o.linearAnswers === "graphql") return json({ errors: [{ message: "Field 'initiatives' is not defined" }] });
           if (o.linearAnswers === "none") return json({ data: { initiatives: { nodes: [] } } });
+          if (o.linearAnswers === "odd") return json({ data: { initiatives: null } });
           return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
         }
         if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } } });
@@ -211,7 +215,7 @@ export async function selfCheck(): Promise<number> {
           if (o.issueRefused) return new Response("Unauthorized", { status: 401, statusText: "Unauthorized" });
           o.onIssueRead?.();
           const id = body.variables?.id ?? "";
-          return json({ data: { issue: { identifier: id, title: id === o.unbriefable ? "Fix​it" : `Fix ${id}`, description: "## Verify\n- it works" } } });
+          return json({ data: { issue: { identifier: id, title: id === o.unbriefable ? "Fix​it" : `Fix ${id}`, description: o.issueOdd ? 5 : "## Verify\n- it works" } } });
         }
         const nodes = o.boards ? o.boards[Math.min(boardReads, o.boards.length - 1)] : tickets;
         boardReads++;
@@ -224,7 +228,7 @@ export async function selfCheck(): Promise<number> {
         const lsNo = cmd.includes("ls-remote") ? lsCalls++ : -1;
         const lsFails = lsNo >= 0 && o.lsFailsFrom !== undefined && lsNo >= o.lsFailsFrom;
         const failing = checkout || lsFails;
-        return { stdout: stream(cmd.includes("ls-remote") && !lsFails ? (o.lsRemote ?? "") : ""), stderr: stream(checkout ? `fatal: not a git repository ${"ab".repeat(32)}` : lsFails ? "fatal: unable to access" : ""), exited: Promise.resolve(failing ? 128 : 0), kill() {} };
+        return { stdout: stream(cmd.includes("ls-remote") && !lsFails ? (o.lsRemote ?? "") : ""), stderr: stream(checkout ? `fatal: not a git repository ${"ab".repeat(32)}` : lsFails ? (o.lsRefused ? "fatal: Authentication failed for 'https://github.com/MHarris-SgyMd/OB1.git/'" : "fatal: unable to access 'https://github.com/MHarris-SgyMd/OB1.git/': Could not resolve host: github.com") : ""), exited: Promise.resolve(failing ? 128 : 0), kill() {} };
       },
       out: (m) => out.push(m), err: (m) => err.push(m),
     };
@@ -385,6 +389,12 @@ export async function selfCheck(): Promise<number> {
         const refusedLinear = await drive({ runner: rl, state: sl, linearAnswers: answer });
         ok(refusedLinear.code === 1 && refusedLinear.err.includes("the board read failed (Linear refused it)") && !existsSync(join(sl, OUTAGES_FILE)), `Linear answering the board read with ${what}: refused, exit 1, never an outage, as GitHub's refusals (review pass 4)`);
       }
+      // A failure thrown once Linear has answered, by the runner's own reading of the answer, is no outage either: only
+      // what Linear's request threw is Linear not answering (review pass 5).
+      const oddBoard = await drive({ runner: rl, state: sl, linearAnswers: "odd" });
+      ok(oddBoard.code === 1 && oddBoard.err.includes("the board read failed (not Linear's failure)") && !existsSync(join(sl, OUTAGES_FILE)), "a board answered in a shape the runner's reading fails on: exit 1, never an outage (review pass 5)");
+      const oddIssue = await drive({ runner: rl, state: sl, issueOdd: true });
+      ok(oddIssue.code === 1 && oddIssue.ran.length === 0 && oddIssue.err.includes("(not Linear's failure)") && !existsSync(join(sl, OUTAGES_FILE)), "a ticket answered in a shape the runner's reading fails on: exit 1, never an outage (review pass 5)");
       const issueRefused = await drive({ runner: rl, state: sl, issueRefused: true });
       ok(issueRefused.code === 1 && issueRefused.ran.length === 0 && issueRefused.err.includes("Linear refused it") && !existsSync(join(sl, OUTAGES_FILE)), "Linear refusing a ticket's own read: exit 1, never an outage (review pass 4)");
       const unreadAnswered = await drive({ runner: rl, state: sl, answers: { "SMD-9": { refused: 1, scope: "ticket", answered: true } } });
@@ -501,6 +511,9 @@ export async function selfCheck(): Promise<number> {
       const { runner: rTrip, state: sTrip } = publishing();
       for (let i = 0; i < 3; i++) await drive({ runner: rTrip, state: sTrip, argv, lsFailsFrom: 1 });
       ok(existsSync(join(rTrip, KILL_SWITCH)) && !existsSync(join(sTrip, OUTAGES_FILE)), "three ticks whose reads before the claim fail make three in a row, and turn the kill switch on: step 3's outages are no longer cleared by step 1's answers (review pass 2)");
+      const { runner: rRefused, state: sRefused } = publishing();
+      const lsRefused = await drive({ runner: rRefused, state: sRefused, argv, lsFailsFrom: 1, lsRefused: true });
+      ok(lsRefused.code === 1 && lsRefused.ran.length === 0 && !existsSync(join(sRefused, OUTAGES_FILE)) && lsRefused.err.includes("Authentication failed"), "GitHub refusing a read before the claim (no credentials): exit 1, never an outage (review pass 5)");
       const { runner: rRead, state: sRead } = publishing();
       const readFailed = await drive({ runner: rRead, state: sRead, argv, lsFailsFrom: 1 });
       ok(readFailed.code === 0 && readFailed.ran.length === 0 && readOutages(sRead).outages.count === 1 && readFailed.out.includes("a read before the claim failed"), "a read before the claim failing (GitHub not answering, the gates open): an outage, counted (review pass 1)");
