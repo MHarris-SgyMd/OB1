@@ -1,10 +1,11 @@
-"""contract.py (SMD-4746) — the ob1-jev/1 request rule for the Python tiers, as server-portable/jev-contract.ts states it.
+"""contract.py (SMD-4746) — the Python tiers' ob1-jev/1 request rule, as server-portable/jev-contract.ts states it.
 
-jev/h2o/serve.py and jev/decider/serve.py each carried a copy of `jevRequestProblem`, and both had drifted from it: three
-messages were worded otherwise, a text's length was counted in code points where TypeScript counts UTF-16 units, a
-blank was what Python's strip() strips rather than what JavaScript's trim() does, a null `model` or `id` passed as
-absent where TypeScript reads it as given and refuses it, and an array was refused as no object where TypeScript reads
-it as one with no fields. This module is the one copy; both tiers load it by path, since they run under `python -I`.
+jev/h2o/serve.py and jev/decider/serve.py each carried a copy of `jevRequestProblem`, and both had drifted from it:
+three messages were worded otherwise, a text's length was counted in code points where TypeScript counts UTF-16
+units, a blank was what Python's strip() strips rather than what JavaScript's trim() does, a null `model` or `id`
+passed as absent where TypeScript reads it as given and refuses it, and an array was refused as no object where
+TypeScript reads it as one with no fields. This module is the one copy; both tiers load it by path, for the
+reason their _load_contract gives.
 
 jev/contract-cases.json holds the rule's answers to a table of bodies, taken from `jevRequestProblem` itself:
 jev/test-jev.ts holds the TypeScript rule to it, and jev/test_contract.py holds this module to it, so a message changed
@@ -31,13 +32,14 @@ def utf16_length(s):
 
 
 def _text(v):
-    """The contract's field rule: a string, not blank as trim() reads it, of at most MAX_TEXT units."""
+    """The contract's field rule: a string, not blank as trim() reads it, of at most MAX_TEXT UTF-16 units."""
     return isinstance(v, str) and len(v.strip(JS_SPACE)) > 0 and utf16_length(v) <= MAX_TEXT
 
 
 def _fields(v):
-    """A JSON value as `typeof v === "object"` and a destructuring read it: an object's members; an array, an object
-    with none of the fields this rule reads; anything else, None (not an object). JSON null is None either way."""
+    """A JSON value as `!v || typeof v !== "object"` and a destructuring read it: an object's members; an array, an
+    object with none of the fields this rule reads; anything else, None (not an object), null too, which `!v`
+    refuses though `typeof null` is "object"."""
     if isinstance(v, dict):
         return v
     if isinstance(v, list):

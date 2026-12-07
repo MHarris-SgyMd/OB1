@@ -72,10 +72,11 @@ from pathlib import Path
 
 
 def _load_contract():
-    """jev/contract.py, the ob1-jev/1 request rule both Python tiers load (SMD-4746): beside this file when a copy of
-    the two runs outside a checkout, else one directory up, where a checkout keeps it. Two that differ, one in each
-    place, stop the tier: which is meant is not this file's to guess. Loaded by path, since a tier run as a script has
-    neither directory on sys.path for an import, and none at all under `python -I`, as the H2O LaunchAgent runs it."""
+    """jev/contract.py, the ob1-jev/1 request rule both Python tiers load (SMD-4746): beside this file, where a copy
+    of the tier run outside a checkout keeps it, else one directory up, where a checkout keeps it. Two that differ, one
+    in each place, stop the tier: which is meant is not this file's to guess. Loaded by path: a tier run as a script
+    has its own directory on sys.path but not the one above, and under `python -I`, as the H2O LaunchAgent runs it,
+    neither."""
     here = Path(__file__).resolve().parent
     found = [p for p in (here / "contract.py", here.parent / "contract.py") if p.is_file()]
     if not found:

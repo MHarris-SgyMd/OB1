@@ -614,10 +614,11 @@ jobs:
       # one read at a time, SMD-2082's bounded queue, the 422 for a context it
       # would read in part — with a fake reader and the standard library alone,
       # so no model, no web framework and no install. Then jev/contract.py, the
-      # request rule both Python tiers load, held word for word to the answers
-      # jevRequestProblem gives in jev/contract-cases.json (SMD-4746). ci-parity.sh
-      # runs bun scripts only (check 35), so a local run is `python3
-      # jev/h2o/test_serve.py && python3 jev/test_contract.py`.
+      # request rule both Python tiers load, held word for word to
+      # jevRequestProblem: to its answers in jev/contract-cases.json, and to
+      # its answers, run in Bun, to drawn and built bodies (SMD-4746).
+      # ci-parity.sh runs bun scripts only (check 35), so a local run is
+      # `python3 jev/h2o/test_serve.py && python3 jev/test_contract.py`.
       - name: H2O adapter — one read at a time, the bounded queue, the 422; the Python tiers' request rule
         run: |
           python3 jev/h2o/test_serve.py

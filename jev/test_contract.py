@@ -3,11 +3,12 @@
 
 jev/contract-cases.json is a table of bodies and the answer server-portable/jev-contract.ts's `jevRequestProblem` gives
 each; jev/test-jev.ts [1] holds the TypeScript rule to it. This holds the Python one to it, word for word, with the
-standard library alone, and Bun for [4]. CI runs it in the step that runs jev/h2o/test_serve.py: `python3 jev/test_contract.py`.
+standard library alone, and Bun for [4]. CI runs it, `python3 jev/test_contract.py`, in jev/h2o/test_serve.py's step.
 
   [1] every case: problem(body) is the table's answer
-  [2] each message the rule has is some case's answer that no other message gives; both tiers bind problem to this
-      module's, and define none of their own
+  [2] each message the rule has is some case's answer that no other message gives, and each of its fields takes two
+      values among those cases; both tiers bind problem to this module's, define none of their own, and keep their
+      _load_contract the same
   [3] where a tier finds contract.py: beside serve.py, else one directory up; two that differ, or none, stop it
   [4] a differential, each body answered by jevRequestProblem in Bun and by problem() here: 3,000 bodies drawn from a
       seed; a grid of every text field given every edge value; each character of the Basic Multilingual Plane alone
@@ -86,14 +87,14 @@ shapes = [message_pattern(v) for v in returns]
 check(all(shapes), f"each of problem()'s {len(returns)} messages is a string or an f-string, which this check can read"
       + ("" if all(shapes) else f"; not: {[ast.unparse(v)[:60] for v, sh in zip(returns, shapes) if not sh]}"))
 # A message is met only by an answer no other message's pattern takes: a message of fields alone, which would match
-# every answer, is met by none.
-# By return site, not by text: two sites returning one message cover neither, as either could be dropped unseen.
+# every answer, is met by none. By return site, not by text: two sites returning one message cover neither, as either
+# could be dropped unseen.
 alone = {k for k, sh in enumerate(shapes) if sh and any(re.fullmatch(sh, a) and not any(re.fullmatch(o, a) for j, o in enumerate(shapes) if o and j != k) for a in answers)}
 unmet = [sh for k, sh in enumerate(shapes) if sh and k not in alone]
 check(len(shapes) >= 14 and not unmet, f"each of problem()'s {len(shapes)} messages is the answer to some case that no other message would give"
       + (f"; not: {unmet}" if unmet else ""))
 # Each field of a message (a decision's index, an option's, a count, an id) takes two values among the cases it
-# answers, so no message passes with one value written into any of its fields (review passes 2 and 3 each found one).
+# answers, so no message passes with one value written into any of its fields (review passes 1 to 3 each found one).
 fixed = []
 for sh in shapes:
     if not sh or "(.+?)" not in sh:
@@ -120,7 +121,7 @@ def binds_contract_problem(path):
                 for t, v in zip(names, values):
                     if isinstance(t, ast.Name):
                         bound.setdefault(t.id, []).append(ast.unparse(v))
-    defines = any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and getattr(n, "name", None) == "problem" for n in ast.walk(tree))
+    defines = any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "problem" for n in ast.walk(tree))
     return bound.get("problem") == ["contract.problem"] and bound.get("contract") == ["_load_contract()"] and not defines
 
 
@@ -152,7 +153,7 @@ spec.loader.exec_module(h2o)
 check(h2o.problem is h2o.contract.problem and h2o.contract.__file__ == str((HERE / "contract.py").resolve()),
       f"the H2O tier's problem is the checkout's jev/contract.py's ({h2o.contract.__file__})")
 
-print("\n[3] where a tier finds contract.py: beside serve.py, else one directory up; two that differ stop it")
+print("\n[3] where a tier finds contract.py: beside serve.py, else one directory up; two that differ, or none, stop it")
 
 
 def load_from(layout):
@@ -190,10 +191,9 @@ check(none.startswith("exit: contract.py is neither in ") and none.count("jev-co
 print("\n[4] a differential: drawn bodies, a built grid and a character sweep, each answered by jevRequestProblem in Bun and by problem() here")
 
 # The table above holds the cases a reader can name; four review passes each found a branch it missed (a field the
-# cases gave one value, the order of two problems in one body, a type no case held). This holds the rest by
-# comparison: mostly valid bodies, each changed in one to three places, so a body often has several problems and the
-# rule must name the first, as TypeScript does; one in twenty is a bare value. The same seed gives the same bodies on
-# every run.
+# cases gave one value, the order of two problems in one body, a type no case held). The draw reaches past them:
+# mostly valid bodies, each changed in one to three places, so a body often has several problems and the rule must
+# name the first, as TypeScript does; one in twenty is a bare value. The same seed gives the same bodies on every run.
 rng = random.Random(4746)
 SPACES = [chr(c) for c in (0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000, 0x2005, 0x200A, 0x2028, 0x2029, 0x202F,
                            0x205F, 0x3000, 0xFEFF, 0x1C, 0x85, 0x180E, 0x200B)]
@@ -203,7 +203,7 @@ IDS = ["a", "b", " a", "a ", "A", "__insufficient_evidence__", "__INSUFFICIENT_E
 
 
 def odd_value():
-    """Any JSON value the rule must judge: wrong types, blanks of either set, the bounds, the tier's own id."""
+    """A JSON value the rule must judge: wrong types, blanks of either set, the bounds, the tier's own id."""
     kind = rng.randrange(9)
     if kind == 0:
         return rng.choice([None, True, False, 0, 7, -1, 1.5])
@@ -229,8 +229,9 @@ def valid_decision():
 
 
 def perturb(body):
-    """One change at a random place: a field set to an odd value, removed, added where it does not belong, a list
-    grown past its bound, or two options given one id."""
+    """One change at a random place: a field set to an odd value, removed, or added where it does not belong, the
+    decisions grown by one or to about their bound, or two options given one id; and after one change in eighty,
+    `decisions` replaced by an odd value."""
     decisions = body["decisions"]
     where = rng.randrange(6)
     if where == 0:
@@ -273,8 +274,9 @@ def generated_body():
 
 drawn = [generated_body() for _ in range(3000)]
 
-# A draw misses what is rare: review pass 5 found a long text padded with blanks, U+001D to U+001F, a lone surrogate, an
-# option id of 10,001 astral characters and a choice of 25 options, none of them ever drawn. So two sets more, built:
+# A draw misses what is rare: review pass 5 found a long text padded with blanks, U+001D to U+001F, a lone surrogate,
+# an option id of 10,001 astral characters and a choice of 25 options, none of them drawn as a body's first problem.
+# So two sets more, built:
 #  - the grid: each text field the rule reads, given each edge value, at the second decision (or option) of a body
 #    otherwise valid; then choices of 0 to 26 options and batches about the bound;
 #  - the sweep: each character of the Basic Multilingual Plane, the lone surrogates among them, alone as a context, so
