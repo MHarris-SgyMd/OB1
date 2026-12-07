@@ -66,14 +66,33 @@ as decider runs; bfloat16 elsewhere), H2O_MPS_PATCH (1: decider's MPS kernels fo
 decider package is installed), H2O_ATTENTION (one-way; two-way on a revision trained for it), H2O_TWO_WAY_MAX_TOKENS
 (8000).
 """
-import asyncio, copy, hashlib, json, math, os, time
+import asyncio, copy, hashlib, importlib.util, json, math, os, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CONTRACT = "ob1-jev/1"
-INSUFFICIENT = "__insufficient_evidence__"
+
+def _load_contract():
+    """jev/contract.py, the ob1-jev/1 request rule both Python tiers load (SMD-4746): beside this file when a copy of
+    the two runs outside a checkout, else one directory up, where a checkout keeps it. Two that differ, one in each
+    place, stop the tier: which is meant is not this file's to guess. Loaded by path, since a tier run as a script has
+    neither directory on sys.path for an import, and none at all under `python -I`, as the H2O LaunchAgent runs it."""
+    here = Path(__file__).resolve().parent
+    found = [p for p in (here / "contract.py", here.parent / "contract.py") if p.is_file()]
+    if not found:
+        raise SystemExit(f"contract.py is neither in {here} nor in {here.parent}: a checkout keeps it as jev/contract.py, "
+                         f"and a copy of serve.py run on its own needs a copy of it beside")
+    if len(found) == 2 and found[0].read_bytes() != found[1].read_bytes():
+        raise SystemExit(f"two contract.py that differ, {found[0]} and {found[1]}: remove the one this tier is not to use")
+    spec = importlib.util.spec_from_file_location("jev_contract", found[0])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+contract = _load_contract()
+CONTRACT, INSUFFICIENT, problem = contract.CONTRACT, contract.INSUFFICIENT, contract.problem
+MAX_OPTIONS, MAX_BATCH, MAX_TEXT, MAX_BODY = contract.MAX_OPTIONS, contract.MAX_BATCH, contract.MAX_TEXT, contract.MAX_BODY
 NO_ABSTAIN_LOGIT = -10_000.0
-MAX_OPTIONS, MAX_BATCH, MAX_TEXT, MAX_BODY = 24, 64, 20_000, 8 * 2 ** 20
 DEFAULT_MAX_QUEUED, DEFAULT_MAX_QUEUED_BYTES = 8, 32 * 2 ** 20
 # A body's whole arrival, once admitted: a caller that declares a body and stalls holds a slot and its bytes until then,
 # not until its connection closes (review pass 3: eight such held the tier at 503 for good). 8 MB from a local caller
@@ -462,38 +481,7 @@ class Reader:
 
 
 # ------------------------------------------------------------------------------------------------- the contract
-def _text(v):  # the contract's field rule
-    return isinstance(v, str) and 0 < len(v.strip()) and len(v) <= MAX_TEXT
-
-
-def problem(body):
-    """The contract's validation rule (server-portable/jev-contract.ts), as jev/decider/serve.py applies it."""
-    if not isinstance(body, dict): return "the body is not a JSON object"
-    model, decisions = body.get("model"), body.get("decisions")
-    if model is not None and not _text(model): return "`model`, when given, is a non-empty string"
-    if not isinstance(decisions, list) or not decisions: return "`decisions` is a non-empty array"
-    if len(decisions) > MAX_BATCH: return f"{len(decisions)} decisions in one request; at most {MAX_BATCH}"
-    for i, dd in enumerate(decisions):
-        at = f"decision {i}"
-        if not isinstance(dd, dict): return f"{at} is not an object"
-        if dd.get("id") is not None and (not isinstance(dd["id"], str) or len(dd["id"]) > MAX_TEXT): return f"{at}: `id` is a string of at most {MAX_TEXT} characters"
-        if not _text(dd.get("context")): return f"{at}: `context` is a non-empty string of at most {MAX_TEXT} characters"
-        kind = dd.get("kind")
-        if kind == "binary":
-            if not _text(dd.get("proposition")): return f"{at}: a binary decision's `proposition` is a non-empty string"
-        elif kind == "choice":
-            opts = dd.get("options")
-            if not _text(dd.get("question")): return f"{at}: a choice's `question` is a non-empty string"
-            if not isinstance(opts, list) or not opts or len(opts) > MAX_OPTIONS: return f"{at}: a choice has 1 to {MAX_OPTIONS} options"
-            seen = set()
-            for j, o in enumerate(opts):
-                if not isinstance(o, dict) or not _text(o.get("id")) or not _text(o.get("description")): return f"{at}, option {j}: `id` and `description` are non-empty strings"
-                if o["id"] == INSUFFICIENT: return f"{at}, option {j}: `{INSUFFICIENT}` is the tier's own option"
-                if o["id"] in seen: return f"{at}, option {j}: `{o['id']}` is given twice"
-                seen.add(o["id"])
-        else:
-            return f'{at}: `kind` is "binary" or "choice"'
-    return None
+# The request rule is jev/contract.py's `problem`, loaded above (SMD-4746).
 
 
 def description_of(o):
