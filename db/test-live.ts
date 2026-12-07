@@ -39418,7 +39418,7 @@ if (want("51")) {
         ["http://localhost:{port}/@alice", "standard"], ["https://${HOST}:${PORT}/api/users/@me", "standard"], ["http://HOST:PORT/img/logo@2x.png", "standard"],
         ["http://localhost:PORT/api/v2/@me", "standard"], ["http://localhost:3000#/profile/@alice", "standard"], ["http://localhost:8080?next=/@alice", "standard"],
         ["http://host:8080;jsessionid=x/a@b", "standard"], ["git+ssh://github.com:org/repo.git@v1.0", "standard"], ["docker://registry.local:latest/img@sha256:abc", "standard"],
-        // Review pass 2: `PORT` or `port` and a drive's path are none; an `@` before a quote or a line break, and a
+        // Review pass 2: `PORT` or `port` and a drive's path are none; an `@` before a quote or a line feed, and a
         // one-letter user before a leading `/` outside `file://`, read.
         ["curl http://localhost:PORT/api/v1/users/jane@example.com", "standard"], ["http://host:port/v1@x", "standard"], ["http://HOST:PORT/img/v2/logo@2x.png", "standard"],
         ["open file://C:/Users/dev/proj2/assets/icon@3x.png", "standard"], ["file://D:/data/v2/logo@2x.png", "standard"], ["redis://u:ab+c/d9Qz==@ cache", "standard"],
@@ -39437,7 +39437,7 @@ if (want("51")) {
       const span4864 = (t: string) => new RegExp(source4718, "di").exec(t)?.indices?.groups?.v?.join();
       const own4864 = urls4864.filter(([, tier]) => tier === "restricted").every(([t]) => sensitivityOf(t).labels.join() === "url with a password")
         && span4864("redis://u:ab1/x@db/y@z") === "10,15" && span4864("postgres://u:pw1234@db/x@y") === "13,19" && span4864("redis://u:p@ss@host") === "10,14";
-      assert(misread4864.length === 0 && own4864, `a URL's password with a \`/\` in it restricts its text by the copied URL rule, one starting with \`/\`, one before libpq's empty host and one before a quote or a line break too, ending at its first \`@\`, and one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a five-digit port, a dotted part, each character that may not follow the \`@\` and a password of three characters name none (SMD-4864) (${JSON.stringify(misread4864)})`);
+      assert(misread4864.length === 0 && own4864, `a URL's password with a \`/\` in it restricts its text by the copied URL rule, one starting with \`/\`, one before libpq's empty host, one before a quote, a carriage return, a line feed or a byte-order mark, one with a \`+\` or an \`=\` for its digit and one with \`_\` and \`-\` in it too, ending at its first \`@\`, and one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a five-digit port, a dotted part, each character that may not follow the \`@\` and a password of three characters name none (SMD-4864) (${JSON.stringify(misread4864)})`);
       // 400 KB of URLs whose password has a `/` and no `@`, of them 1,000 characters apart, of a `/`
       // before an `@`, or one start before 400 KB of base64 (review pass 1), then a URL's password with a
       // `/`: read as SMD-4718's shapes are.
