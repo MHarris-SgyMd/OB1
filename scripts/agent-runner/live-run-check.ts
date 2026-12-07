@@ -13,7 +13,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, exitOf, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, lockBareRepo, main, openRunLines, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, sessionPaths, strayRefs, sweepBareRepo, ticketFor, writeBotConfig, type AutomationRule, type ExecCtx, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -764,6 +764,13 @@ export async function selfCheck(): Promise<number> {
     const againOut: string[] = [];
     const again = await zeroDrive({ out: againOut });
     await ok(() => again.code === 2 && again.err.includes("no Anthropic key") && againOut.join("\n").includes("step 0: no open run records"), "a second run: step 0 finds nothing open, and says so");
+    // A record whose run's name carries the brain key: step 0's lines say it masked (cut 3c-2a review pass 3).
+    const keyed = startRecord(zeroState, { run: `run-${"ab".repeat(32)}`, ticket: "SMD-8", base: "base0", branch: "agent/smd-8-x" });
+    const keyedOut: string[] = [];
+    await zeroDrive({ out: keyedOut });
+    rmSync(runDir(zeroState, keyed.run), { recursive: true, force: true });
+    const keyedText = keyedOut.join("\n");
+    await ok(() => keyedText.includes("step 0:") && keyedText.includes("run-<a key>") && !keyedText.includes("ab".repeat(32)), "step 0's lines mask a key a record's run name carries");
     // An earlier run of this very ticket (review passes 1 to 4): read again after step 0, the run goes on while the
     // ticket is still open, labelled agent-ready, not for a person, and assigned and delegated to no one; a claim the
     // runner still keeps on it, or a hand-back an earlier run of it still owes, refuses it.
@@ -966,6 +973,117 @@ export async function selfCheck(): Promise<number> {
     const noRuns = openRunLines(join(pubRoot, "no-runs-state"), viewRunner).join("\n");
     await ok(() => noRuns.includes("claim claim-o; held: step 0 releases none while there is no runs directory"), "with no runs directory, a token is listed as held, as step 0 holds it (review pass 2)");
     await ok(() => readFileSync(join(viewState, "runs", held.run, "record.json"), "utf8") === before && readRecord(runDir(viewState, held.run)).outcome === null, "and nothing written");
+
+    {
+      console.log("the execute path's pieces, shared with the tick (cut 3c-2a)");
+      // A runner directory of these cases' own (0700, keys and config 0600), so no other case's files reach them.
+      const sharedRunner = join(pubRoot, "shared-runner");
+      const sharedBrainKey = "cd".repeat(32);
+      const sharedLinearKey = `lin_api_${"s".repeat(40)}`;
+      mkdirSync(sharedRunner, { mode: 0o700 });
+      writeFileSync(join(sharedRunner, "brain.key"), `${sharedBrainKey}\n`, { mode: 0o600 });
+      writeFileSync(join(sharedRunner, "linear.key"), `${sharedLinearKey}\n`, { mode: 0o600 });
+      const sharedConfig = (extra: Record<string, unknown>): void => writeFileSync(join(sharedRunner, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
+      const noFetch = async (): Promise<Response> => { throw new Error("no network in the self-check"); };
+      // loadRunner on that directory, with no network.
+      const load = (publishing: boolean, env: Io["env"] = {}) => loadRunner({ env, runnerDir: sharedRunner, fetch: noFetch }, publishing);
+      sharedConfig({});
+      const loadedOk = load(false);
+      await ok(() => loadedOk.ok && loadedOk.loaded.cfg.restUrl === "http://127.0.0.1:1/api" && loadedOk.loaded.brainKey === sharedBrainKey && loadedOk.loaded.githubToken === null && loadedOk.loaded.setup === null, "loadRunner: the config and keys read, no read token and no App when not publishing");
+      await ok(() => loadedOk.ok && !loadedOk.loaded.mask(`key ${sharedBrainKey}`).includes(sharedBrainKey) && !loadedOk.loaded.mask(`key ${sharedLinearKey}`).includes(sharedLinearKey), "its mask hides the brain key's value and the Linear key's");
+      const risky = load(false, { HTTPS_PROXY: "http://evil" });
+      await ok(() => !risky.ok && risky.problem.includes("the environment sets HTTPS_PROXY"), "loadRunner refuses a risky environment, naming the variable");
+      sharedConfig({ restUrl: null });
+      const noRest = load(false);
+      await ok(() => !noRest.ok && noRest.problem.includes("config has no restUrl"), "and a config with no restUrl");
+      sharedConfig({});
+      const noApp = load(true);
+      await ok(() => !noApp.ok && noApp.problem.includes("names none"), "and, publishing, a config that names no App");
+      chmodSync(sharedRunner, 0o755);
+      const openDir = load(false);
+      chmodSync(sharedRunner, 0o700);
+      await ok(() => !openDir.ok && openDir.problem.includes("must be its owner's alone"), "and a runner directory others can read");
+      const inits: (RequestInit | undefined)[] = [];
+      const recording = loadRunner({ env: {}, runnerDir: sharedRunner, fetch: async (_u: string, init?: RequestInit) => { inits.push(init); return new Response("{}"); } }, false);
+      if (recording.ok) await recording.loaded.safeFetch("https://example.invalid/x");
+      await ok(() => inits.length === 1 && inits[0]?.redirect === "manual", "its fetch follows no redirect, which would carry a key wherever it points (review pass 2)");
+
+      if (loadedOk.ok) {
+        const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [] } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: ["L-ready"] } as unknown as Ticket] };
+        // takeTicket's arguments over the plain load, and a Linear that answers one issue.
+        const plainWith = (gql: Gql) => ({ loaded: { ...loadedOk.loaded, gql }, board, makeGitRun: null });
+        const ticketGql = (identifier: string, title = "Fix it", description = "ok"): Gql => stubGql({ identifier, title, description });
+        const absent = await takeTicket(plainWith(stubGql(null)), "SMD-77", "execute");
+        await ok(() => !absent.ok && absent.code === 2 && absent.message.includes("is not on the board"), "takeTicket: a ticket not on the board is refused, code 2");
+        const unlabelled = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "execute");
+        await ok(() => !unlabelled.ok && unlabelled.code === 2 && unlabelled.message.includes("is not labelled agent-ready"), "to execute, one not labelled agent-ready is refused, code 2");
+        const planned = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "plan");
+        await ok(() => planned.ok && !planned.taken.agentReady && planned.taken.branch === "agent/smd-9-fix-it", "to plan, it is taken all the same, said not agent-ready");
+        const keyInError = await takeTicket(plainWith(stubGql(null, [{ message: `bad key ${sharedLinearKey}` }])), "SMD-10", "execute");
+        await ok(() => !keyInError.ok && keyInError.message.includes("Linear errored reading SMD-10") && !keyInError.message.includes(sharedLinearKey), "a Linear error quoting the key is refused, the key masked (review pass 2)");
+        const hidden = await takeTicket(plainWith(ticketGql("SMD-10", "Fix\u200bit")), "SMD-10", "execute");
+        await ok(() => !hidden.ok && hidden.code === 2 && hidden.message.includes("doesn't show"), "a ticket whose brief doesn't read (a character that doesn't show) is refused, code 2");
+        const taken = await takeTicket(plainWith(ticketGql("SMD-10", "Fix it", "## Verify\n- it works")), "SMD-10", "execute");
+        await ok(() => taken.ok && taken.taken.agentReady && taken.taken.built.verify.length === 1 && taken.taken.publishLines.length === 0 && taken.taken.mode === "execute" && !taken.taken.publishReads, "a labelled ticket that briefs is taken to execute, no publish's reads without a publish");
+        // A publishing load, its App stood in for: the reads before the claim need git, made only once they are
+        // reached. `made` counts the git homes a case makes.
+        const publishing = { ...loadedOk.loaded, setup: { ok: true as const, setup: { app: { appId: "1", installationId: "2", repo: "MHarris-SgyMd/OB1", botLogin: "app[bot]" }, pem: "x" } } };
+        const publishingWith = (gql: Gql, makeGitRun: (() => Runner) | null) => ({ loaded: { ...publishing, gql }, board, makeGitRun });
+        let made = 0;
+        const countingGit = (): Runner => { made++; return async () => ({ code: 128, stdout: "", stderr: "no network" }); };
+        const refusedFirst = await takeTicket(publishingWith(ticketGql("SMD-9"), countingGit), "SMD-9", "execute");
+        await ok(() => !refusedFirst.ok && made === 0, "a ticket refused before a publish's reads (not agent-ready) makes no git home (review pass 1)");
+        const readFailed = await takeTicket(publishingWith(ticketGql("SMD-10"), countingGit), "SMD-10", "execute");
+        await ok(() => !readFailed.ok && readFailed.code === 1 && readFailed.message.includes("a read before the claim failed") && made === 1, "one that reaches them makes it, once; a read that fails is code 1");
+        const noGit = await takeTicket(publishingWith(ticketGql("SMD-10"), null), "SMD-10", "execute");
+        await ok(() => !noGit.ok && noGit.code === 2 && noGit.message.includes("needs git"), "a publish to execute with no git to read with is refused, never taken unread (review pass 1)");
+        const noGitPlan = await takeTicket(publishingWith(ticketGql("SMD-10"), null), "SMD-10", "plan");
+        await ok(() => noGitPlan.ok && noGitPlan.taken.publishLines.some((l) => l.includes("NO — no git was given")) && !noGitPlan.taken.publishReads, "to plan, it is a NO line (review pass 2)");
+        const briefBefore = made;
+        const unbriefed = await takeTicket(publishingWith(ticketGql("SMD-10", "Fix\u200bit"), countingGit), "SMD-10", "execute");
+        await ok(() => !unbriefed.ok && unbriefed.code === 2 && made === briefBefore, "a ticket whose brief doesn't read is refused, code 2, and makes no git home either");
+        // A branch in the way whose name carries the brain key: the refusal names it, the key masked (review pass 2).
+        const automationGql = (async (q: string) => q.includes("gitAutomationStates") ? { data: { teams: { nodes: [{ key: "SMD", gitAutomationStates: { nodes: [], pageInfo: { hasNextPage: false } } }] } }, errors: [] } : { data: { issue: { identifier: "SMD-10", title: "Fix it", description: "ok" } }, errors: [] }) as unknown as Gql;
+        const inTheWay = await takeTicket(publishingWith(automationGql, () => async () => ({ code: 0, stdout: `${"c".repeat(40)}\trefs/heads/agent/smd-10-fix-it/${sharedBrainKey}\n`, stderr: "" })), "SMD-10", "execute");
+        await ok(() => !inTheWay.ok && inTheWay.code === 2 && inTheWay.message.includes("is in the way of agent/smd-10-fix-it") && !inTheWay.message.includes(sharedBrainKey), "a publish's refusal naming a branch that carries a key is said with the key masked");
+
+        // execEnv, stepZero and runTaken's own refusals, before liveRun. A state of their own, with no runs and no
+        // tokens.
+        if (taken.ok) {
+          const sharedState = join(pubRoot, "shared-state");
+          mkdirSync(sharedState, { mode: 0o700 });
+          const env: ExecEnv = {
+            io: { argv: [], env: {}, runnerDir: sharedRunner, execArgv: [...START_FLAGS], cwd: pubRoot, stateDir: sharedState, processes: NO_PROCS, fetch: noFetch, git: () => ({ code: 1, stdout: "", stderr: "no git" }), spawnImpl: () => { throw new Error("no spawn in the self-check"); }, out: () => {}, err: () => {} },
+            state: sharedState, bareRepo: join(sharedState, "repo.git"), base: "b".repeat(40), loaded: loadedOk.loaded, board, claudePath: join(pubRoot, "claude"), sha256: "a".repeat(64), version: "2.1.319", scanSecrets: () => [], gitHome: null, gitRun: null,
+          };
+          // execEnv keeps the git it is given and wires the publish over it, as the tick hands it to takeTicket
+          // (review pass 3).
+          const tickGit: Runner = async () => ({ code: 0, stdout: "", stderr: "" });
+          const wired = await execEnv({ ...env, loaded: publishing, gitHome: join(pubRoot, "tick-git-home"), gitRun: tickGit });
+          await ok(() => wired.gitRun === tickGit && wired.publish !== undefined, "execEnv: the env keeps the git it was given, and a publishing run's wiring is built over it");
+          const zeroUnwired = await stepZero({ ...env, loaded: publishing });
+          await ok(() => !zeroUnwired.ok && zeroUnwired.message.includes("wiring is missing"), "stepZero: a publishing run without the publish's wiring is refused, never step 0 holding every published run unsaid (review pass 2)");
+          const noZero: Parameters<typeof runTaken>[2] = { reports: [], unreadable: [], ended: [] };
+          // What takeTicket and execEnv vouch for, checked by runTaken before anything else (review pass 1).
+          if (planned.ok) {
+            const asPlanned = await runTaken(env, planned.taken, noZero);
+            await ok(() => asPlanned.kind === "refused" && asPlanned.message.includes("taken to plan, not to execute"), "runTaken: a ticket taken to plan (not agent-ready, its reads only lines) is never run");
+          }
+          const unwired = await runTaken({ ...env, loaded: publishing }, taken.taken, noZero);
+          await ok(() => unwired.kind === "refused" && unwired.message.includes("wiring is missing"), "a run asked to publish whose publish wiring is missing is refused");
+          const fakePublish = {} as unknown as NonNullable<ExecEnv["publish"]>;
+          const unread = await runTaken({ ...env, loaded: publishing, publish: fakePublish }, taken.taken, noZero);
+          await ok(() => unread.kind === "refused" && unread.message.includes("reads before the claim weren't made"), "and one whose ticket had no publish's reads made");
+          const noKey = await runTaken(env, taken.taken, noZero);
+          await ok(() => noKey.kind === "refused" && noKey.code === 2 && noKey.message.includes("no Anthropic key"), "runTaken: no Anthropic key is refused, code 2");
+          writeFileSync(join(sharedRunner, "anthropic.key"), "sk-ant-x\n", { mode: 0o644 });
+          chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
+          const openKey = await runTaken(env, taken.taken, noZero);
+          await ok(() => openKey.kind === "refused" && openKey.message.includes("owner-only"), "an Anthropic key others can read is refused");
+          // No case goes past the key: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.
+        }
+      }
+    }
   } finally {
     rmSync(pubRoot, { recursive: true, force: true });
   }
