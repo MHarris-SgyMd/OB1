@@ -27,14 +27,14 @@ Three failure modes the policy + auditor pair catches that scattered prompt-tuni
 ## What's In This Recipe
 
 - **`editorial-policy.md`** — the full 40-rule constitution. Copy to your `docs/editorial-policy.md`. Adapt the operator-specific rules (R1.1, R9.2, R9.3) to your name and timezone; keep everything else.
-- **`schema.sql`** — adds one helper RPC (`get_recent_audit_reports`) and one partial index on the `thoughts` table. No new tables.
-- **`auditor/index.ts`** — the auditor server (`bun recipes/editorial-policy/auditor/index.ts`) that runs weekly, scans recent thoughts, returns structured JSON findings, stores them as `type=audit_report` thoughts, and posts to Slack on critical findings only. In Daemonic Brain the report is stored through the database's `upsert_thought` (FORK.md change 71, SMD-1524), so the row carries its content fingerprint and 008's audit row names the key that ran the audit — the raw insert it replaced left the fingerprint NULL and the actor unnamed; the report carries no vector, so it has no model label and is not a search target.
+- **`auditor/index.ts`** — the auditor server (`bun recipes/editorial-policy/auditor/index.ts`) that runs weekly, reads recent thoughts, returns structured JSON findings, stores them as a thought of `kind: "audit_report"`, and posts to Slack on critical findings only. In Daemonic Brain it is a client of the brain's REST core (SMD-3320): it reads with `list_thoughts` and stores its report with `capture_thought`, under a brain access key of its own. The report is that key's thought, embedded and tagged like any capture, so a search finds it. It owns no tables and needs no schema.
 - **`schedule.sql`** — a pg_cron entry to fire the auditor weekly, for a Postgres that has `pg_cron` and `pg_net`; an ordinary cron line does the same (Step 6).
 
 ## Prerequisites
 
 - Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md))
 - [Bun](https://bun.sh) 1.4+ and a checkout of this repository — the auditor runs under Bun ([Run a Vendored Server](../../primitives/deploy-remote-mcp/) walks the same steps)
+- The brain's REST core reachable from that machine: `https://<brain-host>/api` through the stack's proxy, which serves `/api` once `deploy/compose.api-public.yaml` is named ([deploy/README.md](../../deploy/README.md), "The REST core and its opt-in `/api`"), or `http://127.0.0.1:8000/api` on the brain's own machine. And a write-scoped brain access key for the auditor (Step 3).
 - A scheduler: cron on the machine that runs the auditor, or `pg_cron` + `pg_net` in your Postgres
 - OpenRouter API key (the auditor uses `gpt-4o-mini` by default — swap to `claude-haiku-4-5` if you want stricter compliance reasoning)
 - Slack workspace with a bot token (only required if you want critical findings posted automatically; otherwise the auditor still stores reports silently)
@@ -48,7 +48,8 @@ EDITORIAL POLICY + AUDITOR -- CREDENTIAL TRACKER
 --------------------------------------
 
 FROM YOUR OPEN BRAIN SETUP
-  Postgres URL:              ____________  (SUPABASE_URL — the shim's name for it)
+  Brain REST URL:            ____________  (BRAIN_URL — https://<brain-host>/api)
+  Brain access key:          ____________  (BRAIN_KEY — write-scoped, the auditor's own)
   OpenRouter API key:        ____________
   Slack bot token:           ____________
   Slack capture channel ID:  ____________
@@ -104,29 +105,37 @@ Hard rules:
 
 Without this step, the auditor has nothing to enforce — the rules need to be live in the prompts.
 
-### Step 3: Add the schema
+### Step 3: Give the auditor a brain key
 
-Run `schema.sql` against your brain's database — `psql "$DATABASE_URL" -f recipes/editorial-policy/schema.sql`. This adds the `get_recent_audit_reports` RPC and a partial index on `audit_report` rows.
+Mint a `write`-scoped access key for the brain, as [Getting Started](../../docs/01-getting-started.md) mints the stack's keys, and add its line to the brain's `MCP_ACCESS_KEYS`. The auditor reads the window with `list_thoughts` and stores its report with `capture_thought`, so it needs both: a `read` key can only run a `dry_run`, and a `capture` key can't read.
+
+Keep one key for the auditor. Its reports are that key's own thoughts, and it finds its earlier reports by the key's name: a report another key writes with `kind: "audit_report"` is audited like any thought, never taken for a previous audit. A new key starts a new chain.
+
+> **Upgrading from the shim-based auditor.** Earlier reports carry `metadata.type = 'audit_report'` and are no longer read as previous audits; they are still left out of the audit. The helper this recipe used to add can go: `DROP FUNCTION IF EXISTS public.get_recent_audit_reports(int); DROP INDEX IF EXISTS idx_thoughts_audit_report;`
 
 ### Step 4: Set the auditor's environment
 
 These go on the `bun` command in Step 5:
 
 ```
+BRAIN_URL=https://<brain-host>/api   # the brain's REST core
+BRAIN_KEY=<the brain key from Step 3>
 AUDITOR_ACCESS_KEYS=cron:write:<sha256-of-your-key>
 SLACK_DIGEST_CHANNEL=<optional; defaults to SLACK_CAPTURE_CHANNEL>
 POLICY_VERSION=1.3   # or whatever your editorial-policy.md says
 ```
 
-`AUDITOR_ACCESS_KEYS` holds `name:scope:sha256` entries — the hash of a key you generate, never the key; mint one as [Run a Vendored Server, Step 3](../../primitives/deploy-remote-mcp/README.md#step-3-mint-an-access-key) shows. Give the schedule a `write` key: the audit stores a report. The older single `AUDITOR_ACCESS_KEY` still works, compared by digest.
+`BRAIN_KEY` is the key the auditor calls the brain with; `AUDITOR_ACCESS_KEYS` guards the auditor's own endpoint, and is another key. It holds `name:scope:sha256` entries — the hash of a key you generate, never the key; mint one as [Run a Vendored Server, Step 3](../../primitives/deploy-remote-mcp/README.md#step-3-mint-an-access-key) shows. Give the schedule a `write` key: the audit stores a report. The older single `AUDITOR_ACCESS_KEY` still works, compared by digest.
 
 ### Step 5: Run the auditor
 
-The auditor runs under [Bun](https://bun.sh) against your Postgres: it imports the repository's SQL shim (`compat/supabase-sql`, Bun's Postgres client in supabase-js's shape) and the access-key module from `../_shared/auth.ts` beside it, and is Bun-native — `process.env` for its environment, a default-exported `{ port, fetch }` that `bun` serves (FORK.md change 74; SMD-1799) — one HTTP process, as every server here is. From a checkout of this repository:
+The auditor runs under [Bun](https://bun.sh) as a client of the brain's REST core: it imports the repository's REST client (`rest-client/`) and the access-key module from `../_shared/auth.ts` beside it, and is Bun-native — `process.env` for its environment, a default-exported `{ port, fetch }` that `bun` serves (FORK.md change 74; SMD-1799) — one HTTP process, as every server here is. From a checkout of this repository, install the REST client's packages once, then start it:
 
 ```bash
+(cd rest-client && bun install --frozen-lockfile)
 PORT=8787 \
-SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
+BRAIN_URL='https://<brain-host>/api' \
+BRAIN_KEY='<the brain key from Step 3>' \
 AUDITOR_ACCESS_KEYS='cron:write:<sha256-of-your-key>' \
 OPENROUTER_API_KEY='…' \
 POLICY_VERSION='1.3' \
@@ -136,7 +145,7 @@ bun recipes/editorial-policy/auditor/index.ts
 
 The two Slack variables are read only when a run posts (`post_to_slack: true` and a critical finding); a run without them stores its report and then fails on the post, so either set them or schedule with `post_to_slack: false`.
 
-`SUPABASE_URL` carries the Postgres connection string (the shim's convention; `SUPABASE_SERVICE_ROLE_KEY` may be left unset); `PORT` unset is 8000, which the compose stack publishes — see [Run a migrated server under Bun](../../compat/supabase-sql/README.md#3-run-a-migrated-server-under-bun). `integrations/test-auth.ts` starts it this way in CI, and `integrations/test-writes.ts` drives its report against Postgres. Nothing else calls it, so it needs no public URL: the scheduler in Step 6 runs on the same machine and dials `127.0.0.1`, so start it with `OB1_LISTEN_HOST=127.0.0.1` and it listens there alone.
+`PORT` unset is 8000, which the compose stack publishes, so give it another. `integrations/test-auth.ts` starts it this way in CI, and `server-portable/test-rest-sql.ts` [34] drives an audit through the REST core against Postgres. Nothing else calls it, so it needs no public URL: the scheduler in Step 6 runs on the same machine and dials `127.0.0.1`, so start it with `OB1_LISTEN_HOST=127.0.0.1` and it listens there alone.
 
 > **If you ran the auditor from Daemonic Brain 2.0.0 or earlier, rotate your database password.** Until SMD-3875 the auditor sent `SUPABASE_URL` to OpenRouter as its `HTTP-Referer` header on every audit. Here that variable is the Postgres connection string, password included. OpenRouter reads that header as the app's site URL for its app attribution and public rankings, so it may have been stored and shown. The auditor now sends a fixed URL, as the atomizer, lint-sweep and provenance-chains recipes do.
 
@@ -166,7 +175,7 @@ You should see structured JSON with `findings: []` (or actual findings if your b
 
 After the first scheduled run, you'll see:
 
-1. A new row in `thoughts` with `metadata.type = 'audit_report'` containing the full structured findings.
+1. A new thought with `metadata.kind = 'audit_report'`, written through the auditor's brain key, containing the structured findings. At most 40 are kept, the most severe first. A report whose metadata would pass the brain's 32 KiB limit drops its minor findings first, then moderate, and says how many in `findings_omitted`; its text lists them all.
 2. If the run produced any `severity: critical` findings, a Slack post in your digest channel summarising them with rule citations like `R3.5`, `R6.1`. Otherwise Slack stays quiet — the report is still stored, you can read it later.
 3. Each subsequent weekly audit references the prior one via `metadata.previous_audit_id`, forming a longitudinal chain (R8.3).
 
@@ -183,6 +192,10 @@ A typical critical finding looks like:
 
 Solution: `AUDITOR_ACCESS_KEYS` isn't in the auditor's environment, or the `?key=…` in your cron line is not the key whose hash it holds (the URL carries the key, the environment its hash). Check the `bun` command and the cron URL. A 403 means the key's entry is `read`-scoped: a scheduled run stores a report, so it needs `write`; only a `dry_run` is allowed on `read`.
 
+**Issue: The audit answers 500 with `audit_report capture: HTTP 403`**
+
+Solution: `BRAIN_KEY` is a `read` key. It can list and dry-run, but storing the report is a capture, which needs a `write` key (Step 3). `BRAIN_URL and BRAIN_KEY must be set` means the `bun` command lacks one of them.
+
 **Issue: Auditor runs but finds nothing useful**
 
 Solution: with fewer than ~30 captured thoughts, the auditor has little to work with. Run for 2–3 weeks of real captures before tuning. If the brain has volume but findings are still empty, your synthesis prompts probably aren't citing the policy yet — the auditor only flags rule violations, so it needs the rules to be live.
@@ -197,15 +210,15 @@ Solution: in `schedule.sql`, set `post_to_slack: false` in the cron body. The au
 
 **Issue: I want the audit history queryable from MCP**
 
-Solution: add a `list_audit_reports` tool to your MCP server that calls `get_recent_audit_reports` and returns the structured findings. Trivial wrapper — see your existing MCP tool definitions for the pattern.
+Solution: the reports are thoughts. `list_thoughts` with `actor` set to the auditor's key name lists them newest first, and `search_thoughts` with `filter: {"kind": "audit_report"}` finds them by meaning; `fetch` returns a report's structured findings.
 
 ## Customisation Notes
 
 - **Severity calibration.** The default rubric is calibrated for low-noise: only ACTIVELY wrong information that the operator would act on this week is critical. Stale dates and historical context are never critical. Adjust the rubric in `buildSystemPrompt` to your taste, but be wary of relaxing it — a noisy auditor gets ignored within two weeks.
 - **Audit window.** Defaults to 30 days. Shorten to 7 if you want a tighter weekly view; lengthen to 180 for a quarterly deep-pass.
-- **Excluded types.** The auditor excludes `audit_report` (R8.3 chain), `connection_digest`, `fragment`, `dossier`. It deliberately INCLUDES `morning_briefing` and `weekly_summary` because drift in synthesis outputs is exactly what the auditor watches for. Don't add briefings to the excluded set.
+- **Excluded types.** The auditor excludes its own reports (R8.3 chain: `kind: "audit_report"` written through its brain key, or `type: audit_report` from before the port), and thoughts whose `type` or `type_raw` is `connection_digest`, `fragment` or `dossier`. It deliberately INCLUDES `morning_briefing` and `weekly_summary` because drift in synthesis outputs is exactly what the auditor watches for. Don't add briefings to the excluded set.
 - **Multiple operators.** This policy assumes one human operator (R1.1). If you need a multi-user variant, the rules around voice (R9.2) and provenance (R7) need significant rework — that's a different recipe.
 
 ## Why a Recipe, Not a Skill or Extension
 
-This is a *recipe* because it combines three things — a policy doc, an SQL helper, and a server — that only deliver value together. The policy without the auditor is documentation that drifts. The auditor without the policy is a function with nothing to check. Ship them together or skip them both.
+This is a *recipe* because it combines three things — a policy doc, a server, and its schedule — that only deliver value together. The policy without the auditor is documentation that drifts. The auditor without the policy is a function with nothing to check. Ship them together or skip them both.

@@ -20,7 +20,7 @@ Every vendored server's README names the file to run and the environment it read
 | Server file | `integrations/<name>/index.ts` or `recipes/<name>/<file>.ts` |
 | Port | `8787` (any free port; `PORT` unset means 8000, the stack's published port, which podman's `gvproxy` may hold too) |
 | Listen address | every address, unset; `OB1_LISTEN_HOST` names one IP address instead (`127.0.0.1` keeps the server to this machine). A value that is not one, or a link-local one, stops the server at start, in words; one this host does not have stops it with Bun's own error, `Is port N in use?` on macOS, EADDRNOTAVAIL on Linux (SMD-3323) |
-| Environment | `SUPABASE_URL` (the Postgres connection string: the shim keeps the variable's name), `MCP_ACCESS_KEYS` (the editorial-policy auditor reads `AUDITOR_ACCESS_KEYS`), and whatever else the README lists (`OPENROUTER_API_KEY`, …) |
+| Environment | `MCP_ACCESS_KEYS` (the editorial-policy auditor reads `AUDITOR_ACCESS_KEYS`), `BRAIN_URL` and `BRAIN_KEY` for a server that is a client of the brain's REST core (the auditor, since SMD-3320), and whatever else the README lists (`OPENROUTER_API_KEY`, …) |
 
 These servers run this way, and `integrations/test-auth.ts` starts each one so in CI:
 
@@ -32,9 +32,9 @@ These servers run this way, and `integrations/test-auth.ts` starts each one so i
 
 ## Step 1: Apply the Server's Tables
 
-Each server's README names the schemas it needs, under its prerequisites or in its first step: the auditor its recipe's own `recipes/editorial-policy/schema.sql` (the consolidation workers, which needed `schemas/entity-extraction`'s `consolidation_log` and `schemas/enhanced-thoughts`, are `db/` scripts since SMD-3319). Run each against your brain's database, as the README says: `psql "$DATABASE_URL" -f schemas/<name>/schema.sql`, nothing first (no `auth.*` stub, no Supabase role: SMD-1810). With the compose stack, run it inside the database's container, `podman compose -f deploy/compose.yaml exec -T postgres psql -U postgres openbrain < schemas/<name>/schema.sql`, which needs neither a published port nor psql on the host.
+Each server's README names the schemas it needs, under its prerequisites or in its first step. The auditor needs none since SMD-3320: it owns no tables, and reaches the brain through its REST core (the consolidation workers, which needed `schemas/entity-extraction`'s `consolidation_log` and `schemas/enhanced-thoughts`, are `db/` scripts since SMD-3319). Run each a server names against your brain's database, as the README says: `psql "$DATABASE_URL" -f schemas/<name>/schema.sql`, nothing first (no `auth.*` stub, no Supabase role: SMD-1810). With the compose stack, run it inside the database's container, `podman compose -f deploy/compose.yaml exec -T postgres psql -U postgres openbrain < schemas/<name>/schema.sql`, which needs neither a published port nor psql on the host.
 
-The server in Step 4 does need to reach the database from the host, so the stack must have come up with `-f deploy/compose.host-ports.yaml` (`deploy/README.md`, "What is reachable from where"); `SUPABASE_URL` is then `postgres://postgres:<POSTGRES_PASSWORD>@127.0.0.1:5432/openbrain`.
+A server that is a client of the REST core, as the auditor is, reaches it at `BRAIN_URL`: `https://<brain-host>/api` through the stack's proxy once `deploy/compose.api-public.yaml` is named (`deploy/README.md`, "The REST core and its opt-in `/api`"), or `http://127.0.0.1:8000/api` on the brain's own machine.
 
 ## Step 2: Install the Pinned Packages
 
@@ -93,23 +93,24 @@ A request carries the key in an `x-brain-key` or `x-access-key` header, as `Auth
 From the checkout, with the environment on the command (or in a file your process manager reads):
 
 ```bash
-SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
+(cd rest-client && bun install --frozen-lockfile)   # once: the REST client the auditor imports
+BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='<a write-scoped brain key>' \
 AUDITOR_ACCESS_KEYS='cron:write:paste-the-hash-here' \
 PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts
 ```
 
 The auditor, the one server left in the table above, reads its keys from `AUDITOR_ACCESS_KEYS`; a server that reads `MCP_ACCESS_KEYS` takes the same line there (no such server is left under `integrations/` since SMD-3319).
 
-`SUPABASE_URL` carries the Postgres connection string (the SQL shim, `compat/supabase-sql`, keeps supabase-js's variable names so the vendored code does not change), and `SUPABASE_SERVICE_ROLE_KEY` may be left unset. Bun prints its start line, `Started development server: http://localhost:8787` (`Started server:` under `NODE_ENV=production`). The server's README names its routes under that root, and what its callers send.
+`BRAIN_KEY` is the key it calls the brain with, a line in the brain's `MCP_ACCESS_KEYS`; `AUDITOR_ACCESS_KEYS` guards its own endpoint. No vendored server reaches Postgres through the SQL shim (`compat/supabase-sql`) since SMD-3320 moved the auditor, the last, onto the REST core. Bun prints its start line, `Started development server: http://localhost:8787` (`Started server:` under `NODE_ENV=production`). The server's README names its routes under that root, and what its callers send.
 
-Each server holds one pool of `OB1_PG_POOL` connections (ten unless set) for its life, shared by every request; five such servers beside the brain are sixty of Postgres's default hundred before any load, so set it lower where several share one database.
+A server on the SQL shim held a pool of `OB1_PG_POOL` connections for its life; a REST client holds none, and its calls are the REST core's to pool.
 
 ## Step 5: Put It Behind HTTPS
 
 A caller on this machine, outside a container (a cron job), is done: give it the `http://127.0.0.1:8787` URL. A scheduled workflow in the stack's `orchestration` profile runs in a container, where `127.0.0.1` is the container itself: it reaches a server on the host as `http://host.containers.internal:8787` under podman, or `host.docker.internal` under Docker Desktop, both of which reach the host's loopback (measured on podman 5; on Linux Docker a container reaches the host by its bridge address, so there the server listens on that address, not `127.0.0.1` alone). A caller on another machine, and a service that calls from its own side (Readwise's webhook, a hosted runtime), needs an HTTPS URL that reaches your port. The same answers serve the stack ([`SETUP.md`](../../SETUP.md), "Connect a client"):
 
 - **A TLS proxy or tunnel on this host** (caddy, cloudflared, `tailscale funnel`) dials `127.0.0.1:8787` itself, so start the server with `OB1_LISTEN_HOST=127.0.0.1` and it listens on the loopback alone. One proxy fronts every port you run: the stack's on 8000, each server on its own.
-- **Any host that runs Bun and reaches the brain's Postgres** (a VPS, a container built from a Bun image with this checkout in it) runs the same command; put its TLS terminator in front. `server-portable/Dockerfile`, the brain's server image, is the shape to copy.
+- **Any host that runs Bun and reaches the brain's REST core** (a VPS, a container built from a Bun image with this checkout in it) runs the same command; put its TLS terminator in front. `server-portable/Dockerfile`, the brain's server image, is the shape to copy.
 
 Keep the process up the way you keep any service up: a systemd unit, a compose service, a process manager. `bun` restarts in a second, and the URL and key stay.
 
@@ -121,7 +122,7 @@ Pull the checkout, install again in case the pins moved, and restart the process
 
 ```bash
 git pull
-(cd integrations && bun install)
+(cd integrations && bun install) && (cd rest-client && bun install --frozen-lockfile)
 PORT=8787 … bun --no-install recipes/editorial-policy/auditor/index.ts
 ```
 

@@ -4654,6 +4654,127 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   assert(lapsed.length === 0, `every refusal that stays still refuses a capture-only key: the actor and trust keys, client_key, source, type and the ticket keys (${lapsed.map(([m]) => Object.keys(m)[0]).join(", ") || `${stay.length} keys`})`);
 }
 
+console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD-3320 PR 3): it lists the window and its own key's earlier reports, asks the model, captures its report through capture_thought — kind audit_report, the brain key's own thought, trust agent — and pages Slack on a critical finding; its own reports are no corpus and the newest is the previous audit, another key's thought claiming the kind is audited and no prior; a dry run and a read endpoint key store nothing; a read brain key's capture is refused and said; findings are capped and fitted to capture's 32 KiB, the minor dropped first; a model's NUL is no refused capture; the fixed Referer; BRAIN_URL unset said");
+{
+  const ENDPOINT_KEY = "auditor-endpoint-raw";
+  const PEEK_KEY = "auditor-peek-raw";
+  const saved = { AUDITOR_ACCESS_KEYS: process.env.AUDITOR_ACCESS_KEYS, AUDITOR_ACCESS_KEY: process.env.AUDITOR_ACCESS_KEY, BRAIN_URL: process.env.BRAIN_URL, BRAIN_KEY: process.env.BRAIN_KEY, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN, SLACK_CAPTURE_CHANNEL: process.env.SLACK_CAPTURE_CHANNEL };
+  process.env.AUDITOR_ACCESS_KEYS = `cron:write:${hashKey(ENDPOINT_KEY)},peek:read:${hashKey(PEEK_KEY)}`;
+  delete process.env.AUDITOR_ACCESS_KEY;
+  process.env.SLACK_BOT_TOKEN = "stub-slack";
+  process.env.SLACK_CAPTURE_CHANNEL = "C0AUDIT";
+  process.env.BRAIN_URL = API;
+  process.env.BRAIN_KEY = KEYS.writer;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const auditor = (await import("../recipes/editorial-policy/auditor/index.ts")).default as { fetch: (r: Request) => Promise<Response> };
+  // The model and Slack, stubbed in front of the suite's own stub: what the model is asked, what it answers, what is posted.
+  const asked: { referer: string | null; user: string }[] = [];
+  const posted: { channel: string; text: string }[] = [];
+  let answer: unknown = { findings: [], slack_summary: "" };
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith("https://openrouter.ai/")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { messages: { content: string }[] };
+      asked.push({ referer: new Headers(init?.headers).get("http-referer"), user: body.messages[1]?.content ?? "" });
+      return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
+    }
+    if (url.startsWith("https://slack.com/")) {
+      posted.push(JSON.parse(String(init?.body ?? "{}")));
+      return Response.json({ ok: true });
+    }
+    return before(input as RequestInfo, init);
+  }) as typeof fetch;
+  const audit = async (body: Record<string, unknown>, key = ENDPOINT_KEY) => {
+    const r = await auditor.fetch(new Request("http://auditor.test/", { method: "POST", headers: { "x-brain-key": key, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const text = await r.text();
+    let json: Record<string, unknown> = {};
+    try { json = JSON.parse(text); } catch { json = { text }; }
+    return { status: r.status, body: json };
+  };
+  const metaOf = async (id: string) => ((await rest("GET", `/v1/thoughts/${id}`, undefined, KEYS.reader)).body as { metadata?: Record<string, unknown> }).metadata ?? {};
+  // The corpus block and the prior block of the model's prompt, apart.
+  const blocks = (user: string) => { const at = user.indexOf("# Last few audit reports"); return { corpus: user.slice(0, at), priors: user.slice(at) }; };
+  try {
+    const seen = await rest("POST", "/v1/thoughts", { content: "[34] the boiler was serviced on Tuesday" }, KEYS.writer);
+    const prior = await rest("POST", "/v1/thoughts", { content: "[34] an earlier brain audit, by the auditor's brain key", source: "auditor-function", metadata: { kind: "audit_report", finding_count: 0 } }, KEYS.writer);
+    const claimed = await rest("POST", "/v1/thoughts", { content: "[34] a thought another key says is an audit report", metadata: { kind: "audit_report" } }, KEYS.hook);
+    const [seenId, priorId, claimedId] = [seen, prior, claimed].map((r) => String(r.body.id));
+    answer = {
+      findings: [
+        { severity: "minor", category: "drift", rule_violated: "R4.1", thought_ids: [seenId], description: `a stray NUL${String.fromCharCode(0)} in the words`, suggested_remediation: "reword it" },
+        { severity: "critical", category: "contradiction", rule_violated: "R6.1", thought_ids: [seenId], description: "the boiler's service date disagrees", suggested_remediation: "check the invoice" },
+      ],
+      slack_summary: "*:mag: Brain audit — 1 critical, 0 moderate, 1 minor*",
+    };
+    const first = await audit({ days: 30, post_to_slack: true });
+    const firstId = String(first.body.stored_id);
+    assert(first.status === 200 && first.body.ok === true && UUID_RE.test(firstId) && first.body.finding_count === 2 && first.body.critical_count === 1 && first.body.posted_to_slack === true
+        && posted.length === 1 && posted[0].channel === "C0AUDIT",
+      `an audit through the REST core stores its report, answers its id and counts, and pages Slack once on a critical finding (${first.status} ${JSON.stringify(first.body).slice(0, 200)}; ${posted.length} post(s))`);
+    const prompt = blocks(asked.at(-1)?.user ?? "");
+    assert(asked.length === 1 && prompt.corpus.includes(`[id=${seenId},`) && prompt.corpus.includes(`[id=${claimedId},`) && !prompt.corpus.includes(`[id=${priorId},`)
+        && prompt.priors.includes(`[prior_audit id=${priorId},`) && !prompt.priors.includes(claimedId),
+      `the model reads the window's thought and another key's thought claiming the kind, not the auditor key's own earlier report, which it reads as the previous audit (${asked.length} call(s); seen ${prompt.corpus.includes(seenId)}, claimed ${prompt.corpus.includes(claimedId)}, prior in corpus ${prompt.corpus.includes(priorId)}, as prior ${prompt.priors.includes(priorId)})`);
+    assert(asked[0]?.referer === "https://github.com/NateBJones-Projects/OB1",
+      `the model call sends the fixed Referer (SMD-3875, held here since test-writes drives no writer: ${asked[0]?.referer === null ? "none" : asked[0]?.referer === "https://github.com/NateBJones-Projects/OB1" ? "fixed" : "another value, withheld"})`);
+    const m = await metaOf(firstId);
+    const findings = (m.findings ?? []) as { severity: string; description: string }[];
+    assert(m.kind === "audit_report" && m.type !== "audit_report" && m.source === "auditor-function" && m.actor_name === "writer" && m.trust === "agent" && m.previous_audit_id === priorId
+        && m.finding_count === 2 && m.critical_count === 1 && findings.length === 2 && findings[0].severity === "critical" && !findings.some((f) => f.description.includes(String.fromCharCode(0))),
+      `the report is the brain key's own thought: kind audit_report, source auditor-function, trust agent, the previous audit named, the findings the most severe first, a model's NUL dropped rather than the capture refused (${JSON.stringify({ kind: m.kind, source: m.source, actor: m.actor_name, trust: m.trust, previous: m.previous_audit_id === priorId, findings: findings.map((f) => f.severity) })})`);
+
+    // Again: the report just stored is the previous audit, and no corpus.
+    answer = { findings: [], slack_summary: "" };
+    const second = await audit({ days: 30, post_to_slack: true });
+    const again = blocks(asked.at(-1)?.user ?? "");
+    const m2 = await metaOf(String(second.body.stored_id));
+    assert(second.status === 200 && m2.previous_audit_id === firstId && !again.corpus.includes(`[id=${firstId},`) && again.priors.indexOf(firstId) >= 0 && again.priors.indexOf(firstId) < again.priors.indexOf(priorId) && posted.length === 1,
+      `a second audit names the first as its previous one, reads its own reports newest first and audits none of them, and pages no one with nothing critical (${second.status}; previous ${m2.previous_audit_id === firstId ? "the first" : String(m2.previous_audit_id)})`);
+
+    // A dry run, and a read endpoint key: nothing stored, no page; the read key's real run refused.
+    const askedBefore = asked.length;
+    const dry = await audit({ days: 30, dry_run: true }, PEEK_KEY);
+    const peek = await audit({ days: 30 }, PEEK_KEY);
+    assert(dry.status === 200 && dry.body.stored_id === null && dry.body.dry_run === true && asked.length === askedBefore + 1 && peek.status === 403 && posted.length === 1,
+      `a read endpoint key's dry run asks the model and stores nothing; its real run is refused (${dry.status} ${JSON.stringify(dry.body).slice(0, 120)}; ${peek.status})`);
+
+    // A read-scoped brain key: it lists, and its capture is refused and said.
+    process.env.BRAIN_KEY = KEYS.reader;
+    const readOnly = await audit({ days: 30 });
+    process.env.BRAIN_KEY = KEYS.writer;
+    assert(readOnly.status === 500 && /audit_report capture: HTTP 403/.test(String(readOnly.body.error)) && !String(readOnly.body.error).includes(KEYS.reader),
+      `with a read-scoped brain key the report's capture is refused, and the answer says so without the key (${readOnly.status} ${String(readOnly.body.error)})`);
+
+    // Findings capped at 40, the most severe first, and fitted to capture's 32 KiB: the minor dropped first, the counts kept whole.
+    const long = "a long finding about the corpus ".repeat(28);
+    answer = {
+      findings: [
+        ...Array.from({ length: 50 }, (_, i) => ({ severity: "minor", category: "gap", rule_violated: "R4.2", thought_ids: [seenId], description: `minor ${i}: ${long}`, suggested_remediation: "consolidate" })),
+        ...Array.from({ length: 10 }, (_, i) => ({ severity: "critical", category: "contradiction", rule_violated: "R6.1", thought_ids: [seenId], description: `critical ${i}: ${long}`, suggested_remediation: "resolve it" })),
+      ],
+      slack_summary: "",
+    };
+    const big = await audit({ days: 30, post_to_slack: false });
+    const mb = await metaOf(String(big.body.stored_id));
+    const kept = (mb.findings ?? []) as { severity: string }[];
+    assert(big.status === 200 && mb.finding_count === 40 && mb.critical_count === 10 && mb.minor_count === 30 && typeof mb.findings_omitted === "number" && (mb.findings_omitted as number) > 0
+        && kept.length + (mb.findings_omitted as number) === 40 && kept.filter((f) => f.severity === "critical").length === 10 && Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.entries(mb).filter(([k]) => ["kind", "generator", "policy_version", "generated_at", "audit_window_start", "audit_window_end", "audit_thought_count", "previous_audit_id", "finding_count", "critical_count", "moderate_count", "minor_count", "findings", "findings_omitted"].includes(k)))), "utf8") <= 32_768,
+      `60 findings are capped at the 40 most severe and fitted to capture's 32 KiB, the minor dropped first, the counts whole and findings_omitted saying how many went (${big.status}; ${mb.finding_count} counted, ${kept.length} kept, ${mb.findings_omitted} omitted, ${kept.filter((f) => f.severity === "critical").length} critical kept)`);
+
+    // BRAIN_URL unset: said, nothing asked.
+    delete process.env.BRAIN_URL;
+    const askedNow = asked.length;
+    const unset = await audit({ days: 30 });
+    process.env.BRAIN_URL = API;
+    assert(unset.status === 500 && /BRAIN_URL and BRAIN_KEY must be set/.test(String(unset.body.error)) && asked.length === askedNow,
+      `with BRAIN_URL unset the audit answers why and asks no model (${unset.status} ${String(unset.body.error)})`);
+  } finally {
+    globalThis.fetch = before;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

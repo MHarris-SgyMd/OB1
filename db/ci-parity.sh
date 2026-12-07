@@ -824,9 +824,10 @@ main() {
   run server-portable    test-embedding-dimensions.ts
   run compat/supabase-sql test-compat.ts
   # The vendored writers of a thought's content or vector (change 69), as CI's
-  # data-layer job runs them — last, since it applies vendored schemas to the
-  # shared database and drops them after. (The extension tools' suite,
-  # test-tools.ts, retired with the last extension server: SMD-2311.)
+  # data-layer job runs them: the files that cannot run, read (the last writer
+  # it drove, the auditor, is a REST client since SMD-3320 PR 3). (The
+  # extension tools' suite, test-tools.ts, retired with the last extension
+  # server: SMD-2311.)
   run integrations       test-writes.ts
 
   # Each pid cleared once waited, so a trap after cannot signal a reused one.

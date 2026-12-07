@@ -121,20 +121,19 @@ type Server = {
   /** The env names this server reads its keys from (the auditor has its own). */
   keys: string;
   legacy: string;
-  /** What SUPABASE_URL must look like: the SQL shim wants postgres:// (every server is on it since SMD-1798). */
+  /** The brain's REST core the server is pointed at (BRAIN_URL): the auditor is its client since SMD-3320 PR 3, where it
+   * reached Postgres through the SQL shim. Refused at once here, so a run past the gate fails fast, not a hang. */
   url: string;
   /** Where dry_run is said: a worker has one operation, gated by it (the body, the auditor's; the query was the consolidation workers'). */
   dryRun?: "query" | "body";
   /** What no configured key at all answers: 401 (the consolidation workers' 503 misconfigured left with them, SMD-3319). */
   unconfigured?: number;
 };
-const PG = "postgres://ob1:stub@stub.invalid:5432/ob1";
-/** For a server whose handler queries before it can answer: refused at once, no name to resolve. */
-const PG_REFUSED = "postgres://ob1:stub@127.0.0.1:1/ob1";
+/** A REST core that refuses at once, no name to resolve: where a server past its gate reaches the brain. */
+const REST_REFUSED = "http://127.0.0.1:1";
 const vendored = (file: string, kind: Kind, o: Partial<Server> = {}): Server =>
-  ({ file, kind, keys: "MCP_ACCESS_KEYS", legacy: "MCP_ACCESS_KEY", url: PG, ...o });
-// To add a server: one entry below — `url` PG_REFUSED when a handler queries
-// before it can answer (every server is on the SQL shim since SMD-1798; the
+  ({ file, kind, keys: "MCP_ACCESS_KEYS", legacy: "MCP_ACCESS_KEY", url: REST_REFUSED, ...o });
+// To add a server: one entry below (the last on the SQL shim, the auditor, is a REST client since SMD-3320 PR 3; the
 // HTTPS stubs supabase-js took went with it); a worker needs `dryRun` and
 // `unconfigured`. Then, as needed: a package.json of the server's own folder for a new npm package, with a
 // `bun install --frozen-lockfile` step for that folder in each brain-checks.yml job that runs
@@ -147,7 +146,7 @@ const SERVERS: Server[] = [
   // them, so the MCP kind retired with SMD-3747 (the guard below fails a vendored file that imports an MCP server
   // package or builds a transport).
   vendored("recipes/editorial-policy/auditor/index.ts", "worker",
-    { keys: "AUDITOR_ACCESS_KEYS", legacy: "AUDITOR_ACCESS_KEY", url: PG_REFUSED, dryRun: "body", unconfigured: 401 }),
+    { keys: "AUDITOR_ACCESS_KEYS", legacy: "AUDITOR_ACCESS_KEY", dryRun: "body", unconfigured: 401 }),
 ];
 
 // The webhook receiver, readwise-capture, is the readwise plugin's hook since SMD-2690: the brain serves it behind its
@@ -184,15 +183,15 @@ const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_share
 // SMD-3319). The servers read their access keys per request, so
 // they can be set and unset from here; the rest is read once, at import.
 for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY"]) delete process.env[name];
-process.env.SUPABASE_SERVICE_ROLE_KEY = "stub";
+process.env.BRAIN_KEY = "stub";
 process.env.MCP_ACCESS_KEYS = KEYS;
 try {
   for (const s of SERVERS) {
-    process.env.SUPABASE_URL = s.url;
+    process.env.BRAIN_URL = s.url;
     handlers.push(await importServer(s.file));
     assert(handlers.length === SERVERS.indexOf(s) + 1, `${s.file} imports as a module and exports default { fetch }`);
   }
-  process.env.SUPABASE_URL = PG;
+  process.env.BRAIN_URL = REST_REFUSED;
 } catch (e) {
   // A server that listens or connects at import, or reaches a `Deno` nothing installs, is a
   // counted failure with a tally, not a stack trace in place of one; nothing below could run.
@@ -222,8 +221,8 @@ function unhush() { if (--hushed === 0) Object.assign(console, CONSOLE); }
 async function request(s: Server, key: string | null, via: Via, also: Partial<Record<Via, string>>,
   init: { method: string; path: string; body?: unknown; rawBody?: string; accept?: boolean }): Promise<Reply> {
   const handler = handlers[SERVERS.indexOf(s)];
-  // Where createClient runs per request, the URL shape must be the one THIS server's client accepts.
-  process.env.SUPABASE_URL = s.url;
+  // The server reads BRAIN_URL per run: this server's.
+  process.env.BRAIN_URL = s.url;
   const headers: Record<string, string> = init.accept === false ? { "Content-Type": RPC["Content-Type"] } : { ...RPC };
   const query: string[] = [];
   const present = (form: Via, value: string) => {
@@ -340,8 +339,9 @@ for (const s of SERVERS.filter((s) => s.kind === "worker")) {
 // Everything above drove each server's `fetch` in this process. `bun <file>`
 // serves the same export: Bun starts the entry module's default export on
 // PORT (SMD-1799; until then compat/deno-on-bun.ts stood in for Deno's `serve`,
-// SMD-1480, FORK.md change 74). Each server on the SQL shim (which imports
-// `bun`) is started here as a child process: `bun <file>` with the
+// SMD-1480, FORK.md change 74). Each vendored server that authenticates
+// through `_shared/auth.ts` (the shim's servers until SMD-3320 PR 3 took the
+// last off it) is started here as a child process: `bun <file>` with the
 // environment its README documents, and PORT 0 and OB1_LISTEN_HOST 127.0.0.1 beside it,
 // the port read from Bun's start line and polled until the child answers on it; with
 // `--no-install` and no NODE_PATH, so a recipe or integration finds its packages
@@ -351,16 +351,16 @@ for (const s of SERVERS.filter((s) => s.kind === "worker")) {
 // worker dry-runs under one; each refuses a
 // wrong key; each is still running afterwards and not reached at a second loopback address; then stopped. (smart-ingest, on
 // its own compare of a single key, was started too until SMD-2690 made it a plugin.) Every file
-// in the tree that imports the shim and exports the entry shape is in the
+// in the tree that imports `_shared/auth.ts` and exports the entry shape is in the
 // list, or the guard below fails.
-console.log("\n[each server on the SQL shim starts under bun and answers over the port]");
+console.log("\n[each vendored server that authenticates starts under bun and answers over the port]");
 type Live = { file: string; env: Record<string, string>; probe: (base: string) => Promise<void> };
-const onShim = (file: string) => /["'][^"'\n]*compat\/supabase-sql\/index\.ts["']/.test(readFileSync(join(ROOT, file), "utf8"));
+const keyed = (file: string) => /["']\.\.\/_shared\/auth\.ts["']/.test(readFileSync(join(ROOT, file), "utf8"));
 const rpcHeaders = (key: string) => ({ ...RPC, "x-access-key": key });
 const LIVE: Live[] = [
-  ...SERVERS.filter((s) => onShim(s.file)).map((s): Live => ({
+  ...SERVERS.filter((s) => keyed(s.file)).map((s): Live => ({
     file: s.file,
-    env: { [s.keys]: KEYS, SUPABASE_URL: s.url },
+    env: { [s.keys]: KEYS, BRAIN_URL: s.url, BRAIN_KEY: "stub" },
     probe: async (base) => {
       const dry = s.dryRun === "body" ? { path: "/", body: JSON.stringify({ dry_run: true }) } : { path: "/?dry_run=true", body: undefined };
       const r = await parse(await fetch(base + dry.path, { method: "POST", headers: rpcHeaders(READ_KEY), body: dry.body }));
@@ -376,10 +376,10 @@ const LIVE: Live[] = [
 const ENTRY_SHAPE = /^export default \{\n  port: Number\(process\.env\.PORT \|\| 8000\),\n(  \.\.\.listenOn\(process\.env\.OB1_LISTEN_HOST\),\n)?  fetch: (?:app\.fetch|handler),\n\};\n/m;
 {
   const tails = [...new Bun.Glob("{extensions,recipes,integrations}/**/*.ts").scanSync({ cwd: ROOT })]
-    .filter((f) => !f.includes("node_modules") && onShim(f)).sort()
+    .filter((f) => !f.includes("node_modules") && keyed(f)).sort()
     .flatMap((f) => { const m = ENTRY_SHAPE.exec(readFileSync(join(ROOT, f), "utf8")); return m ? [{ f, held: m[1] !== undefined }] : []; });
   const inTree = tails.map((t) => t.f);
-  assert(inTree.join() === LIVE.map((l) => l.file).sort().join(), `every file that imports the shim and exports Bun's entry shape is started here, each by its entry in SERVERS above (${inTree.length}: ${inTree.join(", ")}; not started: ${inTree.filter((f) => !LIVE.some((l) => l.file === f)).join(", ") || "none"})`);
+  assert(inTree.join() === LIVE.map((l) => l.file).sort().join(), `every file that imports _shared/auth.ts and exports Bun's entry shape is started here, each by its entry in SERVERS above (${inTree.length}: ${inTree.join(", ")}; not started: ${inTree.filter((f) => !LIVE.some((l) => l.file === f)).join(", ") || "none"})`);
   const unheld = tails.filter((t) => !t.held).map((t) => t.f);
   assert(unheld.length === 0, `…and each spreads listenOn(process.env.OB1_LISTEN_HOST) between port and fetch (${unheld.join(", ") || "all do"})`);
 }
@@ -408,8 +408,7 @@ for (const live of LIVE) {
   // On 127.0.0.1, where it is dialled: on every address, macOS can give it a port another app holds on 127.0.0.1, which
   // then answers the poll (SMD-3323 PR 2b).
   const env: Record<string, string | undefined> = { ...process.env, PORT: "0", ...live.env, OB1_LISTEN_HOST: "127.0.0.1" };
-  // The READMEs say the Supabase key variables may be left unset with the shim (the credentials are in the
-  // URL); the process above set them, so they are removed here and the claim is what the start proves.
+  // The provider keys the process above may hold go: a server must start without them, as its README says.
   // A NODE_PATH from the shell goes too: an integration's packages resolve from the install above it, a recipe's
   // through the committed link, or not at all (SMD-1991).
   for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "NODE_PATH"]) delete env[name];
