@@ -276,15 +276,15 @@ export function digestSubject(content: string, keyName: string | undefined): Egr
 
 // ── The synthesis prompt (pure) ─────────────────────────────────────────────
 
-/**
- * A row's topics or tags as the prompt carries them: its first five, the strings among them, each cut to 60 characters
- * between code points. A caller's capture may hold any JSON under `tags` (SMD-4769), and an element went into the
- * prompt whole.
- */
-export const promptWords = (metadata: Record<string, unknown> | null | undefined, key: "topics" | "tags"): string[] => {
+/** A row's first five topics or tags, the strings among them: a caller's capture may hold any JSON there (SMD-4769). */
+const firstStrings = (metadata: Record<string, unknown> | null | undefined, key: "topics" | "tags"): string[] => {
   const v = metadata?.[key];
-  return Array.isArray(v) ? v.slice(0, 5).filter((x): x is string => typeof x === "string").map((x) => [...x].slice(0, 60).join("")) : [];
+  return Array.isArray(v) ? v.slice(0, 5).filter((x): x is string => typeof x === "string") : [];
 };
+
+/** A row's topics or tags as the prompt carries them: firstStrings, each cut to 60 characters between code points. */
+export const promptWords = (metadata: Record<string, unknown> | null | undefined, key: "topics" | "tags"): string[] =>
+  firstStrings(metadata, key).map((x) => [...x].slice(0, 60).join(""));
 
 /**
  * What the patterns judge of what the prompt carries: the text sent, the type, and the strings among the first five
@@ -292,10 +292,8 @@ export const promptWords = (metadata: Record<string, unknown> | null | undefined
  * prefix still went, as lint-sweep found (its review pass 5; SMD-4769 review pass 1); an element that is no string is
  * never sent, so it holds no row back (review pass 2).
  */
-export const judgedText = (r: Pick<DigestThought, "content" | "metadata">): string => {
-  const whole = (k: string) => (Array.isArray(r.metadata?.[k]) ? (r.metadata![k] as unknown[]).slice(0, 5).filter((x) => typeof x === "string") : []);
-  return [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(whole("topics")), JSON.stringify(whole("tags"))].join("\n");
-};
+export const judgedText = (r: Pick<DigestThought, "content" | "metadata">): string =>
+  [String(r.content ?? ""), JSON.stringify(r.metadata?.type ?? null), JSON.stringify(firstStrings(r.metadata, "topics")), JSON.stringify(firstStrings(r.metadata, "tags"))].join("\n");
 
 export function buildUserPrompt(thoughts: DigestThought[], startDate: Date, endDate: Date): string {
   const fmt = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });

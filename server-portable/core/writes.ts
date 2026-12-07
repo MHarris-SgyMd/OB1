@@ -85,10 +85,11 @@ function valueProblem(v: unknown, depth: number): MetadataProblem | null {
 
 /**
  * The refusal for a bad `metadata` argument, or null when it is clean (or absent). Checked before the model calls, as
- * the other shape refusals are. A key the brain reads (META_SCALAR_KEYS) is a string, number or boolean of at most
- * META_VALUE_MAX characters, and `kind` a word as a key is; any other key takes any JSON value within the depth, and the
- * whole within META_BYTES_MAX as JSON (SMD-4769: a REST client's structured report in one write). The bound is this
- * capture's: a write key's re-capture of a text merges these keys onto the row's (080), as it always has.
+ * the other shape refusals are. `kind` is a word as a key is; any other key the brain reads (META_SCALAR_KEYS) a
+ * string, number or boolean of at most META_VALUE_MAX UTF-16 units; any other key any JSON value within the depth, and
+ * the whole within META_BYTES_MAX bytes as compact UTF-8 JSON (SMD-4769: a REST client's structured report in one
+ * write). The bound is this capture's: a write key's re-capture of a text merges these keys onto the row's (080), as
+ * it always has.
  */
 function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean): Refusal | null {
   if (metadata === undefined) return null;

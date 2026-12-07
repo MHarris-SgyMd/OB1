@@ -190,9 +190,9 @@ export const TICKET_META_KEYS_TEXT = TICKET_META_KEYS.map((k) => `\`${k}\``).joi
 /**
  * The bounds a caller's `metadata` is held to (SMD-2014, widened by SMD-4769): here, beside the refusal that names them,
  * so its words need not load the write path. At most META_KEYS_MAX keys; a key the brain reads (META_SCALAR_KEYS) a
- * string, number or boolean of at most META_VALUE_MAX UTF-16 units; any other key any JSON value, nested at most
- * META_DEPTH_MAX arrays or objects deep; the whole at most META_BYTES_MAX bytes as compact UTF-8 JSON, each capture's (a write key's
- * re-capture merges its keys onto the row's, as 080 always has).
+ * string, number or boolean of at most META_VALUE_MAX UTF-16 units (`kind` a word as a key is); any other key any JSON
+ * value, nested at most META_DEPTH_MAX arrays or objects deep; the whole at most META_BYTES_MAX bytes as compact UTF-8
+ * JSON, each capture's (a write key's re-capture merges its keys onto the row's, as 080 always has).
  */
 export const META_VALUE_MAX = 200;
 export const META_KEYS_MAX = 32;
@@ -205,7 +205,10 @@ export const META_BYTES_MAX = 32_768;
  * extractor's. Each stays one value on one line.
  */
 export const META_SCALAR_KEYS = [...TICKET_META_KEYS, "sensitivity_tier", "project", "priority", "due_date", "confidence", "summary_model", "kind"] as const;
-/** The server's own keys a capture's metadata may not name, as the tool description lists them (core/writes.ts's RESERVED_META holds them; test-rest keeps the two alike). */
+/**
+ * The server's own keys a capture's metadata may not name, as the tool description lists them: core/writes.ts's
+ * RESERVED_META holds them, and test-rest keeps the two alike.
+ */
 export const RESERVED_META_TEXT = "`source` (use the `source` argument), the extractor's `type`, `type_raw`, `topics`, `people`, `action_items` and `dates_mentioned`, the actor's `actor_kind`, `actor_name` and `trust` (use the `trust` argument), `embedding_model`, `metadata_extraction_failed`, `evidence` (use append_thought_evidence) and `client_key` (use the `client_key` argument)";
 
 export type RefusalCode = Refusal["code"];
