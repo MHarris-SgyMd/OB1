@@ -5416,8 +5416,8 @@ each:
 
 A grant stays listed 30 days. A signed-out grant is listed 600 s after its
 sign-out, when the last access token issued under it has lapsed, and the
-others at once. Each is one line in the server's log, written as the grant
-ends, naming the grant's id, its client and the digest:
+others at once. Each is one line in the server's log, naming the grant's id,
+its client and the digest:
 
 ```text
 grant <id> of client "<client>" revoked on the operator's page of grants; listed as ended (digest <digest>)
@@ -5426,22 +5426,18 @@ grant <id> of client "<client>" ended by the server: a refresh token of it was u
 grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
 ```
 
-An end the server cannot place would say `ended by the server` and no more,
-and be listed at once: nothing makes one today. The operator GUI's own
-sign-outs are listed as any client's are. A grant that lapses at its 30 days
-is not listed, and neither is one ended before `auth` was rebuilt with the
-list, or while an older `auth` ran after that. No setting governs the list,
-and nothing asks it yet: the route the MCP server is to ask is not built.
+The operator GUI's own sign-outs are listed as any client's are. A grant that
+lapses at its 30 days is not listed, and neither is one ended while an `auth`
+built before the list ran. No setting governs the list, and nothing asks it
+yet: the route the MCP server is to ask is not built.
 
 If the list cannot be written as a grant ends (the store's disk full, or its
-file damaged), the grant is not ended, and the log says so with its id:
-`grant <id> was not ended: …`. The line comes after `request failed:` for
-your own revocation, which is answered 500 and has changed nothing, and after
-`server error:` for a client's sign-out or an end of the server's own. In
-that second case the grant's refresh tokens are gone by then and its row is
-still on the page of grants, and a client that signs out again is answered as
-done. Once the store can be written, revoke that grant on the page of grants,
-which lists it.
+file damaged), the log says so with the grant's id: `grant <id> was not
+ended: …`. Your own revocation is then answered 500 and has changed nothing.
+A client's sign-out, or an end of the server's own, leaves the grant's row on
+the page of grants with its refresh tokens gone, and a client that signs out
+again is answered as done. Once the store can be written, revoke that grant
+on the page of grants, which lists it.
 
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
@@ -5724,7 +5720,8 @@ compose up -d --wait --no-deps auth
 A restored store brings back every grant and refresh token as it was when
 the copy was taken, including any revoked since. The list of ended grants is
 in the same file and comes back as it was then too: a grant ended since the
-copy is live again, and not listed. After a compromise, remove
+copy is live again, and not listed, and a grant made since the copy is gone,
+and not listed either. After a compromise, remove
 every `OB1_AUTH_*` line from `deploy/.env` but `OB1_AUTH_TIERS` and
 `OB1_AUTH_SERVICES` (the signing key, the cookie keys, the password, its hash
 and the client secrets; a kept password would be hashed again as it was),

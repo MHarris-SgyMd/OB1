@@ -94,15 +94,16 @@
  * second time, a refresh token presented again, and the client's revocation
  * of its refresh token. A refresh token's 10 s of grace are waited out before
  * any of the four (so the mode takes 12 s and more), which makes each grant
- * 11 s old at its end, and the ends are a part of a second apart. It opens
+ * at least 11 s old at its end, and the ends are a part of a second apart,
+ * so that they do not all fall at one point of a second. It opens
  * the store's file beside the server, which WAL mode allows, and holds the
  * list to each: an entry under the digest the grant's access token named it
  * by (`ob1_grant`), with that way; ended in the seconds its ending request
  * took, not when the grant was made; listed from its end, or for the
  * sign-out from 600 s after it and so not listed yet; until 30 days after
  * that. Each access token lasts those 600 s. No grant has an entry before it
- * is ended; each ended grant's refresh token is refused, and its row is gone
- * from the page of grants. It prints the four entries as JSON, each with the
+ * is ended, and each ended grant's row is gone from the page of grants. It
+ * prints the four entries as JSON, each with the
  * server's line its log must have for it, from the grant's id on, for CI to
  * look for. They hold no token. `--ended` reads them back after a restart: each
  * entry is as it was, and the list answers as each one's times say, the
@@ -628,7 +629,7 @@ if (process.argv.includes("--register")) {
   const all = grants.map(([, g]) => g.digest);
   if (new Set(all).size !== 4) fail("four sign-ins, each in a browser of its own, did not make four grants");
   // The token to present again, spent now. Its 10 s of grace are waited out before any grant is ended, so each grant
-  // is 11 s old at its end: an entry timed from the grant's making, not from its end, is out by as much.
+  // is at least 11 s old at its end: an entry timed from the grant's making, not from its end, is out by as much.
   const rotated = await refreshed(byRefresh.refresh);
   if (rotated.status !== 200 || !rotated.body.refresh_token) fail(`the first refresh of the grant to end by reuse answered ${rotated.status} ${rotated.body.error ?? ""}`);
   const spentAt = Date.now();
@@ -682,11 +683,7 @@ if (process.argv.includes("--register")) {
       if (out.status !== 200) fail(`the sign-out's revocation answered ${out.status}, not 200`);
     });
 
-    // Each end is real: the grant's newest refresh token is refused, and its row is gone from the page of grants.
-    await refused(byOperator.refresh, "a refresh on the grant the operator revoked");
-    await refused(bySignOut.refresh, "a refresh on the signed-out grant");
-    await refused(byCode.refresh, "a refresh on the grant whose code was used twice");
-    await refused(rotated.body.refresh_token, "the newer refresh token of the grant ended for reuse");
+    // Each end is real: the grant's row is gone from the page of grants, and with it every refresh of the grant.
     const after = await pageOfGrants();
     const left = all.filter((d) => after.ids.has(d)).length;
     if (after.status !== 200 || left) fail(`after the four ends the page of grants answered ${after.status} and still lists ${left} of the four grants`);

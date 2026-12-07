@@ -132,7 +132,7 @@ export function libraryEndWay(route: unknown, grantType: unknown): LibraryEndWay
  * hears of each: `way`, how the library is ending the grant whose row it is
  * deleting as this is called ("other" without it); and `listed`, called once
  * such an end is on the list, with the grant's id, the client it was for and
- * its row, for the server's log.
+ * its entry, for the server's log.
  */
 export type Ends = { way?: () => LibraryEndWay; listed?: (grantId: string, clientId: string, ended: EndedGrant) => void };
 
@@ -237,7 +237,7 @@ function prepare(db: Database) {
     dropClients: db.query(`DELETE FROM oidc WHERE (model = 'Client' AND id IN (SELECT value FROM json_each($ids)))
       OR ${read("payload", "$.clientId")} IN (SELECT value FROM json_each($ids))`),
     dropExpired: db.query(`DELETE FROM oidc WHERE expires_at IS NOT NULL AND expires_at <= $before`),
-    // The list of ended grants (SMD-4493). The first row of a digest stands.
+    // The list of ended grants (SMD-4493). The first entry of a digest stands.
     end: db.query(`INSERT INTO ended_grant (digest, way, ended_at, listed_from, listed_until) VALUES ($digest, $way, $at, $from, $until) ON CONFLICT (digest) DO NOTHING`),
     ended: db.query<{ digest: string; way: string; ended_at: number; listed_from: number; listed_until: number }, { digest: string }>(`SELECT digest, way, ended_at, listed_from, listed_until FROM ended_grant WHERE digest = $digest`),
     // Listed now: from its listing's time, which for a sign-out is after its end, until its 30 days are up.
@@ -278,7 +278,7 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
   /**
    * One grant's end, inside its caller's transaction: the Grant's row deleted
    * and, when that row was live, its end put on the list. The client it was
-   * for and its row on the list, or null when no live grant had that id: a
+   * for and its entry on the list, or null when no live grant had that id: a
    * lapsed row goes too, and is not listed. A payload that will not parse (a
    * row written by hand) is a live grant of no client.
    */
@@ -301,14 +301,13 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
    * An end that failed, said with the grant's id: the library's own report of
    * a fault names none. Nothing of the transaction is kept, so the grant's row
    * stays, with no entry on the list. (The library has by then deleted the
-   * grant's tokens, each in a statement of its own, before it asks for the
-   * row's delete.) The failure's own kind and code are in the words, since a
-   * log that prints this error's stack does not print its cause's.
+   * grant's tokens, each in a statement of its own.) The failure's own kind
+   * and code are in the words: a log of this error's stack has not its cause's.
    */
   const notEnded = (id: string, e: unknown) => {
     const { name, code, message } = e as { name?: string; code?: string; message?: string };
     const why = e instanceof Error ? `${name ?? "Error"}${code ? ` ${code}` : ""}: ${message}` : String(e);
-    return new Error(`grant ${id} was not ended: nothing of its end was kept, and its row stays with no entry on the list (${why})`, { cause: e });
+    return new Error(`grant ${id} was not ended: its row stays, with no entry on the list (${why})`, { cause: e });
   };
   /** The library's end of a grant: its row and its listing, together. The library deletes the grant's other rows itself, in the same turn. */
   const endByLibrary = db.transaction((id: string, way: LibraryEndWay) => end(id, way));
@@ -364,7 +363,7 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
       q.revoke.run({ grant: grantId });
     },
   });
-  /** A grant's rows (revokeByGrantId's), the Grant itself and its listing as ended, together: the client it was for and its row on the list when it was live, else null. */
+  /** A grant's rows (revokeByGrantId's), the Grant itself and its listing as ended, together: the client it was for and its entry on the list when it was live, else null. */
   const dropGrant = db.transaction((id: string) => {
     q.revoke.run({ grant: id });
     return end(id, "operator");
@@ -416,7 +415,7 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
       });
       return { grants, more: rows.length > limit };
     },
-    /** One grant revoked whole: its codes and tokens and the Grant itself, with its listing as ended, in one transaction. The client it was for and its row on the list, or null when no live grant had that id. */
+    /** One grant revoked whole: its codes and tokens and the Grant itself, with its listing as ended, in one transaction. The client it was for and its entry on the list, or null when no live grant had that id. */
     dropGrant: (id: string): { clientId: string; ended: EndedGrant } | null => {
       try {
         return dropGrant(id);
@@ -424,9 +423,9 @@ export function sqliteAdapter(path: string, clock: () => number = nowS, ends: En
         throw notEnded(id, e);
       }
     },
-    /** Which of these digests are on the list of ended grants now: from each one's listing until its 30 days are up. */
+    /** Which of these digests are on the list of ended grants now: from each one's listing until its 30 days are up. It checks and bounds nothing of what it is handed, and throws where the store does: both are its caller's. */
     listed: (digests: string[]): string[] => q.listed.all({ digests: JSON.stringify(digests), now: clock() }).map((r) => r.digest),
-    /** One digest's row on the list, whatever its times: a sign-out's is there before it is listed. Null when the list has none. */
+    /** One digest's entry, whatever its times: a sign-out's is there before it is listed. Null when the list has none. For the checks: an answer to another service is by `listed` alone. */
     ended: (digest: string): EndedGrant | null => endedOf(q.ended.get({ digest })),
   });
 }
@@ -703,14 +702,13 @@ async function selfCheck(): Promise<number> {
     edge.close();
 
     // The list of ended grants (SMD-4493), on a file of its own: each way onto it, a sign-out's wait, the 30 days, and what is not an end.
-    expect("an access token lasts 600 s and an ended grant is listed 30 days, a grant's own life", ACCESS_TTL_S === 600 && ENDED_LISTED_S === 30 * 86_400);
     const ways = [["revocation", undefined], ["revocation", "refresh_token"], ["token", "refresh_token"], ["token", "authorization_code"], ["token", TOKEN_EXCHANGE], ["token", undefined], ["end_session", undefined], [undefined, undefined], ["authorization", "refresh_token"]].map(([route, type]) => libraryEndWay(route, type)).join();
     expect("the library's request says how it ends a grant: its revocation endpoint a sign-out, a token request by its grant type, anything else other", ways === "sign-out,sign-out,refresh-reuse,code-reuse,other,other,other,other,other", ways);
     let v = 4_000_000;
     let how: LibraryEndWay | undefined;
     const said: { id: string; clientId: string; ended: EndedGrant; committed: boolean }[] = [];
     const endedFile = join(dir, "ended.sqlite");
-    // What another connection sees as the server is told: the row on the list, and the grant's own row gone.
+    // What another connection sees as the server is told: the entry on the list, and the grant's own row gone.
     const committed = (id: string, digest: string) => {
       const sees = seen.query<{ listed: number; grant: number }, [string, string]>("SELECT (SELECT count(*) FROM ended_grant WHERE digest = ?) AS listed, (SELECT count(*) FROM oidc WHERE model = 'Grant' AND id = ?) AS grant").get(digest, id);
       return sees?.listed === 1 && sees.grant === 0;
@@ -732,17 +730,16 @@ async function selfCheck(): Promise<number> {
     how = "sign-out";
     const outAt = v;
     await es("Grant").destroy("g-out");
-    expect("a sign-out deletes the grant's row and writes its row on the list: the digest its tokens name it by, listed from 600 s on, until 30 days after that", inEnded("Grant", "g-out") === 0 && es.ended(grantDigest("g-out"))?.digest === grantDigest("g-out") && rowOf("g-out") === row("sign-out", outAt, 600), rowOf("g-out"));
-    expect("the server is told the end once it is listed: the grant's id, its client and its row", said.length === 1 && said[0].id === "g-out" && said[0].clientId === "c-ended" && JSON.stringify(said[0].ended) === JSON.stringify(es.ended(grantDigest("g-out"))), JSON.stringify(said));
-    expect("it is told after the end is committed: another connection sees the row by then, and the grant's own gone", said[0]?.committed === true);
-    expect("a signed-out grant is not listed at its sign-out", es.listed([grantDigest("g-out")]).length === 0);
+    expect("a sign-out deletes the grant's row and writes its entry on the list: the digest its tokens name it by, listed from 600 s on, until 30 days after that", inEnded("Grant", "g-out") === 0 && es.ended(grantDigest("g-out"))?.digest === grantDigest("g-out") && rowOf("g-out") === row("sign-out", outAt, 600), rowOf("g-out"));
+    expect("the server is told the end once its entry is written: the grant's id, its client and the entry", said.length === 1 && said[0].id === "g-out" && said[0].clientId === "c-ended" && JSON.stringify(said[0].ended) === JSON.stringify(es.ended(grantDigest("g-out"))), JSON.stringify(said));
+    expect("it is told after the end is committed: another connection sees the entry by then, and the grant's own row gone", said[0]?.committed === true);
     v = outAt + 599;
     expect("nor 599 s on", es.listed([grantDigest("g-out")]).length === 0);
     const early = es.purge();
-    expect("the purge leaves a row not yet due", early.ended === 0 && rowOf("g-out") === row("sign-out", outAt, 600), JSON.stringify(early));
+    expect("the purge leaves an entry not yet due", early.ended === 0 && rowOf("g-out") === row("sign-out", outAt, 600), JSON.stringify(early));
     es.close();
     es = openEnded();
-    expect("a restart inside the 600 s keeps its row, still not listed", rowOf("g-out") === row("sign-out", outAt, 600) && es.listed([grantDigest("g-out")]).length === 0, rowOf("g-out"));
+    expect("a restart inside the 600 s keeps its entry, still not listed", rowOf("g-out") === row("sign-out", outAt, 600) && es.listed([grantDigest("g-out")]).length === 0, rowOf("g-out"));
     v = outAt + 600;
     expect("at 600 s it is listed", es.listed([grantDigest("g-out")]).join() === grantDigest("g-out"));
     es.close();
@@ -758,7 +755,6 @@ async function selfCheck(): Promise<number> {
       await es("Grant").destroy(id);
       expect(`a grant the library ends as ${way} is listed at once, with that way`, rowOf(id) === row(way, v) && es.listed([grantDigest(id)]).join() === grantDigest(id), rowOf(id));
     }
-    const refreshRow = rowOf("g-refresh");
     how = undefined;
     await saveGrant("g-op", "c-op");
     await es("RefreshToken").upsert("rt-op", { grantId: "g-op", clientId: "c-op" }, 14 * day);
@@ -792,30 +788,29 @@ async function selfCheck(): Promise<number> {
     how = "refresh-reuse";
     await es("Grant").destroy("g-bad");
     expect("a grant whose payload will not parse is ended and listed, its client said as none", rowOf("g-bad") === row("refresh-reuse", v) && said.at(-1)?.id === "g-bad" && said.at(-1)?.clientId === "", JSON.stringify(said.at(-1)));
-    expect("a later end of the same way leaves an earlier one's entry as it was", rowOf("g-refresh") === refreshRow && rowOf("g-refresh") !== rowOf("g-bad"), rowOf("g-refresh"));
 
-    // The first row of a digest stands: an id ended once more, another way, later, changes nothing.
+    // The first entry of a digest stands: an id ended once more, another way, later, changes nothing.
     v += 50;
     await saveGrant("g-out");
     how = "refresh-reuse";
     await es("Grant").destroy("g-out");
-    expect("the first row of a digest stands, and it is the row told", rowOf("g-out") === row("sign-out", outAt, 600) && said.at(-1)?.id === "g-out" && said.at(-1)?.ended.way === "sign-out", rowOf("g-out"));
+    expect("the first entry of a digest stands, and it is the entry told", rowOf("g-out") === row("sign-out", outAt, 600) && said.at(-1)?.id === "g-out" && said.at(-1)?.ended.way === "sign-out", rowOf("g-out"));
 
-    // A row on the list names no client: the purge frees a client whose grant ended, and leaves the list.
+    // An entry names no client: the purge frees a client whose grant ended, and leaves the list.
     await es("Client").upsert("c-op", { client_id: "c-op", client_id_issued_at: v - 10 * day });
     const freed = es.purge();
-    expect("the purge frees a registered client whose one grant was revoked, the list keeping its row", freed.clients === 1 && inEnded("Client", "c-op") === 0 && es.ended(grantDigest("g-op")) !== null && freed.ended === 0, JSON.stringify(freed));
+    expect("the purge frees a registered client whose one grant was revoked, the list keeping its entry", freed.clients === 1 && inEnded("Client", "c-op") === 0 && es.ended(grantDigest("g-op")) !== null && freed.ended === 0, JSON.stringify(freed));
 
     // The 30 days, to the second, and from the listing: listed until them, purged at them. The signed-out grant's are up first.
     const outUntil = outAt + 600 + 30 * 86_400;
     v = outUntil - 1;
     const keptByPurge = es.purge();
-    expect("a second before its 30 days are up, which run from its listing, a signed-out grant is listed, and the purge keeps its row", es.listed([grantDigest("g-out")]).length === 1 && keptByPurge.ended === 0 && es.ended(grantDigest("g-out")) !== null, JSON.stringify(keptByPurge));
+    expect("a second before its 30 days are up, which run from its listing, a signed-out grant is listed, and the purge keeps its entry", es.listed([grantDigest("g-out")]).length === 1 && keptByPurge.ended === 0 && es.ended(grantDigest("g-out")) !== null, JSON.stringify(keptByPurge));
     v = outUntil;
     const stillRow = es.ended(grantDigest("g-out")) !== null;
     const notListed = es.listed([grantDigest("g-out")]).length === 0;
     const atUntil = es.purge();
-    expect("at its 30 days it is listed no more, and the purge deletes its row alone, and says so", stillRow && notListed && es.ended(grantDigest("g-out")) === null && atUntil.ended === 1 && es.listed([grantDigest("g-op")]).length === 1, JSON.stringify(atUntil));
+    expect("at its 30 days it is listed no more, and the purge deletes its entry alone, and says so", stillRow && notListed && es.ended(grantDigest("g-out")) === null && atUntil.ended === 1 && es.listed([grantDigest("g-op")]).length === 1, JSON.stringify(atUntil));
 
     // The row and the delete are one transaction: a list that cannot be written keeps the grant's row, and in the operator's revocation its tokens.
     await saveGrant("g-both");

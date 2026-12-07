@@ -122,7 +122,7 @@ import { configFromEnv, type Config } from "./config.ts";
 import { ACCESS_TOKEN_TYPE, ACCESS_TTL_S, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
 import { Bucket, clientAddress, clientIdOf, clientKey, countsAgainstClient, retryAfter, SIGN_IN_RATE, SignInBackoff, TOKEN_FAILURES, TOKEN_PATH, Tries, TRIES_PER_SIGN_IN, trustedProxy, WindowLimit } from "./limits.ts";
 import { REGISTRATION_PATH, REGISTRATION_TIMEOUT_MS, RegistrationGate } from "./registration.ts";
-import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient, printable } from "./admin.ts";
+import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient } from "./admin.ts";
 import { CLOCK_TOLERANCE, libraryEndWay, sqliteAdapter, type EndedGrant, type EndWay } from "./store.ts";
 import { guard, say, serve, targetOf, whyOf } from "./target.ts";
 
@@ -150,6 +150,14 @@ try {
 }
 const L = C.layout;
 
+/**
+ * A client's id as a log line carries it, by what the server checked (review
+ * pass 2 of SMD-3307). A metadata document's id is the client's own URL,
+ * which the library takes with a NEL, a C1 control or a bidirectional one in
+ * it: everything outside printable ASCII is written as an escape (its review
+ * pass 3).
+ */
+const printable = (id: string) => JSON.stringify(id).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 /** How each way a grant ends is said in the log (store.ts EndWay). */
 const ENDED_BY: Record<EndWay, string> = {
   operator: "revoked on the operator's page of grants",
