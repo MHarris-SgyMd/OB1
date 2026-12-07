@@ -4620,9 +4620,11 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   const longProject = (await refused({ project: "p".repeat(201) })) as { length?: number };
   assert(many.count === 33 && longProject.length === 201, `too_many_keys says its count and value_too_long its length (${JSON.stringify(many)} | ${JSON.stringify(longProject)})`);
   // Every key the brain reads refuses a list from a write key too, the ticket keys among them (review pass 2: a capture-only key never reached their check).
-  const listed = await Promise.all(META_SCALAR_KEYS.map((k) => refused({ [k]: ["x"] }, KEYS.writer)));
-  const loose = META_SCALAR_KEYS.filter((k, i) => listed[i].problem !== "bad_value" || listed[i].key !== k);
-  assert(loose.length === 0, `every key the brain reads refuses a list, from a write key too (${loose.join(", ") || `${META_SCALAR_KEYS.length} keys`})`);
+  // The keys named here, not read from the code's list, so a key dropped from it fails this row (review pass 2's mutant).
+  const readKeys = ["issue", "ticket", "status", "status_type", "linear_updated_at", "sensitivity_tier", "project", "priority", "due_date", "confidence", "summary_model", "kind"];
+  const listed = await Promise.all(readKeys.map((k) => refused({ [k]: ["x"] }, KEYS.writer)));
+  const loose = readKeys.filter((k, i) => listed[i].problem !== "bad_value" || listed[i].key !== k);
+  assert(loose.length === 0 && same([...readKeys].sort(), [...META_SCALAR_KEYS].sort()), `every key the brain reads refuses a list, from a write key too, and the code's list is these twelve (${loose.join(", ") || `${readKeys.length} keys`})`);
   // A number JSON cannot carry: 1e400 parses to Infinity, which would be stored as null (a raw body: JSON.stringify writes null).
   const huge = await fetch(`${API}/v1/thoughts`, { method: "POST", headers: { "x-brain-key": KEYS.hook, "content-type": "application/json" }, body: '{"content": "[33] a refused capture", "metadata": {"score": 1e400}}' });
   const hugeBody = await huge.json() as { code?: string; problem?: string; key?: string };
