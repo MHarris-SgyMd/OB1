@@ -35,7 +35,8 @@ import { hashKey } from "./auth.ts";
 const { assert, report } = createAssert();
 
 // Seed env before importing: the module itself no longer reads it at import
-// time, but the first request will (initEnv reads process.env, nothing on the request).
+// time, but the first request will (initEnv reads process.env, not the
+// request).
 // No store configuration, on purpose (change 97, SMD-1797): nothing below calls
 // a tool, so the server never builds a store — [14] exercises the factory
 // directly — and a section that did reach one would surface the SQL store's
@@ -219,8 +220,9 @@ console.log("\n[2] Runtime neutrality");
     assert(!/\bBun\./.test(text), `${file}: no Bun.* references`);
     assert(!/jsr:/.test(text), `${file}: no jsr: imports`);
   }
-  // initEnv's refusal of a bad OB1_TIER is held by what it does, in [16a]
-  // (SMD-4739): a row here read root.ts's text, and passed with the throw deleted.
+  // initEnv's refusal of a bad OB1_TIER is held in [16a], by what it does
+  // (SMD-4739): a row here read root.ts's text, and passed with the throw
+  // deleted.
 }
 
 console.log("\n[3] CORS preflight");
@@ -3061,12 +3063,11 @@ console.log("\n[16a] tierProblem validates OB1_TIER at the boundary initEnv and 
   const msg = tierProblem("prod") ?? "";
   assert(msg.includes("prod") && msg.includes("stable, canary, working") && /045|query_log/.test(msg), "the message names the bad value, the allowed set, and why it matters (the silent drop)");
 
-  // initEnv by what it does (SMD-4739): a fresh process root for each case, as
-  // [15] makes one, since a root seeds its env once. initEnv is the in-process
-  // guard (a direct `bun api.ts` runs no preflight): a bad OB1_TIER throws at the
-  // env-freeze boundary, before ENV is assigned, so every call refuses it, not
-  // only the first, and it never reaches the best-effort log write that would
-  // silently drop every query_log row (SMD-1953).
+  // initEnv by what it does (SMD-4739): a fresh process root for each case,
+  // as [15] makes one, since a root seeds its env once. initEnv is the
+  // in-process guard (a direct `bun api.ts` runs no preflight): a bad
+  // OB1_TIER throws at the env-freeze boundary, before ENV is assigned, so
+  // every call refuses it, not only the first.
   type FreshRoot = { initEnv: () => void; env: () => Record<string, unknown> };
   const freshRoot = async (tag: string): Promise<FreshRoot> => {
     const specifier = `./root.ts?init-env-${tag}`; // a variable, so tsc does not try to resolve the query string as a module
@@ -3074,7 +3075,8 @@ console.log("\n[16a] tierProblem validates OB1_TIER at the boundary initEnv and 
   };
   const threw = (f: () => unknown): string | null => { try { f(); return null; } catch (e) { return String((e as Error).message); } };
   const savedTier = process.env.OB1_TIER;
-  // Outside the OB1_ prefix, so a trim of the OB1_ knobs alone fails the row: MCP_ACCESS_KEYS and the provider keys are SMD-1843's case.
+  // Outside the OB1_ prefix, so a trim of the OB1_ knobs alone fails the row:
+  // MCP_ACCESS_KEYS and the provider keys are SMD-1843's case.
   const PROBE = "SMD4739_PROBE";
   try {
     process.env.OB1_TIER = "Stable";
@@ -3088,12 +3090,12 @@ console.log("\n[16a] tierProblem validates OB1_TIER at the boundary initEnv and 
     const good = await freshRoot("trimmed");
     const snapshot = () => JSON.stringify(Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
     const before = snapshot();
-    // Each call caught, so a tier read untrimmed fails this row, not the suite.
+    // Each call caught, and env() read only once a seed succeeded (unseeded,
+    // it throws): a tier read untrimmed fails this row, not the suite.
     const seedFailed = threw(() => good.initEnv());
     const seeded = seedFailed ?? { tier: good.env().OB1_TIER, probe: good.env()[PROBE], untouched: snapshot() === before };
     process.env[PROBE] = "changed";
     const againFailed = seedFailed ?? threw(() => good.initEnv());
-    // env() is read only once a seed succeeded: unseeded, it throws, and the row would take the suite with it.
     const after = seedFailed === null && againFailed === null ? good.env()[PROBE] : null;
     assert(seedFailed === null && againFailed === null && typeof seeded === "object" && seeded.tier === "canary" && seeded.probe === "padded" && seeded.untouched && after === "padded",
       `initEnv trims every value it reads from process.env, leaves every key of process.env as it was, and keeps what it read: a later change is not seen (${JSON.stringify(seeded)}, then ${JSON.stringify(after)})`);
