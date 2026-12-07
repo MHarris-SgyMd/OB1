@@ -19,8 +19,8 @@ const passMs = process.env.OB1_TEST_LISTEN_PASS_MS;
 const TEN_SECONDS = "export const LISTEN_PASS_DEADLINE_MS = 10_000;";
 const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
 // …and the metric reader's shortest interval (otel-setup.ts), a second as it comes, so that a row waiting on the
-// exports waits a few of the suite's intervals and not a few seconds (SMD-4715). The entry's OTEL_METRIC_EXPORT_INTERVAL
-// still names the interval, held to this floor.
+// exports waits a few of the suite's intervals and not a few seconds (SMD-4715). The entry's
+// OTEL_METRIC_EXPORT_INTERVAL still names the interval, held to this floor.
 const FLOOR = "export const MIN_METRIC_EXPORT_INTERVAL_MS = 1_000;";
 const floorMs = process.env.OB1_TEST_METRIC_FLOOR_MS;
 /** A suite's time in whole milliseconds that a timer takes, or a throw that names the variable. */
