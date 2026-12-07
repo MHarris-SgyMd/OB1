@@ -15,6 +15,11 @@ COPY jev/package.json jev/bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 FROM oven/bun:1.4.3-slim
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): server-portable/jev-contract.ts has no node_modules
+# directory above it here, so Bun would fetch from npm a package it came to
+# import. The healthcheck's `bun -e` runs under it too.
+ENV BUN_OPTIONS=--no-install
 WORKDIR /app/jev
 ENV NODE_ENV=production JEV_HOST=0.0.0.0 JEV_PORT=8020 JEV_MODEL_DIR=/models
 COPY --from=deps /app/jev/node_modules ./node_modules

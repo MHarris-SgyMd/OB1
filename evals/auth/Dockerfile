@@ -11,6 +11,11 @@ COPY evals/auth/package.json evals/auth/bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): deploy/auth/'s three modules have no node_modules
+# directory above them here, so Bun would fetch from npm a package one of them
+# came to import. The build's resolve step below runs under it too.
+ENV BUN_OPTIONS=--no-install
 WORKDIR /app/evals/auth
 ENV NODE_ENV=production
 COPY --from=deps /app/evals/auth/node_modules ./node_modules
