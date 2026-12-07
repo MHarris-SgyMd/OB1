@@ -71,6 +71,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { commandLine } from "./cli.ts";
+import { nearestRank } from "./bench-common.ts";
 import { createEmbedder, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { extractMetadata, metadataRefused, metadataUnavailable } from "../server-portable/metadata.ts";
 import { INGESTED_NOTICE, renderCapture } from "../server-portable/render.ts";
@@ -154,15 +155,9 @@ export function isRunProbe(text: string, label: string, since: number): boolean 
   return m !== null && Date.parse(m[1]) >= since;
 }
 
-/** p-th percentile by nearest rank; NaN for no samples. */
-export function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) return NaN;
-  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
-}
-
 /** The p95 a summary prints: only from 20 samples up, below which nearest rank makes it the slowest call. */
 export function shownP95(sorted: number[]): number {
-  return sorted.length >= 20 ? percentile(sorted, 95) : NaN;
+  return sorted.length >= 20 ? nearestRank(sorted, 95) : NaN;
 }
 
 /**
@@ -580,7 +575,7 @@ async function main(): Promise<void> {
       const mine = samples.filter((s) => s.kind === kind);
       const ok = mine.filter((s) => s.ok).map((s) => s.ms).sort((a, b) => a - b);
       const f = (v: number) => (Number.isNaN(v) ? "-" : Math.round(v).toString()).padStart(8);
-      console.log(`  ${kind.padEnd(16)}${String(mine.length).padStart(3)}  ${String(ok.length).padStart(3)} ${f(percentile(ok, 50))} ${f(percentile(ok, 90))} ${f(shownP95(ok))} ${f(ok[ok.length - 1] ?? NaN)}`);
+      console.log(`  ${kind.padEnd(16)}${String(mine.length).padStart(3)}  ${String(ok.length).padStart(3)} ${f(nearestRank(ok, 50))} ${f(nearestRank(ok, 90))} ${f(shownP95(ok))} ${f(ok[ok.length - 1] ?? NaN)}`);
     }
     const failed = samples.filter((s) => !s.ok);
     if (failed.length) console.log(`  failures: ${failed.map((s) => `${s.kind}#${s.i} ${s.status ?? ""} ${s.error ?? ""}`.trim()).join("; ")}`);
@@ -673,10 +668,10 @@ export function selfCheck(): number {
   }
 
   // Percentiles by nearest rank, and the p95 a summary prints.
-  ok(Number.isNaN(percentile([], 50)), "no samples: NaN");
-  ok(percentile([5], 95) === 5, "one sample is every percentile");
+  ok(Number.isNaN(nearestRank([], 50)), "no samples: NaN");
+  ok(nearestRank([5], 95) === 5, "one sample is every percentile");
   const twelve = Array.from({ length: 12 }, (_, i) => i + 1);
-  ok(percentile(twelve, 95) === 12 && percentile(twelve, 50) === 6, "n=12: p95 is the slowest call, p50 the 6th");
+  ok(nearestRank(twelve, 95) === 12 && nearestRank(twelve, 50) === 6, "n=12: p95 is the slowest call, p50 the 6th");
   const nineteen = Array.from({ length: 19 }, (_, i) => i + 1);
   const twenty = Array.from({ length: 20 }, (_, i) => i + 1);
   ok(Number.isNaN(shownP95(nineteen)) && shownP95(twenty) === 19, "p95 is printed from 20 samples up: n=19 none, n=20 the 19th");
