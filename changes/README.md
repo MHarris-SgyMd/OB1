@@ -126,11 +126,22 @@ Bold-led paragraphs, in this order, each only if it applies:
 - **Why.** The measured defect — what was observed, on what, before.
 - **Held.** The check, the test, the CI line that fails when it comes back.
 - **Measured after.** The numbers on the same setup, after.
-- **Review passes.** A table, one row per finding that changed the mechanism:
-  pass, finding, who caught it (`cold read` / `run-it` / `mutant` / `CI`), the
-  fix commit. Not a paragraph per pass: the prose is in the pass's commit body,
-  where `(caught: …)` tags live and `scripts/mechanism-yield.ts` reads them.
-  A finding worth more than a row is worth a follow-up ticket.
+- **Review passes.** A table, one row per finding that changed the mechanism,
+  headed `| Pass | Finding | Caught | Fix |`. Not a paragraph per pass: the
+  prose is in the pass's commit body, where `(caught: …)` tags live and
+  `scripts/mechanism-yield.ts` reads them. A finding worth more than a row is
+  worth a follow-up ticket. The table's shape is held by review alone. A table
+  begun before SMD-4874, of December 2026, may say `cold read` or `CI`, as
+  this page did until then, or head its columns otherwise: it keeps its own
+  words, in a row added later too. In a table begun since, the last two
+  columns:
+  - **Caught** is what caught the finding, in the word a commit's
+    `(caught: …)` tag takes for it: `cold-read`, `run-it`, `mutant`,
+    `walkthrough` or `automated`. MAINTAINING.md's "Review passes: what caught
+    a finding is written at the catch" says what each is; CI is `automated`.
+    A finding that two of them caught names both, with a comma between; a
+    commit's tag takes one.
+  - **Fix** is what changed, in a few words, or the fix's commit, or both.
 - **Not taken.** What was argued and declined, and why.
 - **Follow-ups.** The tickets filed.
 - **Upstream status.**

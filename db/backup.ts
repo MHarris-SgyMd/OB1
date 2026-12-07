@@ -110,7 +110,7 @@ import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import type { SQL } from "bun";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
-import { closeThenExit, databaseUrl, openSql, reachedDatabaseRefusal } from "./connect.ts";
+import { closeThenExit, databaseUrl, errorReason, openSql, reachedDatabaseRefusal } from "./connect.ts";
 
 /** A table the backup writes, its primary key in order (the keyset's columns), its page, and whether a brain may lack it. */
 export interface BackupTable {
@@ -265,13 +265,6 @@ async function writeTable(tx: SQL, t: BackupTable, path: string, pageSize: numbe
   return { rows, pages };
 }
 
-/** The SQLSTATE and message of a database error, else the message. */
-function reasonOf(e: unknown): string {
-  const err = e as { errno?: unknown; message?: unknown };
-  const state = typeof err?.errno === "string" && /^[0-9A-Z]{5}$/.test(err.errno) ? `${err.errno} ` : "";
-  return `${state}${String(err?.message ?? e).split("\n")[0]}`;
-}
-
 /**
  * The backup: every table of BACKUP_TABLES the brain has, from one snapshot,
  * written and counted, then renamed into place. Returns the exit code: 0
@@ -305,7 +298,7 @@ export async function run(opts: BackupOptions): Promise<number> {
       try {
         await tx.unsafe(`LOCK TABLE ${toLock.join(", ")} IN ACCESS SHARE MODE`);
       } catch (e) {
-        throw new Error(`locking ${toLock.join(", ")}: ${reasonOf(e)}`);
+        throw new Error(`locking ${toLock.join(", ")}: ${errorReason(e)}`);
       }
       mkdirSync(out, { recursive: true, mode: 0o700 });
       // The bound the session carries (the CLI's --statement-timeout), put back after each unbounded count.
@@ -335,7 +328,7 @@ export async function run(opts: BackupOptions): Promise<number> {
           w.out(`  ${t.name}: ${rows} row(s)`);
           await opts.afterTable?.(result, tx);
         } catch (e) {
-          throw new Error(`${t.name}: ${reasonOf(e)}`);
+          throw new Error(`${t.name}: ${errorReason(e)}`);
         }
       }
     });
@@ -345,7 +338,7 @@ export async function run(opts: BackupOptions): Promise<number> {
       w.err(`backup refused — ${(e as Error).message}.`);
       return 2;
     }
-    w.err(`backup FAILED — ${reasonOf(e)}. No file was renamed into place, and this run's own files are removed.`);
+    w.err(`backup FAILED — ${errorReason(e)}. No file was renamed into place, and this run's own files are removed.`);
     return 1;
   }
   const written = results.filter((r) => r.skipped === undefined);
@@ -358,7 +351,7 @@ export async function run(opts: BackupOptions): Promise<number> {
       replaced.push(r.file);
     } catch (e) {
       removePending();
-      w.err(`backup FAILED renaming ${r.file} into place: ${reasonOf(e)}. ${replaced.length === 0 ? "No file was replaced" : `Already replaced: ${replaced.join(", ")}`}; this run's other files are removed.`);
+      w.err(`backup FAILED renaming ${r.file} into place: ${errorReason(e)}. ${replaced.length === 0 ? "No file was replaced" : `Already replaced: ${replaced.join(", ")}`}; this run's other files are removed.`);
       return 1;
     }
   }

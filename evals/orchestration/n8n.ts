@@ -307,7 +307,7 @@ async function importChecks(env: Record<string, string>, ctx: Ctx): Promise<Chec
 /** The runner's own database role (SMD-2289), which compose's orchestration-runner-role makes. */
 const RUNNER_ROLE = "ob1_orchestration_runner";
 /** What the runner's image sets or an exec adds, beside compose's list. */
-const IMAGE_ENV = ["PATH", "HOME", "HOSTNAME", "TERM", "container", "BUN_INSTALL_BIN", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"];
+const IMAGE_ENV = ["PATH", "HOME", "HOSTNAME", "TERM", "container", "BUN_INSTALL_BIN", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "BUN_OPTIONS"];
 /** The server's, which the runner must not hold: its keys, the database's owner, and knobs its ingester and reembed do not read. */
 const SERVER_ONLY = ["MCP_ACCESS_KEYS", "POSTGRES_PASSWORD", "PORT", "OB1_JEV_BASE_URL", "OB1_QUERY_LOG", "OB1_PG_POOL", "OB1_TRGM_INDEX", "OB1_JUDGE_MODEL", "OB1_EXTRACT_CHUNK_TOKENS", "LINEAR_API_KEY"];
 

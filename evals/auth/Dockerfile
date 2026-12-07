@@ -11,6 +11,11 @@ COPY evals/auth/package.json evals/auth/bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): deploy/auth/'s three modules have no node_modules
+# directory above them here, so Bun would fetch from npm a package one of them
+# came to import. The build's resolve step below runs under it too.
+ENV BUN_OPTIONS=--no-install
 WORKDIR /app/evals/auth
 ENV NODE_ENV=production
 COPY --from=deps /app/evals/auth/node_modules ./node_modules
@@ -28,13 +33,19 @@ COPY deploy/auth/layout.ts deploy/auth/pages.ts deploy/auth/fetch-guard.ts /app/
 # are resolved here (SMD-4628), as the import runner's Dockerfile resolves its
 # own: a module one of them imports and this file does not copy, or a package
 # the lockfile does not install, fails the build and is named, not a container
-# that dies at its start. The `*.ts` is the shell's, of the image's own folder
-# and not of the context. A module of another extension, or in a subfolder,
-# is resolved only where one of these imports it. Not resolved: a computed
+# that dies at its start. The `./*.ts` is the shell's, of the image's own
+# folder and not of the context. Its `./` makes a module whose name begins
+# with a dash a file to the bundler: bare, such a name is read as a flag, and
+# by the name the module is left out with its imports unresolved, the build
+# fails without naming a module, or the flag takes effect on the other
+# modules (SMD-4873). The runtime reads such a name as a flag too, so a
+# container is started on one as `bun ./<name>`. A module of another
+# extension, in a subfolder, or with a name that begins with a dot is resolved
+# only where a module the step takes imports it. Not resolved: a computed
 # import, a file opened by its path, and a package's files the bundler skips
 # as unused. A package that a dependency imports lazily, outside a try, and
 # that the lockfile leaves out fails here though the container would run:
 # name that package with --external.
-RUN bun build *.ts --target=bun --outdir=/tmp/resolve \
+RUN bun build ./*.ts --target=bun --outdir=/tmp/resolve \
  && rm -rf /tmp/resolve
 USER bun

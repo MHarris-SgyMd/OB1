@@ -3025,7 +3025,7 @@ console.log("\n[7] As a hook: JSON on stdin, exit codes, and what reaches the en
       [{ code: "REFUSED_SUPERSEDES_SHAPE", retryable: false }, 'Refused: `supersedes` must be a thought id (the ID: line of a search result), not "not-an-id".'],
       [{ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false }, 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope".'],
       [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "reserved_key", key: "trust" }, "Refused: `metadata.trust` is set by the server, not the caller — use the `source` argument for the origin label; drop the rest."],
-      [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "too_many_keys" }, "Refused: `metadata` carries 9 keys — at most 8."],
+      [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "too_many_keys" }, "Refused: `metadata` carries 33 keys — at most 32."],
     ];
     for (const [sc, text] of coded) {
       const [a, b] = [vc(sc, text), vp(text)];

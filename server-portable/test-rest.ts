@@ -16,7 +16,7 @@ import { hashKey, type Principal } from "./auth.ts";
 import { TOOLS, TOOL_NAMES, READ_TOOL_NAMES, CAPTURE_TOOL_NAMES, type ToolName } from "./tools.ts";
 import { SPECS, type Core } from "./core/index.ts";
 import { RESERVED_META } from "./core/writes.ts";
-import { META_KEYS_MAX, ok, refuse, TICKET_META_KEYS } from "./core/refusal.ts";
+import { META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, ok, refuse, TICKET_META_KEYS } from "./core/refusal.ts";
 import type { AgentOutcome } from "./agents.ts";
 import { ROUTES, pathFields } from "./rest/routes.ts";
 import { createRestApp, inputFromQuery, headerKeys, REFUSAL_STATUS } from "./rest/app.ts";
@@ -92,11 +92,15 @@ console.log("\n[2] The OpenAPI document lists every operation the tools expose, 
   }
   assert(ops.includes("whoami") && ops.includes("job_stream"), "whoami and the job stream are operations");
   // The capture body's metadata says what is refused, from the constants the
-  // check reads (SMD-2617): the bound, and a capture-only key's ticket keys.
+  // check reads (SMD-2617): the bounds (SMD-4769), the keys held to one value, and a capture-only key's ticket keys.
   const capOp = doc.paths[ROUTES.capture_thought.path][ROUTES.capture_thought.method.toLowerCase()];
   const metaDesc = String((capOp.requestBody?.content["application/json"].schema.properties?.metadata as { description?: string } | undefined)?.description ?? "");
-  assert(metaDesc.includes(`at most ${META_KEYS_MAX} keys`) && TICKET_META_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && /for a capture-only key/.test(metaDesc),
-    `the capture body's metadata names its bound and every ticket key a capture-only key is refused (${metaDesc.slice(-160)})`);
+  assert(metaDesc.includes(`At most ${META_KEYS_MAX} keys, each 2–40 lower-case letters`) && metaDesc.includes(`at most ${META_DEPTH_MAX} arrays or objects deep`) && metaDesc.includes(`at most ${META_BYTES_MAX} bytes as compact UTF-8 JSON`)
+      && META_SCALAR_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && TICKET_META_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && /for a capture-only key/.test(metaDesc),
+    `the capture body's metadata names its bounds, every key held to one value, and every ticket key a capture-only key is refused (${metaDesc.slice(-160)})`);
+  // Every key the server refuses is named, not "and the like" (SMD-4769 review pass 2).
+  const unnamed = [...RESERVED_META].filter((k) => !metaDesc.includes(`\`${k}\``));
+  assert(unnamed.length === 0, `the description names every key the server keeps for itself (${unnamed.join(", ") || `${RESERVED_META.size} keys`})`);
   assert(!JSON.stringify(doc).includes("GET /jobs/"), "no description sends a REST client to the MCP server's /jobs");
   for (const path of ["/v1/whoami", "/v1/jobs/{job_id}/stream", "/health"]) assert("405" in (doc.paths[path].get as unknown as { responses: Record<string, unknown> }).responses, `${path} documents its 405`);
   // Every status a keyed operation can answer is documented, each refusal's code under its own.
@@ -1577,7 +1581,7 @@ console.log("\n[10] The Chrome capture extension's client speaks this server: th
   // Metadata: the brain's own keys are dropped, every one the server refuses
   // (RESERVED_META, and a capture key's ticket keys); a manual capture's mode
   // is kept; a platform's own keys fill the room left; a cut never splits a
-  // surrogate pair; the eight-key bound holds.
+  // surrogate pair; the extension's own eight-key bound holds, under the server's wider one (SMD-4769).
   const reservedAll = [...RESERVED_META, ...TICKET_META_KEYS];
   const dropped = client.toCapture({ text: "x", source_metadata: Object.fromEntries(reservedAll.map((k) => [k, "v"])) }).metadata;
   assert(reservedAll.every((k) => !(k in dropped)), `none of the server's ${reservedAll.length} reserved keys is sent (${JSON.stringify(Object.keys(dropped))})`);
@@ -1587,7 +1591,7 @@ console.log("\n[10] The Chrome capture extension's client speaks this server: th
   const title = String(gemini.page_title);
   assert(title.length === 199 && !/[\uD800-\uDBFF]$/.test(title), `a value cut at the bound never ends in half a surrogate pair (${title.length})`);
   const many = client.toCapture({ text: "x", source_metadata: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`extra_${i}`, i])) }).metadata;
-  assert(Object.keys(many).length === META_KEYS_MAX, `at most ${META_KEYS_MAX} keys (${Object.keys(many).length})`);
+  assert(Object.keys(many).length === 8 && META_KEYS_MAX >= 8, `at most eight keys, within the server's ${META_KEYS_MAX} (${Object.keys(many).length})`);
 
   // A refusal is told with the facts that say why.
   const told = async (run: () => Promise<unknown>) => { try { await run(); return ""; } catch (e) { return (e as Error).message; } };
