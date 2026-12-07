@@ -10718,8 +10718,9 @@ checkSuitesRun();
  * `cd` it names) that holds a package.json carries a bunfig.toml that sets it. A directory with no package.json is
  * not read: it has no install of its own to hold to, and a file at the root would reach every command run from it,
  * recipes with installs of their own included (changes/291's Not taken). So a script run from the root, deploy/ or
- * deploy/orchestration/ still auto-installs; none imports a package today (changes/smd-2978.md's Not taken). In a
- * container auto-install is turned off another way, by its environment, and where exactly Bun fetches is in check 60's words.
+ * deploy/orchestration/ still auto-installs; none imports a package today (changes/smd-2978.md's Not taken).
+ * In a container auto-install is turned off another way, by its environment, and where exactly Bun fetches is in
+ * check 60's comment.
  */
 /** Why a bunfig.toml leaves auto-install on, given its text (null for no file); null when the file turns it off. */
 function autoInstallLeftOn(text: string | null): string | null {
@@ -13043,7 +13044,7 @@ checkIgnoreExceptions();
 // Dockerfile. Its first form read stages, the forms of ENV and a value's
 // words, and review pass 1 built files it read otherwise than Docker or Bun
 // does: an ENV line in a heredoc's body, one a continued RUN swallows past a
-// blank line, a `FROM 0`, a quoted word Bun glues to the flag before it.
+// blank line, a `FROM 0`, a quoted word after the flag that Bun glues to it.
 //  - A tracked Dockerfile (a file named as one that begins with ARG or FROM)
 //    with a line that names oven/bun and is no comment:
 //    the first line under its last FROM that is neither blank nor a comment
@@ -13066,9 +13067,9 @@ checkIgnoreExceptions();
 // EMITTER_ENV. A second flag for one image goes on its command, and one for
 // every image into NO_INSTALL_ENV here. Not read:
 //  - an image that gets Bun with no line naming oven/bun, a Dockerfile under
-//    a name that holds neither word or inline in a compose file, one that
-//    begins with neither ARG nor FROM (a template), and a stage a build
-//    names as its target other than the last;
+//    a name that holds neither Dockerfile nor Containerfile, or inline in a
+//    compose file, one that begins with neither ARG nor FROM (a template),
+//    and a stage a build names as its target other than the last;
 //  - a file written to be read otherwise than it looks: a line that begins
 //    FROM in a body with the line under it, a first FROM or ARG parted from
 //    its words by a continued line, the variable's name split across a
@@ -13083,10 +13084,11 @@ const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
 const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
 /** A line or an image reference that names oven/bun, and no longer name that begins so. */
 const NAMES_BUN = /oven\/bun(?![\w-])/;
-/** Whether check 60 takes a tracked path for a Dockerfile by its name: one that holds Dockerfile or Containerfile, anywhere and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
+/** Whether check 60 takes a tracked path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
 const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
-/** A Dockerfile's lines as the builder trims them (measured on podman's and on BuildKit, review passes 3 and 4): a U+FEFF at the file's start goes, and each line loses at its ends the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. A loop and no pattern: a pattern's trim of a line's end stops, in silence, at the engine's limit on a long run of blanks inside the line. */
+/** Whether the builder trims a character off a line's ends: the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. */
 const isBuilderSpace = (c: string): boolean => c !== "\uFEFF" && /[\s\u0085]/.test(c);
+/** A Dockerfile's lines as the builder trims them (measured on podman's and on BuildKit, review passes 3 and 4): a U+FEFF at the file's start goes, and each line loses at its ends the white space isBuilderSpace names. A loop and no pattern: a pattern's trim of a line's end stops, in silence, at the engine's limit on a long run of blanks inside the line. */
 const dockerfileLines = (text: string): string[] => text.replace(/^\uFEFF/, "").split("\n").map((l) => {
   let a = 0, b = l.length;
   while (a < b && isBuilderSpace(l[a])) a++;
