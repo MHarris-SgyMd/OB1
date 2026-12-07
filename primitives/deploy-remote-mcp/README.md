@@ -1,14 +1,14 @@
 # Run a Vendored Server
 
-A guide to running a vendored recipe or integration server: one process under [Bun](https://bun.sh) against your brain's Postgres, beside the brain, on its own port and with its own access keys. These are the workers under `recipes/` and `integrations/` that a recipe or integration README tells you to run (the last HTTP APIs and webhook receivers became plugins with SMD-2690). The brain itself is the compose stack in [`SETUP.md`](../../SETUP.md), its one deployment (SMD-2288); this guide does not run it, and new operations on the brain are a plugin ([`plugins/README.md`](../../plugins/README.md)), not a server here.
+A guide to running a vendored recipe or integration server: one process under [Bun](https://bun.sh) beside the brain, reaching it through its REST core (the auditor, the one left, since SMD-3320; the servers reached its Postgres through the SQL shim before), on its own port and with its own access keys. These are the workers under `recipes/` and `integrations/` that a recipe or integration README tells you to run (the last HTTP APIs and webhook receivers became plugins with SMD-2690). The brain itself is the compose stack in [`SETUP.md`](../../SETUP.md), its one deployment (SMD-2288); this guide does not run it, and new operations on the brain are a plugin ([`plugins/README.md`](../../plugins/README.md)), not a server here.
 
 Each server is one HTTP process reached by URL: never a stdio process a client spawns, and never a `claude_desktop_config.json` entry. None of them speaks MCP. An agent reaches the brain through the brain's own connector ([Remote MCP Connection](../remote-mcp/)); these servers are called by a schedule, by a service's webhook or by another server.
 
 ## Prerequisites
 
-- A running Daemonic Brain: the compose stack in [`SETUP.md`](../../SETUP.md), with its database published to this host (Step 1)
+- A running Daemonic Brain: the compose stack in [`SETUP.md`](../../SETUP.md), with its REST core's `/api` turned on for a server that is its client (Step 1)
 - [Bun](https://bun.sh) 1.4+ on the machine that will run the server
-- A checkout of this repository: the servers import the SQL shim and the access-key module by relative path, so they run from the tree, not from a copied file
+- A checkout of this repository: the servers import the REST client (`rest-client/`) and the access-key module by relative path, so they run from the tree, not from a copied file
 - The server's README, which names its tables, its environment and what calls it
 
 ## What You Need From the Server's README
@@ -42,9 +42,10 @@ Once per checkout:
 
 ```bash
 (cd integrations && bun install)
+(cd rest-client && bun install --frozen-lockfile)   # a client of the brain's REST core: the auditor
 ```
 
-`integrations/package.json` pins `hono` and `zod`, the packages the vendored servers share (SMD-3747). An integration resolves the install from under it, and a recipe through `recipes/node_modules`, a committed link to `../integrations/node_modules`, so its command needs no `NODE_PATH` (SMD-1991). A server that needs another package has a `package.json` of its own, and its README says to install there too. A README's run line that passes `--no-install` makes a skipped install fail the start instead of Bun downloading unpinned packages.
+`integrations/package.json` pins `hono` and `zod`, the packages the vendored servers share (SMD-3747); the auditor imports neither, and `rest-client/` pins the REST client it does import. An integration resolves the install from under it, and a recipe through `recipes/node_modules`, a committed link to `../integrations/node_modules`, so its command needs no `NODE_PATH` (SMD-1991). A server that needs another package has a `package.json` of its own, and its README says to install there too. A README's run line that passes `--no-install` makes a skipped install fail the start instead of Bun downloading unpinned packages.
 
 ## Step 3: Mint an Access Key
 
@@ -145,7 +146,7 @@ The URL and access key stay the same, so its callers need no change. If the serv
 - The key is read-scoped. A read key may call the routes that read and dry-run a worker; give a caller that writes a `write` key.
 
 **`relation "…" does not exist`**
-- Step 1 was skipped, or ran against another database than `SUPABASE_URL` names. Re-run the server's schema against that database.
+- Step 1 was skipped for a server that names a schema, or ran against another database than the one the server uses. Re-run the server's schema against that database. (The auditor names none.)
 
 **`permission denied for table …`**
 - The server's role is not the tables' owner and was not granted them. Apply the schema as the role the server connects with, or grant that role with `bun db/migrate.ts --grant <role>`: the **community** group for the tables under `schemas/`, the **recipes** group for a recipe's own SQL (`db/README.md`, "Grants for a capturing role").

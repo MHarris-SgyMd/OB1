@@ -18,6 +18,8 @@
 //   AUDITOR_ACCESS_KEYS (name:scope:sha256 entries — see the README; the older
 //     single AUDITOR_ACCESS_KEY still works). A read-scoped key may dry_run only.
 //   POLICY_VERSION (optional; defaults to "1.3", bump when editorial-policy.md changes)
+//   AUDITOR_CORPUS_MAX (optional; the most thoughts one audit reads, the newest, default 1000:
+//     about what a 128k-token model holds at 300 characters a thought)
 //
 // Schedule: see schedule.sql in this recipe folder.
 
@@ -64,8 +66,13 @@ const EXCLUDED_TYPES = new Set([
   "dossier",           // R2.1 read-only; out of scope until wiki layer ships
 ]);
 
-/** The most thoughts one audit reads: 20 pages of list_thoughts' 1,000. A window past it is audited in part, said. */
-const CORPUS_MAX_PAGES = 20;
+/** The most thoughts one audit reads, the newest (AUDITOR_CORPUS_MAX, read at each run): what the model's context
+ * holds. A window past it is audited in part, and the report says from when (review pass 1: 20,000, read oldest
+ * first, overflowed the default model's context and would have dropped the newest). */
+const corpusMax = () => {
+  const n = Number(process.env.AUDITOR_CORPUS_MAX ?? 1000);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 100_000) : 1000;
+};
 /** How far back this key's earlier reports are looked for, in days: a weekly audit has four within 28. */
 const PRIOR_WINDOW_DAYS = 365;
 /** The most findings a report keeps, the most severe first; and the most bytes its metadata may be as JSON —
@@ -78,7 +85,13 @@ function brain(): { call: (name: string, input: Record<string, unknown>) => Prom
   const url = process.env.BRAIN_URL ?? "";
   const key = process.env.BRAIN_KEY ?? "";
   if (!url || !key) throw new Error("BRAIN_URL and BRAIN_KEY must be set: the brain's REST core, and a key for it");
-  const rest = createRestClient({ baseUrl: url, timeoutMs: 120_000 });
+  // createRestClient's own refusal quotes the URL, a key in its query included: said here without it (review pass 1).
+  let rest: ReturnType<typeof createRestClient>;
+  try {
+    rest = createRestClient({ baseUrl: url, timeoutMs: 120_000 });
+  } catch {
+    throw new Error("BRAIN_URL is not a usable URL (not shown): an http or https origin, or an origin and a path, with no query, fragment or credentials");
+  }
   return { call: (name, input) => rest.call(name as never, input as never, { key }) };
 }
 
@@ -122,6 +135,8 @@ interface Finding {
 
 interface AuditResult {
   audit_window: { start: string; end: string; thought_count: number };
+  /** When the window held more than the audit reads: the oldest thought it read, the newest read back to it. */
+  read_from: string | null;
   previous_audit_id: string | null;
   policy_version: string;
   findings: Finding[];
@@ -151,7 +166,7 @@ function leftOut(t: Thought, me: string): boolean {
   return EXCLUDED_TYPES.has(word("type")) || EXCLUDED_TYPES.has(word("type_raw"));
 }
 
-/** list_thoughts' pages under `input`, at most `pages` of them; `whole` false when more were left unread. */
+/** list_thoughts' pages under `input`, at most `pages` of them, or until `enough`; `whole` true only when the last page was read (no cursor left). */
 async function listPages(b: Brain, input: Record<string, unknown>, pages: number, enough?: (got: Thought[]) => boolean): Promise<{ thoughts: Thought[]; whole: boolean }> {
   const thoughts: Thought[] = [];
   let after: string | null = null;
@@ -161,21 +176,30 @@ async function listPages(b: Brain, input: Record<string, unknown>, pages: number
     const page = a.body as { thoughts?: Thought[]; cursor?: string | null };
     thoughts.push(...(page.thoughts ?? []));
     after = page.cursor ?? null;
-    if (!after || enough?.(thoughts)) return { thoughts, whole: true };
+    if (!after) return { thoughts, whole: true };
+    if (enough?.(thoughts)) return { thoughts, whole: false };
   }
   return { thoughts, whole: false };
 }
 
-async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ corpus: Thought[]; whole: boolean }> {
-  const { thoughts, whole } = await listPages(b, { days, sort: "oldest", limit: 1000 }, CORPUS_MAX_PAGES);
-  return { corpus: thoughts.filter((t) => !leftOut(t, me)), whole };
+/** The window's newest `corpusMax()` thoughts, oldest first for the prompt; `readFrom` the oldest read when the window held more. */
+async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ corpus: Thought[]; readFrom: string | null }> {
+  const max = corpusMax();
+  const page = Math.min(max, 1000);
+  const { thoughts, whole } = await listPages(b, { days, sort: "newest", limit: page }, Math.ceil(max / page), (got) => got.length >= max);
+  const read = thoughts.slice(0, max);
+  const cut = !whole || thoughts.length > max;
+  return { corpus: read.filter((t) => !leftOut(t, me)).reverse(), readFrom: cut ? (read.at(-1)?.created_at ?? null) : null };
 }
 
 /** This key's last `limit` reports, the newest first: its own thoughts of kind audit_report (list_thoughts' actor filter). */
 async function fetchPriorAudits(b: Brain, limit: number, me: string): Promise<PriorAudit[]> {
   const own = (got: Thought[]) => got.filter((t) => isOwnReport(t, me));
-  const { thoughts } = await listPages(b, { actor: me, days: PRIOR_WINDOW_DAYS, sort: "newest", limit: 100 }, 10, (got) => own(got).length >= limit);
-  return own(thoughts).slice(0, Math.max(limit, 0));
+  const { thoughts, whole } = await listPages(b, { actor: me, days: PRIOR_WINDOW_DAYS, sort: "newest", limit: 100 }, 10, (got) => own(got).length >= limit);
+  const found = own(thoughts).slice(0, limit);
+  // A key that writes much else (a shared key) can push its last report past this read: said, not silent (review pass 1).
+  if (!whole && found.length < limit) console.warn(`auditor found ${found.length} of ${limit} earlier reports among its key's ${thoughts.length} newest thoughts; a key of the auditor's own keeps the chain`);
+  return found;
 }
 
 // ── Prompt construction ──────────────────────────────────────────────────
@@ -472,6 +496,7 @@ function buildAuditContent(result: AuditResult): string {
     `Window: ${result.audit_window.start} → ${result.audit_window.end} (${result.audit_window.thought_count} thoughts)`,
   );
   lines.push(`Policy: v${result.policy_version}`);
+  if (result.read_from) lines.push(`Read in part: the window's newest ${result.audit_window.thought_count} thoughts, back to ${result.read_from}`);
   if (result.previous_audit_id) {
     lines.push(`Previous audit: ${result.previous_audit_id}`);
   }
@@ -522,6 +547,7 @@ function reportMetadata(result: AuditResult): Record<string, unknown> {
     audit_window_start: result.audit_window.start,
     audit_window_end: result.audit_window.end,
     audit_thought_count: result.audit_window.thought_count,
+    ...(result.read_from ? { audit_read_from: result.read_from } : {}),
     previous_audit_id: result.previous_audit_id,
     finding_count: result.findings.length,
     critical_count: count("critical"),
@@ -584,7 +610,11 @@ const handler = async (req: Request): Promise<Response> => {
       ? await req.json().catch(() => ({}))
       : {};
 
-    const days: number = Number.isFinite(body.days) ? body.days : 30;
+    // list_thoughts takes more than 0 and at most 365,000 days: refused here in the auditor's words (review pass 1).
+    const days: number = body.days === undefined ? 30 : body.days;
+    if (typeof days !== "number" || !Number.isFinite(days) || days <= 0 || days > 365_000) {
+      return new Response(JSON.stringify({ ok: false, error: "days must be a number of days, more than 0 and at most 365000" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
     const postSlackFlag: boolean = body.post_to_slack ?? true;
     const dryRun: boolean = body.dry_run ?? false;
     // An audit stores a report and may post to Slack. A read-scoped key may
@@ -592,14 +622,15 @@ const handler = async (req: Request): Promise<Response> => {
     if (!canWrite(principal) && !dryRun) {
       return new Response("forbidden: this key is read-scoped; only dry_run is allowed", { status: 403 });
     }
+    // At least one, as get_recent_audit_reports read (GREATEST(p_limit, 1)), and at most 20.
     const priorAuditCount: number = Number.isFinite(body.prior_audit_count)
-      ? body.prior_audit_count
+      ? Math.min(20, Math.max(1, Math.floor(body.prior_audit_count)))
       : 4;
 
     const b = brain();
     const me = await whoAmI(b);
-    const { corpus, whole } = await fetchAuditCorpus(b, days, me);
-    if (!whole) console.warn(`auditor read the first ${CORPUS_MAX_PAGES * 1000} thoughts of the window; the rest are not audited this run`);
+    const { corpus, readFrom } = await fetchAuditCorpus(b, days, me);
+    if (readFrom) console.warn(`auditor read the window's newest ${corpusMax()} thoughts, back to ${readFrom}; the older are not audited this run (AUDITOR_CORPUS_MAX)`);
     const priorAudits = await fetchPriorAudits(b, priorAuditCount, me);
 
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
@@ -609,6 +640,7 @@ const handler = async (req: Request): Promise<Response> => {
       // Empty window — produce an explicit baseline-style audit.
       const baselineResult: AuditResult = {
         audit_window: { start: since, end: now, thought_count: 0 },
+        read_from: null,
         previous_audit_id: priorAudits[0]?.id ?? null,
         policy_version: POLICY_VERSION,
         findings: [],
@@ -639,6 +671,7 @@ const handler = async (req: Request): Promise<Response> => {
 
     const result: AuditResult = {
       audit_window: { start: since, end: now, thought_count: corpus.length },
+      read_from: readFrom,
       previous_audit_id: priorAudits[0]?.id ?? null,
       policy_version: POLICY_VERSION,
       findings,
@@ -649,18 +682,38 @@ const handler = async (req: Request): Promise<Response> => {
           : null,
     };
 
-    let storedId: string | null = null;
-    if (!dryRun) {
-      storedId = await storeAuditReport(b, result);
-    }
-
     const criticalCount = findings.filter((f) => f.severity === "critical").length;
     // A boolean: the answer's posted_to_slack was the summary's text until SMD-3320 PR 3's suite read it.
     const shouldPostSlack =
       Boolean(postSlackFlag && !dryRun && criticalCount > 0 && slack_summary.trim());
 
+    // The page first: the store is a capture, which the brain's embedding provider can refuse, and a critical finding
+    // is paged whatever the store does (review pass 1). Each failure is said in the answer, the other kept.
+    let slackError: string | null = null;
     if (shouldPostSlack) {
-      await postToSlack(SLACK_DIGEST_CHANNEL, slack_summary);
+      try {
+        await postToSlack(SLACK_DIGEST_CHANNEL, slack_summary);
+      } catch (e) {
+        slackError = (e as Error).message;
+      }
+    }
+    let storedId: string | null = null;
+    if (!dryRun) {
+      try {
+        storedId = await storeAuditReport(b, result);
+      } catch (e) {
+        console.error("auditor error:", e);
+        return new Response(
+          JSON.stringify({ ok: false, error: `${(e as Error).message}: the report was not stored`, posted_to_slack: shouldPostSlack && !slackError, ...(slackError ? { slack_error: slackError } : {}) }),
+          { status: 500, headers: { "Content-Type": "application/json" } },
+        );
+      }
+    }
+    if (slackError) {
+      return new Response(
+        JSON.stringify({ ok: false, error: slackError, stored_id: storedId, posted_to_slack: false }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
     }
 
     return new Response(

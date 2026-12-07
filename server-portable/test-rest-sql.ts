@@ -4658,7 +4658,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
 {
   const ENDPOINT_KEY = "auditor-endpoint-raw";
   const PEEK_KEY = "auditor-peek-raw";
-  const saved = { AUDITOR_ACCESS_KEYS: process.env.AUDITOR_ACCESS_KEYS, AUDITOR_ACCESS_KEY: process.env.AUDITOR_ACCESS_KEY, BRAIN_URL: process.env.BRAIN_URL, BRAIN_KEY: process.env.BRAIN_KEY, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN, SLACK_CAPTURE_CHANNEL: process.env.SLACK_CAPTURE_CHANNEL };
+  const saved = { AUDITOR_ACCESS_KEYS: process.env.AUDITOR_ACCESS_KEYS, AUDITOR_ACCESS_KEY: process.env.AUDITOR_ACCESS_KEY, BRAIN_URL: process.env.BRAIN_URL, BRAIN_KEY: process.env.BRAIN_KEY, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN, SLACK_CAPTURE_CHANNEL: process.env.SLACK_CAPTURE_CHANNEL, AUDITOR_CORPUS_MAX: process.env.AUDITOR_CORPUS_MAX };
   process.env.AUDITOR_ACCESS_KEYS = `cron:write:${hashKey(ENDPOINT_KEY)},peek:read:${hashKey(PEEK_KEY)}`;
   delete process.env.AUDITOR_ACCESS_KEY;
   process.env.SLACK_BOT_TOKEN = "stub-slack";
@@ -4739,12 +4739,45 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     assert(dry.status === 200 && dry.body.stored_id === null && dry.body.dry_run === true && asked.length === askedBefore + 1 && peek.status === 403 && posted.length === 1,
       `a read endpoint key's dry run asks the model and stores nothing; its real run is refused (${dry.status} ${JSON.stringify(dry.body).slice(0, 120)}; ${peek.status})`);
 
-    // A read-scoped brain key: it lists, and its capture is refused and said.
+    // A read-scoped brain key: it lists, and its capture is refused and said; a critical finding is paged first, whatever the store does (review pass 1).
+    answer = { findings: [{ severity: "critical", category: "contradiction", rule_violated: "R6.1", thought_ids: [seenId], description: "still disagrees", suggested_remediation: "check it" }], slack_summary: "*:mag: Brain audit — 1 critical*" };
+    const pagedBefore = posted.length;
     process.env.BRAIN_KEY = KEYS.reader;
     const readOnly = await audit({ days: 30 });
     process.env.BRAIN_KEY = KEYS.writer;
-    assert(readOnly.status === 500 && /audit_report capture: HTTP 403/.test(String(readOnly.body.error)) && !String(readOnly.body.error).includes(KEYS.reader),
-      `with a read-scoped brain key the report's capture is refused, and the answer says so without the key (${readOnly.status} ${String(readOnly.body.error)})`);
+    assert(readOnly.status === 500 && /audit_report capture: HTTP 403.*the report was not stored/.test(String(readOnly.body.error)) && !String(readOnly.body.error).includes(KEYS.reader)
+        && readOnly.body.posted_to_slack === true && posted.length === pagedBefore + 1,
+      `with a read-scoped brain key the report's capture is refused and said without the key, the critical finding paged before it all the same (${readOnly.status} ${String(readOnly.body.error)}; paged ${posted.length - pagedBefore})`);
+
+    // Inputs the auditor refuses in its own words, and a prior_audit_count of 0 reads one as get_recent_audit_reports did.
+    const noDays = await audit({ days: 0 });
+    assert(noDays.status === 400 && /days must be a number of days/.test(String(noDays.body.error)), `days 0 is the auditor's own 400, not the REST core's refusal as a 500 (${noDays.status} ${String(noDays.body.error)})`);
+    answer = { findings: [], slack_summary: "" };
+    const oneBack = await audit({ days: 30, prior_audit_count: 0, post_to_slack: false });
+    assert(oneBack.status === 200 && UUID_RE.test(String((await metaOf(String(oneBack.body.stored_id))).previous_audit_id)), `prior_audit_count 0 still reads the one before, as the database function read at least one (${oneBack.status})`);
+
+    // A BRAIN_URL that is no URL is said without being quoted: a key in its query never reaches the answer (review pass 1).
+    process.env.BRAIN_URL = "https://brain.example/api?key=zq-brain-secret";
+    const badUrl = await audit({ days: 30, dry_run: true }, PEEK_KEY);
+    process.env.BRAIN_URL = API;
+    assert(badUrl.status === 500 && /BRAIN_URL is not a usable URL/.test(String(badUrl.body.error)) && !JSON.stringify(badUrl.body).includes("zq-brain-secret"),
+      `a BRAIN_URL with a query is refused without quoting it, even to a read endpoint key's dry run (${badUrl.status} ${String(badUrl.body.error)})`);
+
+    // A window past AUDITOR_CORPUS_MAX: the newest are audited, and the report says from when (review pass 1: the oldest were kept).
+    const older = await rest("POST", "/v1/thoughts", { content: "[34] the oldest of three, past the cut" }, KEYS.writer);
+    const middle = await rest("POST", "/v1/thoughts", { content: "[34] the middle of three" }, KEYS.writer);
+    const newest = await rest("POST", "/v1/thoughts", { content: "[34] the newest of three" }, KEYS.writer);
+    // Rows an earlier section dated in the future (or infinity) count as the newest: the cap leaves room for them.
+    const [{ ahead }] = (await sql`SELECT count(*)::int AS ahead FROM thoughts WHERE created_at > now()`) as { ahead: number }[];
+    process.env.AUDITOR_CORPUS_MAX = String(ahead + 2);
+    const cut = await audit({ days: 30, post_to_slack: false });
+    delete process.env.AUDITOR_CORPUS_MAX;
+    const cutPrompt = blocks(asked.at(-1)?.user ?? "").corpus;
+    const mc = await metaOf(String(cut.body.stored_id));
+    const cutText = ((await rest("GET", `/v1/thoughts/${String(cut.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "";
+    assert(cut.status === 200 && cutPrompt.includes(`[id=${newest.body.id},`) && cutPrompt.includes(`[id=${middle.body.id},`) && !cutPrompt.includes(`[id=${older.body.id},`)
+        && cutPrompt.indexOf(String(middle.body.id)) < cutPrompt.indexOf(String(newest.body.id)) && typeof mc.audit_read_from === "string" && mc.audit_thought_count === ahead + 2 && /Read in part/.test(cutText),
+      `past AUDITOR_CORPUS_MAX the newest thoughts are audited, oldest first in the prompt, and the report says it read in part and from when (${cut.status}; read_from ${String(mc.audit_read_from)}, count ${String(mc.audit_thought_count)}; ${ahead} dated ahead; read in part said ${/Read in part/.test(cutText)})`);
 
     // Findings capped at 40, the most severe first, and fitted to capture's 32 KiB: the minor dropped first, the counts kept whole.
     const long = "a long finding about the corpus ".repeat(28);
