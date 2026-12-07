@@ -36,11 +36,12 @@ COPY deploy/auth/layout.ts deploy/auth/pages.ts deploy/auth/fetch-guard.ts /app/
 # that dies at its start. The `./*.ts` is the shell's, of the image's own
 # folder and not of the context. Its `./` makes a module whose name begins
 # with a dash a file to the bundler: bare, such a name is read as a flag, and
-# by the name either the module is left out with its imports unresolved or
-# the build fails without naming a module (SMD-4873). The runtime reads such
-# a name as a flag too, so a container is started on one as `bun ./<name>`.
-# A module of another extension, in a subfolder, or with a name that begins
-# with a dot is resolved only where one of these imports it. Not resolved: a computed
+# by the name the module is left out with its imports unresolved, the build
+# fails without naming a module, or the flag takes effect on the other
+# modules (SMD-4873). The runtime reads such a name as a flag too, so a
+# container is started on one as `bun ./<name>`. A module of another
+# extension, in a subfolder, or with a name that begins with a dot is
+# resolved only where one of these imports it. Not resolved: a computed
 # import, a file opened by its path, and a package's files the bundler skips
 # as unused. A package that a dependency imports lazily, outside a try, and
 # that the lockfile leaves out fails here though the container would run:
