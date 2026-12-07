@@ -365,6 +365,14 @@ jobs:
       # with a stubbed fetch, Linear client and process table. No key, no network.
       - name: The agent runner's reconcile
         run: bun scripts/agent-runner/reconcile-check.ts --self-check
+      # SMD-4087 cut 3c-1: the schedule's gates and its tick lock (gates.ts) —
+      # one tick at a time by a kernel lock dropped however its holder ends,
+      # caffeinate held, the kill switch, the hours (weekdays, 09:00 to 16:00
+      # Central), the day's runs and spend from the run records, and three
+      # outages in a row turning the kill switch on — over a temp state
+      # directory, caffeinate stood in for. No key, no network, no signal.
+      - name: The agent runner's gates
+        run: bun scripts/agent-runner/gates-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
