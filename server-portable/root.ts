@@ -12,12 +12,15 @@ import { enabledHooks, hookSecrets, loadPlugins, type LoadedHook, type LoadedPlu
 import { knowTools } from "./telemetry.ts";
 
 /**
- * Runtime-portable env access.
- *
- * Workers has no module scope for secrets — bindings arrive on the request
- * context, so nothing can be read at import time. Deno, Bun and Node all expose
- * globals instead. Reading through this shim (seeded by the first middleware)
- * lets one file run on all four.
+ * What env() returns: process.env, trimmed, as initEnv read it the first time
+ * it succeeded (serveHere at start-up, or a request's seeding), and not read
+ * again. Some knobs listed here are also or only read from process.env where
+ * they are used, and see what it holds then: api.ts's start-up reads
+ * (OB1_STOP_GRACE and DATABASE_URL among them), OB1_PG_POOL as store-sql.ts
+ * opens its pool, OB1_OTEL_TRUST_TRACEPARENT per request. The brain runs on
+ * Bun alone (SMD-3152 retired the Workers target, whose secrets arrived on
+ * each request), so nothing is read from a request; the seam stays because
+ * the REST core seeds through it on every request and the suites stub it.
  */
 export type Env = {
   OPENROUTER_API_KEY: string;
@@ -31,7 +34,10 @@ export type Env = {
   SUPABASE_URL?: string;
   /** The SQL store's connection string — required unless SUPABASE_URL holds one. */
   DATABASE_URL?: string;
-  /** The SQL store's connection pool size (store-sql.ts); default 10. */
+  /**
+   * The SQL store's connection pool size; default 10. Read from the process's
+   * environment by store-sql.ts as the pool opens.
+   */
   OB1_PG_POOL?: string;
   /**
    * The platform's grace period for a stop, in seconds; the server drains for
@@ -52,11 +58,12 @@ export type Env = {
   OB1_LISTEN_HOST?: string;
   /**
    * Seconds between the vector mender's ticks (core/mend.ts, SMD-2889): the
-   * servers give the thoughts saved without a vector theirs once the provider
-   * answers and the egress gate allows. Whole seconds from 1 to 86400, `0` or
-   * `off` for none; 60 unless set, and a value that does not read is the
-   * default, said. Read once, at start-up, from the process's environment, by
-   * index.ts and api.ts, whose menders take turns under the store's leader lock.
+   * REST core gives the thoughts saved without a vector theirs once the
+   * provider answers and the egress gate allows. Whole seconds from 1 to
+   * 86400, `0` or `off` for none; 60 unless set, and a value that does not
+   * read is the default, said. Read once, at start-up, from the process's
+   * environment, by api.ts, whose menders (one a process) take turns under
+   * the store's leader lock.
    */
   OB1_VECTOR_MEND_INTERVAL?: string;
   /**
@@ -106,8 +113,9 @@ export type Env = {
   /**
    * Seconds between re-probes of a local embedding provider that does not
    * answer (provider-health.ts, SMD-2890): whole seconds from 1 to 3600, `0`
-   * or `off` for the start's probe alone; 15 unless set, and a value that does not read is the
-   * default, said. Read once, at start-up, by index.ts and api.ts.
+   * or `off` for the start's probe alone; 15 unless set, and a value that
+   * does not read is the default, said. Read once, at start-up, from the
+   * process's environment, by api.ts.
    */
   OB1_PROVIDER_REPROBE_INTERVAL?: string;
   /**
@@ -329,18 +337,19 @@ export type Env = {
 
 let ENV: Env | null = null;
 
-export function initEnv(bindings?: Record<string, unknown>): void {
+export function initEnv(): void {
   if (ENV) return;
-  const globals = (globalThis as { process?: { env?: Record<string, string> } }).process?.env ?? {};
   // Trimmed once here, for every knob: a quoted `"sk-abc "` in deploy/.env
   // reaches the provider as the key, not the key and a space (SMD-1843).
-  const candidate = trimmedEnv({ ...globals, ...(bindings ?? {}) }) as Env;
-  // A wrong OB1_TIER (e.g. "Stable", "prod") fails migration 045's query_log.tier
-  // CHECK, and the best-effort log write swallows the error — silently dropping
-  // every query_log row and emptying SMD-1806's canary replay. Refuse it here,
-  // at the one place the env is frozen, rather than lean on the DB CHECK. The
-  // container also gates it earlier (preflight, the entrypoint's first command);
-  // this covers any direct `bun index.ts` (SMD-1953).
+  // trimmedEnv copies, so process.env itself is left as it was.
+  const candidate = trimmedEnv(process.env) as Env;
+  // A wrong OB1_TIER (e.g. "Stable", "prod") fails migration 045's
+  // query_log.tier CHECK, and the best-effort log write swallows the error —
+  // silently dropping every query_log row and emptying SMD-1806's canary
+  // replay. Refuse it here, at the one place the env is frozen, rather than
+  // lean on the DB CHECK. The container also gates it earlier (preflight, the
+  // entrypoint's first command); this covers any direct `bun api.ts`
+  // (SMD-1953).
   //
   // Validate BEFORE assigning ENV: the `if (ENV) return` above means a value
   // assigned here sticks, so throwing after assignment would fire on the first

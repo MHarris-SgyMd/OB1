@@ -23,9 +23,11 @@ Three changes.
 1. **No Deno globals.** `Deno.env.get(…)` and `Deno.serve(…)` are gone, and the
    `jsr:@supabase/functions-js/edge-runtime.d.ts` type import is removed.
 2. **Env is read lazily.** The import-time env reads and the eager client
-   became an `initEnv`/`env()`/`db()` shim, seeded by the first middleware (it
-   was written for Cloudflare Workers, whose bindings arrive on the request).
-   It reads `process.env`.
+   became an `initEnv`/`env()`/`db()` shim. It was written for Cloudflare
+   Workers, whose bindings arrived on the request; that target is retired
+   (SMD-3152). `env()` now returns `process.env` as `initEnv` read it at its
+   first success, at start-up or the first request (SMD-4739); a few knobs are
+   still read from `process.env` where they are used.
 3. **The data layer is an interface.** Every database call goes through the
    `ThoughtStore` interface in `store.ts`; the SQL store is its implementation.
 
