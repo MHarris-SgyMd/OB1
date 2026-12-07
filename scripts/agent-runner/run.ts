@@ -26,7 +26,7 @@ import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief,
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
@@ -375,16 +375,37 @@ export function cleanup(dir: string): void {
   rmSync(reviewCheckout(dir), { recursive: true, force: true });
 }
 
-/** Record a session's cost and turns. A resumed session (the worker's resume, the review's second read) reports its cost cumulatively since its first run (docs, "Limits"), so `priorCostUsd` is subtracted to record only this session's own increment. */
+/**
+ * Records that a session of `role` is about to start (record.ts SESSION_UNENDED), before it starts, so a run that stops
+ * during it leaves a record saying so: the day's spend counts such a session at its role's ceiling (gates.ts). Throws
+ * as updateRecord does, and then the session never starts.
+ */
+function startSession(dir: string, role: "worker" | "review"): void {
+  updateRecord(dir, (r) => { r.sessions.push({ role, turns: null, costUsd: null, ended: SESSION_UNENDED }); });
+}
+
+/**
+ * Record a session's cost and turns. A resumed session (the worker's resume, the review's second read) reports its cost
+ * cumulatively since its first run (docs, "Limits"), so `priorCostUsd` is subtracted to record only this session's own
+ * increment. A cost that isn't a finite figure, or a resume's below its first run's, is recorded as not reported, so
+ * the day's spend counts its role at its ceiling rather than at a figure the record can't vouch for (SMD-4087 cut 3c-1
+ * review pass 4). The entry takes the place of the one `startSession` wrote for it.
+ */
 function recordSession(dir: string, role: "worker" | "review", out: SessionOutcome, priorCostUsd: number | null): Ending {
-  const raw = typeof out.result?.totalCostUsd === "number" ? out.result.totalCostUsd : null;
-  const costUsd = raw === null ? null : priorCostUsd === null ? raw : Math.max(0, raw - priorCostUsd);
+  const raw = typeof out.result?.totalCostUsd === "number" && Number.isFinite(out.result.totalCostUsd) ? out.result.totalCostUsd : null;
+  const costUsd = raw === null ? null : priorCostUsd === null ? raw : Number.isFinite(priorCostUsd) && raw >= priorCostUsd ? raw - priorCostUsd : null;
   const turns = typeof out.result?.numTurns === "number" ? out.result.numTurns : null;
   const ending = sessionEnding(out);
   // A result that is not a plain success is recorded by its kind, so the hand-back comment and the PR body, which
   // name any ending but "result", name this one too.
   const ended = ending.kind === "finished" || ending.kind === "no-result" ? out.ended : ending.kind;
-  updateRecord(dir, (r) => { r.sessions.push({ role, turns, costUsd, ended }); });
+  updateRecord(dir, (r) => {
+    const entry: SessionCost = { role, turns, costUsd, ended };
+    let started = r.sessions.length - 1;
+    while (started >= 0 && !(r.sessions[started].role === role && r.sessions[started].ended === SESSION_UNENDED)) started--;
+    if (started >= 0) r.sessions[started] = entry;
+    else r.sessions.push(entry);
+  });
   return ending;
 }
 
@@ -565,6 +586,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   const bundlePath = join(deps.workerTmp, "branch.bundle");
   const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
   const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath });
+  startSession(dir, "worker");
   const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: limits.workerBudgetUsd, timeLimitMs: limits.workerMs });
   const wEnd = recordSession(dir, "worker", w, null);
   // The API not answering before the worker made any tool call is the environment's: Anthropic did not answer before
@@ -618,6 +640,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   if (!rc.ok) return finish("review", "work-failure", `the review checkout failed: ${rc.problem}`, false);
   const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review });
   const reviewStarted = deps.now().getTime();
+  startSession(dir, "review");
   const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
   const firstReadMs = deps.now().getTime() - reviewStarted;
   const revEnd = recordSession(dir, "review", rev, null);
@@ -651,6 +674,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     // way out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
     // made no new commit.
     rmSync(bundlePath, { force: true });
+    startSession(dir, "worker");
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
@@ -667,6 +691,7 @@ export async function run(input: RunInput): Promise<RunResult> {
         updateRecord(dir, (r) => { r.notes.push(`the resume made ${take.head}; resuming the review to read its changes ($${room.budgetUsd.toFixed(2)} left)`); });
         // The answer code is made now, after the resumed worker ended: nothing it wrote can hold it.
         const code = answerCode();
+        startSession(dir, "review");
         const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
         const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
         if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;

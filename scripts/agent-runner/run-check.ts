@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
-import { branchFor, bundleFile, clonePath, diffFile, readRecord, reviewCheckout } from "./record.ts";
+import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { answerCode, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -150,6 +150,8 @@ export async function selfCheck(): Promise<number> {
       scanSecrets?: RunDeps["scanSecrets"];
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
       wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
+      /** Called as each session starts, with the state directory, the role and whether it is a resume. */
+      onSession?: (state: string, role: "worker" | "review", resume: boolean) => void;
     };
 
     const runScenario = async (opts: ScenarioOpts) => {
@@ -165,6 +167,7 @@ export async function selfCheck(): Promise<number> {
 
       const runWorker: RunSession = async (req) => {
         const phase = req.resume ? opts.worker.resume ?? opts.worker.first : opts.worker.first;
+        opts.onSession?.(state, "worker", req.resume !== undefined);
         phase.act?.({ root: req.root, branch, bundlePath });
         return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls });
       };
@@ -173,6 +176,7 @@ export async function selfCheck(): Promise<number> {
       const reviewCalls: SessionRequest[] = [];
       const runReview: RunSession = async (req) => {
         reviewCalls.push(req);
+        opts.onSession?.(state, "review", req.resume !== undefined);
         if (req.resume === undefined) {
           skewMs += opts.review.elapsedMs ?? 0;
           return outcome({ ended: opts.review.ended, report: opts.review.report, cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1" });
@@ -306,11 +310,30 @@ export async function selfCheck(): Promise<number> {
       ok(second.result.gatePassed === true, "the second run of the same ticket also reaches a passing gate — the stale ref was cleared before import");
     });
 
+    await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {
+      const low = await runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: `${WORKED} Addressed the review.`, cost: 1.5 } },
+        review: { report: "Finding one: rename x.", cost: 0.5, second: { report: "@@ F1: addressed", cost: 0.4 } },
+      });
+      ok(low.record.sessions.length === 4 && low.record.sessions[2]?.role === "worker" && low.record.sessions[2]?.costUsd === null, "a resume reporting less than its first run's total is recorded as not reported, not as $0");
+      ok(low.record.sessions[3]?.role === "review" && low.record.sessions[3]?.costUsd === null, "and so is a second read reporting less than its first read's");
+      const inf = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: Number.POSITIVE_INFINITY } }, review: { report: "No issues found." } });
+      ok(inf.record.sessions[0]?.costUsd === null, "a cost that isn't a finite figure is recorded as not reported (JSON would write it as null all the same)");
+    });
+
     await section("findings with budget: the worker is resumed, and the review's second read says which findings it addressed (SMD-4573)", async () => {
+      // What the record says as each session starts: the sessions before it, ended, and this one written as started.
+      const seen: string[] = [];
       const { result, record, bare, branch, reviewCalls } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2 }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: `${WORKED} Addressed the review.`, cost: 3.5 } },
         review: { report: "Finding one: rename x.\nFinding two: add a test.", cost: 0.5, elapsedMs: 15_000, second: { report: "@@ F1: addressed\n@@ F2: addressed", cost: 0.8 } },
+        onSession: (state) => {
+          const r = readRecord(runDir(state, listRuns(state).runs[0]));
+          seen.push(r.sessions.map((x) => `${x.role}:${x.ended}`).join(","));
+        },
       });
+      ok(JSON.stringify(seen) === JSON.stringify([`worker:${SESSION_UNENDED}`, `worker:result,review:${SESSION_UNENDED}`, `worker:result,review:result,worker:${SESSION_UNENDED}`, `worker:result,review:result,worker:result,review:${SESSION_UNENDED}`]), "each session is recorded as started before it starts, so a run that stops during one leaves a record saying so (SMD-4087 cut 3c-1 review pass 3)");
+      ok(!record.sessions.some((x) => x.ended === SESSION_UNENDED), "and each takes the place of its started entry once it ends");
       ok(result.gatePassed === true, `the gate passed after the resume${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
       ok(record.sessions.length === 4 && workerSessions(record) === 2 && record.sessions[3]?.role === "review", "four sessions: worker, review, resumed worker, the review's second read");
       ok(record.sessions[2]?.role === "worker" && record.sessions[2]?.costUsd === 1.5, "the resume's cost is its increment over the first run (3.5 − 2)");

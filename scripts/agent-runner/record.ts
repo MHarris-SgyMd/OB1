@@ -62,6 +62,14 @@ export type GateSummary = { pass: boolean; failed: string[]; ciCheckFiles: strin
 export type SessionCost = { role: "worker" | "review"; turns: number | null; costUsd: number | null; ended: string };
 
 /**
+ * How a session the run started but never recorded the end of is kept: run.ts writes it, with no cost or turns, before
+ * the session starts, and puts the session's own entry in its place once it ends. A record that still holds one is a
+ * run that stopped during that session, whose spend the record can't vouch for (gates.ts `runSpend`, SMD-4087 cut 3c-1
+ * review pass 3).
+ */
+export const SESSION_UNENDED = "unknown";
+
+/**
  * A run's facts, the whole of `record.json`. The runner writes it; the agent can't. Every field a later cut needs is
  * here from the start, so the shape doesn't change under a running record: unset fields are null or empty until their
  * step sets them.
