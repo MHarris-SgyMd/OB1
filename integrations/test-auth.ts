@@ -4,9 +4,10 @@
  * auth path: the extension servers did (SMD-1252, FORK.md change 64) until
  * SMD-2311 made the six plugins and retired meal-planning's shared server, and
  * the recipes and integrations that compared a key the same way (SMD-1455,
- * change 67) do — two workers now: the HTTP API and the webhook receiver
- * became plugins with SMD-2690, the entity-extraction worker retired and the bio
- * worker became db/bio-profile.ts (SMD-3319). No vendored
+ * change 67) do — one worker now, editorial-policy's auditor: the HTTP API and
+ * the webhook receiver became plugins with SMD-2690, and the consolidation
+ * workers left with SMD-3319 (the entity-extraction worker retired; bio and
+ * metadata-norm became db/bio-profile.ts and db/metadata-norm.ts). No vendored
  * MCP server is left, so the MCP kind and the keepalive copy every MCP server's
  * reply went through (_shared/sse.ts, SMD-2001) retired with SMD-3747, and this
  * suite moved here from extensions/ with the install it runs on.
@@ -122,9 +123,9 @@ type Server = {
   legacy: string;
   /** What SUPABASE_URL must look like: the SQL shim wants postgres:// (every server is on it since SMD-1798). */
   url: string;
-  /** Where dry_run is said: a worker has one operation, gated by it. */
+  /** Where dry_run is said: a worker has one operation, gated by it (the body, the auditor's; the query was the consolidation workers'). */
   dryRun?: "query" | "body";
-  /** What no configured key at all answers: 401, or the workers' 503 misconfigured. */
+  /** What no configured key at all answers: 401 (the consolidation workers' 503 misconfigured left with them, SMD-3319). */
   unconfigured?: number;
 };
 const PG = "postgres://ob1:stub@stub.invalid:5432/ob1";
@@ -147,7 +148,6 @@ const SERVERS: Server[] = [
   // package or builds a transport).
   vendored("recipes/editorial-policy/auditor/index.ts", "worker",
     { keys: "AUDITOR_ACCESS_KEYS", legacy: "AUDITOR_ACCESS_KEY", url: PG_REFUSED, dryRun: "body", unconfigured: 401 }),
-  vendored("integrations/consolidation-workers/metadata-norm/index.ts", "worker", { dryRun: "query", unconfigured: 503 }),
 ];
 
 // The webhook receiver, readwise-capture, is the readwise plugin's hook since SMD-2690: the brain serves it behind its
@@ -159,7 +159,7 @@ const SERVERS: Server[] = [
 // (the one command that rewrites them all) must agree. (sse.ts's copy, the
 // keepalive every vendored MCP server's reply went through, retired with the
 // last of them: SMD-3747.)
-const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_shared/auth.ts", "integrations/consolidation-workers/_shared/auth.ts"];
+const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_shared/auth.ts"];
 {
   const core = readFileSync(join(ROOT, "server-portable", "auth.ts"), "utf8");
   for (const copy of COPIES) {
@@ -179,9 +179,9 @@ const COPIES = ["recipes/editorial-policy/_shared/auth.ts", "integrations/_share
     `package.json's sync-auth copies server-portable/auth.ts into exactly the copies' directories (${dirs.join(", ")}), a plain list, and does nothing else (${sync})`);
 }
 
-// The workers refuse with 503 before they touch the queue when no LLM key is
-// configured — the clean "past the gate" signal this test wants; the shell's
-// keys must not reach them. The servers read their access keys per request, so
+// No model key from the shell reaches the servers (the consolidation workers,
+// which answered 503 without one, the clean "past the gate" signal, left with
+// SMD-3319). The servers read their access keys per request, so
 // they can be set and unset from here; the rest is read once, at import.
 for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY"]) delete process.env[name];
 process.env.SUPABASE_SERVICE_ROLE_KEY = "stub";
@@ -510,10 +510,10 @@ console.log("\n[a Host the URL parser refuses, none, userinfo or a path: each se
   const read = [`x-brain-key: ${READ_KEY}`];
   /** A request, the status it gets at localhost and a word its body holds at every Host: each row names the route it reached. */
   type Row = [method: string, target: string, headers: string[], status: number, says: string];
-  const worker: Row[] = [["POST", "/", [], 401, "Unauthorized"], ["POST", "/", read, 403, "dry_run=true"], ["POST", `/?dry_run=true&key=${READ_KEY}`, [], 503, "API key"]];
   const ROWS: [string, Row[]][] = [
-    ["integrations/consolidation-workers/metadata-norm/index.ts", worker],
-    ["recipes/editorial-policy/auditor/index.ts", [["POST", "/", [], 401, "unauthorized"]]],
+    // A keyed row beside the unkeyed one, so a key in the query (the auditor's own schedule form) is read at an
+    // unparseable Host too — the metadata worker's rows held that until it left (SMD-3319, review pass 1).
+    ["recipes/editorial-policy/auditor/index.ts", [["POST", "/", [], 401, "unauthorized"], ["POST", `/?key=${READ_KEY}`, [], 403, "read-scoped"]]],
   ];
   for (const [file] of ROWS) if (!handlerOf(file)) assert(false, `${file}: has a handler to serve — it is not in SERVERS`);
   const servers = new Map(ROWS.filter(([file]) => handlerOf(file)).map(([file]) => [file, Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handlerOf(file)! })]));

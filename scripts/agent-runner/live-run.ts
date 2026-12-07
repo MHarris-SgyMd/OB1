@@ -34,8 +34,7 @@
  * sessions commit as the App's bot user once the config names the App (`runBot`).
  */
 
-import { closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { dlopen, FFIType } from "bun:ffi";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -58,6 +57,7 @@ import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./s
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
+import { lockFile } from "./lock.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -440,73 +440,24 @@ export const SWEEP_PENDING = "ob1-sweep-pending";
 export const RUNNER_MADE = "ob1-runner-made";
 const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
 
-const LOCK_EX = 2;
-const LOCK_NB = 4;
-const LOCK_UN = 8;
-let flockFn: ((fd: number, op: number) => number) | null = null;
-/** flock(2), through Bun's FFI: Node has no binding for it. */
-function flock(fd: number, op: number): number {
-  if (!flockFn) {
-    const { symbols } = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-    flockFn = (f, o) => symbols.flock(f, o) as number;
-  }
-  return flockFn(fd, op);
-}
-
 /**
  * One runner process at a time in the bare repository. `--execute` holds it for its whole run, `--plan` while it reads
  * and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
- * import, a fetch, a clone or another sweep in flight. The kernel holds it: an exclusive flock on `repo.git.lock`
- * beside the repository, which the kernel drops when its process ends, however it ends, so no lock outlives its holder
- * and none is taken over by a pid's word. The file holds the holder's pid for the refusal's words alone. Refused at
- * once when held; `release` is safe to call twice.
+ * import, a fetch, a clone or another sweep in flight. The kernel holds it (lock.ts `lockFile`): an exclusive flock on
+ * `repo.git.lock` beside the repository, which the kernel drops when its process ends, however it ends, so no lock
+ * outlives its holder and none is taken over on a pid's word. The file holds the holder's pid for the refusal's words
+ * alone. Refused at once when held; `release` is safe to call twice.
  */
 export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string } {
   const path = `${bareRepo}.lock`;
-  let fd: number;
-  try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    fd = openSync(path, "a", 0o600);
-  } catch (e) {
-    return { ok: false, problem: `opening ${path} failed: ${(e as Error).message}` };
-  }
-  let got: number;
-  try {
-    got = flock(fd, LOCK_EX | LOCK_NB);
-  } catch (e) {
-    closeSync(fd);
-    return { ok: false, problem: `locking ${path} failed: ${(e as Error).message}` };
-  }
-  if (got !== 0) {
-    closeSync(fd);
-    let holder = "";
-    try {
-      holder = readFileSync(path, "utf8").trim();
-    } catch {
-      // Unreadable: the refusal names no pid.
-    }
-    // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
-    // and the words leave room for a filesystem that refused the call.
-    const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
-    return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock` };
-  }
-  try {
-    ftruncateSync(fd, 0);
-    writeSync(fd, `${process.pid}\n`);
-  } catch {
-    // The pid is for the refusal's words; the lock holds without it.
-  }
-  let held = true;
-  const release = (): void => {
-    if (!held) return;
-    held = false;
-    try {
-      flock(fd, LOCK_UN);
-    } finally {
-      closeSync(fd);
-    }
-  };
-  return { ok: true, release };
+  const lock = lockFile(path, `${process.pid}\n`);
+  if (lock.ok) return lock;
+  if (!lock.held) return { ok: false, problem: lock.problem };
+  const holder = (lock.holder ?? "").trim();
+  // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
+  // and the words leave room for a filesystem that refused the call.
+  const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
+  return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock` };
 }
 
 /**

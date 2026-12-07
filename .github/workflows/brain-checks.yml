@@ -365,6 +365,14 @@ jobs:
       # with a stubbed fetch, Linear client and process table. No key, no network.
       - name: The agent runner's reconcile
         run: bun scripts/agent-runner/reconcile-check.ts --self-check
+      # SMD-4087 cut 3c-1: the schedule's gates and its tick lock (gates.ts) —
+      # one tick at a time by a kernel lock dropped however its holder ends,
+      # caffeinate held, the kill switch, the hours (weekdays, 09:00 to 16:00
+      # Central), the day's runs and spend from the run records, and three
+      # outages in a row turning the kill switch on — over a temp state
+      # directory, caffeinate stood in for. No key, no network, no signal.
+      - name: The agent runner's gates
+        run: bun scripts/agent-runner/gates-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -4627,6 +4635,42 @@ jobs:
           [ -n "$up" ] || { echo "the MCP server never answered keyless /health with ok" >&2; exit 1; }
           grep -q '"door":"mcp".*"rpc":"initialize".*"code":"UNAUTHORIZED"' <<< "$log" || { echo "the keyless initialize was not refused on the MCP server's own request line" >&2; exit 1; }
           if [ "$code" != 0 ] || ! grep -q '^SIGTERM: stopped in ' <<< "$log"; then echo "expected the server's own stop line and exit 0; exit $code" >&2; exit 1; fi
+
+      # SMD-4872: every image built on Bun sets BUN_OPTIONS=--no-install, and
+      # check 60 holds the line. That Bun reads the variable so is held here,
+      # on the server image, with no network. One Bun program stands up a
+      # registry of its own on 127.0.0.1 that records what it is asked, and
+      # twice runs a child Bun on a module in /tmp (no node_modules directory
+      # above it) that imports a package the image does not hold, pointed at
+      # that registry. First the control, with the variable emptied: the
+      # registry must be asked for /left-pad, or this step could not see a
+      # fetch (a proxy variable, a bunfig.toml in the working directory and a
+      # node_modules above /tmp each kept the request from it; review pass
+      # 2). Then with the image's environment: the child must fail naming the
+      # package and the registry must be asked nothing. Not by the child's
+      # exit and words alone: those are the same with the setting and without
+      # it wherever the registry does not serve the package (review pass 1).
+      - name: The server image's Bun fetches no package at run time
+        working-directory: deploy
+        run: |
+          IMG="$(docker compose -f compose.yaml config --format json | jq -r .services.api.image)"
+          docker run --rm --network none --entrypoint bun "$IMG" -e '
+            const asked = [];
+            const registry = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) { asked.push(new URL(r.url).pathname); return new Response("{}", { status: 404 }); } });
+            await Bun.write("/tmp/probe.ts", "import \"left-pad\";\n");
+            const run = async (over) => {
+              asked.length = 0;
+              const child = Bun.spawn([process.execPath, "/tmp/probe.ts"], { env: { ...process.env, BUN_CONFIG_REGISTRY: "http://127.0.0.1:" + registry.port + "/", ...over }, stdout: "ignore", stderr: "pipe" });
+              const said = (await new Response(child.stderr).text()).trim();
+              return { code: await child.exited, asked: [...asked], said };
+            };
+            const control = await run({ BUN_OPTIONS: "" });
+            const held = await run({});
+            console.log(JSON.stringify({ control, held }));
+            if (!control.asked.includes("/left-pad")) { console.error("the control asked the registry nothing: with BUN_OPTIONS emptied the child must ask it for /left-pad, or this step cannot see a fetch"); process.exit(1); }
+            if (held.code !== 1 || held.asked.length || !held.said.includes("Cannot find package") || !held.said.includes("left-pad")) { console.error("expected the child, with the environment of the image, to fail naming left-pad, exit 1, and the registry to be asked nothing"); process.exit(1); }
+            process.exit(0);
+          '
 
       # SMD-2212: the import runner's image copies the ingestion pipeline's
       # import graph file by file, and its build resolves every import. So a

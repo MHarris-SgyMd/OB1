@@ -7445,6 +7445,123 @@ step 4) is still the plan. One run writes one subject's profile:
 
 test-live [52] drives it against a stub chat and embedding endpoint.
 
+## Imported metadata re-typed (SMD-3319)
+
+### `metadata-norm.ts`
+
+```bash
+bun metadata-norm.ts --url postgres://… --dry-run          # what a run would change, nothing written
+bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-typed
+bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on rows asked
+bun metadata-norm.ts --url … --retry failed,unread         # ask again the rows those marks set aside
+#   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --retry MARKS (failed, unread, unsure, held: those marks cleared first, so their rows are asked again; a dry run clears none)   --dry-run
+#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer with no JSON object or no confidence in it (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked but the row's count of stops), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), an empty batch with refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL or a database that does not answer, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list (or that is revoked, or set with MCP_ACCESS_KEYS unset), allow terms no call of this run carries (actor: with no worker key, plugin:) under deny with an endpoint not on this box, or a sensitivity_tier column the role may not read
+```
+
+`integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
+decided 2026-12-03), for imported rows that carry `metadata.confidence`. Moving
+it to a plugin task once the coordinator has them (SMD-3215 step 4) is still the
+plan. One run re-types a batch:
+
+- **Candidates**, the newest first: a thought whose `metadata.confidence` is a
+  number below 0.7 (a JSON number, or a string that is one with plain spaces
+  around it), that no pass wrote (`metadata.generated_by` unset), no run
+  reviewed (`metadata.consolidation_reviewed` unset), and the extractor never
+  tagged or tried to (no tags row in `derivations`, no
+  `metadata_extraction_failed`): a captured row's type and topics are
+  `db/retag.ts`'s to mend, and a captured row's own `confidence`, such as the
+  adaptive-capture plugin's 0–10 score, is no import's. A run counts the rows
+  whose confidence is no readable number (the ChatGPT import's words, `firm`,
+  `tentative` and `exploring`) and says so. The recipe asked only for rows typed
+  `reference` or at importance's default of 3; that default matched every row,
+  and with importance gone (SMD-3661) both clauses are dropped, so the type is
+  no condition either.
+- **Held back:** a row tiered restricted, by `metadata.sensitivity_tier` or the
+  `schemas/enhanced-thoughts` column where present, is not read. One the brain's
+  sensitivity patterns rate restricted, over what its prompt carries (its type,
+  its topics and its text) or its whole text, is marked
+  `consolidation_reviewed: "held"`, so a run reads past it; clear the key to
+  have it judged again. Restricted alone, as for `bio-profile.ts` (the
+  maintainer's call, 2026-12-03); the recipe held back no tier.
+- **Left out by the gate:** a row the egress gate refuses, on what its prompt
+  carries or on its whole text (a writer's marker anywhere in a thought, or in
+  its type or topics, is the thought's). It is not marked, since a policy can
+  change. Held and refused rows are read past — a page at a time, until 500
+  candidates are judged held or sendable, or 5,000 are read with the refused —
+  so they never fill the batch; a run that stops reading there says so. With
+  every candidate refused, nothing is sent and the run says so: under deny with
+  no allow term, it names `actor:<the worker key's name>` for
+  `OB1_EGRESS_ALLOW` and offers the endpoint's local knob, to be used only if
+  the endpoint runs on this box, and fails; under deny with terms, or under
+  allow, it says the policy is working as set, and fails only when the batch is
+  empty and the refused rows stop the read short of older candidates. Under
+  deny, with an endpoint not on this box, allow terms over units no call of
+  this run carries (`actor:` with no worker key, `plugin:` always) could let no
+  row out: the run says so and exits 2 before it reads.
+- **The model**, asked once a row through the core's `providerCallPrepared`
+  (kind `retag`, the row's own metadata, the worker key as `actor`), at most
+  `--max-calls` rows a run: the row's type, its topics, a confidence and a
+  reason. The prompt carries the row's type, up to 12 of its topics, each cut to
+  64 characters, and its text cut to 4,000, every cut between characters, the
+  text in an envelope the model is told to treat as data, and offers the core's
+  five types. The call sends a budget of 512 answer tokens, and none with
+  `OB1_METADATA_REASONING=on`. Inside the model's slot, on every attempt,
+  retries included, the row is read and judged again, so one restricted,
+  edited, tagged or deleted since the batch was read is not sent as it was. The
+  answer — JSON, whole, fenced, or in prose; its confidence a number or a
+  numeric string — goes through the core's `canonicalType`, so an alias
+  resolves (`todo` is `task`) and a word outside the five is recorded as
+  `observation`, the word kept as `type_raw`. An answer that opens with a
+  reasoning block is read only after its `</think>`, so a draft inside the
+  block is never the answer; one with no confidence is no answer. An answer
+  read whole is kept even if the budget cut what followed it. Importance is no
+  longer asked. A refusal of the row's own — its length (a 413, or a 400 that
+  says so, vLLM's naming `max_tokens` beside the context included, but not one
+  refusing a parameter as unsupported) or a content filter, on the input or as
+  the answer's finish — marks it `consolidation_reviewed: "failed"` and the run
+  goes on. Every other fault every row would meet — a timeout, a body that is
+  no JSON, a 4xx, a fault still there after its retries (5, 15 and 45 s), an
+  empty answer, one the token budget cut off before an answer was read (a
+  model that reasons wants `OB1_METADATA_REASONING=on`) — stops the run and
+  marks nothing, the rest waiting for the next. Where the answer or a timeout
+  may be the row's own (an empty or cut-off answer, a timeout), the row counts
+  the stop in `metadata.consolidation_stops`; at its third it is marked
+  `"failed"`, so one row stalls the batch three runs at most.
+- **The write**, through `update_thought` with the row's stamp, so a row changed
+  while the model ran (an edit, or another run) is not written; a refusal for
+  any other reason stops the run, since every write would meet it. An answer of
+  confidence above 0.8 that changes something material (another type, or topics
+  where the row had none) writes `metadata.type`, `type_raw` (the answer's word
+  when it is outside the five or an alias, else the row's own word outside the
+  five, else none, clearing an older one), the topics merged (the row's own
+  list kept as it is, items that are no string included, and the answer's new
+  ones, none the row holds in another case, added up to the recipe's 12; topics
+  that are no list are left as they are, and an empty string counts as none),
+  and `consolidation_reviewed`, `consolidation_model`, `consolidation_reason`
+  and `consolidation_confidence`. Every other answer marks the row, so none is
+  asked again and again: `consolidation_reviewed: true` alone when nothing
+  material changes; `"unsure"`, with the confidence and reason, for one of 0.8
+  or less (the recipe left it to be asked again, and a schedule asked the same
+  rows every run); `"unread"` for an answer with no JSON object or no
+  confidence in it. `--retry failed,unread,unsure,held` clears the marks named
+  and the row's count of stops, through `update_thought`, before the run reads,
+  so their rows are asked again. The worker key (or `metadata-norm`) is the
+  actor and this script the door; as for every `db/` script, the database URL
+  is the authority, and a read-scoped worker key writes too, where the vendored
+  worker took only a dry run from it. On a brain that has
+  `schemas/entity-extraction`'s `consolidation_log`, each change also writes a
+  row there, as the recipe's did: the change's shape (the old and new type,
+  `type_raw`, the count of topics added, the confidence), none of the row's
+  text, topics or reason, since `forget_thought` does not reach that table.
+
+On a brain that runs `db/retag.ts`, run one or the other: retag's backlog holds
+every imported row with a type or topics and no tags lineage. A row it reaches
+first is no candidate here; one this script wrote it re-tags, its extractor's
+answer replacing the type and topics, the `consolidation_*` keys staying beside
+it and describing a type the row no longer holds.
+
+test-live [53] drives it against a stub chat endpoint.
+
 ## Extensions
 
 The core schema needs **`vector`** and, since migration 011, **`pg_trgm`**.
@@ -9297,7 +9414,10 @@ Every script reaches its database through `connect.ts` (SMD-2302): `--url`, else
 `DATABASE_URL`, else exit 2 with one refusal (a URL that does not parse is
 refused too, and never printed); one client constructor; and one answer to
 "may this database be reset?". `tier.ts --refresh` and the suites'
-`dropSchema` both ask it, and print why not.
+`dropSchema` both ask it, and print why not. `connect.ts`'s `errorReason`
+(SMD-4749) names the error in `backup.ts`'s, `lint-sweep.ts`'s and
+`backfill-metadata.ts`'s failure lines: a database error's SQLSTATE, else Bun's
+or Node's `ERR_` code, then the message's first line.
 
 The resolver refuses a URL that Bun and libpq would take to different places
 (SMD-2317): a query key other than `sslmode`, `application_name` and `options` (Bun sends

@@ -89,7 +89,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buffersOf, COLUMN_COMMENT_SQL, communitySchemaFiles, CONTRIB_DIR, CONTRIB_SCHEMA_FILES, createAssert, FUNCTION_COMMENT_SQL, ISO_RE, SAMPLE_STATEMENT, sampleStatementOf, SCHEMA_FILES_FIRST, SCHEMAS_DIR, seededRandom, TABLE_COMMENT_SQL, TID_PROBE } from "./test-support.ts";
 import { markerAnswers } from "./bench-oracle.ts";
-import { pairAt, parseCgroupMemory, parseCpuStat, parseProcStat, cpuShare, percentile, summarise as summariseLoad, type CallRecord } from "./bench-load.ts";
+import { pairAt, parseCgroupMemory, parseCpuStat, parseProcStat, cpuShare, summarise as summariseLoad, type CallRecord } from "./bench-load.ts";
+import { change as benchChange, describePlan, fmtMs, median as benchMedian, nearestRank } from "./bench-common.ts";
 import {
   BLOCKED_WEIGHT, DEFAULT_OPTIONS, DONE_WEIGHT, FUZZY_FLOOR, LIFECYCLE_FILTERS, LIFECYCLE_TYPES, dependencyCaveat, coverage as graphCoverage, lifecycleCaveat, neighbourhood, parseArgs, pgArray, rankedSubjects, render, report as graphReport,
   resolveSubject, schemaProblem, subjectThoughts, topEntities, topThoughts, weightsSql, type Options as GraphOptions, type Runner,
@@ -12592,7 +12593,7 @@ console.log("\n[72] Migration 082: one rule for when a capture-only key's though
   await db.exec(`DELETE FROM thoughts`);
 }
 
-console.log("\n[73] bench-hnsw's section F under load: the schedule, the percentiles, the summary, the cgroup, /proc/stat and cpu.stat parses and the CPU share (SMD-1500, bench-load.ts)");
+console.log("\n[73] bench-hnsw's section F under load: the schedule, the percentiles, the summary, the cgroup, /proc/stat and cpu.stat parses and the CPU share (SMD-1500, bench-load.ts); the benches' shared helpers (SMD-4748, bench-common.ts)");
 {
   // Pure functions of their inputs. The closed loop that uses them needs a
   // server, and test-live.ts [39] holds it to N concurrent backends.
@@ -12614,9 +12615,23 @@ console.log("\n[73] bench-hnsw's section F under load: the schedule, the percent
   assert(spread.join() === "0,25,50,75", `the connections' cycles start spread evenly round it (${spread.join()})`);
 
   const hundred = Array.from({ length: 100 }, (_, i) => i + 1);
-  assert(percentile(hundred, 0.99) === 99 && percentile(hundred, 0.5) === 50 && percentile(hundred, 1) === 100, "nearest rank: p99 of 1..100 is 99, p50 is 50, p100 the maximum");
-  assert(percentile([7], 0.99) === 7 && percentile([7], 0.5) === 7 && Number.isNaN(percentile([], 0.5)), "one value is every percentile; none is NaN");
-  assert(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000], 0.99) === 1000, "p99 of ten calls is the slowest: the tail is not averaged away");
+  assert(nearestRank(hundred, 99) === 99 && nearestRank(hundred, 50) === 50 && nearestRank(hundred, 100) === 100, "nearest rank: p99 of 1..100 is 99, p50 is 50, p100 the maximum");
+  assert(nearestRank([7], 99) === 7 && nearestRank([7], 50) === 7 && Number.isNaN(nearestRank([], 50)), "one value is every percentile; none is NaN");
+  assert(nearestRank([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000], 99) === 1000, "p99 of ten calls is the slowest: the tail is not averaged away");
+  // Two exported percentiles once took p in different units, a fraction and a
+  // percent, and importing the wrong one clamped silently (SMD-4748). The one
+  // left takes a whole percent from 2 to 100 and refuses anything else: 1 too,
+  // which this section once passed as a fraction meaning p100.
+  const throwsRange = (f: () => unknown) => { try { f(); return false; } catch (e) { return e instanceof RangeError; } };
+  assert(throwsRange(() => nearestRank(hundred, 0.99)) && throwsRange(() => nearestRank(hundred, 1)) && throwsRange(() => nearestRank(hundred, 0)) && throwsRange(() => nearestRank(hundred, 101)) && throwsRange(() => nearestRank(hundred, 37.5)) && throwsRange(() => nearestRank(hundred, NaN)) && throwsRange(() => nearestRank([], 0.5)), "nearestRank refuses a fraction, 1, 0, past 100, a part percent and NaN, for an empty list too");
+  const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+  assert(nearestRank(hundred, 2) === 2 && nearestRank(hundred, 7) === 7 && nearestRank(upTo(7), 100) === 7 && nearestRank(upTo(14), 50) === 7, "p2 of 1..100 is 2 and p7 is 7, p100 of 1..7 is 7 and p50 of 1..14 is 7: the rank is counted in integers, where 0.07 * 100 is 7.000000000000001 and 100 * (7 / 100) is 7.000000000000001");
+  const shuffled = [3, 1, 2];
+  assert(benchMedian(shuffled) === 2 && benchMedian([4, 1, 3, 2]) === 3 && benchMedian([10, 9, 2]) === 9 && shuffled.join() === "3,1,2" && throwsRange(() => benchMedian([])), "the median: an odd count's middle, an even count's upper middle, sorted as numbers (10 above 9), its list left unsorted, refused with no samples");
+  assert(fmtMs(9.994) === "9.99 ms" && fmtMs(9.996) === "10.0 ms" && fmtMs(10) === "10.0 ms" && fmtMs(123.46) === "123.5 ms" && fmtMs(10.249) === "10.2 ms" && fmtMs(-12.34) === "-12.3 ms" && fmtMs(-9.994) === "-9.99 ms", "milliseconds: two decimals while the figure reads under 10 and one from 10 ms up, decided on the figure rounded to two decimals (9.996 reads 10.0), the one decimal rounded from the figure itself (10.249 is 10.2), and a negative figure by its size");
+  assert(benchChange(10, 5) === "2.0x faster" && benchChange(5, 10) === "2.0x slower" && benchChange(10, 10.4) === "no change" && benchChange(10.4, 10) === "no change" && benchChange(21, 20) === "1.1x faster" && benchChange(19, 20) === "1.1x slower" && benchChange(10.49, 10) === "no change" && benchChange(19.04, 20) === "no change" && benchChange(0, 1) === "n/a" && benchChange(1, 0) === "n/a" && benchChange(NaN, 1) === "n/a" && benchChange(1, NaN) === "n/a", "before and after: a ratio, no change inside 5% (4.9% and 4.8% among it; exactly 5% is a change), n/a without two positive times");
+  assert(describePlan({ "Node Type": "Gather", Plans: [{ "Node Type": "Hash", Plans: [{ "Node Type": "Bitmap Heap Scan" }] }] }) === "Bitmap Heap Scan" && describePlan({ "Node Type": "Result" }) === "Result", "a plan is named by the scan down its first children, however deep; a lone node that is no scan, by its own type");
+  assert(["Bitmap Heap Scan", "Index Scan", "Seq Scan"].every((t) => describePlan({ "Node Type": t, Plans: [{ "Node Type": "Bitmap Index Scan" }] }) === t) && describePlan({ "Node Type": "Append", Plans: [{}, { "Node Type": "Seq Scan" }] }) === "Seq Scan", "the scan stops the descent, so a Bitmap Heap Scan is not named by its Bitmap Index Scan; a child with no node type is passed over");
 
   // Two slots. Query 0's exact answer is a..j; the loaded calls are recorded
   // as given, one call alone answered each query with `alone`.

@@ -28,11 +28,12 @@
  *   (and, on a Linux host with no VM between, this client too).
  *
  * Lifted out of bench-hnsw.ts as bench-oracle.ts was. The schedule, the
- * percentiles, the summary and the parses are pure functions that
- * test-schema.ts drives. The loop and the reads need a server, and
- * test-live.ts holds the loop to N concurrent backends.
+ * summary and the parses are pure functions that test-schema.ts drives; the
+ * percentiles are bench-common.ts's `nearestRank`. The loop and the reads need
+ * a server, and test-live.ts holds the loop to N concurrent backends.
  */
 import type { SQL } from "bun";
+import { nearestRank } from "./bench-common.ts";
 
 /** One kind of call in a mix: a tier's key, or null for the unfiltered default path. */
 export type Slot = { key: string | null; label: string };
@@ -51,12 +52,6 @@ export type Mix = { name: string; slots: Slot[] };
  */
 export function pairAt(c: number, n: number, k: number, slots: number, queries: number): { slot: number; query: number } {
   return { slot: (k + c) % slots, query: (Math.floor(k / slots) + Math.floor((c * queries) / n)) % queries };
-}
-
-/** The nearest-rank percentile of an ascending list: the smallest value at least a share p of the list is at or under. NaN for an empty list. */
-export function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) return NaN;
-  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
 }
 
 /** One call made under load: which pair, when it started (ms after the run began), how long it took, and the ids it returned in row order. */
@@ -97,8 +92,8 @@ export function summarise(
     return {
       label: s.label,
       calls: mine.length,
-      p50: percentile(times, 0.5),
-      p99: percentile(times, 0.99),
+      p50: nearestRank(times, 50),
+      p99: nearestRank(times, 99),
       recall: mean(queries.map((q) => mean(perQuery.get(q)!))),
       recallAlone: mean(queries.map((q) => overlap(alone(slot, q), want(slot, q)))),
       changed: mine.filter((r) => !sameSet(r.ids, alone(slot, r.query))).length,

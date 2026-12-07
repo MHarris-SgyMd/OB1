@@ -40,6 +40,10 @@ services:
     tmpfs: ["/tmp"]
     init: true
     command: ["bun", "--no-install", "--no-env-file", "/broker.ts", "--registry", "/federation.yaml", "--host", "0.0.0.0"]
+    # Auto-install off for an exec's bun too, which the command's flag does
+    # not reach (SMD-4872; check 60 of scripts/check-consistency.ts).
+    environment:
+      BUN_OPTIONS: --no-install
     configs:
       - source: broker
         target: /broker.ts
