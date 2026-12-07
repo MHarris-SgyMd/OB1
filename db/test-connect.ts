@@ -15,12 +15,13 @@
  * Every child runs with `--no-env-file`: a checkout's db/.env is not the test's.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
+import { SQL } from "bun";
 import {
   LOOPBACK_HOSTS, NO_DATABASE_URL, REMOTE_DB_FLAG, RETIRED_REMOTE_DB_FLAG, UNPARSEABLE_DATABASE_URL, URL_QUERY_KEYS,
-  connectedResetRefusal, databaseOf, databaseUrl, databaseUrlProblem, hostOf, identityRefusal, mayReset, notThrowaway, openSql,
+  connectedResetRefusal, databaseOf, databaseUrl, databaseUrlProblem, errorReason, hostOf, identityRefusal, mayReset, notThrowaway, openSql,
   reachedDatabaseRefusal, remoteDbAllowed, resetRefusal, socketRefusal, TOOL_PG_KEEP, conninfoValue, toolTarget,
 } from "./connect.ts";
 
@@ -725,6 +726,28 @@ function callText(text: string, from: number): string {
   for (const s of ["sql.close()", "sql.close({ timeout: 1 })", "sql.end()"]) ok(CLOSES.test(s), `the door census sees ${s}`);
   const planted = callText(`await closeThenExit(sql, async () => { console.log("a ) b"); // c ) d\n /* e ) f */ if (x) { process.exit(2); } return (a(b)) ? 1 : 0; }); after();`, 6);
   ok(EXITS.test(planted) && /\}\)$/.test(planted) && !planted.includes("after"), `the call reader skips parentheses in strings and comments, finds the planted exit, and stops at the call's own parenthesis (${JSON.stringify(planted.slice(-20))})`);
+}
+
+// ---------------------------------------------------------------------------
+// A failure in a line: errorReason, the one copy backup.ts, lint-sweep.ts and
+// backfill-metadata.ts each kept (SMD-4749).
+// ---------------------------------------------------------------------------
+{
+  const server = new SQL.PostgresError('relation "nope" does not exist\nLINE 1: SELECT * FROM nope', { errno: "42P01", code: "ERR_POSTGRES_SERVER_ERROR", detail: "", hint: "", severity: "ERROR" });
+  ok(errorReason(server) === '42P01 relation "nope" does not exist', `a server's error is named by its SQLSTATE, not the client's code, and its first line (${JSON.stringify(errorReason(server))})`);
+  // Bun's client throws its own failures as a PostgresError with a code and no errno, as a refused connection measured.
+  const client = new SQL.PostgresError("Connection closed\nat the socket", { code: "ERR_POSTGRES_CONNECTION_CLOSED" } as ConstructorParameters<typeof SQL.PostgresError>[1]);
+  ok(errorReason(client) === "ERR_POSTGRES_CONNECTION_CLOSED Connection closed", `a client's error with no SQLSTATE is named by its ERR_ code: backup's copy had lost it (${JSON.stringify(errorReason(client))})`);
+  const scram = new SQL.PostgresError("SCRAM failed", { code: "ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2" } as ConstructorParameters<typeof SQL.PostgresError>[1]);
+  ok(errorReason(scram) === "ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2 SCRAM failed", `a client code with a digit in it is named too: every copy dropped Bun's PBKDF2 one (${JSON.stringify(errorReason(scram))})`);
+  const scratch = mkdtempSync(join(tmpdir(), "ob1-error-reason-"));
+  let fsError: unknown = null;
+  try { renameSync(join(scratch, "absent"), join(scratch, "there")); } catch (e) { fsError = e; } finally { rmSync(scratch, { recursive: true, force: true }); }
+  const fsCode = (fsError as { code?: string } | null)?.code;
+  ok(fsCode === "ENOENT" && errorReason(fsError) === String((fsError as Error).message).split("\n")[0], `a rename that fails, as backup's can, carries ENOENT, no ERR_ code: its message alone (${JSON.stringify(errorReason(fsError))})`);
+  ok(errorReason("boom\nmore") === "boom" && errorReason(null) === "null" && errorReason(undefined) === "undefined" && errorReason(42) === "42", "a thrown string is its first line; null, undefined and a number read through String()");
+  ok(errorReason({ errno: "4201", message: "short errno" }) === "short errno" && errorReason({ errno: "42P01X", message: "long errno" }) === "long errno" && errorReason({ errno: "42p01", message: "lower case" }) === "lower case" && errorReason({ errno: 42601, message: "a number" }) === "a number" && errorReason({ errno: ["42P01"], message: "an array" }) === "an array" && errorReason({ errno: "42_01", message: "an underscore" }) === "an underscore", "an errno that is not a string of five capitals or digits names nothing: four or six, lower case, an underscore, a number or an array of one");
+  ok(errorReason({ code: "EEXIST", message: "file exists" }) === "file exists" && errorReason({ code: "ERR_lower", message: "x" }) === "x" && errorReason({ code: "ERR_", message: "bare" }) === "bare" && errorReason({ code: "XERR_Y", message: "before" }) === "before" && errorReason({ code: "ERR_X y", message: "after" }) === "after" && errorReason({ code: ["ERR_X"], message: "an array" }) === "an array" && errorReason({ code: "ERR_X.Y", message: "a dot" }) === "a dot" && errorReason({ code: "ERR_X-Y", message: "a dash" }) === "a dash", "a code that is not a string of ERR_ and capitals, digits and underscores alone names nothing");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

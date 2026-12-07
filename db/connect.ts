@@ -12,9 +12,10 @@
  * the one and admitted the other. There is one answer now, below.
  *
  * What a script does with its connection is its own; this module only opens
- * and closes it. The workers get no remote guard: on the dogfood stack they
- * reach `postgres:5432` by service name (SMD-1869), and the guard is for a
- * command that drops a schema.
+ * and closes it, and names a failure in a line (`errorReason`, SMD-4749). The
+ * workers get no remote guard: on the dogfood stack they reach `postgres:5432`
+ * by service name (SMD-1869), and the guard is for a command that drops a
+ * schema.
  */
 
 import { SQL } from "bun";
@@ -465,6 +466,27 @@ export function toolTarget(url: string, reached: { database: string; user: strin
   }
   if (u.password !== "") out.PGPASSWORD = decodeURIComponent(u.password);
   return { conninfo: parts.map(([k, v]) => `${k}=${conninfoValue(v)}`).join(" "), env: out };
+}
+
+// ---------------------------------------------------------------------------
+// A failure in a line.
+// ---------------------------------------------------------------------------
+
+/**
+ * An error as a script's failure line names it: the SQLSTATE a PostgresError
+ * carries (its `errno`, five characters), else a Node or Bun `ERR_` code (a
+ * refused or closed connection's, from Bun's client), then the message's first
+ * line. Anything thrown that is not an Error is read through String().
+ * backup.ts, lint-sweep.ts and backfill-metadata.ts each carried a copy, and
+ * backup's had lost the `ERR_` code. No copy took a digit in a code, so Bun's
+ * ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2 and
+ * ERR_POSTGRES_SASL_SIGNATURE_INVALID_BASE64 went unnamed (SMD-4749).
+ */
+export function errorReason(e: unknown): string {
+  const err = e as { errno?: unknown; code?: unknown; message?: unknown } | null | undefined;
+  const code = typeof err?.errno === "string" && /^[0-9A-Z]{5}$/.test(err.errno) ? err.errno
+    : typeof err?.code === "string" && /^ERR_[A-Z0-9_]+$/.test(err.code) ? err.code : null;
+  return `${code === null ? "" : `${code} `}${String(err?.message ?? e).split("\n")[0]}`;
 }
 
 // ---------------------------------------------------------------------------
