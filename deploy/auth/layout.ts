@@ -13,8 +13,10 @@
  * The static clients:
  * - `gui`, the operator GUI: a confidential client using authorization code
  *   with PKCE, for the stable tier's REST core;
- * - `mcp` (stable) and `mcp-<tier>`, each tier's MCP server: token exchange
- *   only, from its own tier's `/mcp` to its own tier's REST core;
+ * - `mcp` (stable) and `mcp-<tier>`, each tier's MCP server: at the token
+ *   endpoint, token exchange only, from its own tier's `/mcp` to its own
+ *   tier's REST core; its credentials also ask the admin listener which
+ *   grants are listed as ended (admin.ts);
  * - one service client per entry in OB1_AUTH_SERVICES: client credentials,
  *   for the named tiers' REST cores, with the named scopes.
  * Each one's secret is OB1_AUTH_SECRET_<ID> (secretName).
@@ -132,6 +134,14 @@ export function refreshTtl(iiat: number | undefined, now: number): number {
  */
 export const GRANT_CLAIM = "ob1_grant";
 export const grantDigest = (grantId: string) => createHash("sha256").update(grantId).digest("base64url");
+/**
+ * The shape of that value, and nothing shorter, longer or padded: 43
+ * characters of base64url, the last carrying the digest's last four bits and
+ * so one of sixteen. It is what the admin listener's route takes as a digest
+ * (admin.ts). A grant's own id is 43 characters of the same alphabet, so the
+ * shape does not tell a digest from an id.
+ */
+export const GRANT_DIGEST = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
 /**
  * An access token's lifetime, in seconds: every resource's, and the most an
