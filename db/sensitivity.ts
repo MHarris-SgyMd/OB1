@@ -231,15 +231,45 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
 ];
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */
 export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
+/**
+ * The hook's search within JSC's budget, and the window it reads when a search of the whole text finds nothing
+ * (`recipes/session-capture-hook/lib/secrets.mjs`, SMD-4714), copied as SECRET_SHAPES is; `db/test-live.ts` [51] holds
+ * the two equal. JSC gives up on a search after a budget of backtracking steps and reports no match, with no error: a
+ * key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines was read as standard. Every rule here, the brain's own
+ * included, is searched so.
+ */
+export const SEARCH_WINDOW = 128 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
+/** The first match of `g` at or after `from`, as `g.exec` finds it from there, within JSC's budget: the hook's searchFrom. */
+export function searchFrom(input: string, g: RegExp, y: RegExp, from: number): RegExpExecArray | null {
+  g.lastIndex = from;
+  const m = g.exec(input);
+  if (m || input.length - from <= SEARCH_WINDOW + SEARCH_TAIL) return m;
+  for (let at = from; at < input.length; at += SEARCH_WINDOW) {
+    const lead = Math.max(0, at - SEARCH_LEAD), piece = input.slice(lead, at + SEARCH_WINDOW + SEARCH_TAIL), stop = at + SEARCH_WINDOW - lead;
+    g.lastIndex = at - lead;
+    for (let w; (w = g.exec(piece)) && w.index < stop;) {
+      y.lastIndex = lead + w.index;
+      const whole = y.exec(input);
+      if (whole) return whole;
+      g.lastIndex = w.index + 1;
+    }
+  }
+  return null;
+}
+/** Whether a rule matches a text, read as searchFrom reads it: the rule's `g` and `y` copies made once. */
+const finder = (re: RegExp) => {
+  const flags = re.flags.replace(/[gy]/g, ""), g = new RegExp(re.source, `${flags}g`), y = new RegExp(re.source, `${flags}y`);
+  return (text: string) => searchFrom(text, g, y, 0) !== null;
+};
 const RESTRICTED = [
-  ...PATTERNS.restricted.map(([source, flags, label]) => [new RegExp(source, flags), label, false] as const),
-  ...SECRET_SHAPES.map(([name, re]) => [new RegExp(re.source, re.flags.replace("d", "")), name, URL_BLIND.has(name)] as const),
+  ...PATTERNS.restricted.map(([source, flags, label]) => [finder(new RegExp(source, flags)), label, false] as const),
+  ...SECRET_SHAPES.map(([name, re]) => [finder(new RegExp(re.source, re.flags.replace("d", ""))), name, URL_BLIND.has(name)] as const),
 ];
 /** What the hook's blanking spaces out, in order: each URL, then each base64 payload. */
 export const URL_BLANKS: readonly RegExp[] = [/\bhttps?:\/\/[^\s)>\]"']+/gi, /\bbase64,[A-Za-z0-9+/=]+/g];
 /** The hook's blanking: each URL and base64 payload spaced out, offsets kept. */
 const blankUrls = (text: string) => URL_BLANKS.reduce((t, re) => t.replace(re, (m) => " ".repeat(m.length)), text);
-const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [new RegExp(source, flags), label] as const);
+const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [finder(new RegExp(source, flags)), label] as const);
 /**
  * Characters that show nothing and hide inside a word: the soft hyphen, the combining grapheme joiner, the Hangul
  * fillers, the Arabic letter mark, the Mongolian vowel separator, zero-width and bidirectional controls, variation
@@ -266,10 +296,10 @@ export function sensitivityText(text: string): string {
 export function sensitivityOf(raw: string): { tier: Tier; labels: string[] } {
   const text = sensitivityText(raw);
   let blanked: string | undefined;
-  for (const [re, label, urlBlind] of RESTRICTED) {
-    if (re.test(urlBlind ? (blanked ??= blankUrls(text)) : text)) return { tier: "restricted", labels: [label] };
+  for (const [finds, label, urlBlind] of RESTRICTED) {
+    if (finds(urlBlind ? (blanked ??= blankUrls(text)) : text)) return { tier: "restricted", labels: [label] };
   }
-  const labels = PERSONAL.filter(([re]) => re.test(text)).map(([, label]) => label);
+  const labels = PERSONAL.filter(([finds]) => finds(text)).map(([, label]) => label);
   return labels.length ? { tier: "personal", labels: [...new Set(labels)] } : { tier: "standard", labels: [] };
 }
 

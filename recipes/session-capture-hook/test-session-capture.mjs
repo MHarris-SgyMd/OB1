@@ -1041,6 +1041,49 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
   const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
   assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found at its offset (SMD-4663)`);
+  // SMD-4714: Bun's regex engine gives up on a search after a budget of backtracking steps and reports no match, and
+  // one search spends the budget over every place it tries. The credential rule's guard spends it on the dotted values
+  // it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one long
+  // dotted value, was missed and sent. A search that finds nothing in a long text now searches it again a window at a time
+  // (searchFrom). The key is one only the hook's rule reads: db/sensitivity.ts's own wants `token` as a word.
+  const { searchFrom, SEARCH_WINDOW, SEARCH_TAIL } = await import(join(HERE, "lib", "secrets.mjs"));
+  const key4714 = "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO", marker4714 = "[redacted:credential assignment]";
+  const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
+    .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`).map((unit) => {
+      const t = unit.repeat(Math.ceil(3e6 / unit.length)) + key4714 + "\n", f = scanForSecrets(t), r = redactSecrets(t, { softWrap: true }).text;
+      return { unit: unit.slice(0, 16), ok: f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
+    });
+  assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, or of one long dotted value, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
+  // A search that finds a match finds the one it always did: the whole text is searched first, as before, and a spent
+  // budget only hides a match. Searched a window at a time first, SMD-4713's chain of names was blanked from its last
+  // window on, its first 256 KB sent. And a match a window finds runs on past it: it is matched again on the whole text.
+  const chain4714 = redactSecrets("api_key=".repeat(50_000) + "zq8pw1234abcdefg end").text;
+  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), past4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + longKey4714 + " end", runs4714 = scanForSecrets(past4714);
+  assert(chain4714 === `api_key=${marker4714} end` && runs4714.length === 1 && runs4714[0].at === past4714.length - 4 - longKey4714.length && runs4714[0].end === past4714.length - 4,
+    `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines is blanked whole, past the window that found it (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
+  // The window's edges, read through searchFrom with three small rules whose guard spends the budget as the credential
+  // rule's does: after 4.2 MB of dotted values a search of the whole text finds nothing, so each match is found by a
+  // window alone. Each text puts what the rule must read just before `at`, a window's start (`before`), and the rest after.
+  const edge4714 = (src, before, after, at = Math.ceil(4.2e6 / SEARCH_WINDOW) * SEARCH_WINDOW) => {
+    const g = new RegExp(src, "g"), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
+    const head = unit.repeat(Math.floor((at - before.length) / unit.length)), t = head + " ".repeat(at - before.length - head.length) + before + after;
+    g.lastIndex = 0;
+    const spent = g.exec(t) === null, m = searchFrom(t, g, y, 0);
+    return { spent, at: m ? m.index - at : null };
+  };
+  const edges4714 = [
+    // A lookbehind reads the lead before the window: `k=` before its start, the value at it.
+    edge4714(String.raw`(?<=k=)(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, "k=", "abc1\n"),
+    // A lookahead reads the tail after the window: a value that starts three characters before the next window's start.
+    edge4714(String.raw`(?<![a-z])k=(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, "k=a", "bc1\n"),
+    // A start that only the window's edge made is passed over, and the window searched on: `#` and 5,000 spaces, more
+    // than the lead, before the first `k=`, which the whole text turns down; the second is found.
+    edge4714(String.raw`(?<!#\s*)k=(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, `#${" ".repeat(5000)}`, "k=abc1\nk=def2\n"),
+    // The windows meet: a start that windows stepping on past their tails would skip.
+    edge4714(String.raw`(?<![a-z])k=(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, "", "k=abc1\n", Math.ceil(4.2e6 / (SEARCH_WINDOW + SEARCH_TAIL)) * (SEARCH_WINDOW + SEARCH_TAIL) - SEARCH_TAIL / 2),
+  ];
+  assert(edges4714.every((x) => x.spent) && JSON.stringify(edges4714.map((x) => x.at)) === "[0,-3,7,0]",
+    `past the budget, a match is found whose lookbehind reads before its window, whose lookahead reads past it, one after a start that only the window's edge made, and one where windows that stepped past their tails would leave a gap (SMD-4714) (${JSON.stringify(edges4714)})`);
   // SMD-4713: a value runs to the next space or quote, so it took in the next name when nothing stood between, and the
   // search went on after it: the name was blanked and its value sent. The value gives its trailing
   // name back to the next search, whether its `:` or `=` is in the value or follows a quote or spaces, or white space
