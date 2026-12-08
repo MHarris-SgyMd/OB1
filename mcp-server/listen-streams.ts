@@ -1,6 +1,6 @@
 // The 2026-07-28 listen streams this server holds (SMD-4347, docs/mcp-listen-streams.md): whether it holds them at
-// all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's
-// or one name's.
+// all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's,
+// one name's or one grant's.
 //
 // A client opens `subscriptions/listen`, a POST whose answer is a stream that stays open. This server sends no
 // notification on it. Holding it is the point: a restart of this server ends the stream, and a client that sees its
@@ -84,6 +84,32 @@ export interface ListenStreams {
    */
   unasked: () => number;
   /**
+   * The grants that held streams name, once each: the app's (SMD-4493, decision 5). A token caller's stream names
+   * the grant its token named as the stream was opened, by the digest the authorization server lists an ended grant
+   * under, and keeps it for its whole life. What is asked of that server, to learn whether each has ended. A key
+   * caller's stream names none, and neither does one opened under a token that named none (`ungranted`). A grant
+   * is among them until its last stream is closed, the stop's own word for it said or not.
+   */
+  grants: () => string[];
+  /**
+   * Ends the streams held under these grants, and says how many: the app's. By the grant alone, whatever the name
+   * and the digest: one grant is one row on the authorization server's page of grants, and every sign-in that shares
+   * it. Each is ended as `end` ends one, and recorded `grant_ended`. Nothing is ended once the stop's drain has
+   * ended, and it throws nothing.
+   */
+  endGrants: (grants: readonly string[]) => number;
+  /**
+   * How many streams are held for token callers whose token named no grant, as one from an authorization server
+   * built before the claim names none: the app's. No grant's end reaches such a stream, for as long as it is held.
+   */
+  ungranted: () => number;
+  /**
+   * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
+   * token that names it, before a place is taken. Set by what asks that server; as it comes, no grant is listed, and
+   * no listen is refused for its grant.
+   */
+  listed: (grant: string) => boolean;
+  /**
    * What keyed /health says of the pass (listen-pass.ts): when the REST core last answered a request of one, and
    * since when one has had a request with no answer. The pass's, set as it is made; null where no pass is, as in
    * an app that holds no stream.
@@ -93,5 +119,5 @@ export interface ListenStreams {
 
 /** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
-  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, passed: () => null };
+  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, grants: () => [], endGrants: () => 0, ungranted: () => 0, listed: () => false, passed: () => null };
 }

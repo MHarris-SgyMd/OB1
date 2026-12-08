@@ -81,8 +81,12 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   (`oauth:operator+<client>`, SMD-3064) with this server as `act`
   (`oauth:mcp`). The keyed routes at the origin's `Host` (a scan's job links, the
   worker mirrors) trade it too; `/health`'s record stays a key's.
-  - The claims are read first, only to refuse: another issuer, any audience but
+  - The claims are read first, to refuse: another issuer, any audience but
     exactly `<origin>/mcp`, or an expired or exp-less token is refused with no trade.
+    One claim is read to be kept, and believed only once the trade has succeeded
+    (SMD-4493): `ob1_grant`, a digest that names the grant the token was issued
+    under. A listen stream opened under the token keeps it, so that the grant's
+    end can end the stream; it decides nothing of a call.
   - A trade is cached by the incoming token's digest, never by its subject, until 5 s
     before the exchanged token expires: one operator's read and write connectors each
     keep their own scope. The authorization server's exchange checks the token, not
@@ -151,7 +155,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   the pass has had no answer, `ob1.mcp.listen_pass.unanswered`;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
-  (`client`, `stop`, `server` or, since SMD-4493, `revoked` or `ordered`) and how
+  (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered` or
+  `grant_ended`) and how
   long it was held; with a log record and a point on `ob1.mcp.listen_stream.duration`
   where telemetry is sent.
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,

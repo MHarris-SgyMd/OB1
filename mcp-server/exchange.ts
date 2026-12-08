@@ -9,10 +9,17 @@
 // its own (server-portable/oauth-token.ts), and names its caller by the
 // connector, `oauth:operator+<client>` (SMD-3064).
 //
-// - Before the trade, the token's claims are read unverified and only to
-//   refuse: another issuer, any audience but exactly `<origin>/mcp`, or an
-//   expired or exp-less token is invalid without a call. The authorization
-//   server verifies the signature, the audience and the subject itself.
+// - Before the trade, the token's claims are read unverified, to refuse:
+//   another issuer, any audience but exactly `<origin>/mcp`, or an expired
+//   or exp-less token is invalid without a call. The authorization server
+//   verifies the signature, the audience and the subject itself.
+// - One claim is read to be believed, and only once the trade has succeeded
+//   (SMD-4493, decision 5): `ob1_grant`, the grant the token was issued
+//   under, by a digest. The authorization server checks the token's
+//   signature as it trades, so a token it traded says what that server
+//   wrote. The grant is given with the exchanged token, and kept with a
+//   listen stream the caller opens (app.ts), so that the grant's end can
+//   end the stream. It decides nothing of a call.
 // - Each trade is cached by a digest of the incoming token — never by its
 //   subject: one operator can hold a read connector and a write connector,
 //   and a cache by subject would hand the read one the write token (the
@@ -51,8 +58,12 @@ export const EXPIRY_MARGIN_S = 5;
 export const MAX_ENTRIES = 1_024;
 
 export type ExchangeSettings = { tokenUrl: string; clientId: string; secret: string; issuer: string; mcpAudience: string; apiResource: string };
-/** `why` is for the log alone, built from this server's own words and a status, never the answer's text. */
-export type Exchanged = { status: "ok"; token: string } | { status: "invalid" } | { status: "scope" } | { status: "unavailable"; why: string };
+/**
+ * `why` is for the log alone, built from this server's own words and a status, never the answer's text. `grant` is
+ * the grant the client's token names (`grantOf`), given only with a trade that succeeded, and absent where the token
+ * names none.
+ */
+export type Exchanged = { status: "ok"; token: string; grant?: string } | { status: "invalid" } | { status: "scope" } | { status: "unavailable"; why: string };
 export type Exchanger = { exchange(token: string): Promise<Exchanged>; size(): number };
 
 const EXCHANGE_HINT = "set OB1_AUTH_SECRET_MCP to the `mcp` client's secret in deploy/.env (deploy/auth/provision.ts --init writes it), and run the authorization server from this release's deploy/auth, whose `mcp` client may trade for the REST core";
@@ -79,7 +90,30 @@ export function exchangeSettings(origin: string | null, secret: string | undefin
   return { tokenUrl, clientId: EXCHANGE_CLIENT_ID, secret: s, issuer: `${origin}/auth`, mcpAudience: `${origin}/mcp`, apiResource: `${origin}/api` };
 }
 
-/** A token's claims, read without verifying it, or null when it is no JWT's shape: to refuse with, never to accept. */
+/**
+ * The shape of the grant a token names: the SHA-256 of the grant's id in base64url with no padding, 43 characters,
+ * the last one of the sixteen such a digest can end in. It is deploy/auth/layout.ts's GRANT_DIGEST, written out, this
+ * server's image holding no deploy/auth: a row of the suite holds the two to each other. The authorization server's
+ * route of ended grants takes nothing of another shape, and refuses whole a question with one such member.
+ */
+export const GRANT_DIGEST = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+/** The claim an access token for `/mcp` names its grant in (deploy/auth/layout.ts, SMD-4493 PR 4b-1). */
+export const GRANT_CLAIM = "ob1_grant";
+
+/**
+ * The grant a token's claims name, or undefined where they name none: a token from an authorization server built
+ * before the claim, or a claim that is not a digest's shape, which names no grant that server could list.
+ */
+export function grantOf(claims: Record<string, unknown> | null): string | undefined {
+  const grant = claims?.[GRANT_CLAIM];
+  return typeof grant === "string" && GRANT_DIGEST.test(grant) ? grant : undefined;
+}
+
+/**
+ * A token's claims, read without verifying it, or null when it is no JWT's shape: to refuse with, and never to
+ * accept a token by. The one claim believed (`grantOf`) is believed of a token the authorization server has traded.
+ */
 function claimsOf(token: string): Record<string, unknown> | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -155,16 +189,21 @@ export function createExchanger(s: ExchangeSettings, opts: { fetch?: (req: Reque
 
   return {
     async exchange(token) {
-      if (!couldBeOurs(claimsOf(token), s, Math.floor(now() / 1000))) return { status: "invalid" };
+      const claims = claimsOf(token);
+      if (!couldBeOurs(claims, s, Math.floor(now() / 1000))) return { status: "invalid" };
+      // Read before the trade, and given only with one that succeeded, of this very token: a trade is kept and
+      // awaited by a digest of the whole token, its signature with it, so no other token's trade answers for it.
+      const grant = grantOf(claims);
+      const named = (traded: Exchanged): Exchanged => (traded.status === "ok" && grant !== undefined ? { ...traded, grant } : traded);
       const digest = createHash("sha256").update(token).digest("hex");
       const hit = kept.get(digest);
-      if (hit && hit.until > now()) return { status: "ok", token: hit.token };
+      if (hit && hit.until > now()) return named({ status: "ok", token: hit.token });
       if (hit) kept.delete(digest);
       const running = inflight.get(digest);
-      if (running) return running;
+      if (running) return running.then(named);
       const p = trade(digest, token).finally(() => inflight.delete(digest));
       inflight.set(digest, p);
-      return p;
+      return p.then(named);
     },
     size: () => kept.size,
   };
